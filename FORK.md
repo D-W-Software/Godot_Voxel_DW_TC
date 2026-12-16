@@ -69,6 +69,33 @@ it is fixed.
   Linux (`ubuntu-22.04`) `test_region_file` cannot remove its test directory (`util/testing/test_directory.cpp:46`),
   then `test_voxel_stream_region_files` traps on `test_dir.is_valid()`. They pass on Windows.
 
+### TobyCraft generator parity
+
+`VoxelGeneratorTobyCraft` (`generators/tobycraft/`) must generate exactly what the game's GDScript generator
+(`game/features/world/worldgen.gd`) does. `project/tests/tobycraft/worldgen_reference.gd` is a test fixture, never
+shipped: a copy of that script reduced to the part the native generator ports (its header says what was left out and
+which game commit it copies; refresh it when the game changes that code). `project/tests/tobycraft/parity.gd`
+generates blocks with both and compares every voxel, then compares `height_at` and `biome_at`:
+
+```sh
+cp project/addons/zylann.voxel/voxel.gdextension-release project/addons/zylann.voxel/voxel.gdextension
+"<godot.exe>" --headless --path project --import
+"<godot.exe>" --headless --path project -s res://tests/tobycraft/parity.gd   # prints PARITY OK, exit code 0
+git checkout project/
+```
+
+- Seeds: `12345`, `-987654321`, `20261215`.
+- Blocks (16^3, per seed): origins x, z in {-1600, -752, 96, 944} (a 4 x 4 grid), each at y -64 (bedrock), -16 (sea
+  floor), 0 (sea level) and the block holding the ground at the column's middle (`floor(height_at(x + 8, z + 8) / 16) * 16`,
+  or 16 if that is one of the others): 64 blocks.
+- World types and features: `default` with every feature flag on and with all off, `large_biomes`, `tall_peaks`,
+  `islands` and `flat` with every flag on.
+- Columns: 4096 per seed and world type, x and z uniform in [-20000, 20000] from `RandomNumberGenerator` seeded with
+  the world seed.
+
+Caves, ravines, ores and decoration are not ported yet, so neither side generates them. The CI test job runs the
+harness after the unit tests.
+
 ## CI and artifacts
 
 `.github/workflows/extension_ci.yml` runs on every push and pull request to `dev` and `master` (and by hand). It calls
@@ -121,3 +148,7 @@ One line per patch: what, why, and whether it should go upstream.
 - `engine/voxel_engine_gd.cpp`: the `voxel/threads/*` project settings are read with `get_setting_with_override`, so feature-tag overrides such as `.mobile` apply. Bug fix: send upstream.
 - `engine/voxel_engine_gd.cpp`, `doc/classes/VoxelEngine.xml`: `VoxelEngine.get_main_thread_time_budget_usec` / `set_main_thread_time_budget_usec` are bound and documented, so scripts can change the main-thread time budget at runtime. Send upstream.
 - Block light and sky light (`storage/voxel_light.*`, `terrain/fixed_lod/voxel_terrain.*`, `meshers/blocky/voxel_blocky_model*`, `meshers/blocky/blocky_baked_library.h`, `doc/classes/VoxelTerrain.xml`, `doc/classes/VoxelBlockyModel.xml`, `tests/voxel/test_voxel_light.*`): `VoxelBlockyModel.light_emission` / `light_opacity` (0-15; `VoxelBlockyModelEmpty` defaults to opacity 0) and `VoxelTerrain.light_enabled` (off by default; nothing runs when off). Light lives in `CHANNEL_DATA5` (sky light high 4 bits, block light low 4 bits) and is computed with breadth-first removal/addition queues on a voxel thread (one lighting task at a time per terrain), after a block loads (its meshing waits for it) and after edits (`post_edit_area`, so `VoxelTool` edits), relighting only what can change and remeshing the blocks whose light changed. Unloaded space above loaded blocks counts as open sky. **Light is recomputed, not saved:** `VoxelTerrain` saves blocks without the light channel and lights loaded blocks like generated ones, so saves stay small and light rules can change without migrating worlds. Why: caves lit by the world itself instead of a box around the player (`docs/voxel_engine_audit.md`). Upstream: maybe, as an optional feature; `VoxelLodTerrain` is not covered.
+- `generators/tobycraft/`, `doc/classes/VoxelGeneratorTobyCraft.xml`, `project/tests/tobycraft/`: `VoxelGeneratorTobyCraft`,
+  a native port of TobyCraft's terrain generator (heights, biomes, surface; caves, ores and decoration to follow),
+  registered with the basic generators, and its parity harness against the GDScript reference, run by the CI test
+  job. Why: generating in GDScript costs several ms a block (audit row 5). Upstream: no (game-specific).

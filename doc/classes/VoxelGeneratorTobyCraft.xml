@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VoxelGeneratorTobyCraft" inherits="VoxelGenerator" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Native terrain generator of the game TobyCraft (D-W-Software fork).
+	</brief_description>
+	<description>
+		Generates the same blocky terrain as TobyCraft's GDScript generator ([code]game/features/world/worldgen.gd[/code]): continent, hill and mountain noise heights, climate and variant-noise biomes, surface layers, water, ice and the bedrock floor, in the [constant VoxelBuffer.CHANNEL_TYPE] channel, at LOD 0 only. Caves, ravines, ores, decoration, trees and structures are not generated yet.
+		It uses the engine's [FastNoiseLite] with the script's settings, so it matches the script voxel for voxel; [code]project/tests/tobycraft/parity.gd[/code] checks that.
+		Set [member block_ids] before generating: voxel ids of the game's blocks, by name.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="biome_at" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="x" type="float" />
+			<param index="1" name="z" type="float" />
+			<param index="2" name="height" type="int" />
+			<description>
+				Biome of the column at ([param x], [param z]) whose ground is at [param height] (from [method height_at]), as a value of the script's [code]WorldGen.Biome[/code] enum.
+			</description>
+		</method>
+		<method name="climate" qualifiers="const">
+			<return type="Vector2" />
+			<param index="0" name="x" type="float" />
+			<param index="1" name="z" type="float" />
+			<description>
+				Temperature (x) and humidity (y) noise at ([param x], [param z]), each from -1 to 1.
+			</description>
+		</method>
+		<method name="height_at" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="x" type="float" />
+			<param index="1" name="z" type="float" />
+			<description>
+				Height of the ground (the top solid voxel) of the column at ([param x], [param z]).
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="block_ids" type="Dictionary" setter="set_block_ids" getter="get_block_ids" default="{}">
+			Voxel ids by block name: [code]stone[/code], [code]dirt[/code], [code]grass[/code], [code]snowy_grass[/code], [code]sand[/code], [code]desert_sand[/code], [code]gravel[/code], [code]clay[/code], [code]sandstone[/code], [code]desert_stone[/code], [code]bedrock[/code], [code]ice[/code], [code]water[/code] (the id of the full water state), [code]snow_block[/code], [code]underrock[/code], [code]mud[/code], [code]fungal_turf[/code], [code]red_sand[/code]; and [code]mesa_bands[/code], a [PackedInt32Array] of the 12 fired clay ids of the redrock mesa bands, bottom to top. A missing name generates air.
+		</member>
+		<member name="cave_biomes" type="bool" setter="set_cave_biomes" getter="get_cave_biomes" default="false">
+			Fills the stone below about y -8 with underrock (the game's world feature [code]cave_biomes[/code]).
+		</member>
+		<member name="deep_ocean" type="bool" setter="set_deep_ocean" getter="get_deep_ocean" default="false">
+			Ocean deeper than y -24 is the deep ocean biome (world feature [code]deep_ocean[/code]).
+		</member>
+		<member name="flat_structures" type="bool" setter="set_flat_structures" getter="get_flat_structures" default="false">
+			Flat worlds with structures. Kept for the game's settings; structures are not generated yet.
+		</member>
+		<member name="more_biomes" type="bool" setter="set_more_biomes" getter="get_more_biomes" default="false">
+			Splits meadows, flower fields, windswept hills, old and snowy pinewoods, stony shores and sparse jungles off older biomes (world feature [code]more_biomes[/code]; needs [member new_biomes]).
+		</member>
+		<member name="new_biomes" type="bool" setter="set_new_biomes" getter="get_new_biomes" default="false">
+			The variant-noise biomes: blossom grove, mangrove mire, shade wood, redrock mesa, fungal isle, frost spires, dappled forest (world feature [code]new_biomes[/code]).
+		</member>
+		<member name="rivers" type="bool" setter="set_rivers" getter="get_rivers" default="false">
+			Winding river channels cut through default and large-biome worlds (world feature [code]rivers[/code]; needs [member new_biomes]).
+		</member>
+		<member name="swamp_clay" type="bool" setter="set_swamp_clay" getter="get_swamp_clay" default="false">
+			Clay under swamp ground, and clay and gravel patches on shallow lake and river beds (world feature [code]swamp_clay[/code]).
+		</member>
+		<member name="world_seed" type="int" setter="set_world_seed" getter="get_world_seed" default="12345">
+			Seed of the world.
+		</member>
+		<member name="world_type" type="String" setter="set_world_type" getter="get_world_type" default="&quot;default&quot;">
+			[code]default[/code], [code]flat[/code], [code]large_biomes[/code], [code]tall_peaks[/code] or [code]islands[/code]. Any other value is [code]default[/code].
+		</member>
+	</members>
+</class>
