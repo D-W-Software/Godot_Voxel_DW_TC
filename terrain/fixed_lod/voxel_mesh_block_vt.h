@@ -32,6 +32,9 @@ public:
 	// collision, it may be a better idea to use `is_area_editable` and not use mesh blocks
 	bool is_loaded = false;
 
+	// Fork patch: in `VoxelTerrain::_mesh_blocks_to_unload`
+	bool is_in_unload_queue = false;
+
 	// Which faces of the block see each other through open voxels, from its last meshing (see
 	// `VoxelMesher::Output::connectivity_mask`). All connected until the block is meshed.
 	uint16_t connectivity_mask = 0x7fff;

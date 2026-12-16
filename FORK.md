@@ -99,6 +99,18 @@ git checkout project/
 Chime geodes, cave biome decoration and the rest of decoration are not ported yet, so neither side generates them.
 The CI test job runs the harness after the unit tests.
 
+### Viewer box changes
+
+`project/tests/viewer_box_change.gd` moves a `VoxelViewer` across mesh block lines over a generated, meshed terrain
+with collisions (slowly, diagonally, and one line per frame so loads get cancelled), prints the worst per-frame
+`time_detect_required_blocks` of `VoxelTerrain.get_statistics()` (the cost of the viewer box changes, queued unloads
+included), and checks that the loaded data blocks and meshed blocks at the far end and back at the start are exactly
+those of the first visit. The CI test job runs it; it prints `VIEWER BOX OK`:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/viewer_box_change.gd
+```
+
 ## CI and artifacts
 
 `.github/workflows/extension_ci.yml` runs on every push and pull request to `dev` and `master` (and by hand). It calls
@@ -159,3 +171,4 @@ One line per patch: what, why, and whether it should go upstream.
   registered with the basic generators, and its parity harness against the GDScript reference, run by the CI test
   job. Why: generating in GDScript costs several ms a block (audit row 5). Upstream: no (game-specific).
 - `terrain/fixed_lod/voxel_terrain.*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `util/godot/direct_mesh_instance.*`, `doc/classes/VoxelTerrain.xml`, `tests/voxel/test_voxel_terrain_visibility_range.*`: `VoxelTerrain.mesh_visibility_range` (mesh blocks, 0 = off): mesh blocks further from the camera than this are not drawn but stay loaded, with collisions, and reappear when the camera comes closer. Applied as the visibility range end of each block's mesh and shadow-occluder instances, so the renderer culls them with no per-frame work. Why: phones can stream and keep collisions wider than they draw (audit, cave culling and streaming). Upstream: maybe (small, optional).
+- `terrain/fixed_lod/voxel_terrain.*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `doc/classes/VoxelTerrain.xml`, `project/tests/viewer_box_change.gd`, `.github/workflows/extension_builds.yml`: viewer box changes are time-sliced. Mesh blocks that lose their last mesh/collision viewer are hidden (collision disabled) right away and freed later, a sixteenth of `VoxelEngine`'s main-thread time budget per frame (0.5 ms by default), unless viewed again first; `block_unloaded` signals are emitted the same way (a block loaded again gets its pending `block_unloaded` before `block_loaded`); cancelled loads and unloaded mesh blocks are no longer searched out of `_blocks_pending_load` / `_blocks_pending_update` (stale entries are skipped). Which blocks end up loaded does not change. Why: crossing a block line froze the main thread for several ms on phones (audit, cave culling and streaming). Upstream: yes.
