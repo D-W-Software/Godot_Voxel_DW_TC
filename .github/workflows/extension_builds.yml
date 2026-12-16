@@ -246,6 +246,14 @@ jobs:
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "PARITY OK" parity.log
 
+      - name: Check VoxelTerrain's viewer box changes
+        shell: bash
+        run: |
+          # Fork addition: no block left loaded or missing after moving a viewer back and forth (see FORK.md).
+          ./Godot_v${GODOT_VERSION}_win64_console.exe --headless --path project -s res://tests/viewer_box_change.gd 2>&1 | tee viewer_box.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "VIEWER BOX OK" viewer_box.log
+
       - name: Check the light API
         shell: bash
         run: |

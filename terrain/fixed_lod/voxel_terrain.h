@@ -5,6 +5,7 @@
 #include "../../engine/meshing_dependency.h"
 #include "../../storage/voxel_data.h"
 #include "../../util/containers/std_unordered_map.h"
+#include "../../util/containers/std_unordered_set.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/core/gdvirtual.h"
 #include "../../util/godot/memory.h"
@@ -242,6 +243,9 @@ private:
 	void unview_mesh_block(Vector3i bpos, bool mesh_flag, bool collision_flag);
 	// void unload_data_block(Vector3i bpos);
 	void unload_mesh_block(Vector3i bpos);
+	// Fork patch: unloads queued by viewer box changes, processed under a time budget
+	void process_queued_unloads();
+	void flush_queued_data_block_unloaded(Vector3i bpos);
 	// void make_data_block_dirty(Vector3i bpos);
 	void try_schedule_mesh_update(VoxelMeshBlockVT &block);
 	void try_schedule_mesh_update_from_data(const Box3i &box_in_voxels);
@@ -339,6 +343,9 @@ private:
 		RefCount viewers;
 		// TODO Optimize allocations here
 		StdVector<ViewerID> viewers_to_notify;
+		// Fork patch: true while its position is in `_blocks_pending_load` and the request is not sent yet. Cancelled
+		// blocks are not searched out of that list: entries whose loading block is gone, or already sent, are skipped.
+		bool load_request_pending = false;
 	};
 
 	// Blocks currently being loaded.
@@ -348,7 +355,19 @@ private:
 	StdVector<Vector3i> _blocks_pending_load;
 	// Block meshes that should be updated on the next process call.
 	// The order in that list does not matter.
+	// Fork patch: unloaded blocks are not searched out of it; entries of blocks that are gone or no longer in the
+	// update list are skipped.
 	StdVector<Vector3i> _blocks_pending_update;
+	// Fork patch: work left by viewer box changes, done a little each frame under a time budget (oldest first).
+	// Mesh blocks whose mesh or collision viewers reached zero: they are hidden (or their collision disabled) right
+	// away, and their mesh, collider and block are freed from here, unless they are viewed again first.
+	StdVector<Vector3i> _mesh_blocks_to_unload;
+	unsigned int _mesh_blocks_to_unload_begin = 0;
+	// Data blocks unloaded whose `block_unloaded` signal is not emitted yet. The set holds the positions still due, so
+	// a block loaded again first gets its `block_unloaded` before its `block_loaded`.
+	StdVector<Vector3i> _data_blocks_unloaded_signals;
+	unsigned int _data_blocks_unloaded_signals_begin = 0;
+	StdUnorderedSet<Vector3i> _data_blocks_unloaded_signals_due;
 	// Blocks that should be saved on the next process call.
 	// The order in that list does not matter.
 	StdVector<VoxelData::BlockToSave> _blocks_to_save;

@@ -185,6 +185,7 @@
 			<param index="0" name="position" type="Vector3i" />
 			<description>
 				Emitted when a data block is unloaded due to being outside view distance.
+				Unloads caused by viewers moving are signalled a little at a time under the main-thread time budget, so this can come a few frames after the block left the view distance. A block loaded again before that gets this signal first, then [signal block_loaded].
 			</description>
 		</signal>
 		<signal name="mesh_block_entered">
@@ -197,6 +198,7 @@
 			<param index="0" name="position" type="Vector3i" />
 			<description>
 				Emitted when a mesh block gets unloaded. It is the counterpart of [signal mesh_block_entered].
+				When viewers move away, a mesh block is hidden (and its collision disabled) right away, but freed a little at a time under the main-thread time budget, so this can come a few frames later. A block that comes back into view before that is not unloaded, and gets neither this signal nor a new [signal mesh_block_entered].
 			</description>
 		</signal>
 	</signals>

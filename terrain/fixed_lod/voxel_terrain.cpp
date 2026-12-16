@@ -704,12 +704,16 @@ void VoxelTerrain::unview_mesh_block(Vector3i bpos, bool mesh_flag, bool collisi
 	// so that would mean we unview one without viewing it in the first place
 	ERR_FAIL_COND(block == nullptr);
 
+	// Fork patch: hide the mesh and disable the collision right away, but free them (and the block) later under a
+	// time budget, in `process_queued_unloads`. A viewer box change can drop hundreds of blocks at once.
+	bool queue = false;
+
 	if (mesh_flag) {
 		block->mesh_viewers.remove();
 		if (block->mesh_viewers.get() == 0) {
 			// Mesh no longer required
-			block->drop_mesh();
 			block->set_visible(false);
+			queue = true;
 		}
 	}
 
@@ -717,28 +721,86 @@ void VoxelTerrain::unview_mesh_block(Vector3i bpos, bool mesh_flag, bool collisi
 		block->collision_viewers.remove();
 		if (block->collision_viewers.get() == 0) {
 			// Collision no longer required
-			block->drop_collision();
 			block->set_collision_enabled(false);
+			queue = true;
 		}
 	}
 
-	if (block->mesh_viewers.get() == 0 && block->collision_viewers.get() == 0) {
-		unload_mesh_block(bpos);
+	if (queue && !block->is_in_unload_queue) {
+		block->is_in_unload_queue = true;
+		_mesh_blocks_to_unload.push_back(bpos);
+	}
+}
+
+// Fork patch
+void VoxelTerrain::process_queued_unloads() {
+	ZN_PROFILE_SCOPE();
+
+	if (_mesh_blocks_to_unload_begin == _mesh_blocks_to_unload.size() &&
+		_data_blocks_unloaded_signals_begin == _data_blocks_unloaded_signals.size()) {
+		return;
+	}
+
+	// A sixteenth of the main-thread budget (0.5 ms by default). At least one item is processed per frame.
+	const uint64_t budget_usec = VoxelEngine::get_singleton().get_main_thread_time_budget_usec() / 16;
+	ProfilingClock clock;
+
+	while (_data_blocks_unloaded_signals_begin < _data_blocks_unloaded_signals.size()) {
+		const Vector3i bpos = _data_blocks_unloaded_signals[_data_blocks_unloaded_signals_begin];
+		++_data_blocks_unloaded_signals_begin;
+		// Not due anymore if it was emitted early, because the block was loaded again
+		if (_data_blocks_unloaded_signals_due.erase(bpos) != 0) {
+			emit_data_block_unloaded(bpos);
+		}
+		if (clock.get_elapsed_microseconds() >= budget_usec) {
+			break;
+		}
+	}
+	if (_data_blocks_unloaded_signals_begin == _data_blocks_unloaded_signals.size()) {
+		_data_blocks_unloaded_signals.clear();
+		_data_blocks_unloaded_signals_begin = 0;
+	}
+
+	while (_mesh_blocks_to_unload_begin < _mesh_blocks_to_unload.size() &&
+		   clock.get_elapsed_microseconds() < budget_usec) {
+		const Vector3i bpos = _mesh_blocks_to_unload[_mesh_blocks_to_unload_begin];
+		++_mesh_blocks_to_unload_begin;
+
+		VoxelMeshBlockVT *block = _mesh_map.get_block(bpos);
+		if (block == nullptr || !block->is_in_unload_queue) {
+			continue;
+		}
+		block->is_in_unload_queue = false;
+
+		// Viewers may have come back since it was queued
+		const bool mesh_unused = block->mesh_viewers.get() == 0;
+		const bool collision_unused = block->collision_viewers.get() == 0;
+		if (mesh_unused && collision_unused) {
+			unload_mesh_block(bpos);
+		} else if (mesh_unused) {
+			block->drop_mesh();
+		} else if (collision_unused) {
+			block->drop_collision();
+		}
+	}
+	if (_mesh_blocks_to_unload_begin == _mesh_blocks_to_unload.size()) {
+		_mesh_blocks_to_unload.clear();
+		_mesh_blocks_to_unload_begin = 0;
+	}
+}
+
+// Fork patch: a block loaded again before its queued `block_unloaded` signal gets that signal first.
+void VoxelTerrain::flush_queued_data_block_unloaded(Vector3i bpos) {
+	if (_data_blocks_unloaded_signals_due.erase(bpos) != 0) {
+		emit_data_block_unloaded(bpos);
 	}
 }
 
 void VoxelTerrain::unload_mesh_block(Vector3i bpos) {
-	StdVector<Vector3i> &blocks_pending_update = _blocks_pending_update;
-
 	bool was_loaded = false;
-	_mesh_map.remove_block(bpos, [&blocks_pending_update, &was_loaded](const VoxelMeshBlockVT &block) {
-		if (block.is_in_update_list) {
-			// That block was in the list of blocks to update later in the process loop, we'll need to unregister
-			// it. We expect that block to be in that list. If it isn't, something wrong happened with its state.
-			ERR_FAIL_COND(!unordered_remove_value(blocks_pending_update, block.position));
-		}
-		was_loaded = block.is_loaded;
-	});
+	// Fork patch: if the block is in `_blocks_pending_update`, `process_meshing` skips its entry (it was a linear
+	// search and removal here).
+	_mesh_map.remove_block(bpos, [&was_loaded](const VoxelMeshBlockVT &block) { was_loaded = block.is_loaded; });
 
 #ifdef VOXEL_ENABLE_INSTANCER
 	if (_instancer != nullptr) {
@@ -979,6 +1041,7 @@ void VoxelTerrain::generate_block_async(Vector3i block_position) {
 
 	// Schedule a loading request
 	// TODO This could also end up loading from stream
+	new_loading_block.load_request_pending = true;
 	_loading_blocks.insert({ block_position, new_loading_block });
 	_blocks_pending_load.push_back(block_position);
 }
@@ -1020,10 +1083,21 @@ void VoxelTerrain::clear_mesh_map() {
 	}
 
 	_mesh_map.clear();
+	// Fork patch
+	_mesh_blocks_to_unload.clear();
+	_mesh_blocks_to_unload_begin = 0;
 }
 
 void VoxelTerrain::reset_map() {
 	// Discard everything, to reload it all
+
+	// Fork patch: queued signals first
+	for (; _data_blocks_unloaded_signals_begin < _data_blocks_unloaded_signals.size();
+		 ++_data_blocks_unloaded_signals_begin) {
+		flush_queued_data_block_unloaded(_data_blocks_unloaded_signals[_data_blocks_unloaded_signals_begin]);
+	}
+	_data_blocks_unloaded_signals.clear();
+	_data_blocks_unloaded_signals_begin = 0;
 
 	_data->for_each_block_position([this](const Vector3i &bpos) { //
 		emit_data_block_unloaded(bpos);
@@ -1307,6 +1381,16 @@ void VoxelTerrain::send_data_load_requests() {
 		for (size_t i = 0; i < _blocks_pending_load.size(); ++i) {
 			const Vector3i block_pos = _blocks_pending_load[i];
 
+			// Fork patch: cancelled blocks stay in the list; skip them, and duplicates of a block cancelled and
+			// requested again
+			{
+				auto loading_block_it = _loading_blocks.find(block_pos);
+				if (loading_block_it == _loading_blocks.end() || !loading_block_it->second.load_request_pending) {
+					continue;
+				}
+				loading_block_it->second.load_request_pending = false;
+			}
+
 			auto saving_block_it = _unloaded_saving_blocks.find(block_pos);
 			const bool quick_reloading = saving_block_it != _unloaded_saving_blocks.end();
 
@@ -1398,6 +1482,8 @@ void VoxelTerrain::consume_block_data_save_requests(
 }
 
 void VoxelTerrain::emit_data_block_loaded(Vector3i bpos) {
+	// Fork patch
+	flush_queued_data_block_unloaded(bpos);
 	// Not sure about exposing buffers directly... some stuff on them is useful to obtain directly,
 	// but also it allows scripters to mess with voxels in a way they should not.
 	// Example: modifying voxels without locking them first, while another thread may be reading them at the same
@@ -1750,6 +1836,9 @@ void VoxelTerrain::process_viewers() {
 		}
 	}
 
+	// Fork patch: counted in `time_detect_required_blocks`, since it is the rest of the viewer box changes
+	process_queued_unloads();
+
 	_stats.time_detect_required_blocks = profiling_clock.restart();
 
 	// We no longer need unpaired viewers.
@@ -1824,7 +1913,10 @@ void VoxelTerrain::process_viewer_data_box_change(
 			ZN_PROFILE_SCOPE_NAMED("Unload signals");
 			// Remove loading blocks (those were loaded and had their refcount reach zero)
 			for (const Vector3i bpos : tls_found_blocks_positions) {
-				emit_data_block_unloaded(bpos);
+				// Fork patch: the signal is emitted later, under a time budget (`process_queued_unloads`)
+				if (_data_blocks_unloaded_signals_due.insert(bpos).second) {
+					_data_blocks_unloaded_signals.push_back(bpos);
+				}
 				// TODO If they were loaded, why would they be in loading blocks?
 				// Probably in case we move so fast that blocks haven't even finished loading
 				_loading_blocks.erase(bpos);
@@ -1847,16 +1939,8 @@ void VoxelTerrain::process_viewer_data_box_change(
 
 				if (loading_block.viewers.get() == 0) {
 					// No longer want to load it
+					// Fork patch: its entry in `_blocks_pending_load`, if any, is skipped by `send_data_load_requests`
 					_loading_blocks.erase(loading_block_it);
-
-					// TODO Do we really need that vector after all?
-					for (size_t i = 0; i < _blocks_pending_load.size(); ++i) {
-						if (_blocks_pending_load[i] == bpos) {
-							_blocks_pending_load[i] = _blocks_pending_load.back();
-							_blocks_pending_load.pop_back();
-							break;
-						}
-					}
 				}
 			}
 		}
@@ -1896,6 +1980,7 @@ void VoxelTerrain::process_viewer_data_box_change(
 						new_loading_block.viewers_to_notify.push_back(viewer_id);
 					}
 
+					new_loading_block.load_request_pending = true;
 					_loading_blocks.insert({ missing_bpos, new_loading_block });
 					_blocks_pending_load.push_back(missing_bpos);
 
@@ -1980,7 +2065,12 @@ void VoxelTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob) {
 
 		++_stats.dropped_block_loads;
 
-		_blocks_pending_load.push_back(ob.position);
+		// Fork patch
+		LoadingBlock &loading_block = _loading_blocks.find(block_pos)->second;
+		if (!loading_block.load_request_pending) {
+			loading_block.load_request_pending = true;
+			_blocks_pending_load.push_back(ob.position);
+		}
 		return;
 	}
 
@@ -2149,9 +2239,11 @@ void VoxelTerrain::process_meshing() {
 
 		VoxelMeshBlockVT *mesh_block = _mesh_map.get_block(mesh_block_pos);
 
-		// If we got here, it must have been because of scheduling an update
-		ZN_ASSERT_CONTINUE(mesh_block != nullptr);
-		ZN_ASSERT_CONTINUE(mesh_block->is_in_update_list);
+		// Fork patch: unloaded blocks are not removed from the list, skip them (and duplicates of a block unloaded
+		// and scheduled again)
+		if (mesh_block == nullptr || !mesh_block->is_in_update_list) {
+			continue;
+		}
 
 		// Pad by 1 because meshing requires neighbors
 		const Box3i data_box =
