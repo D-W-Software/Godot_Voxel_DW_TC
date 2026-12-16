@@ -80,8 +80,9 @@ it is fixed.
 
 `VoxelGeneratorTobyCraft` (`generators/tobycraft/`) must generate exactly what the game's GDScript generator
 (`game/features/world/worldgen.gd`) does. `project/tests/tobycraft/worldgen_reference.gd` is a test fixture, never
-shipped: a copy of that script reduced to the part the native generator ports (its header says what was left out and
-which game commit it copies; refresh it when the game changes that code). `project/tests/tobycraft/parity.gd`
+shipped: a copy of that script with the generator helpers it calls (`cave_gen.gd`, `hush_gen.gd`, `seabed.gd`,
+`canes.gd`, `flora.gd`) as inner classes, without structures (its header says what changed and which game commit it
+copies; refresh it when the game changes that code). `project/tests/tobycraft/parity.gd`
 generates blocks with both and compares every voxel, then compares `height_at` and `biome_at`:
 
 ```sh
@@ -95,16 +96,36 @@ git checkout project/
 - Blocks (16^3, per seed): origins x, z in {-1600, -752, 96, 944} (a 4 x 4 grid), each at y -64 (bedrock), -16 (sea
   floor), 0 (sea level) and the block holding the ground at the column's middle (`floor(height_at(x + 8, z + 8) / 16) * 16`,
   or 16 if that is one of the others): 64 blocks. Then 8 blocks through the middles of the first 8 ravines
-  (`ravine_in_cell` over cells -20..20, z then x), which the grid may miss.
+  (`ravine_in_cell` over cells -20..20, z then x), which the grid may miss; with the feature flags on, also blocks
+  through the first 8 Chime Geodes, round the first 8 Pale Hollow trees and at the foot of the first tree of each
+  rarer kind (mangrove, ice spike, acacia, red and brown caps, poplar, blossom, jungle).
 - World types and features: `default` with every feature flag on and with all off, `large_biomes`, `tall_peaks`,
-  `islands` and `flat` with every flag on.
+  `islands` and `flat` with every flag on (the flags: `new_biomes`, `more_biomes`, `rivers`, `deep_ocean`,
+  `swamp_clay`, `cave_biomes`, `ravines`, `stone_palette`, `aquifers`, `more_flowers`, `cold_fruit`, `seabed`,
+  `glow_pods`, `hush`, `pale_hollows`, `reedwood`, `tall_flora`).
 - Columns: 4096 per seed and world type, x and z uniform in [-20000, 20000] from `RandomNumberGenerator` seeded with
   the world seed.
 
 - Ores, stone blobs and Underrock ores: the game's lists at the fixture's commit, with stand-in voxel ids (`parity.gd`).
+- Decoration blocks: stand-in voxel ids from 100 up; wild berries and fruit trees from the game's crops at the
+  fixture's commit; a stand-in set of replaceable blocks.
 
-Chime geodes, cave biome decoration and the rest of decoration are not ported yet, so neither side generates them.
+Structures (`structures.gd` and the site, deep, manor and hamlet generators it uses) are not ported yet, so neither
+side generates them. They come in two follow-up issues: #25 (structure placement, built-in structures, hamlets and the
+hamlet check in `tree_in_cell`) and #26 (deep halls, manors, explorer sites and pack structures).
 The CI test job runs the harness after the unit tests.
+
+### Viewer box changes
+
+`project/tests/viewer_box_change.gd` moves a `VoxelViewer` across mesh block lines over a generated, meshed terrain
+with collisions (slowly, diagonally, and one line per frame so loads get cancelled), prints the worst per-frame
+`time_detect_required_blocks` of `VoxelTerrain.get_statistics()` (the cost of the viewer box changes, queued unloads
+included), and checks that the loaded data blocks and meshed blocks at the far end and back at the start are exactly
+those of the first visit. The CI test job runs it; it prints `VIEWER BOX OK`:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/viewer_box_change.gd
+```
 
 ### Light API test
 
@@ -173,8 +194,10 @@ One line per patch: what, why, and whether it should go upstream.
 - Mesh block occlusion culling (`terrain/fixed_lod/mesh_block_visibility.*`, `voxel_terrain.*`, `voxel_mesh_block_vt.h`, `doc/classes/VoxelTerrain.xml`, `tests/voxel/test_mesh_block_visibility.*`, scene test `project/tests/occlusion_culling.gd`): `VoxelTerrain.occlusion_culling_enabled` (off by default; nothing runs when off) and `occlusion_culling_camera_path` (default: the viewport's camera). When the camera enters another mesh block, or blocks are added, removed or change connectivity, a breadth-first search from the blocks around the camera through the connectivity masks (only moving away from the camera on each axis, each block entered once per face, on a dense grid of the blocks within `max_view_distance`) decides which blocks are shown; the others are hidden without freeing their meshes. Runs on the main thread at the end of `process`; `get_statistics` reports `time_occlusion_culling` and `occlusion_culled_blocks`. Why: caves and buried blocks were drawn from the surface. Upstream: maybe, together with the connectivity data.
 - Light for scripts (`edition/voxel_tool*.*`, `terrain/fixed_lod/voxel_terrain.cpp`, `constants/voxel_string_names.*`, `doc/classes/VoxelTool.xml`, `doc/classes/VoxelTerrain.xml`, `project/tests/light_api.gd`, CI test job): `VoxelTool.get_voxel_light(pos) -> Vector2i` (sky, block; implemented by `VoxelToolTerrain` and `VoxelToolBuffer`) and the `VoxelTerrain.block_light_changed(position)` signal, emitted once per data block when a lighting pass finishes, for newly lit blocks and blocks whose light changed. Why: gameplay (spawning, growth, visibility) reads the same light the mesher shows. Upstream: maybe, with the light channel.
 - `generators/tobycraft/`, `doc/classes/VoxelGeneratorTobyCraft.xml`, `project/tests/tobycraft/`: `VoxelGeneratorTobyCraft`,
-  a native port of TobyCraft's terrain generator (heights, biomes, surface, caves, ravines, stone blobs, ores;
-  geodes and decoration to follow),
+  a native port of TobyCraft's terrain generator (heights, biomes, surface, caves, ravines, stone blobs, ores, Chime
+  Geodes, cave biome and Hush decoration, plants, trees, reedwood, the seabed, Pale Hollows, tall flora; structures
+  to follow in #25 and #26),
   registered with the basic generators, and its parity harness against the GDScript reference, run by the CI test
   job. Why: generating in GDScript costs several ms a block (audit row 5). Upstream: no (game-specific).
 - `terrain/fixed_lod/voxel_terrain.*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `util/godot/direct_mesh_instance.*`, `doc/classes/VoxelTerrain.xml`, `tests/voxel/test_voxel_terrain_visibility_range.*`: `VoxelTerrain.mesh_visibility_range` (mesh blocks, 0 = off): mesh blocks further from the camera than this are not drawn but stay loaded, with collisions, and reappear when the camera comes closer. Applied as the visibility range end of each block's mesh and shadow-occluder instances, so the renderer culls them with no per-frame work. Why: phones can stream and keep collisions wider than they draw (audit, cave culling and streaming). Upstream: maybe (small, optional).
+- `terrain/fixed_lod/voxel_terrain.*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `doc/classes/VoxelTerrain.xml`, `project/tests/viewer_box_change.gd`, `.github/workflows/extension_builds.yml`: viewer box changes are time-sliced. Mesh blocks that lose their last mesh/collision viewer are hidden (collision disabled) right away and freed later, a sixteenth of `VoxelEngine`'s main-thread time budget per frame (0.5 ms by default), unless viewed again first; `block_unloaded` signals are emitted the same way (a block loaded again gets its pending `block_unloaded` before `block_loaded`); cancelled loads and unloaded mesh blocks are no longer searched out of `_blocks_pending_load` / `_blocks_pending_update` (stale entries are skipped). Which blocks end up loaded does not change. Why: crossing a block line froze the main thread for several ms on phones (audit, cave culling and streaming). Upstream: yes.

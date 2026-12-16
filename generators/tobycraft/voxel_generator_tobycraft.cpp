@@ -3,6 +3,7 @@
 #include "../../util/godot/core/packed_arrays.h"
 #include "../../util/math/funcs.h"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -28,6 +29,7 @@ constexpr int RAVINE_CELL = 96;
 constexpr double RAVINE_CHANCE = 0.3;
 constexpr double AQUI_N = 0.3;
 constexpr int BLOB_R = 6;
+constexpr int TREE_CELL = 6;
 constexpr double PI = 3.1415926535897932384626433833;
 
 // Keys of the `block_ids` dictionary, in `BlockKey` order.
@@ -51,6 +53,47 @@ const char *const BLOCK_KEYS[VoxelGeneratorTobyCraft::B_COUNT] = {
 	"fungal_turf", //
 	"red_sand", //
 	"lava", //
+	"tall_grass", //
+	"fern", //
+	"dead_bush", //
+	"cactus", //
+	"reeds", //
+	"reedwood_cane", //
+	"mangrove_roots", //
+	"packed_ice", //
+	"blue_ice", //
+	"blossom_petals", //
+	"leaf_litter", //
+	"mushroom_stem", //
+	"brown_mushroom_cap", //
+	"red_mushroom_cap", //
+	"ember_turf", //
+	"gloom_turf", //
+	"moss_block", //
+	"moss_carpet", //
+	"glow_vine", //
+	"glow_vine_berries", //
+	"spire_stone", //
+	"spire", //
+	"hanging_spire", //
+	"sulfur_rock", //
+	"cinnabar", //
+	"sulfur_spike", //
+	"geode_crust", //
+	"geode_rind", //
+	"chime_crystal", //
+	"budding_chime", //
+	"chime_bud", //
+	"chime_cluster", //
+	"hushmoss", //
+	"listener", //
+	"wailer", //
+	"hush_heart", //
+	"pale_moss", //
+	"stillwood_heart", //
+	"kelpweed", //
+	"seagrass", //
+	"glow_pod", //
 };
 
 const char *const WORLD_TYPE_NAMES[] = { "default", "flat", "large_biomes", "tall_peaks", "islands" };
@@ -109,8 +152,54 @@ struct VoxelGeneratorTobyCraft::State {
 	bool ravines = false;
 	bool stone_palette = false;
 	bool aquifers = false;
+	bool more_flowers = false;
+	bool cold_fruit = false;
+	bool seabed = false;
+	bool glow_pods = false;
+	bool hush = false;
+	bool pale_hollows = false;
+	bool reedwood = false;
+	bool tall_flora = false;
 
 	std::array<int, B_COUNT> ids;
+
+	// `WorldGen.biome_climate`, in the order of `GARDENS`.
+	enum Climate { CL_TEMPERATE, CL_WARM, CL_ARID, CL_COLD, CL_WET, CL_COUNT };
+	// Tree kinds: the woods (keys of `WorldGen.LOG`), then the kinds with no wood.
+	enum TreeKind {
+		T_OAK,
+		T_BIRCH,
+		T_PINE,
+		T_JUNGLE,
+		T_ACACIA,
+		T_MAPLE,
+		T_POPLAR,
+		T_BLOSSOM,
+		T_MANGROVE,
+		T_DUSK,
+		T_EMBER,
+		T_GLOOM,
+		T_WOOD_COUNT,
+		T_ICE_SPIKE = T_WOOD_COUNT,
+		T_BROWN_CAP,
+		T_RED_CAP
+	};
+	// Decoration blocks (registry lookups of the script, passed in `block_ids`).
+	std::vector<int> flowers; // FLOWERS
+	std::vector<int> flowers_more; // FLOWERS_MORE
+	std::vector<int> mushrooms; // MUSHROOMS
+	std::array<int, T_WOOD_COUNT> logs; // LOG
+	std::array<int, T_WOOD_COUNT> leaves; // LEAVES
+	std::array<int, CL_COUNT> gardens; // GARDENS
+	std::array<std::vector<int>, CL_COUNT> wild_berries; // WILD_BERRIES
+	// FRUIT_TREES["wood|climate"], as the stage-0 pod voxel (FRUIT_POD) of each fruit (-1 if it has none).
+	std::array<std::array<std::vector<int>, CL_COUNT>, T_WOOD_COUNT> fruit_pods;
+	std::array<int, 3> corals; // Seabed.CORALS
+	std::array<int, 3> coral_fans; // Seabed.FANS
+	std::array<int, 4> tall_flowers; // Flora._ids
+	std::vector<int> ground_ok_ids; // WorldGen._ground_ok
+	std::vector<int> log_ids; // WorldGen._is_log
+	std::vector<uint8_t> replaceable; // Registry.is_replaceable, by voxel
 
 	// `WorldGen.ORES` ([voxel, clusters per 16^3, cluster size, y_min, y_max]), with the ore's Underrock twin from
 	// `UNDER_ORE` (-1 if it has none).
@@ -155,10 +244,76 @@ struct VoxelGeneratorTobyCraft::State {
 	Ref<FastNoiseLite> n_cave_a;
 	Ref<FastNoiseLite> n_cave_b;
 	Ref<FastNoiseLite> n_aqui;
+	Ref<FastNoiseLite> n_cbio;
+	Ref<FastNoiseLite> n_hush; // HushGen._n
 
 	static inline double noise(const Ref<FastNoiseLite> &n, double x, double z) {
 		// GDScript passes its doubles as real_t and gets real_t back.
 		return n->get_noise_2d(static_cast<real_t>(x), static_cast<real_t>(z));
+	}
+
+	static int id_in(const Dictionary &d, const char *name) {
+		return d.get(String(name), 0);
+	}
+
+	// The decoration blocks of `WorldGen._init` and its helpers, from `block_ids` (block id -> voxel, as the
+	// script's `Registry.voxel_id`), plus the lists the script builds from its Registry's crops and blocks.
+	void load_decoration(const Dictionary &d) {
+		const char *const flower_names[] = { "dandelion", "poppy", "cornflower", "daisy", "tulip", "lavender" };
+		const char *const newer_names[] = { "marsh_orchid", "globe_thistle", "starlet", "bellflower", "rose_tulip",
+			"duskbloom" };
+		for (const char *n : flower_names) {
+			flowers.push_back(id_in(d, n));
+		}
+		flowers_more = flowers;
+		for (const char *n : newer_names) {
+			const int v = id_in(d, n);
+			if (v > 0) {
+				flowers_more.push_back(v);
+			}
+		}
+		mushrooms = { id_in(d, "brown_mushroom"), id_in(d, "red_mushroom") };
+		const char *const woods[T_WOOD_COUNT] = { "oak", "birch", "pine", "jungle", "acacia", "maple", "poplar",
+			"blossom", "mangrove", "dusk", "ember", "gloom" };
+		const char *const climates[CL_COUNT] = { "temperate", "warm", "arid", "cold", "wet" };
+		for (int i = 0; i < T_WOOD_COUNT; ++i) {
+			logs[i] = d.get(String(woods[i]) + "_log", 0);
+			leaves[i] = d.get(String(woods[i]) + "_leaves", 0);
+		}
+		const Dictionary berries = d.get(String("wild_berries"), Dictionary());
+		const Dictionary fruit_trees = d.get(String("fruit_trees"), Dictionary());
+		const Dictionary pods = d.get(String("fruit_pods"), Dictionary());
+		for (int c = 0; c < CL_COUNT; ++c) {
+			gardens[c] = d.get(String("garden_") + climates[c], 0);
+			const Array list = berries.get(String(climates[c]), Array());
+			for (int i = 0; i < list.size(); ++i) {
+				wild_berries[c].push_back(list[i]);
+			}
+			for (int w = 0; w < T_WOOD_COUNT; ++w) {
+				const Array fruits = fruit_trees.get(String(woods[w]) + "|" + climates[c], Array());
+				for (int i = 0; i < fruits.size(); ++i) {
+					fruit_pods[w][c].push_back(pods.get(fruits[i], -1));
+				}
+			}
+		}
+		corals = { id_in(d, "rose_reef_coral"), id_in(d, "amber_reef_coral"), id_in(d, "violet_reef_coral") };
+		coral_fans = { id_in(d, "rose_coral_fan"), id_in(d, "amber_coral_fan"), id_in(d, "violet_coral_fan") };
+		tall_flowers = { id_in(d, "violet_plume"), id_in(d, "briar_rose"), id_in(d, "cloudbloom"),
+			id_in(d, "sunturner") };
+		ground_ok_ids = { ids[B_GRASS], ids[B_DIRT], ids[B_SNOWY_GRASS], ids[B_MUD], ids[B_FUNGAL_TURF],
+			ids[B_SNOW_BLOCK], ids[B_EMBER_TURF], ids[B_GLOOM_TURF] };
+		log_ids.assign(logs.begin(), logs.end());
+		log_ids.push_back(ids[B_MANGROVE_ROOTS]);
+		log_ids.push_back(ids[B_MUSHROOM_STEM]);
+		const PackedInt32Array rep = d.get(String("replaceable"), PackedInt32Array());
+		for (int i = 0; i < rep.size(); ++i) {
+			const int v = rep[i];
+			ERR_CONTINUE(v < 0 || v > 0xffff);
+			if (v >= static_cast<int>(replaceable.size())) {
+				replaceable.resize(v + 1, 0);
+			}
+			replaceable[v] = 1;
+		}
 	}
 
 	// `_setup_noise`, for the noises the terrain and the caves use.
@@ -220,6 +375,18 @@ struct VoxelGeneratorTobyCraft::State {
 		n_var->set_noise_type(FastNoiseLite::TYPE_SIMPLEX_SMOOTH);
 		n_var->set_fractal_octaves(2);
 		n_var->set_frequency(static_cast<real_t>(0.0035 * (world_type == WORLD_LARGE_BIOMES ? 0.25 : 1.0)));
+
+		n_cbio.instantiate();
+		n_cbio->set_seed(static_cast<int>(seed + 9 * 7919));
+		n_cbio->set_noise_type(FastNoiseLite::TYPE_SIMPLEX_SMOOTH);
+		n_cbio->set_fractal_octaves(1);
+		n_cbio->set_frequency(static_cast<real_t>(0.006));
+
+		n_hush.instantiate();
+		n_hush->set_seed(static_cast<int>(seed + 147 * 7919));
+		n_hush->set_noise_type(FastNoiseLite::TYPE_SIMPLEX_SMOOTH);
+		n_hush->set_fractal_octaves(1);
+		n_hush->set_frequency(static_cast<real_t>(0.005));
 	}
 
 	inline bool default_terrain() const {
@@ -606,10 +773,23 @@ struct VoxelGeneratorTobyCraft::State {
 						layer[1], Vector3i(0, ly, 0), Vector3i(size.x, ly + 1, size.z), VoxelBuffer::CHANNEL_TYPE);
 			}
 		}
+		// Plants and trees on every flat world (structures, which the script stamps last, are not ported).
+		if (oy <= FLAT_TOP + 1 && oy + size.y > FLAT_TOP) {
+			std::vector<int> heights(size.x * size.z, FLAT_TOP);
+			std::vector<int> biomes(size.x * size.z);
+			for (int lz = 0; lz < size.z; ++lz) {
+				for (int lx = 0; lx < size.x; ++lx) {
+					biomes[lz * size.x + lx] = biome_at(origin.x + lx, origin.z + lz, FLAT_TOP);
+				}
+			}
+			decorate(out, origin, size, heights, biomes);
+		}
+		if (oy + size.y > FLAT_TOP && oy <= FLAT_TOP + 16) {
+			place_trees(out, origin, size);
+		}
 	}
 
-	// `_carve_caves`, without the cave biome floors and roofs it collects for `caves.decorate` and
-	// `hush_gen.decorate` (decoration, not ported yet): they change no voxel before decoration.
+	// `_carve_caves`, with the cave biome and Hush floors and roofs it dresses (`caves.decorate`, `hush_gen.decorate`).
 	void carve_caves(VoxelBuffer &out, Vector3i origin, Vector3i size, const std::vector<int> &heights) const {
 		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
 		const int S = 4;
@@ -635,6 +815,18 @@ struct VoxelGeneratorTobyCraft::State {
 		const int BEDROCK = ids[B_BEDROCK];
 		const int LAVA = ids[B_LAVA];
 		const int lava_y = WORLD_BOTTOM + 10;
+		// Cave biomes: the floors and roofs these caves leave, in columns where a cave biome may be.
+		std::vector<int> floors;
+		std::vector<int> roofs;
+		std::vector<float> col_s; // PackedFloat32Array in the script
+		std::vector<uint8_t> hush_cols; // columns of this block that hold the Hush
+		const bool in_hush = hush && cave_biomes && origin.y + size.y <= HUSH_TOP;
+		if (cave_biomes) {
+			col_s.resize(size.x * size.z);
+		}
+		if (in_hush) {
+			hush_cols.resize(size.x * size.z);
+		}
 		for (int lz = 0; lz < size.z; ++lz) {
 			const double fz = static_cast<double>(lz) / S;
 			const int iz0 = lz / S;
@@ -651,6 +843,17 @@ struct VoxelGeneratorTobyCraft::State {
 					if (an > AQUI_N) {
 						table = -10 - static_cast<int>((an - AQUI_N) * 70.0);
 					}
+				}
+				bool deco = false;
+				int last = -10;
+				if (cave_biomes) {
+					double cs = noise(n_cbio, origin.x + lx, origin.z + lz);
+					if (in_hush && is_hush_col(origin.x + lx, origin.z + lz)) { // the Hush instead
+						cs = HUSH_NEUTRAL;
+						hush_cols[lz * size.x + lx] = 1;
+					}
+					col_s[lz * size.x + lx] = static_cast<float>(cs);
+					deco = column_has_biome(cs) || (in_hush && hush_cols[lz * size.x + lx] == 1);
 				}
 				for (int ly = 0; ly < ymax; ++ly) {
 					const int wy = origin.y + ly;
@@ -676,7 +879,26 @@ struct VoxelGeneratorTobyCraft::State {
 						continue;
 					}
 					out.set_voxel(wy <= lava_y ? LAVA : AIR, lx, ly, lz, ch);
+					if (deco && wy > lava_y + 1) {
+						const int key = lx | (lz << 8);
+						if (ly >= 1 && last != ly - 1) {
+							floors.push_back(key | ((ly - 1) << 4));
+						}
+						if (last >= 0 && last != ly - 1) {
+							roofs.push_back(key | ((last + 1) << 4));
+						}
+						last = ly;
+					}
 				}
+				if (deco && last >= 0 && last + 1 < size.y) {
+					roofs.push_back(lx | (lz << 8) | ((last + 1) << 4));
+				}
+			}
+		}
+		if (!floors.empty() || !roofs.empty()) {
+			cave_decorate(out, origin, floors, roofs, col_s);
+			if (in_hush) {
+				hush_decorate(out, origin, floors, roofs, hush_cols);
 			}
 		}
 	}
@@ -880,7 +1102,1327 @@ struct VoxelGeneratorTobyCraft::State {
 		}
 	}
 
-	// `_generate_block`, up to the ores (geodes, decoration, trees and structures are not ported yet).
+	// ---------------------------------------------------------------- decoration (worldgen.gd from l.870)
+
+	static inline double hashf(int64_t x, int64_t y, int64_t z, int64_t s) {
+		return static_cast<double>(hash3(x, y, z, s) % 100000) / 100000.0;
+	}
+
+	inline int64_t pick(const std::vector<int> &list, int64_t h) const {
+		return list[h % static_cast<int64_t>(list.size())];
+	}
+
+	inline bool ground_ok(int v) const {
+		return std::find(ground_ok_ids.begin(), ground_ok_ids.end(), v) != ground_ok_ids.end();
+	}
+
+	inline bool is_log(int v) const {
+		return std::find(log_ids.begin(), log_ids.end(), v) != log_ids.end();
+	}
+
+	inline bool is_replaceable(int v) const {
+		return v >= 0 && v < static_cast<int>(replaceable.size()) && replaceable[v] != 0;
+	}
+
+	// `WorldGen.biome_climate`.
+	static Climate biome_climate(int b) {
+		switch (b) {
+			case JUNGLE:
+				return CL_WARM;
+			case DESERT:
+			case SAVANNA:
+			case REDROCK_MESA:
+				return CL_ARID;
+			case TUNDRA:
+			case CONIFEROUS:
+			case MOUNTAINS:
+			case FROST_SPIRES:
+			case WINDSWEPT_HILLS:
+			case OLD_PINEWOOD:
+			case SNOWY_PINEWOOD:
+				return CL_COLD;
+			case SPARSE_JUNGLE:
+				return CL_WARM;
+			case SWAMP:
+			case BEACH:
+			case OCEAN:
+			case DEEP_OCEAN:
+			case MANGROVE_MIRE:
+			case FUNGAL_ISLE:
+			case RIVER:
+				return CL_WET;
+			default:
+				return CL_TEMPERATE;
+		}
+	}
+
+	bool near_water(const VoxelBuffer &out, int x, int y, int z) const {
+		const int d[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+		for (const auto &o : d) {
+			const int px = x + o[0];
+			const int pz = z + o[1];
+			if (px >= 0 && px < 16 && pz >= 0 && pz < 16 &&
+					out.get_voxel(px, y, pz, VoxelBuffer::CHANNEL_TYPE) == ids[B_WATER]) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// `_decorate`.
+	void decorate(VoxelBuffer &out, Vector3i origin, Vector3i size, const std::vector<int> &heights,
+			const std::vector<int> &biomes) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const std::array<int, B_COUNT> &B = ids;
+		const std::vector<int> &fls_any = more_flowers ? flowers_more : flowers;
+		for (int lz = 0; lz < size.z; ++lz) {
+			for (int lx = 0; lx < size.x; ++lx) {
+				const int h = heights[lz * size.x + lx];
+				const int ly = h + 1 - origin.y;
+				if (ly < 0 || ly >= size.y || h < SEA_LEVEL) {
+					continue;
+				}
+				const int ground = ly >= 1 ? static_cast<int>(out.get_voxel(lx, ly - 1, lz, ch)) : -1;
+				const int64_t wx = origin.x + lx;
+				const int64_t wz = origin.z + lz;
+				const double r = hashf(wx, 7, wz, seed);
+				const int bi = biomes[lz * size.x + lx];
+				int64_t v = AIR;
+				switch (bi) {
+					case DESERT:
+						if (ground == B[B_DESERT_SAND]) {
+							if (r < 0.004 && ly + 3 < size.y) {
+								const int tall = 1 + static_cast<int>(hash3(wx, 1, wz, seed) % 3);
+								out.fill_area(B[B_CACTUS], Vector3i(lx, ly, lz), Vector3i(lx + 1, ly + tall, lz + 1), ch);
+							} else if (r < 0.012) {
+								v = B[B_DEAD_BUSH];
+							}
+						}
+						break;
+					case BEACH:
+					case OCEAN:
+					case DEEP_OCEAN:
+						if (r < 0.02 && ground == B[B_SAND] && near_water(out, lx, ly - 1, lz) && ly + 3 < size.y) {
+							out.fill_area(B[B_REEDS], Vector3i(lx, ly, lz),
+									Vector3i(lx + 1, ly + 1 + static_cast<int>(hash3(wx, 2, wz, seed) % 3), lz + 1), ch);
+						}
+						break;
+					case SWAMP:
+						if (ground == B[B_GRASS]) {
+							if (r < 0.25) {
+								v = B[B_TALL_GRASS];
+							} else if (r < 0.28) {
+								v = mushrooms[hash3(wx, 3, wz, seed) % 2];
+							}
+						}
+						break;
+					case TUNDRA:
+					case MOUNTAINS:
+						if (ground == B[B_GRASS] && r < 0.1) {
+							v = B[B_TALL_GRASS];
+						}
+						break;
+					case BLOSSOM_GROVE:
+					case DAPPLED_FOREST:
+						if (ground == B[B_GRASS]) {
+							const int litter = bi == BLOSSOM_GROVE ? B[B_BLOSSOM_PETALS] : B[B_LEAF_LITTER];
+							if (r < 0.18) {
+								v = B[B_TALL_GRASS];
+							} else if (r < 0.32) {
+								v = litter;
+							} else if (r < 0.37) {
+								v = pick(flowers, hash3(wx >> 3, 4, wz >> 3, seed));
+							}
+						}
+						break;
+					case SHADE_WOOD:
+						if (ground == B[B_GRASS]) {
+							if (r < 0.12) {
+								v = B[B_FERN];
+							} else if (r < 0.17) {
+								v = mushrooms[hash3(wx, 6, wz, seed) % 2];
+							}
+						}
+						break;
+					case FUNGAL_ISLE:
+						if (ground == B[B_FUNGAL_TURF] && r < 0.08) {
+							v = mushrooms[hash3(wx, 6, wz, seed) % 2];
+						}
+						break;
+					case REDROCK_MESA:
+						if (ground == B[B_RED_SAND]) {
+							if (r < 0.003 && ly + 3 < size.y) {
+								out.fill_area(B[B_CACTUS], Vector3i(lx, ly, lz),
+										Vector3i(lx + 1, ly + 1 + static_cast<int>(hash3(wx, 1, wz, seed) % 2), lz + 1),
+										ch);
+							} else if (r < 0.012) {
+								v = B[B_DEAD_BUSH];
+							}
+						}
+						break;
+					case MANGROVE_MIRE:
+					case FROST_SPIRES:
+					case STONY_SHORE:
+						break;
+					case MEADOW:
+					case FLOWER_FIELD:
+						if (ground == B[B_GRASS]) {
+							const double fl_p = bi == MEADOW ? 0.16 : 0.4;
+							if (r < fl_p) {
+								v = r < fl_p * 0.7 ? pick(fls_any, hash3(wx >> 2, 4, wz >> 2, seed))
+												   : pick(fls_any, hash3(wx, 5, wz, seed));
+							} else if (r < fl_p + 0.3) {
+								v = B[B_TALL_GRASS];
+							}
+						}
+						break;
+					default:
+						if (ground == B[B_GRASS]) {
+							double grass_p = (bi == GRASSLAND || bi == SAVANNA) ? 0.35 : 0.18;
+							if (bi == JUNGLE) {
+								grass_p = 0.45;
+							}
+							if (r < grass_p) {
+								v = (bi == CONIFEROUS || bi == JUNGLE || bi == OLD_PINEWOOD || bi == SPARSE_JUNGLE) &&
+												r < grass_p * 0.4
+										? B[B_FERN]
+										: B[B_TALL_GRASS];
+							} else if (r < grass_p + 0.03) {
+								const int64_t n = static_cast<int64_t>(fls_any.size());
+								const int64_t fl = hash3(wx, 4, wz, seed) % n;
+								// flower patches: favour one colour per area
+								const int64_t patch = hash3(wx >> 4, 5, wz >> 4, seed) % n;
+								v = fls_any[fl % 3 != 0 ? patch : fl];
+							} else if (r < grass_p + 0.035 && (bi == FOREST || bi == CONIFEROUS || bi == MAPLE_FOREST)) {
+								v = mushrooms[hash3(wx, 6, wz, seed) % 2];
+							}
+						}
+						break;
+				}
+				if (v == AIR && r > 0.997 &&
+						(ground == B[B_GRASS] || ground == B[B_SNOWY_GRASS] || ground == B[B_DESERT_SAND])) {
+					const Climate cl = biome_climate(bi);
+					const int64_t pk = hash3(wx, 8, wz, seed);
+					if (r > 0.9988 || wild_berries[cl].empty() || ground == B[B_DESERT_SAND]) {
+						v = gardens[cl];
+					} else {
+						v = pick(wild_berries[cl], pk);
+					}
+				}
+				if (v != AIR && out.get_voxel(lx, ly, lz, ch) == AIR) {
+					out.set_voxel(v, lx, ly, lz, ch);
+				}
+			}
+		}
+	}
+
+	// ---------------------------------------------------------------- trees
+
+	static double tree_density(int bi) {
+		switch (bi) {
+			case FOREST:
+			case BIRCH_FOREST:
+			case MAPLE_FOREST:
+				return 0.55;
+			case CONIFEROUS:
+				return 0.6;
+			case JUNGLE:
+				return 0.85;
+			case SWAMP:
+				return 0.2;
+			case SAVANNA:
+				return 0.06;
+			case GRASSLAND:
+				return 0.04;
+			case TUNDRA:
+				return 0.05;
+			case MOUNTAINS:
+				return 0.08;
+			case BLOSSOM_GROVE:
+				return 0.3;
+			case DAPPLED_FOREST:
+				return 0.38;
+			case SHADE_WOOD:
+				return 0.9;
+			case MANGROVE_MIRE:
+				return 0.45;
+			case FUNGAL_ISLE:
+				return 0.1;
+			case FROST_SPIRES:
+				return 0.16;
+			case MEADOW:
+				return 0.015;
+			case FLOWER_FIELD:
+				return 0.03;
+			case WINDSWEPT_HILLS:
+				return 0.1;
+			case OLD_PINEWOOD:
+				return 0.75;
+			case SNOWY_PINEWOOD:
+				return 0.45;
+			case SPARSE_JUNGLE:
+				return 0.25;
+			default:
+				return 0.0;
+		}
+	}
+
+	static TreeKind tree_kind(int bi, double r) {
+		switch (bi) {
+			case BIRCH_FOREST:
+				return r < 0.8 ? T_BIRCH : T_OAK;
+			case CONIFEROUS:
+			case TUNDRA:
+			case MOUNTAINS:
+			case OLD_PINEWOOD:
+			case SNOWY_PINEWOOD:
+				return T_PINE;
+			case WINDSWEPT_HILLS:
+				return r < 0.6 ? T_PINE : T_OAK;
+			case SPARSE_JUNGLE:
+				return r < 0.6 ? T_JUNGLE : T_OAK;
+			case MEADOW:
+			case FLOWER_FIELD:
+				return r < 0.4 ? T_BIRCH : T_OAK;
+			case JUNGLE:
+				return T_JUNGLE;
+			case SAVANNA:
+				return T_ACACIA;
+			case MAPLE_FOREST:
+				return r < 0.7 ? T_MAPLE : T_BIRCH;
+			case FOREST:
+				return r < 0.75 ? T_OAK : T_BIRCH;
+			case BLOSSOM_GROVE:
+				return r < 0.85 ? T_BLOSSOM : T_BIRCH;
+			case DAPPLED_FOREST:
+				return r < 0.6 ? T_POPLAR : (r < 0.8 ? T_BIRCH : T_OAK);
+			case SHADE_WOOD:
+				return r < 0.8 ? T_DUSK : (r < 0.9 ? T_BROWN_CAP : T_RED_CAP);
+			case MANGROVE_MIRE:
+				return T_MANGROVE;
+			case FUNGAL_ISLE:
+				return r < 0.55 ? T_BROWN_CAP : T_RED_CAP;
+			case FROST_SPIRES:
+				return T_ICE_SPIKE;
+			default:
+				return T_OAK;
+		}
+	}
+
+	// `kind_extra_height`.
+	static int kind_extra_height(TreeKind kind, int64_t r) {
+		switch (kind) {
+			case T_POPLAR:
+				return static_cast<int>(4 + r % 3);
+			case T_DUSK:
+				return static_cast<int>(1 + r % 2);
+			case T_EMBER:
+			case T_GLOOM:
+				return static_cast<int>(r % 4);
+			case T_MANGROVE:
+				return static_cast<int>(2 + r % 2);
+			case T_ICE_SPIKE:
+				return static_cast<int>(3 + r % 6 + (r % 7 == 0 ? 10 : 0));
+			case T_BROWN_CAP:
+			case T_RED_CAP:
+				return static_cast<int>(r % 2);
+			default:
+				return 0;
+		}
+	}
+
+	// The tree descriptor of `tree_in_cell`.
+	struct Tree {
+		int x, y, z;
+		TreeKind kind;
+		int height;
+		int pod; // the fruit's stage-0 pod voxel; -1 without fruit (or a fruit with no pod)
+		bool fruit;
+	};
+
+	bool tree_in_cell(int64_t cx, int64_t cz, Tree &t) const {
+		const int64_t hsh = hash3(cx, 11, cz, seed);
+		const int64_t x = cx * TREE_CELL + hsh % TREE_CELL;
+		const int64_t z = cz * TREE_CELL + (hsh >> 5) % TREE_CELL;
+		const int h = height_at(x, z);
+		if (h < SEA_LEVEL + 1 && !(new_biomes && h >= SEA_LEVEL - 3)) {
+			return false;
+		}
+		const int bi = biome_at(x, z, h);
+		if (h < SEA_LEVEL + 1 && bi != MANGROVE_MIRE) {
+			return false;
+		}
+		if (hashf(cx, 12, cz, seed) >= tree_density(bi)) {
+			return false;
+		}
+		if (bi == MOUNTAINS && h > 82 + peak_lift()) {
+			return false;
+		}
+		// The script asks structures here when hamlets are on (structures are not ported).
+		const TreeKind kind = tree_kind(bi, hashf(cx, 13, cz, seed));
+		int height = static_cast<int>(4 + hash3(cx, 14, cz, seed) % 3);
+		if (kind == T_PINE) {
+			height += 2;
+		}
+		if (kind == T_JUNGLE) {
+			height += static_cast<int>(4 + hash3(cx, 15, cz, seed) % 5);
+		}
+		if (bi == OLD_PINEWOOD && kind == T_PINE) {
+			height += static_cast<int>(5 + hash3(cx, 18, cz, seed) % 4);
+		}
+		height += kind_extra_height(kind, hash3(cx, 15, cz, seed));
+		t = Tree{ static_cast<int>(x), h + 1, static_cast<int>(z), kind, height, -1, false };
+		if (kind == T_ICE_SPIKE || kind == T_BROWN_CAP || kind == T_RED_CAP) {
+			return true;
+		}
+		const std::vector<int> &own = fruit_pods[kind][biome_climate(bi)];
+		const bool cold = cold_fruit && bi == MAPLE_FOREST;
+		const size_t n = own.size() + (cold ? fruit_pods[kind][CL_COLD].size() : 0);
+		if (n > 0 && hashf(cx, 16, cz, seed) < 0.12) {
+			const size_t i = static_cast<size_t>(hash3(cx, 17, cz, seed) % static_cast<int64_t>(n));
+			t.fruit = true;
+			t.pod = i < own.size() ? own[i] : fruit_pods[kind][CL_COLD][i - own.size()];
+			t.height = height + 2;
+		}
+		return true;
+	}
+
+	void place_trees(VoxelBuffer &out, Vector3i origin, Vector3i size) const {
+		const int64_t c0x = floori(static_cast<double>(origin.x - 4) / TREE_CELL);
+		const int64_t c1x = floori(static_cast<double>(origin.x + size.x + 4) / TREE_CELL);
+		const int64_t c0z = floori(static_cast<double>(origin.z - 4) / TREE_CELL);
+		const int64_t c1z = floori(static_cast<double>(origin.z + size.z + 4) / TREE_CELL);
+		for (int64_t cz = c0z; cz <= c1z; ++cz) {
+			for (int64_t cx = c0x; cx <= c1x; ++cx) {
+				Tree t;
+				if (tree_in_cell(cx, cz, t)) {
+					stamp_tree(out, origin, t);
+				}
+			}
+		}
+	}
+
+	// `stamp_tree` with from_gen.
+	void stamp_tree(VoxelBuffer &out, Vector3i origin, const Tree &t) const {
+		const Vector3i size = out.get_size();
+		const int bx = t.x - origin.x;
+		const int by = t.y - origin.y;
+		const int bz = t.z - origin.z;
+		if (by - 1 >= 0 && by - 1 < size.y && bx >= 0 && bx < size.x && bz >= 0 && bz < size.z) {
+			if (!ground_ok(out.get_voxel(bx, by - 1, bz, VoxelBuffer::CHANNEL_TYPE))) {
+				return;
+			}
+		}
+		const TreeKind kind = t.kind;
+		const int hgt = t.height;
+		const int64_t seedh = hash3(t.x, t.y, t.z, seed);
+		if (kind >= T_WOOD_COUNT) {
+			stamp_other(out, bx, by, bz, kind, hgt, seedh);
+			return;
+		}
+		const int logv = logs[kind];
+		const int leafv = leaves[kind];
+		if (kind == T_POPLAR || kind == T_BLOSSOM || kind == T_MANGROVE || kind == T_DUSK) {
+			stamp_new_tree(out, bx, by, bz, kind, hgt, logv, leafv, seedh, t.y);
+			return;
+		}
+		if (kind == T_EMBER || kind == T_GLOOM) {
+			stamp_fungus(out, bx, by, bz, hgt, logv, leafv, seedh);
+			return;
+		}
+		switch (kind) {
+			case T_PINE:
+				for (int ly = 2; ly < hgt + 2; ++ly) {
+					int rad = math::max(0, (hgt + 1 - ly) / 2);
+					if (ly == hgt + 1) {
+						rad = 0;
+					}
+					if (ly % 2 == 1 && rad > 1) {
+						rad -= 1;
+					}
+					leaf_disc(out, bx, by + ly, bz, rad, leafv, seedh, false);
+				}
+				break;
+			case T_ACACIA:
+				leaf_disc(out, bx + 1, by + hgt, bz + 1, 3, leafv, seedh, true);
+				leaf_disc(out, bx + 1, by + hgt + 1, bz + 1, 2, leafv, seedh, true);
+				break;
+			case T_JUNGLE:
+				for (int ly = hgt - 3; ly < hgt + 1; ++ly) {
+					leaf_disc(out, bx, by + ly, bz, ly < hgt - 1 ? 3 : 2, leafv, seedh, true);
+				}
+				leaf_disc(out, bx, by + hgt + 1, bz, 1, leafv, seedh, false);
+				break;
+			default:
+				for (int ly = hgt - 3; ly < hgt + 1; ++ly) {
+					leaf_disc(out, bx, by + ly, bz, ly < hgt - 1 ? 2 : 1, leafv, seedh, true);
+				}
+				leaf_disc(out, bx, by + hgt + 1, bz, 1, leafv, seedh, false);
+				break;
+		}
+		// trunk (overrides leaves)
+		for (int ly = 0; ly < hgt + (kind == T_PINE ? 1 : 0); ++ly) {
+			int tx = bx;
+			int tz = bz;
+			if (kind == T_ACACIA && ly >= hgt - 2) {
+				tx += 1;
+				tz += 1;
+			}
+			set_if(out, tx, by + ly, tz, logv, true);
+		}
+		if (t.fruit && t.pod >= 0) {
+			hang_fruit(out, bx, by, bz, hgt, leafv, t.pod, seedh, true);
+		}
+	}
+
+	void stamp_new_tree(VoxelBuffer &out, int bx, int by, int bz, TreeKind kind, int hgt, int logv, int leafv,
+			int64_t seedh, int wy) const {
+		switch (kind) {
+			case T_POPLAR:
+				for (int ly = 2; ly < hgt + 1; ++ly) {
+					leaf_disc(out, bx, by + ly, bz, ly < hgt - 1 ? 1 : 0, leafv, seedh, false);
+					if (ly > 3 && ly < hgt - 2 && ((seedh >> (ly & 15)) & 1)) {
+						leaf_disc(out, bx, by + ly, bz, 2, leafv, seedh, true);
+					}
+				}
+				leaf_disc(out, bx, by + hgt + 1, bz, 0, leafv, seedh, false);
+				for (int ly = 0; ly < hgt; ++ly) {
+					set_if(out, bx, by + ly, bz, logv, true);
+				}
+				break;
+			case T_BLOSSOM: {
+				const int dx = (seedh & 1) ? 1 : -1;
+				const int dz = (seedh & 2) ? 1 : -1;
+				for (int ly = hgt - 2; ly < hgt; ++ly) {
+					leaf_disc(out, bx, by + ly, bz, 3, leafv, seedh, true);
+				}
+				leaf_disc(out, bx, by + hgt, bz, 2, leafv, seedh, true);
+				for (int ly = 0; ly < hgt - 1; ++ly) {
+					set_if(out, bx, by + ly, bz, logv, true);
+				}
+				set_if(out, bx + dx, by + hgt - 2, bz, logv, true); // forks
+				set_if(out, bx, by + hgt - 2, bz + dz, logv, true);
+			} break;
+			case T_MANGROVE: {
+				// Godot's clampi
+				int lift = SEA_LEVEL + 2 - wy;
+				lift = lift < 3 ? 3 : (lift > hgt - 3 ? hgt - 3 : lift);
+				for (int ly = hgt - 2; ly < hgt + 1; ++ly) {
+					leaf_disc(out, bx, by + ly, bz, ly < hgt ? 2 : 1, leafv, seedh, true);
+				}
+				leaf_disc(out, bx, by + hgt + 1, bz, 1, leafv, seedh, false);
+				for (int ly = lift - 1; ly < hgt; ++ly) {
+					set_if(out, bx, by + ly, bz, logv, true);
+				}
+				const int d[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+				for (const auto &o : d) {
+					// an arch: out one and down to two out, then on down to the bed
+					root(out, bx + o[0], by + lift - 1, bz + o[1]);
+					root(out, bx + o[0], by + lift - 2, bz + o[1]);
+					for (int y = lift - 2; y > -5; --y) {
+						if (!root(out, bx + o[0] * 2, by + y, bz + o[1] * 2)) {
+							break;
+						}
+					}
+				}
+			} break;
+			case T_DUSK: {
+				for (int ly = hgt - 3; ly < hgt + 1; ++ly) {
+					const int rad = ly < hgt - 1 ? 3 : 2;
+					leaf_disc(out, bx, by + ly, bz, rad, leafv, seedh, true);
+					leaf_disc(out, bx + 1, by + ly, bz + 1, rad, leafv, seedh, true);
+				}
+				leaf_disc(out, bx, by + hgt + 1, bz, 1, leafv, seedh, false);
+				const int o[4][2] = { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 } };
+				for (int ly = 0; ly < hgt; ++ly) {
+					for (const auto &p : o) {
+						set_if(out, bx + p[0], by + ly, bz + p[1], logv, true);
+					}
+				}
+			} break;
+			default:
+				break;
+		}
+	}
+
+	// `_root`: a mangrove root voxel (it may stand in water); false once it meets solid ground.
+	bool root(VoxelBuffer &out, int x, int y, int z) const {
+		const Vector3i s = out.get_size();
+		if (x < 0 || y < 0 || z < 0 || x >= s.x || y >= s.y || z >= s.z) {
+			return y >= s.y; // above this buffer: keep going down
+		}
+		const int cur = out.get_voxel(x, y, z, VoxelBuffer::CHANNEL_TYPE);
+		if (cur == AIR || cur == ids[B_WATER] || cur == ids[B_TALL_GRASS] || cur == leaves[T_MANGROVE]) {
+			out.set_voxel(ids[B_MANGROVE_ROOTS], x, y, z, VoxelBuffer::CHANNEL_TYPE);
+			return true;
+		}
+		return false;
+	}
+
+	// `_stamp_other`: ice spikes and giant mushrooms.
+	void stamp_other(VoxelBuffer &out, int bx, int by, int bz, TreeKind kind, int hgt, int64_t seedh) const {
+		switch (kind) {
+			case T_ICE_SPIKE: {
+				const int base_r = hgt > 9 ? 2 : 1;
+				for (int ly = -1; ly < hgt; ++ly) {
+					const int rad = ly < hgt / 3 ? base_r : (ly < hgt * 2 / 3 ? 1 : 0);
+					const int v = (hgt > 12 && ly < hgt / 2 && rad == 0) ? ids[B_BLUE_ICE] : ids[B_PACKED_ICE];
+					for (int dz = -rad; dz <= rad; ++dz) {
+						for (int dx = -rad; dx <= rad; ++dx) {
+							const int m = std::abs(dx) + std::abs(dz);
+							if (m <= rad) {
+								set_if(out, bx + dx, by + ly, bz + dz, v, ly < 1 || m == 0);
+							}
+						}
+					}
+				}
+			} break;
+			case T_BROWN_CAP:
+				for (int ly = 0; ly < hgt; ++ly) {
+					set_if(out, bx, by + ly, bz, ids[B_MUSHROOM_STEM], true);
+				}
+				leaf_disc(out, bx, by + hgt, bz, 3, ids[B_BROWN_MUSHROOM_CAP], seedh, true);
+				break;
+			case T_RED_CAP: {
+				const int red = ids[B_RED_MUSHROOM_CAP];
+				for (int ly = 0; ly < hgt; ++ly) {
+					set_if(out, bx, by + ly, bz, ids[B_MUSHROOM_STEM], true);
+				}
+				for (int ly = hgt - 2; ly < hgt; ++ly) {
+					for (int dz = -2; dz < 3; ++dz) {
+						for (int dx = -2; dx < 3; ++dx) {
+							if (std::abs(dx) == 2 || std::abs(dz) == 2) {
+								if (!(std::abs(dx) == 2 && std::abs(dz) == 2)) {
+									set_if(out, bx + dx, by + ly, bz + dz, red, false);
+								}
+							}
+						}
+					}
+				}
+				leaf_disc(out, bx, by + hgt, bz, 1, red, seedh, false);
+				leaf_disc(out, bx, by + hgt, bz, 2, red, seedh, true);
+			} break;
+			default:
+				break;
+		}
+	}
+
+	// `_hang_fruit`: fruit pods under the lowest leaves of some canopy columns.
+	void hang_fruit(VoxelBuffer &out, int bx, int by, int bz, int hgt, int leafv, int pod, int64_t seedh,
+			bool ripe_mix) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const Vector3i s = out.get_size();
+		for (int dz = -3; dz < 4; ++dz) {
+			for (int dx = -3; dx < 4; ++dx) {
+				if (dx == 0 && dz == 0) {
+					continue;
+				}
+				const int64_t hh = (seedh * 31 + (dx + 4) * 7 + (dz + 4) * 131) & 0xFFFF;
+				if (hh % 100 >= 35) {
+					continue;
+				}
+				const int x = bx + dx;
+				const int z = bz + dz;
+				if (x < 0 || z < 0 || x >= s.x || z >= s.z) {
+					continue;
+				}
+				for (int ly = 3; ly < hgt + 3; ++ly) {
+					const int y = by + ly;
+					if (y < 1 || y >= s.y) {
+						continue;
+					}
+					if (static_cast<int>(out.get_voxel(x, y, z, ch)) == leafv) {
+						if (out.get_voxel(x, y - 1, z, ch) == AIR) {
+							out.set_voxel(pod + (ripe_mix ? static_cast<int>(hh % 3) : 0), x, y - 1, z, ch);
+						}
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	void leaf_disc(VoxelBuffer &out, int cx, int y, int cz, int rad, int v, int64_t seedh, bool round_corners) const {
+		if (y < 0 || y >= out.get_size().y) {
+			return;
+		}
+		for (int dz = -rad; dz <= rad; ++dz) {
+			for (int dx = -rad; dx <= rad; ++dx) {
+				if (round_corners && rad > 1 && std::abs(dx) == rad && std::abs(dz) == rad) {
+					if ((seedh >> ((dx + dz + 8) & 15)) & 1) {
+						continue;
+					}
+				}
+				set_if(out, cx + dx, y, cz + dz, v, false);
+			}
+		}
+	}
+
+	// `_stamp_fungus`: a giant Cinder fungus.
+	void stamp_fungus(VoxelBuffer &out, int bx, int by, int bz, int hgt, int logv, int leafv, int64_t seedh) const {
+		for (int ly = 0; ly < hgt; ++ly) {
+			set_if(out, bx, by + ly, bz, logv, true);
+		}
+		for (int dz = -2; dz < 3; ++dz) {
+			for (int dx = -2; dx < 3; ++dx) {
+				const int d = dx * dx + dz * dz;
+				if (d > 5) {
+					continue;
+				}
+				set_if(out, bx + dx, by + hgt, bz + dz, leafv, false);
+				if (d >= 4 && ((seedh >> ((dx + 2) * 5 + dz + 2)) & 1) == 1) {
+					set_if(out, bx + dx, by + hgt - 1, bz + dz, leafv, false);
+				}
+				if (d <= 2) {
+					set_if(out, bx + dx, by + hgt + 1, bz + dz, leafv, false);
+				}
+			}
+		}
+	}
+
+	void set_if(VoxelBuffer &out, int x, int y, int z, int v, bool force) const {
+		const Vector3i s = out.get_size();
+		if (x < 0 || y < 0 || z < 0 || x >= s.x || y >= s.y || z >= s.z) {
+			return;
+		}
+		const int cur = out.get_voxel(x, y, z, VoxelBuffer::CHANNEL_TYPE);
+		if (cur == AIR || (force && cur != ids[B_BEDROCK] && cur != ids[B_WATER] && !is_log(cur)) ||
+				cur == ids[B_TALL_GRASS] || cur == ids[B_FERN]) {
+			out.set_voxel(v, x, y, z, VoxelBuffer::CHANNEL_TYPE);
+		}
+	}
+
+	// ---------------------------------------------------------------- cave biomes (cave_gen.gd, hush_gen.gd)
+
+	static constexpr double MOSS_S = 0.38;
+	static constexpr double SULFUR_S = 0.07;
+	static constexpr int MOSS_FLOOR = -40;
+	static constexpr int SPIRE_FLOOR = -56;
+	static constexpr int SULFUR_TOP = -20;
+	static constexpr int GEODE_TOP = 0;
+	static constexpr int GEODE_CELL = 48;
+	static constexpr double GEODE_CHANCE = 0.4;
+	static constexpr int GEODE_Y_MIN = -52;
+	static constexpr int GEODE_Y_MAX = -14;
+	static constexpr int HUSH_TOP = -32;
+	static constexpr double HUSH_S = 0.38;
+	static constexpr double HUSH_NEUTRAL = 0.2;
+	static constexpr int PALE_CELL = 40;
+	static constexpr double PALE_CHANCE = 0.5;
+	static constexpr int PALE_R = 9;
+	static constexpr double LISTENER_CHANCE = 0.035;
+	static constexpr double WAILER_CHANCE = 0.006;
+	static constexpr double HEART_CHANCE = 0.003;
+
+	enum CaveKind { CK_NONE, CK_MOSSDEEP, CK_SPIRE, CK_SULFUR };
+
+	static bool column_has_biome(double s) {
+		return std::abs(s) > MOSS_S || std::abs(s) < SULFUR_S;
+	}
+
+	static CaveKind cave_kind_at(double s, int wy) {
+		if (s > MOSS_S && wy > MOSS_FLOOR) {
+			return CK_MOSSDEEP;
+		}
+		if (s < -MOSS_S && wy > SPIRE_FLOOR) {
+			return CK_SPIRE;
+		}
+		if (std::abs(s) < SULFUR_S && wy < SULFUR_TOP) {
+			return CK_SULFUR;
+		}
+		return CK_NONE;
+	}
+
+	inline bool cave_rock(int v) const {
+		return v == ids[B_STONE] || v == ids[B_UNDERROCK] || v == ids[B_DIRT] || v == ids[B_GRAVEL];
+	}
+
+	inline bool is_hush_col(int64_t x, int64_t z) const {
+		return noise(n_hush, x, z) > HUSH_S;
+	}
+
+	// `CaveGen.decorate`. Keys: lx | ly << 4 | lz << 8.
+	void cave_decorate(VoxelBuffer &out, Vector3i origin, const std::vector<int> &floors, const std::vector<int> &roofs,
+			const std::vector<float> &col_s) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const std::array<int, B_COUNT> &B = ids;
+		const int sy = out.get_size().y;
+		for (const int key : floors) {
+			const int lx = key & 15;
+			const int ly = (key >> 4) & 15;
+			const int lz = key >> 8;
+			const int wy = origin.y + ly;
+			const CaveKind kind = cave_kind_at(col_s[lz * 16 + lx], wy);
+			if (kind == CK_NONE || !cave_rock(out.get_voxel(lx, ly, lz, ch))) {
+				continue;
+			}
+			const int64_t wx = origin.x + lx;
+			const int64_t wz = origin.z + lz;
+			const double r = hashf(wx, wy, wz, seed + 41);
+			const bool up_ok = ly + 1 < sy && out.get_voxel(lx, ly + 1, lz, ch) == AIR;
+			switch (kind) {
+				case CK_MOSSDEEP:
+					// clay pools in patches about 5 blocks across, moss everywhere else
+					if (ly >= 1 &&
+							hash3(floori(static_cast<double>(wx) / 5.0), wy, floori(static_cast<double>(wz) / 5.0),
+									seed + 43) % 5 ==
+									0 &&
+							cave_rock(out.get_voxel(lx, ly - 1, lz, ch))) {
+						out.set_voxel(B[B_WATER], lx, ly, lz, ch);
+						out.set_voxel(B[B_CLAY], lx, ly - 1, lz, ch);
+					} else {
+						out.set_voxel(B[B_MOSS_BLOCK], lx, ly, lz, ch);
+						if (up_ok && r < 0.22) {
+							out.set_voxel(r < 0.08 ? B[B_MOSS_CARPET] : B[B_TALL_GRASS], lx, ly + 1, lz, ch);
+						}
+					}
+					break;
+				case CK_SPIRE:
+					out.set_voxel(B[B_SPIRE_STONE], lx, ly, lz, ch);
+					if (up_ok && r < 0.14) {
+						out.set_voxel(B[B_SPIRE], lx, ly + 1, lz, ch);
+					}
+					break;
+				case CK_SULFUR: {
+					const bool cin = hash3(wx >> 2, wy >> 2, wz >> 2, seed + 47) % 3 == 0;
+					out.set_voxel(cin ? B[B_CINNABAR] : B[B_SULFUR_ROCK], lx, ly, lz, ch);
+					if (up_ok && r < 0.1) {
+						out.set_voxel(B[B_SULFUR_SPIKE], lx, ly + 1, lz, ch);
+					}
+				} break;
+				default:
+					break;
+			}
+		}
+		for (const int key : roofs) {
+			const int lx = key & 15;
+			const int ly = (key >> 4) & 15;
+			const int lz = key >> 8;
+			const int wy = origin.y + ly;
+			const CaveKind kind = cave_kind_at(col_s[lz * 16 + lx], wy);
+			if (kind == CK_NONE || !cave_rock(out.get_voxel(lx, ly, lz, ch))) {
+				continue;
+			}
+			const int64_t wx = origin.x + lx;
+			const int64_t wz = origin.z + lz;
+			const int64_t hh = hash3(wx, wy, wz, seed + 53);
+			const double r = static_cast<double>(hh % 1000) / 1000.0;
+			switch (kind) {
+				case CK_MOSSDEEP:
+					out.set_voxel(B[B_MOSS_BLOCK], lx, ly, lz, ch);
+					if (r < 0.2) { // glow vines 1-4 long, some with berries at the tip
+						const int n = static_cast<int>(1 + (hh >> 10) % 4);
+						for (int i = 1; i <= n; ++i) {
+							if (ly - i < 0 || out.get_voxel(lx, ly - i, lz, ch) != AIR) {
+								break;
+							}
+							const bool tip = i == n || ly - i - 1 < 0 || out.get_voxel(lx, ly - i - 1, lz, ch) != AIR;
+							out.set_voxel(tip && ((hh >> 14) & 1) ? B[B_GLOW_VINE_BERRIES] : B[B_GLOW_VINE], lx, ly - i,
+									lz, ch);
+						}
+					}
+					break;
+				case CK_SPIRE:
+					out.set_voxel(B[B_SPIRE_STONE], lx, ly, lz, ch);
+					if (r < 0.18) {
+						const int n = static_cast<int>(2 + (hh >> 10) % 2);
+						for (int i = 1; i < n; ++i) {
+							if (ly - i < 0 || out.get_voxel(lx, ly - i, lz, ch) != AIR) {
+								break;
+							}
+							out.set_voxel(B[B_HANGING_SPIRE], lx, ly - i, lz, ch);
+						}
+					}
+					break;
+				case CK_SULFUR:
+					out.set_voxel(B[B_SULFUR_ROCK], lx, ly, lz, ch);
+					break;
+				default:
+					break;
+			}
+		}
+	}
+
+	inline bool hush_ground(int v) const {
+		return v != AIR && v != ids[B_WATER] && v != ids[B_LAVA] && v != ids[B_BEDROCK];
+	}
+
+	// `HushGen.decorate`.
+	void hush_decorate(VoxelBuffer &out, Vector3i origin, const std::vector<int> &floors, const std::vector<int> &roofs,
+			const std::vector<uint8_t> &cols) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const std::array<int, B_COUNT> &B = ids;
+		const int sy = out.get_size().y;
+		const int sx = out.get_size().x;
+		for (const int key : floors) {
+			const int lx = key & 15;
+			const int ly = (key >> 4) & 15;
+			const int lz = key >> 8;
+			if (cols[lz * sx + lx] == 0 || origin.y + ly >= HUSH_TOP || !hush_ground(out.get_voxel(lx, ly, lz, ch))) {
+				continue;
+			}
+			const double r = hashf(origin.x + lx, origin.y + ly, origin.z + lz, seed + 147);
+			const bool up_ok = ly + 1 < sy && out.get_voxel(lx, ly + 1, lz, ch) == AIR;
+			if (up_ok && r < HEART_CHANCE) {
+				out.set_voxel(B[B_HUSH_HEART], lx, ly, lz, ch);
+				continue;
+			}
+			out.set_voxel(B[B_HUSHMOSS], lx, ly, lz, ch);
+			if (!up_ok) {
+				continue;
+			}
+			if (r < HEART_CHANCE + WAILER_CHANCE) {
+				out.set_voxel(B[B_WAILER], lx, ly + 1, lz, ch);
+			} else if (r < HEART_CHANCE + WAILER_CHANCE + LISTENER_CHANCE) {
+				out.set_voxel(B[B_LISTENER], lx, ly + 1, lz, ch);
+			}
+		}
+		for (const int key : roofs) {
+			const int lx = key & 15;
+			const int ly = (key >> 4) & 15;
+			const int lz = key >> 8;
+			if (cols[lz * sx + lx] == 0 || origin.y + ly >= HUSH_TOP || !hush_ground(out.get_voxel(lx, ly, lz, ch))) {
+				continue;
+			}
+			out.set_voxel(B[B_HUSHMOSS], lx, ly, lz, ch);
+		}
+	}
+
+	// `CaveGen.geodes`: the parts of Chime Geodes that fall in this block.
+	void geodes(VoxelBuffer &out, Vector3i origin, Vector3i size) const {
+		if (origin.y + size.y <= GEODE_Y_MIN - 7 || origin.y > GEODE_Y_MAX + 7) {
+			return;
+		}
+		const int64_t c0x = floori(static_cast<double>(origin.x - 8) / GEODE_CELL);
+		const int64_t c1x = floori(static_cast<double>(origin.x + size.x + 8) / GEODE_CELL);
+		const int64_t c0z = floori(static_cast<double>(origin.z - 8) / GEODE_CELL);
+		const int64_t c1z = floori(static_cast<double>(origin.z + size.z + 8) / GEODE_CELL);
+		for (int64_t cz = c0z; cz <= c1z; ++cz) {
+			for (int64_t cx = c0x; cx <= c1x; ++cx) {
+				if (hashf(cx, 77, cz, seed) >= GEODE_CHANCE) {
+					continue;
+				}
+				const int64_t h = hash3(cx, 78, cz, seed);
+				const Vector3i c(static_cast<int>(cx * GEODE_CELL + 8 + h % (GEODE_CELL - 16)),
+						static_cast<int>(GEODE_Y_MIN + (h >> 6) % (GEODE_Y_MAX - GEODE_Y_MIN)),
+						static_cast<int>(cz * GEODE_CELL + 8 + (h >> 13) % (GEODE_CELL - 16)));
+				const double rad = 4.5 + static_cast<double>((h >> 20) % 3) * 0.5;
+				const int ri = static_cast<int>(std::ceil(rad + 0.5));
+				const Vector3i lo = math::clamp(c - Vector3i(ri, ri, ri) - origin, Vector3i(), size);
+				const Vector3i hi = math::clamp(c + Vector3i(ri + 1, ri + 1, ri + 1) - origin, Vector3i(), size);
+				if (lo.x >= hi.x || lo.y >= hi.y || lo.z >= hi.z) {
+					continue;
+				}
+				if (height_at(c.x, c.z) < c.y + ri + 5) {
+					continue; // too near the surface or the sea floor
+				}
+				geode_shell(out, origin, c, rad, lo, hi);
+			}
+		}
+	}
+
+	static inline int signi(int v) {
+		return v > 0 ? 1 : (v < 0 ? -1 : 0);
+	}
+
+	void geode_shell(VoxelBuffer &out, Vector3i origin, Vector3i c, double rad, Vector3i lo, Vector3i hi) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const std::array<int, B_COUNT> &B = ids;
+		const double r_air = (rad - 2.2) * (rad - 2.2);
+		const double r_lin = (rad - 1.2) * (rad - 1.2);
+		const double r_rind = (rad - 0.4) * (rad - 0.4);
+		const double r_out = (rad + 0.5) * (rad + 0.5);
+		std::vector<Vector3i> buds;
+		for (int ly = lo.y; ly < hi.y; ++ly) {
+			for (int lz = lo.z; lz < hi.z; ++lz) {
+				for (int lx = lo.x; lx < hi.x; ++lx) {
+					const Vector3i d = Vector3i(lx, ly, lz) + origin - c;
+					const double d2 = static_cast<double>(d.x * d.x + d.y * d.y + d.z * d.z);
+					if (d2 > r_out) {
+						continue;
+					}
+					if (out.get_voxel(lx, ly, lz, ch) == static_cast<uint64_t>(B[B_BEDROCK])) {
+						continue;
+					}
+					int v = B[B_GEODE_CRUST];
+					if (d2 < r_air) {
+						v = AIR;
+					} else if (d2 < r_lin) {
+						const Vector3i w = origin + Vector3i(lx, ly, lz);
+						if (hash3(w.x, w.y, w.z, seed + 91) % 8 == 0) {
+							v = B[B_BUDDING_CHIME];
+							buds.push_back(Vector3i(lx, ly, lz));
+						} else {
+							v = B[B_CHIME_CRYSTAL];
+						}
+					} else if (d2 < r_rind) {
+						v = B[B_GEODE_RIND];
+					}
+					out.set_voxel(v, lx, ly, lz, ch);
+				}
+			}
+		}
+		// A bud or a cluster on the inner face of each budding block (towards the middle), where that is in this block.
+		const Vector3i s = out.get_size();
+		for (const Vector3i &b : buds) {
+			const Vector3i d = c - (b + origin);
+			Vector3i step(signi(d.x), 0, 0);
+			if (std::abs(d.y) >= std::abs(d.x) && std::abs(d.y) >= std::abs(d.z)) {
+				step = Vector3i(0, signi(d.y), 0);
+			} else if (std::abs(d.z) >= std::abs(d.x)) {
+				step = Vector3i(0, 0, signi(d.z));
+			}
+			const Vector3i p = b + step;
+			if (p.x < 0 || p.y < 0 || p.z < 0 || p.x >= s.x || p.y >= s.y || p.z >= s.z ||
+					out.get_voxel(p.x, p.y, p.z, ch) != AIR) {
+				continue;
+			}
+			const Vector3i w = origin + b;
+			out.set_voxel(hash3(w.x, w.y, w.z, seed + 93) % 3 ? B[B_CHIME_CLUSTER] : B[B_CHIME_BUD], p.x, p.y, p.z, ch);
+		}
+	}
+
+	// ---------------------------------------------------------------- Pale Hollows (hush_gen.gd)
+
+	bool pale_heart_in_cell(int64_t cx, int64_t cz, Vector3i &hp) const {
+		if (hashf(cx, 147, cz, seed) >= PALE_CHANCE) {
+			return false;
+		}
+		const int64_t h = hash3(cx, 148, cz, seed);
+		const int x = static_cast<int>(cx * PALE_CELL + 8 + h % (PALE_CELL - 16));
+		const int z = static_cast<int>(cz * PALE_CELL + 8 + (h >> 8) % (PALE_CELL - 16));
+		const int g = height_at(x, z);
+		if (g <= SEA_LEVEL + 1 || biome_at(x, z, g) != SHADE_WOOD) {
+			return false;
+		}
+		hp = Vector3i(x, g + 3, z);
+		return true;
+	}
+
+	void pale(VoxelBuffer &out, Vector3i origin, Vector3i size) const {
+		const int reach = PALE_R + 1;
+		const int64_t c0x = floori(static_cast<double>(origin.x - reach) / PALE_CELL);
+		const int64_t c1x = floori(static_cast<double>(origin.x + size.x + reach) / PALE_CELL);
+		const int64_t c0z = floori(static_cast<double>(origin.z - reach) / PALE_CELL);
+		const int64_t c1z = floori(static_cast<double>(origin.z + size.z + reach) / PALE_CELL);
+		for (int64_t cz = c0z; cz <= c1z; ++cz) {
+			for (int64_t cx = c0x; cx <= c1x; ++cx) {
+				Vector3i hp;
+				if (!pale_heart_in_cell(cx, cz, hp)) {
+					continue;
+				}
+				pale_ground(out, origin, size, hp);
+				pale_tree(out, origin, size, hp);
+			}
+		}
+	}
+
+	void pale_ground(VoxelBuffer &out, Vector3i origin, Vector3i size, Vector3i hp) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const int litter = ids[B_LEAF_LITTER];
+		for (int dz = -PALE_R; dz <= PALE_R; ++dz) {
+			for (int dx = -PALE_R; dx <= PALE_R; ++dx) {
+				if (dx * dx + dz * dz > PALE_R * PALE_R) {
+					continue;
+				}
+				const int x = hp.x + dx;
+				const int z = hp.z + dz;
+				if (x < origin.x || z < origin.z || x >= origin.x + size.x || z >= origin.z + size.z) {
+					continue;
+				}
+				const int y = height_at(x, z) - origin.y;
+				if (y < 0 || y >= size.y) {
+					continue;
+				}
+				const int v = out.get_voxel(x - origin.x, y, z - origin.z, ch);
+				if (v == ids[B_GRASS] || v == ids[B_DIRT] || v == litter) {
+					out.set_voxel(ids[B_PALE_MOSS], x - origin.x, y, z - origin.z, ch);
+					if (y + 1 < size.y && static_cast<int>(out.get_voxel(x - origin.x, y + 1, z - origin.z, ch)) == litter) {
+						out.set_voxel(AIR, x - origin.x, y + 1, z - origin.z, ch);
+					}
+				}
+			}
+		}
+	}
+
+	static void put(VoxelBuffer &out, Vector3i origin, Vector3i size, Vector3i w, int v, bool only_air) {
+		const Vector3i l = w - origin;
+		if (l.x < 0 || l.y < 0 || l.z < 0 || l.x >= size.x || l.y >= size.y || l.z >= size.z) {
+			return;
+		}
+		if (only_air && out.get_voxel(l.x, l.y, l.z, VoxelBuffer::CHANNEL_TYPE) != AIR) {
+			return;
+		}
+		out.set_voxel(v, l.x, l.y, l.z, VoxelBuffer::CHANNEL_TYPE);
+	}
+
+	void pale_tree(VoxelBuffer &out, Vector3i origin, Vector3i size, Vector3i hp) const {
+		const int ground = hp.y - 3;
+		for (int y = ground + 1; y < ground + 8; ++y) {
+			put(out, origin, size, Vector3i(hp.x, y, hp.z), y == hp.y ? ids[B_STILLWOOD_HEART] : logs[T_DUSK], false);
+		}
+		for (int dy = 5; dy < 10; ++dy) {
+			const int r = dy < 8 ? 3 : 2;
+			for (int dz = -r; dz <= r; ++dz) {
+				for (int dx = -r; dx <= r; ++dx) {
+					if (std::abs(dx) + std::abs(dz) > r + 1 || (dx == 0 && dz == 0 && dy < 8)) {
+						continue;
+					}
+					put(out, origin, size, Vector3i(hp.x + dx, ground + dy, hp.z + dz), leaves[T_DUSK], true);
+				}
+			}
+		}
+	}
+
+	// ---------------------------------------------------------------- Reedwood (canes.gd)
+
+	void canes_decorate(VoxelBuffer &out, Vector3i origin, Vector3i size, const std::vector<int> &heights,
+			const std::vector<int> &biomes, int cane) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		for (int lz = 0; lz < size.z; ++lz) {
+			for (int lx = 0; lx < size.x; ++lx) {
+				if (biomes[lz * size.x + lx] != JUNGLE) {
+					continue;
+				}
+				const int64_t wx = origin.x + lx;
+				const int64_t wz = origin.z + lz;
+				// Canes.in_thicket, Canes.DENSITY
+				if (hash3(floori(static_cast<double>(wx) / 6.0), 152, floori(static_cast<double>(wz) / 6.0), seed) % 3 !=
+								0 ||
+						hashf(wx, 153, wz, seed) >= 0.45) {
+					continue;
+				}
+				const int h = heights[lz * size.x + lx];
+				const int ly = h + 1 - origin.y;
+				if (ly < 1 || ly >= size.y || h < SEA_LEVEL) {
+					continue;
+				}
+				if (static_cast<int>(out.get_voxel(lx, ly - 1, lz, ch)) != ids[B_GRASS]) {
+					continue;
+				}
+				// Canes.height_at: MIN_H 6 .. MAX_H 14
+				const int top = math::min(ly + static_cast<int>(6 + hash3(wx, 151, wz, seed) % 9), size.y);
+				for (int y = ly; y < top; ++y) {
+					const int cur = out.get_voxel(lx, y, lz, ch);
+					if (cur != AIR && cur != ids[B_TALL_GRASS] && cur != ids[B_FERN]) {
+						break;
+					}
+					out.set_voxel(cane, lx, y, lz, ch);
+				}
+			}
+		}
+	}
+
+	// ---------------------------------------------------------------- the seabed (seabed.gd)
+
+	static constexpr int KELP_MAX = 16;
+
+	void seabed_put(VoxelBuffer &out, int x, int y, int z, int v) const {
+		if (y >= 0 && y < out.get_size().y &&
+				static_cast<int>(out.get_voxel(x, y, z, VoxelBuffer::CHANNEL_TYPE)) == ids[B_WATER]) {
+			out.set_voxel(v, x, y, z, VoxelBuffer::CHANNEL_TYPE);
+		}
+	}
+
+	void seabed_decorate(VoxelBuffer &out, Vector3i origin, Vector3i size, const std::vector<int> &heights,
+			const std::vector<int> &biomes) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const std::array<int, B_COUNT> &B = ids;
+		const int oy = origin.y;
+		// Seabed.kind_at: 0 warm, 1 temperate, 2 cold
+		const double t = climate(std::floor(origin.x / 16.0) * 16.0 + 8.0, std::floor(origin.z / 16.0) * 16.0 + 8.0).x;
+		const int kind = t > 0.3 ? 0 : (t < -0.3 ? 2 : 1);
+		const int64_t sd = seed;
+		for (int lz = 0; lz < size.z; ++lz) {
+			for (int lx = 0; lx < size.x; ++lx) {
+				const int i = lz * size.x + lx;
+				const int h = heights[i];
+				if (!is_ocean(biomes[i]) || h >= SEA_LEVEL - 3) {
+					continue;
+				}
+				const int top = h - oy;
+				if (top < -1 || top >= size.y) {
+					continue;
+				}
+				const int64_t wx = origin.x + lx;
+				const int64_t wz = origin.z + lz;
+				if (top >= 0) {
+					const int fv = out.get_voxel(lx, top, lz, ch);
+					if (kind == 0 && fv == B[B_GRAVEL]) {
+						out.set_voxel(B[B_SAND], lx, top, lz, ch);
+					} else if (kind == 2 && fv == B[B_SAND]) {
+						out.set_voxel(B[B_GRAVEL], lx, top, lz, ch);
+					}
+				}
+				const int depth = SEA_LEVEL - h;
+				const double r = hashf(wx, 70, wz, sd);
+				if (kind == 0) {
+					const bool reef = hash3(wx >> 3, 71, wz >> 3, sd) % 3 == 0;
+					if (reef && depth >= 4 && r < 0.55) {
+						const int c = corals[hash3(wx >> 2, 73, wz >> 2, sd) % 3];
+						const int tall = 1 + (r < 0.2 ? 1 : 0);
+						for (int k = 0; k < tall; ++k) {
+							seabed_put(out, lx, top + 1 + k, lz, c);
+						}
+						if (hashf(wx, 74, wz, sd) < 0.5) {
+							seabed_put(out, lx, top + 1 + tall, lz, coral_fans[hash3(wx, 75, wz, sd) % 3]);
+						}
+					} else if (reef && r < 0.65) {
+						seabed_put(out, lx, top + 1, lz, coral_fans[hash3(wx, 75, wz, sd) % 3]);
+					} else if (glow_pods && reef && r < 0.7 && B[B_GLOW_POD] > 0) {
+						seabed_put(out, lx, top + 1, lz, B[B_GLOW_POD]);
+					} else if (r < 0.85 && r > (reef ? 0.55 : 0.5)) {
+						seabed_put(out, lx, top + 1, lz, B[B_SEAGRASS]);
+					}
+				} else if (kind == 1) {
+					const bool forest = hash3(wx >> 4, 72, wz >> 4, sd) % 2 == 0;
+					if (forest && r < 0.2 && depth >= 5) {
+						const int n = math::min(static_cast<int>(2 + hash3(wx, 76, wz, sd) % (depth - 3)), KELP_MAX);
+						for (int k = 0; k < n; ++k) {
+							seabed_put(out, lx, top + 1 + k, lz, B[B_KELPWEED]);
+						}
+					} else if (r > 0.62) {
+						seabed_put(out, lx, top + 1, lz, B[B_SEAGRASS]);
+					}
+				} else {
+					const bool bed = hash3(wx >> 4, 72, wz >> 4, sd) % 3 == 0;
+					if (bed && r < 0.1 && depth >= 5) {
+						const int n = math::min(static_cast<int>(2 + hash3(wx, 76, wz, sd) % (depth - 3)), KELP_MAX);
+						for (int k = 0; k < n; ++k) {
+							seabed_put(out, lx, top + 1 + k, lz, B[B_KELPWEED]);
+						}
+					} else if (r > 0.92) {
+						seabed_put(out, lx, top + 1, lz, B[B_SEAGRASS]);
+					}
+				}
+			}
+		}
+	}
+
+	// ---------------------------------------------------------------- tall flowers, huge mushrooms (flora.gd)
+
+	// Flora.RATES: chance per grass column, then the tall flower indices that grow there (-1 ends the list).
+	static bool flora_rate(int bi, double &chance, int kinds[4], int &n) {
+		struct Rate {
+			int biome;
+			double chance;
+			int n;
+			int kinds[4];
+		};
+		static const Rate rates[] = {
+			{ GRASSLAND, 0.006, 3, { 3, 2, 0, 0 } },
+			{ FOREST, 0.004, 3, { 1, 0, 2, 0 } },
+			{ BIRCH_FOREST, 0.004, 2, { 0, 2, 0, 0 } },
+			{ MAPLE_FOREST, 0.004, 2, { 1, 0, 0, 0 } },
+			{ SAVANNA, 0.003, 1, { 3, 0, 0, 0 } },
+			{ BLOSSOM_GROVE, 0.008, 2, { 2, 0, 0, 0 } },
+			{ DAPPLED_FOREST, 0.006, 3, { 1, 2, 0, 0 } },
+			{ MEADOW, 0.012, 4, { 3, 2, 0, 1 } },
+			{ FLOWER_FIELD, 0.02, 4, { 3, 2, 0, 1 } },
+		};
+		for (const Rate &r : rates) {
+			if (r.biome == bi) {
+				chance = r.chance;
+				n = r.n;
+				for (int i = 0; i < 4; ++i) {
+					kinds[i] = r.kinds[i];
+				}
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void flora_decorate(VoxelBuffer &out, Vector3i origin, Vector3i size, const std::vector<int> &heights,
+			const std::vector<int> &biomes) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		for (int lz = 0; lz < size.z; ++lz) {
+			for (int lx = 0; lx < size.x; ++lx) {
+				const int h = heights[lz * size.x + lx];
+				const int ly = h + 1 - origin.y;
+				if (ly < 1 || ly + 1 >= size.y || h < SEA_LEVEL) {
+					continue;
+				}
+				if (static_cast<int>(out.get_voxel(lx, ly - 1, lz, ch)) != ids[B_GRASS]) {
+					continue;
+				}
+				const int64_t wx = origin.x + lx;
+				const int64_t wz = origin.z + lz;
+				const int bi = biomes[lz * size.x + lx];
+				const double r = hashf(wx, 149, wz, seed);
+				if (bi == SWAMP) {
+					if (r < 0.0025) {
+						const bool red = hash3(wx, 150, wz, seed) % 2 == 0;
+						const int hgt = static_cast<int>(5 + hash3(wx, 151, wz, seed) % 3);
+						flora_mushroom(out, Vector3i(lx, ly, lz), red, hgt);
+					}
+					continue;
+				}
+				double chance;
+				int kinds[4];
+				int n;
+				if (!flora_rate(bi, chance, kinds, n)) {
+					continue;
+				}
+				if (r >= chance) {
+					continue;
+				}
+				const int cur = out.get_voxel(lx, ly, lz, ch);
+				if ((cur != AIR && cur != ids[B_TALL_GRASS]) || out.get_voxel(lx, ly + 1, lz, ch) != AIR) {
+					continue;
+				}
+				const int64_t patch = hash3(wx >> 4, 152, wz >> 4, seed) % n;
+				out.set_voxel(tall_flowers[kinds[patch]], lx, ly, lz, ch);
+			}
+		}
+	}
+
+	void flora_cell(VoxelBuffer &out, Vector3i p, int v, bool replace) const {
+		const int cur = out.get_voxel(p.x, p.y, p.z, VoxelBuffer::CHANNEL_TYPE);
+		if (cur == AIR || cur == ids[B_TALL_GRASS] || cur == ids[B_FERN] || (replace && is_replaceable(cur))) {
+			out.set_voxel(v, p.x, p.y, p.z, VoxelBuffer::CHANNEL_TYPE);
+		}
+	}
+
+	// `Flora._stamp_buffer` with the cells of `Flora.mushroom_cells`, in the same order.
+	void flora_mushroom(VoxelBuffer &out, Vector3i foot, bool red, int hgt) const {
+		const Vector3i s = out.get_size();
+		if (foot.x < 3 || foot.z < 3 || foot.x > s.x - 4 || foot.z > s.z - 4 || foot.y + hgt + 1 >= s.y) {
+			return; // not wholly inside this buffer: skipped, so neighbours never matter
+		}
+		const int stem = ids[B_MUSHROOM_STEM];
+		for (int ly = 0; ly < hgt; ++ly) {
+			flora_cell(out, foot + Vector3i(0, ly, 0), stem, true);
+		}
+		if (!red) { // a flat brown cap, seven across with the corners cut
+			for (int dz = -3; dz < 4; ++dz) {
+				for (int dx = -3; dx < 4; ++dx) {
+					if (std::abs(dx) == 3 && std::abs(dz) == 3) {
+						continue;
+					}
+					flora_cell(out, foot + Vector3i(dx, hgt, dz), ids[B_BROWN_MUSHROOM_CAP], true);
+				}
+			}
+			return;
+		}
+		const int redv = ids[B_RED_MUSHROOM_CAP];
+		for (int ly = hgt - 2; ly < hgt; ++ly) { // a red dome: walls round the stem's top, a roof over it
+			for (int dz = -2; dz < 3; ++dz) {
+				for (int dx = -2; dx < 3; ++dx) {
+					if ((std::abs(dx) == 2 || std::abs(dz) == 2) && !(std::abs(dx) == 2 && std::abs(dz) == 2)) {
+						flora_cell(out, foot + Vector3i(dx, ly, dz), redv, false);
+					}
+				}
+			}
+		}
+		for (int dz = -1; dz < 2; ++dz) {
+			for (int dx = -1; dx < 2; ++dx) {
+				flora_cell(out, foot + Vector3i(dx, hgt, dz), redv, true);
+			}
+		}
+	}
+
+	// `_generate_block` (structures, which the script stamps last, are not ported yet).
 	void generate_block(VoxelBuffer &out, Vector3i origin) const {
 		const Vector3i size = out.get_size();
 		const int oy = origin.y;
@@ -892,7 +2434,9 @@ struct VoxelGeneratorTobyCraft::State {
 			return;
 		}
 		std::vector<int> heights(size.x * size.z);
+		std::vector<int> biomes(size.x * size.z);
 		int max_h = -100000;
+		int min_h = 100000;
 		for (int lz = 0; lz < size.z; ++lz) {
 			for (int lx = 0; lx < size.x; ++lx) {
 				const int wx = origin.x + lx;
@@ -900,7 +2444,9 @@ struct VoxelGeneratorTobyCraft::State {
 				const int h = height_at(wx, wz);
 				const int bi = biome_at(wx, wz, h);
 				heights[lz * size.x + lx] = h;
+				biomes[lz * size.x + lx] = bi;
 				max_h = math::max(max_h, h);
+				min_h = math::min(min_h, h);
 				fill_column(out, origin, lx, lz, h, bi, size.y);
 			}
 		}
@@ -909,11 +2455,31 @@ struct VoxelGeneratorTobyCraft::State {
 			if (ravines) {
 				carve_ravines(out, origin, size, heights);
 			}
-			// Chime Geodes (`caves.geodes`, cave_biomes worlds) come here in the script: not ported yet.
+			if (cave_biomes && oy < GEODE_TOP) {
+				geodes(out, origin, size); // after the caves, so none cuts through one
+			}
 			if (stone_palette) {
 				place_stone_blobs(out, origin, size);
 			}
 			place_ores(out, origin, size);
+		}
+		if (oy <= max_h + 1 && oy + size.y > SEA_LEVEL - 2) {
+			decorate(out, origin, size, heights, biomes);
+			if (reedwood && ids[B_REEDWOOD_CANE] != 0) {
+				canes_decorate(out, origin, size, heights, biomes, ids[B_REEDWOOD_CANE]);
+			}
+		}
+		if (seabed && min_h < SEA_LEVEL - 3 && oy <= SEA_LEVEL && oy + size.y > min_h) {
+			seabed_decorate(out, origin, size, heights, biomes);
+		}
+		if (oy + size.y > SEA_LEVEL - 4 && oy <= max_h + 16) {
+			place_trees(out, origin, size);
+			if (pale_hollows && new_biomes) {
+				pale(out, origin, size);
+			}
+		}
+		if (tall_flora && oy <= max_h + 1 && oy + size.y > SEA_LEVEL - 2) {
+			flora_decorate(out, origin, size, heights, biomes);
 		}
 	}
 };
@@ -946,9 +2512,18 @@ std::shared_ptr<const VoxelGeneratorTobyCraft::State> VoxelGeneratorTobyCraft::m
 	state->ravines = settings.ravines;
 	state->stone_palette = settings.stone_palette;
 	state->aquifers = settings.aquifers;
+	state->more_flowers = settings.more_flowers;
+	state->cold_fruit = settings.cold_fruit;
+	state->seabed = settings.seabed;
+	state->glow_pods = settings.glow_pods;
+	state->hush = settings.hush;
+	state->pale_hollows = settings.pale_hollows;
+	state->reedwood = settings.reedwood;
+	state->tall_flora = settings.tall_flora;
 	for (int i = 0; i < B_COUNT; ++i) {
 		state->ids[i] = settings.block_ids.get(String(BLOCK_KEYS[i]), 0);
 	}
+	state->load_decoration(settings.block_ids);
 	const PackedInt32Array bands = settings.block_ids.get(String("mesa_bands"), PackedInt32Array());
 	for (int i = 0; i < MESA_BAND_COUNT; ++i) {
 		state->mesa_bands[i] = i < bands.size() ? bands[i] : 0;
@@ -1042,6 +2617,14 @@ TOBYCRAFT_BOOL_SETTING(cave_biomes)
 TOBYCRAFT_BOOL_SETTING(ravines)
 TOBYCRAFT_BOOL_SETTING(stone_palette)
 TOBYCRAFT_BOOL_SETTING(aquifers)
+TOBYCRAFT_BOOL_SETTING(more_flowers)
+TOBYCRAFT_BOOL_SETTING(cold_fruit)
+TOBYCRAFT_BOOL_SETTING(seabed)
+TOBYCRAFT_BOOL_SETTING(glow_pods)
+TOBYCRAFT_BOOL_SETTING(hush)
+TOBYCRAFT_BOOL_SETTING(pale_hollows)
+TOBYCRAFT_BOOL_SETTING(reedwood)
+TOBYCRAFT_BOOL_SETTING(tall_flora)
 
 #undef TOBYCRAFT_BOOL_SETTING
 
@@ -1117,6 +2700,22 @@ void VoxelGeneratorTobyCraft::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_stone_palette"), &Self::get_stone_palette);
 	ClassDB::bind_method(D_METHOD("set_aquifers", "enabled"), &Self::set_aquifers);
 	ClassDB::bind_method(D_METHOD("get_aquifers"), &Self::get_aquifers);
+	ClassDB::bind_method(D_METHOD("set_more_flowers", "enabled"), &Self::set_more_flowers);
+	ClassDB::bind_method(D_METHOD("get_more_flowers"), &Self::get_more_flowers);
+	ClassDB::bind_method(D_METHOD("set_cold_fruit", "enabled"), &Self::set_cold_fruit);
+	ClassDB::bind_method(D_METHOD("get_cold_fruit"), &Self::get_cold_fruit);
+	ClassDB::bind_method(D_METHOD("set_seabed", "enabled"), &Self::set_seabed);
+	ClassDB::bind_method(D_METHOD("get_seabed"), &Self::get_seabed);
+	ClassDB::bind_method(D_METHOD("set_glow_pods", "enabled"), &Self::set_glow_pods);
+	ClassDB::bind_method(D_METHOD("get_glow_pods"), &Self::get_glow_pods);
+	ClassDB::bind_method(D_METHOD("set_hush", "enabled"), &Self::set_hush);
+	ClassDB::bind_method(D_METHOD("get_hush"), &Self::get_hush);
+	ClassDB::bind_method(D_METHOD("set_pale_hollows", "enabled"), &Self::set_pale_hollows);
+	ClassDB::bind_method(D_METHOD("get_pale_hollows"), &Self::get_pale_hollows);
+	ClassDB::bind_method(D_METHOD("set_reedwood", "enabled"), &Self::set_reedwood);
+	ClassDB::bind_method(D_METHOD("get_reedwood"), &Self::get_reedwood);
+	ClassDB::bind_method(D_METHOD("set_tall_flora", "enabled"), &Self::set_tall_flora);
+	ClassDB::bind_method(D_METHOD("get_tall_flora"), &Self::get_tall_flora);
 	ClassDB::bind_method(D_METHOD("set_ores", "ores"), &Self::set_ores);
 	ClassDB::bind_method(D_METHOD("get_ores"), &Self::get_ores);
 	ClassDB::bind_method(D_METHOD("set_stone_blobs", "blobs"), &Self::set_stone_blobs);
@@ -1145,6 +2744,14 @@ void VoxelGeneratorTobyCraft::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ravines"), "set_ravines", "get_ravines");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "stone_palette"), "set_stone_palette", "get_stone_palette");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "aquifers"), "set_aquifers", "get_aquifers");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "more_flowers"), "set_more_flowers", "get_more_flowers");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cold_fruit"), "set_cold_fruit", "get_cold_fruit");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "seabed"), "set_seabed", "get_seabed");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "glow_pods"), "set_glow_pods", "get_glow_pods");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "hush"), "set_hush", "get_hush");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "pale_hollows"), "set_pale_hollows", "get_pale_hollows");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "reedwood"), "set_reedwood", "get_reedwood");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "tall_flora"), "set_tall_flora", "get_tall_flora");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "ores"), "set_ores", "get_ores");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "stone_blobs"), "set_stone_blobs", "get_stone_blobs");
 	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "underrock_ores"), "set_underrock_ores", "get_underrock_ores");
