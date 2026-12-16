@@ -237,3 +237,11 @@ jobs:
             2>&1 | tee tests.log
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "Voxel tests end" tests.log
+
+      - name: Check the TobyCraft generator against its GDScript reference
+        shell: bash
+        run: |
+          # Fork addition: VoxelGeneratorTobyCraft must generate the same voxels as worldgen.gd (see FORK.md).
+          ./Godot_v${GODOT_VERSION}_win64_console.exe --headless --path project -s res://tests/tobycraft/parity.gd 2>&1 | tee parity.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "PARITY OK" parity.log
