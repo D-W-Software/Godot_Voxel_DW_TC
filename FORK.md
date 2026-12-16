@@ -87,14 +87,17 @@ git checkout project/
 - Seeds: `12345`, `-987654321`, `20261215`.
 - Blocks (16^3, per seed): origins x, z in {-1600, -752, 96, 944} (a 4 x 4 grid), each at y -64 (bedrock), -16 (sea
   floor), 0 (sea level) and the block holding the ground at the column's middle (`floor(height_at(x + 8, z + 8) / 16) * 16`,
-  or 16 if that is one of the others): 64 blocks.
+  or 16 if that is one of the others): 64 blocks. Then 8 blocks through the middles of the first 8 ravines
+  (`ravine_in_cell` over cells -20..20, z then x), which the grid may miss.
 - World types and features: `default` with every feature flag on and with all off, `large_biomes`, `tall_peaks`,
   `islands` and `flat` with every flag on.
 - Columns: 4096 per seed and world type, x and z uniform in [-20000, 20000] from `RandomNumberGenerator` seeded with
   the world seed.
 
-Caves, ravines, ores and decoration are not ported yet, so neither side generates them. The CI test job runs the
-harness after the unit tests.
+- Ores, stone blobs and Underrock ores: the game's lists at the fixture's commit, with stand-in voxel ids (`parity.gd`).
+
+Chime geodes, cave biome decoration and the rest of decoration are not ported yet, so neither side generates them.
+The CI test job runs the harness after the unit tests.
 
 ## CI and artifacts
 
@@ -148,6 +151,7 @@ One line per patch: what, why, and whether it should go upstream.
 - `engine/voxel_engine_gd.cpp`: the `voxel/threads/*` project settings are read with `get_setting_with_override`, so feature-tag overrides such as `.mobile` apply. Bug fix: send upstream.
 - `engine/voxel_engine_gd.cpp`, `doc/classes/VoxelEngine.xml`: `VoxelEngine.get_main_thread_time_budget_usec` / `set_main_thread_time_budget_usec` are bound and documented, so scripts can change the main-thread time budget at runtime. Send upstream.
 - `generators/tobycraft/`, `doc/classes/VoxelGeneratorTobyCraft.xml`, `project/tests/tobycraft/`: `VoxelGeneratorTobyCraft`,
-  a native port of TobyCraft's terrain generator (heights, biomes, surface; caves, ores and decoration to follow),
+  a native port of TobyCraft's terrain generator (heights, biomes, surface, caves, ravines, stone blobs, ores;
+  geodes and decoration to follow),
   registered with the basic generators, and its parity harness against the GDScript reference, run by the CI test
   job. Why: generating in GDScript costs several ms a block (audit row 5). Upstream: no (game-specific).

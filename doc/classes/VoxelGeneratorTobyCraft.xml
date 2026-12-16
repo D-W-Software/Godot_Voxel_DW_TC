@@ -4,9 +4,9 @@
 		Native terrain generator of the game TobyCraft (D-W-Software fork).
 	</brief_description>
 	<description>
-		Generates the same blocky terrain as TobyCraft's GDScript generator ([code]game/features/world/worldgen.gd[/code]): continent, hill and mountain noise heights, climate and variant-noise biomes, surface layers, water, ice and the bedrock floor, in the [constant VoxelBuffer.CHANNEL_TYPE] channel, at LOD 0 only. Caves, ravines, ores, decoration, trees and structures are not generated yet.
+		Generates the same blocky terrain as TobyCraft's GDScript generator ([code]game/features/world/worldgen.gd[/code]): continent, hill and mountain noise heights, climate and variant-noise biomes, surface layers, water, ice and the bedrock floor, caves (with lava at the bottom and flooded pockets), ravines, stone blobs and ores, in the [constant VoxelBuffer.CHANNEL_TYPE] channel, at LOD 0 only. Chime geodes, decoration, trees and structures are not generated yet.
 		It uses the engine's [FastNoiseLite] with the script's settings, so it matches the script voxel for voxel; [code]project/tests/tobycraft/parity.gd[/code] checks that.
-		Set [member block_ids] before generating: voxel ids of the game's blocks, by name.
+		Set [member block_ids], [member ores], [member stone_blobs] and [member underrock_ores] before generating: voxel ids of the game's blocks and its ore and stone blob rules.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -39,7 +39,10 @@
 	</methods>
 	<members>
 		<member name="block_ids" type="Dictionary" setter="set_block_ids" getter="get_block_ids" default="{}">
-			Voxel ids by block name: [code]stone[/code], [code]dirt[/code], [code]grass[/code], [code]snowy_grass[/code], [code]sand[/code], [code]desert_sand[/code], [code]gravel[/code], [code]clay[/code], [code]sandstone[/code], [code]desert_stone[/code], [code]bedrock[/code], [code]ice[/code], [code]water[/code] (the id of the full water state), [code]snow_block[/code], [code]underrock[/code], [code]mud[/code], [code]fungal_turf[/code], [code]red_sand[/code]; and [code]mesa_bands[/code], a [PackedInt32Array] of the 12 fired clay ids of the redrock mesa bands, bottom to top. A missing name generates air.
+			Voxel ids by block name: [code]stone[/code], [code]dirt[/code], [code]grass[/code], [code]snowy_grass[/code], [code]sand[/code], [code]desert_sand[/code], [code]gravel[/code], [code]clay[/code], [code]sandstone[/code], [code]desert_stone[/code], [code]bedrock[/code], [code]ice[/code], [code]water[/code] (the id of the full water state), [code]snow_block[/code], [code]underrock[/code], [code]mud[/code], [code]fungal_turf[/code], [code]red_sand[/code], [code]lava[/code]; and [code]mesa_bands[/code], a [PackedInt32Array] of the 12 fired clay ids of the redrock mesa bands, bottom to top. A missing name generates air.
+		</member>
+		<member name="aquifers" type="bool" setter="set_aquifers" getter="get_aquifers" default="false">
+			Caves under some land fill with water below a local water table (world feature [code]aquifers[/code]).
 		</member>
 		<member name="cave_biomes" type="bool" setter="set_cave_biomes" getter="get_cave_biomes" default="false">
 			Fills the stone below about y -8 with underrock (the game's world feature [code]cave_biomes[/code]).
@@ -56,11 +59,26 @@
 		<member name="new_biomes" type="bool" setter="set_new_biomes" getter="get_new_biomes" default="false">
 			The variant-noise biomes: blossom grove, mangrove mire, shade wood, redrock mesa, fungal isle, frost spires, dappled forest (world feature [code]new_biomes[/code]).
 		</member>
+		<member name="ores" type="Array" setter="set_ores" getter="get_ores" default="[]">
+			The script's [code]WorldGen.ORES[/code], in its order (the order changes where ores go): one [Array] per ore, [code][voxel id, clusters per 16^3 block, cluster size, lowest y, highest y][/code]. Ores replace stone only (and underrock, by [member underrock_ores]).
+		</member>
+		<member name="ravines" type="bool" setter="set_ravines" getter="get_ravines" default="false">
+			Deep, narrow ravines underground (world feature [code]ravines[/code]).
+		</member>
 		<member name="rivers" type="bool" setter="set_rivers" getter="get_rivers" default="false">
 			Winding river channels cut through default and large-biome worlds (world feature [code]rivers[/code]; needs [member new_biomes]).
 		</member>
+		<member name="stone_blobs" type="Array" setter="set_stone_blobs" getter="get_stone_blobs" default="[]">
+			The script's [code]WorldGen.STONE_BLOBS[/code], in its order: one [Array] per stone, [code][voxel id, chance in 100 per 16^3 cell, lowest y, highest y][/code]. Used with [member stone_palette].
+		</member>
+		<member name="stone_palette" type="bool" setter="set_stone_palette" getter="get_stone_palette" default="false">
+			Blobs of the [member stone_blobs] stones in plain stone (world feature [code]stone_palette[/code]).
+		</member>
 		<member name="swamp_clay" type="bool" setter="set_swamp_clay" getter="get_swamp_clay" default="false">
 			Clay under swamp ground, and clay and gravel patches on shallow lake and river beds (world feature [code]swamp_clay[/code]).
+		</member>
+		<member name="underrock_ores" type="Dictionary" setter="set_underrock_ores" getter="get_underrock_ores" default="{}">
+			The script's [code]UNDER_ORE[/code]: the voxel id of each ore's underrock twin, by the ore's voxel id. An ore that falls on underrock becomes its twin, or nothing if it has none.
 		</member>
 		<member name="world_seed" type="int" setter="set_world_seed" getter="get_world_seed" default="12345">
 			Seed of the world.
