@@ -5,6 +5,8 @@ namespace zylann::voxel {
 
 VoxelBlockyModelEmpty::VoxelBlockyModelEmpty() {
 	set_collision_aabbs(Span<const AABB>());
+	// Fork patch: empty voxels (air) let light through.
+	set_light_opacity(0);
 }
 
 void VoxelBlockyModelEmpty::bake(blocky::ModelBakingContext &ctx) const {

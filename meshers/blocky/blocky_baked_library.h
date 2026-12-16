@@ -131,6 +131,9 @@ struct BakedModel {
 	uint32_t box_collision_mask;
 	uint32_t tags_mask;
 	StdVector<AABB> box_collision_aabbs;
+	// Fork patch: 0..15 each.
+	uint8_t light_emission = 0;
+	uint8_t light_opacity = 0;
 
 	inline void clear() {
 		model.clear();

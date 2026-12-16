@@ -1,0 +1,14 @@
+#ifndef VOXEL_TEST_VOXEL_LIGHT_H
+#define VOXEL_TEST_VOXEL_LIGHT_H
+
+namespace zylann::voxel::tests {
+
+void test_voxel_light_torch_in_closed_room();
+void test_voxel_light_open_and_close_wall();
+void test_voxel_light_sky_under_overhang();
+void test_voxel_light_remove_source();
+void test_voxel_light_across_block_borders();
+
+} // namespace zylann::voxel::tests
+
+#endif // VOXEL_TEST_VOXEL_LIGHT_H
