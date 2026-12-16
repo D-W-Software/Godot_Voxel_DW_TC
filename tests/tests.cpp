@@ -82,6 +82,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_light_remove_source);
 	VOXEL_TEST(test_voxel_light_across_block_borders);
 	VOXEL_TEST(test_voxel_light_baked_model_properties);
+	VOXEL_TEST(test_voxel_mesher_blocky_light);
+	VOXEL_TEST(test_voxel_mesher_blocky_light_disabled);
 	VOXEL_TEST(test_encode_weights_packed_u16);
 	VOXEL_TEST(test_copy_3d_region_zxy);
 	VOXEL_TEST(test_voxel_graph_invalid_connection);
