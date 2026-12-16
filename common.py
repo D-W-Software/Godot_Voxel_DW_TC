@@ -276,6 +276,7 @@ def get_sources(env, is_editor_build):
         
         sources += [
             "generators/simple/*.cpp",
+            "generators/tobycraft/*.cpp",
         ]
 
     if voxel_mesh_sdf_enabled:
