@@ -2,9 +2,13 @@
 #include "../../meshers/blocky/voxel_blocky_fluid.h"
 #include "../../meshers/blocky/voxel_blocky_library.h"
 #include "../../meshers/blocky/voxel_blocky_model_fluid.h"
+#include "../../meshers/blocky/voxel_blocky_model_cube.h"
+#include "../../meshers/blocky/voxel_blocky_model_empty.h"
 #include "../../meshers/blocky/voxel_blocky_model_mesh.h"
+#include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../storage/voxel_data.h"
 #include "../../storage/voxel_light.h"
+#include "../../util/godot/classes/rendering_server.h"
 #include "../../util/io/log.h"
 #include "../../util/memory/memory.h"
 #include "../../util/string/format.h"
@@ -408,6 +412,133 @@ void test_voxel_light_baked_model_properties() {
 	ZN_TEST_ASSERT(baked.models[water_id].light_emission == 3);
 	ZN_TEST_ASSERT(baked.models[torch_id].light_opacity == 1);
 	ZN_TEST_ASSERT(baked.models[torch_id].light_emission == 14);
+}
+
+namespace {
+
+struct BlockyLightMeshTest {
+	Ref<VoxelMesherBlocky> mesher;
+	VoxelBuffer buffer{ VoxelBuffer::ALLOCATOR_DEFAULT };
+
+	BlockyLightMeshTest() {
+		Ref<VoxelBlockyLibrary> library;
+		library.instantiate();
+		{
+			Ref<VoxelBlockyModelEmpty> air;
+			air.instantiate();
+			library->add_model(air);
+		}
+		{
+			Ref<VoxelBlockyModelCube> cube;
+			cube.instantiate();
+			library->add_model(cube);
+		}
+		library->bake();
+		mesher.instantiate();
+		mesher->set_library(library);
+		// Light opacity defaults: air 0, cube 15 (blocks all light)
+
+		// One cube in the middle of a 3x3x3 buffer (1 voxel of padding: only the middle voxel is meshed)
+		buffer.create(Vector3i(3, 3, 3));
+		buffer.set_channel_depth(light::CHANNEL, VoxelBuffer::DEPTH_8_BIT);
+		buffer.set_voxel(STONE, Vector3i(1, 1, 1), VoxelBuffer::CHANNEL_TYPE);
+		// The layer above the cube is in full sky light...
+		for (int z = 0; z < 3; ++z) {
+			for (int x = 0; x < 3; ++x) {
+				buffer.set_voxel(light::pack(15, 0), Vector3i(x, 2, z), light::CHANNEL);
+			}
+		}
+		// ...with a block light source in one corner...
+		buffer.set_voxel(light::pack(15, 15), Vector3i(2, 2, 2), light::CHANNEL);
+		// ...and an opaque cube (light 0) in the opposite corner, which must not darken its neighbors
+		buffer.set_voxel(STONE, Vector3i(0, 2, 0), VoxelBuffer::CHANNEL_TYPE);
+		buffer.set_voxel(0, Vector3i(0, 2, 0), light::CHANNEL);
+	}
+
+	void build(VoxelMesher::Output &output) {
+		VoxelMesher::Input input{ buffer, nullptr, Vector3i(), 0, false };
+		mesher->build(output, input);
+		ZN_TEST_ASSERT(output.surfaces.size() == 1);
+	}
+};
+
+} // namespace
+
+void test_voxel_mesher_blocky_light() {
+	BlockyLightMeshTest test;
+	test.mesher->set_light_enabled(true);
+	ZN_TEST_ASSERT((test.mesher->get_used_channels_mask() & (1 << light::CHANNEL)) != 0);
+
+	VoxelMesher::Output output;
+	test.build(output);
+
+	ZN_TEST_ASSERT(
+			(output.mesh_flags & (RenderingServerEnums::ARRAY_CUSTOM_RG_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT)) != 0
+	);
+	const Array &arrays = output.surfaces[0].arrays;
+	const PackedVector3Array positions = arrays[Mesh::ARRAY_VERTEX];
+	const PackedVector3Array normals = arrays[Mesh::ARRAY_NORMAL];
+	const PackedFloat32Array light = arrays[Mesh::ARRAY_CUSTOM0];
+	ZN_TEST_ASSERT(light.size() == positions.size() * 2);
+
+	// Vertices of the top face (y = 1 in mesh space, the cube's origin is at 0)
+	unsigned int top_vertex_count = 0;
+	for (int i = 0; i < positions.size(); ++i) {
+		const Vector3 p = positions[i];
+		if (normals[i] != Vector3(0, 1, 0) || !Math::is_equal_approx(p.y, real_t(1))) {
+			continue;
+		}
+		++top_vertex_count;
+		const float sky = light[i * 2];
+		const float block = light[i * 2 + 1];
+		// Every corner averages the voxels around it that let light through, all in full sky light
+		ZN_TEST_ASSERT(Math::is_equal_approx(sky, 1.f));
+		if (Math::is_equal_approx(p.x, real_t(1)) && Math::is_equal_approx(p.z, real_t(1))) {
+			// Next to the light source: (0 + 0 + 0 + 15) / 4 / 15
+			ZN_TEST_ASSERT(Math::is_equal_approx(block, 0.25f));
+		} else {
+			ZN_TEST_ASSERT(Math::is_equal_approx(block, 0.f));
+		}
+	}
+	ZN_TEST_ASSERT(top_vertex_count == 4);
+
+	// Side faces see the unlit layer around the cube (light 0) and the lit layer above: the top corners of the +X
+	// face average (1,1,1)-side voxels at y = 1 (0) and y = 2 (15)
+	for (int i = 0; i < positions.size(); ++i) {
+		const Vector3 p = positions[i];
+		if (normals[i] != Vector3(1, 0, 0)) {
+			continue;
+		}
+		const float sky = light[i * 2];
+		if (Math::is_equal_approx(p.y, real_t(1))) {
+			ZN_TEST_ASSERT(Math::is_equal_approx(sky, 0.5f));
+		} else {
+			ZN_TEST_ASSERT(Math::is_equal_approx(sky, 0.f));
+		}
+	}
+}
+
+void test_voxel_mesher_blocky_light_disabled() {
+	BlockyLightMeshTest test;
+	ZN_TEST_ASSERT((test.mesher->get_used_channels_mask() & (1 << light::CHANNEL)) == 0);
+
+	VoxelMesher::Output output_off;
+	test.build(output_off);
+	ZN_TEST_ASSERT((output_off.mesh_flags & (Mesh::ARRAY_FORMAT_CUSTOM_MASK << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT)) == 0);
+	const Array &arrays_off = output_off.surfaces[0].arrays;
+	ZN_TEST_ASSERT(arrays_off[Mesh::ARRAY_CUSTOM0].get_type() == Variant::NIL);
+
+	// Turning light on adds CUSTOM0 and changes nothing else
+	test.mesher->set_light_enabled(true);
+	VoxelMesher::Output output_on;
+	test.build(output_on);
+	const Array &arrays_on = output_on.surfaces[0].arrays;
+	const Mesh::ArrayType compared_arrays[] = {
+		Mesh::ARRAY_VERTEX, Mesh::ARRAY_NORMAL, Mesh::ARRAY_TEX_UV, Mesh::ARRAY_COLOR, Mesh::ARRAY_INDEX
+	};
+	for (const Mesh::ArrayType array_index : compared_arrays) {
+		ZN_TEST_ASSERT(arrays_on[array_index] == arrays_off[array_index]);
+	}
 }
 
 } // namespace zylann::voxel::tests

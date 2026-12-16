@@ -9,6 +9,8 @@ void test_voxel_light_sky_under_overhang();
 void test_voxel_light_remove_source();
 void test_voxel_light_across_block_borders();
 void test_voxel_light_baked_model_properties();
+void test_voxel_mesher_blocky_light();
+void test_voxel_mesher_blocky_light_disabled();
 
 } // namespace zylann::voxel::tests
 

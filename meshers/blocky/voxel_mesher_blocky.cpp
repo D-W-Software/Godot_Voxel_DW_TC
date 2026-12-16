@@ -1,7 +1,9 @@
 #include "voxel_mesher_blocky.h"
 #include "../../constants/cube_tables.h"
 #include "../../storage/voxel_buffer.h"
+#include "../../storage/voxel_light.h"
 #include "../../util/containers/span.h"
+#include "../../util/godot/classes/rendering_server.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/packed_arrays.h"
 #include "../../util/macros.h"
@@ -33,6 +35,50 @@ inline bool contributes_to_ao(const BakedLibrary &lib, uint32_t voxel_id) {
 	return true;
 }
 
+// Fork patch: reads the light channel (see storage/voxel_light.h) of the padded input buffer.
+struct LightSampler {
+	Span<const uint8_t> data;
+	uint8_t uniform_value = 0;
+	bool enabled = false;
+
+	static LightSampler create(const VoxelBuffer &voxels, bool enabled) {
+		LightSampler sampler;
+		if (!enabled) {
+			return sampler;
+		}
+		if (voxels.get_channel_depth(light::CHANNEL) != VoxelBuffer::DEPTH_8_BIT) {
+			ZN_PRINT_ERROR_ONCE("VoxelMesherBlocky: the light channel must be 8-bit, light is not baked");
+			return sampler;
+		}
+		sampler.enabled = true;
+		if (voxels.get_channel_compression(light::CHANNEL) == VoxelBuffer::COMPRESSION_UNIFORM) {
+			sampler.uniform_value = voxels.get_voxel(Vector3i(), light::CHANNEL);
+		} else if (!voxels.get_channel_as_bytes_read_only(light::CHANNEL, sampler.data)) {
+			sampler.enabled = false;
+		}
+		return sampler;
+	}
+
+	inline uint8_t get(unsigned int voxel_index) const {
+		return data.size() > 0 ? data[voxel_index] : uniform_value;
+	}
+};
+
+// Light stored in voxels that block all light is always 0, so it must not darken their neighbors.
+inline bool is_light_opaque(const BakedLibrary &lib, uint32_t voxel_id) {
+	return voxel_id < lib.models.size() && lib.models[voxel_id].light_opacity >= light::MAX_LEVEL;
+}
+
+inline void append_light(StdVector<float> &dst, float sky, float block, unsigned int count) {
+	const unsigned int append_index = dst.size();
+	dst.resize(append_index + count * 2);
+	float *w = dst.data() + append_index;
+	for (unsigned int i = 0; i < count; ++i) {
+		w[i * 2] = sky;
+		w[i * 2 + 1] = block;
+	}
+}
+
 StdVector<int> &get_tls_index_offsets() {
 	static thread_local StdVector<int> tls_index_offsets;
 	return tls_index_offsets;
@@ -47,7 +93,8 @@ void generate_mesh(
 		const BakedLibrary &library,
 		const bool bake_occlusion,
 		const float baked_occlusion_darkness,
-		const TintSampler tint_sampler
+		const TintSampler tint_sampler,
+		const LightSampler &light_sampler
 ) {
 	// TODO Optimization: not sure if this mandates a template function. There is so much more happening in this
 	// function other than reading voxels, although reading is on the hottest path. It needs to be profiled. If
@@ -276,6 +323,61 @@ void generate_mesh(
 						}
 					}
 
+					// Fork patch: smooth light. Each corner of the face averages the light of the 4 voxels touching
+					// it in front of the face (like ambient occlusion), skipping voxels that block all light.
+					float corner_sky[4];
+					float corner_block[4];
+
+					if (light_sampler.enabled) {
+						const unsigned int front_index = voxel_index + side_neighbor_lut[side];
+
+						for (unsigned int j = 0; j < 4; ++j) {
+							const unsigned int corner = Cube::g_side_corners[side][j];
+							unsigned int sky_sum = 0;
+							unsigned int block_sum = 0;
+							unsigned int count = 0;
+
+							auto add_sample = [&](unsigned int i) {
+								const uint8_t v = light_sampler.get(i);
+								sky_sum += light::get_sky(v);
+								block_sum += light::get_block(v);
+								++count;
+							};
+
+							if (!is_light_opaque(library, type_buffer[front_index])) {
+								add_sample(front_index);
+							}
+							unsigned int opaque_edges = 0;
+							for (unsigned int k = 0; k < 4; ++k) {
+								const unsigned int edge = Cube::g_side_edges[side][k];
+								if (Cube::g_edge_corners[edge][0] != corner &&
+										Cube::g_edge_corners[edge][1] != corner) {
+									continue;
+								}
+								const unsigned int edge_index = voxel_index + edge_neighbor_lut[edge];
+								if (is_light_opaque(library, type_buffer[edge_index])) {
+									++opaque_edges;
+								} else {
+									add_sample(edge_index);
+								}
+							}
+							// Light does not leak diagonally between two opaque voxels
+							if (opaque_edges < 2) {
+								const unsigned int corner_index = voxel_index + corner_neighbor_lut[corner];
+								if (!is_light_opaque(library, type_buffer[corner_index])) {
+									add_sample(corner_index);
+								}
+							}
+							if (count == 0) {
+								add_sample(front_index);
+							}
+
+							const float k = 1.f / static_cast<float>(count * light::MAX_LEVEL);
+							corner_sky[j] = static_cast<float>(sky_sum) * k;
+							corner_block[j] = static_cast<float>(block_sum) * k;
+						}
+					}
+
 					// Subtracting 1 because the data is padded
 					const Vector3f pos(x - 1, y - 1, z - 1);
 
@@ -372,6 +474,40 @@ void generate_mesh(
 							}
 						}
 
+						if (light_sampler.enabled) {
+							// Fork patch: blend the corners' light at the vertex position on the face
+							const int append_index = arrays.light.size();
+							arrays.light.resize(arrays.light.size() + vertex_count * 2);
+							float *w = arrays.light.data() + append_index;
+							for (unsigned int i = 0; i < vertex_count; ++i) {
+								const Vector3f vp = side_positions[i];
+								const float px = math::clamp(vp.x, 0.f, 1.f);
+								const float py = math::clamp(vp.y, 0.f, 1.f);
+								const float pz = math::clamp(vp.z, 0.f, 1.f);
+								float sky = 0.f;
+								float block = 0.f;
+								float weight_sum = 0.f;
+								for (unsigned int j = 0; j < 4; ++j) {
+									const Vector3f cp = Cube::g_corner_position[Cube::g_side_corners[side][j]];
+									const float weight = (1.f - math::abs(px - cp.x)) * (1.f - math::abs(py - cp.y)) *
+											(1.f - math::abs(pz - cp.z));
+									sky += corner_sky[j] * weight;
+									block += corner_block[j] * weight;
+									weight_sum += weight;
+								}
+								if (weight_sum > 0.f) {
+									sky /= weight_sum;
+									block /= weight_sum;
+								} else {
+									sky = 0.25f * (corner_sky[0] + corner_sky[1] + corner_sky[2] + corner_sky[3]);
+									block = 0.25f *
+											(corner_block[0] + corner_block[1] + corner_block[2] + corner_block[3]);
+								}
+								w[i * 2] = sky;
+								w[i * 2 + 1] = block;
+							}
+						}
+
 						const StdVector<int> &side_indices = side_surface.indices;
 						const unsigned int index_count = side_indices.size();
 
@@ -449,6 +585,30 @@ void generate_mesh(
 						arrays.positions.push_back(positions[i] + pos);
 						// TODO handle ambient occlusion on inner parts
 						arrays.colors.push_back(modulate_color);
+					}
+
+					if (light_sampler.enabled) {
+						// Fork patch: inner geometry takes the light of its own voxel, or of its brightest neighbors
+						// if the voxel blocks all light (its own light is then 0)
+						uint8_t sky = 0;
+						uint8_t block = 0;
+						if (is_light_opaque(library, voxel_id)) {
+							for (unsigned int side = 0; side < Cube::SIDE_COUNT; ++side) {
+								const uint8_t v = light_sampler.get(voxel_index + side_neighbor_lut[side]);
+								sky = math::max(sky, light::get_sky(v));
+								block = math::max(block, light::get_block(v));
+							}
+						} else {
+							const uint8_t v = light_sampler.get(voxel_index);
+							sky = light::get_sky(v);
+							block = light::get_block(v);
+						}
+						append_light(
+								arrays.light,
+								static_cast<float>(sky) / light::MAX_LEVEL,
+								static_cast<float>(block) / light::MAX_LEVEL,
+								vertex_count
+						);
 					}
 
 					const StdVector<int> &indices = surface.indices;
@@ -563,6 +723,16 @@ void VoxelMesherBlocky::set_tint_mode(const VoxelMesherBlocky::TintMode new_mode
 	_parameters.tint_mode = new_mode;
 }
 
+void VoxelMesherBlocky::set_light_enabled(bool enable) {
+	RWLockWrite wlock(_parameters_lock);
+	_parameters.light_enabled = enable;
+}
+
+bool VoxelMesherBlocky::is_light_enabled() const {
+	RWLockRead rlock(_parameters_lock);
+	return _parameters.light_enabled;
+}
+
 void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::Input &input) {
 	const VoxelBuffer::ChannelId channel = VoxelBuffer::CHANNEL_TYPE;
 	Parameters params;
@@ -638,6 +808,7 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 	}
 
 	unsigned int material_count = 0;
+	blocky::LightSampler light_sampler;
 	{
 		// We can only access baked data. Only this data is made for multithreaded access.
 		RWLockRead lock(params.library->get_baked_data_rw_lock());
@@ -652,6 +823,8 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 		const blocky::TintSampler tint_sampler =
 				blocky::TintSampler::create(voxels, static_cast<blocky::TintSampler::Mode>(params.tint_mode));
 
+		light_sampler = blocky::LightSampler::create(voxels, params.light_enabled);
+
 		switch (channel_depth) {
 			case VoxelBuffer::DEPTH_8_BIT:
 				blocky::generate_mesh(
@@ -662,7 +835,8 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 						library_baked_data,
 						params.bake_occlusion,
 						baked_occlusion_darkness,
-						tint_sampler
+						tint_sampler,
+						light_sampler
 				);
 				if (input.lod_index > 0) {
 					blocky::append_skirts(
@@ -681,7 +855,8 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 						library_baked_data,
 						params.bake_occlusion,
 						baked_occlusion_darkness,
-						tint_sampler
+						tint_sampler,
+						light_sampler
 				);
 				if (input.lod_index > 0) {
 					blocky::append_skirts(model_ids, block_size, arrays_per_material, library_baked_data, tint_sampler);
@@ -707,6 +882,11 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 				p = p * lod_scale;
 			}
 		}
+	}
+
+	if (light_sampler.enabled) {
+		// Fork patch
+		output.mesh_flags |= (RenderingServerEnums::ARRAY_CUSTOM_RG_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT);
 	}
 
 	// TODO Optimization: we could return a single byte array and use Mesh::add_surface down the line?
@@ -742,6 +922,20 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 					PackedFloat32Array tangents;
 					copy_to(tangents, to_span_const(arrays.tangents));
 					mesh_arrays[Mesh::ARRAY_TANGENT] = tangents;
+				}
+
+				if (light_sampler.enabled) {
+					// Fork patch: light in CUSTOM0 (R = sky, G = block). LOD skirts carry no light: give them full
+					// sky light.
+					PackedFloat32Array custom0;
+					copy_to(custom0, to_span_const(arrays.light));
+					const unsigned int light_size = arrays.light.size();
+					custom0.resize(arrays.positions.size() * 2);
+					for (unsigned int i = light_size; i < static_cast<unsigned int>(custom0.size()); i += 2) {
+						custom0.set(i, 1.f);
+						custom0.set(i + 1, 0.f);
+					}
+					mesh_arrays[Mesh::ARRAY_CUSTOM0] = custom0;
 				}
 			}
 
@@ -834,6 +1028,10 @@ int VoxelMesherBlocky::get_used_channels_mask() const {
 			ZN_PRINT_ERROR_ONCE("Unknown tint mode");
 			break;
 	}
+	if (is_light_enabled()) {
+		// Fork patch
+		mask |= (1 << light::CHANNEL);
+	}
 	return mask;
 }
 
@@ -925,6 +1123,11 @@ void VoxelMesherBlocky::_bind_methods() {
 			"set_tint_mode",
 			"get_tint_mode"
 	);
+
+	// Fork patch
+	ClassDB::bind_method(D_METHOD("set_light_enabled", "enabled"), &VoxelMesherBlocky::set_light_enabled);
+	ClassDB::bind_method(D_METHOD("is_light_enabled"), &VoxelMesherBlocky::is_light_enabled);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "light_enabled"), "set_light_enabled", "is_light_enabled");
 
 	ADD_GROUP("Shadow Occluders", "shadow_occluder_");
 
