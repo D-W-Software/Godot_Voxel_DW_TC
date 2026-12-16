@@ -10,9 +10,12 @@ const LAMP := 2
 const LAMP_EMISSION := 14
 const LAMP_POS := Vector3i(4, 6, 4)
 const TIMEOUT_FRAMES := 3000
+## Frames without block_light_changed after which the terrain's light is taken as settled.
+const SETTLE_FRAMES := 60
 
 var _terrain: VoxelTerrain
 var _notified := {}
+var _frames_since_notified := 0
 var _failed := false
 
 
@@ -48,16 +51,24 @@ func _make_terrain() -> VoxelTerrain:
 	terrain.generator = generator
 	terrain.max_view_distance = 32
 	terrain.light_enabled = true
-	terrain.block_light_changed.connect(func(bpos: Vector3i): _notified[bpos] = true)
+	terrain.block_light_changed.connect(_on_block_light_changed)
 	return terrain
 
 
-## Waits until the block holding `pos` was lit (block_light_changed). Returns false on timeout.
+func _on_block_light_changed(bpos: Vector3i) -> void:
+	_notified[bpos] = true
+	_frames_since_notified = 0
+
+
+## Waits until the block holding `pos` was lit (block_light_changed), then until no block's light changed for
+## SETTLE_FRAMES frames (while blocks are still loading around it, later lighting passes refine its light).
+## Returns false on timeout.
 func _wait_lit(pos: Vector3i) -> bool:
 	var bpos := Vector3i((Vector3(pos) / _terrain.get_data_block_size()).floor())
 	for i in TIMEOUT_FRAMES:
-		if _notified.has(bpos):
+		if _notified.has(bpos) and _frames_since_notified >= SETTLE_FRAMES:
 			return true
+		_frames_since_notified += 1
 		await process_frame
 	printerr("FAIL: timed out waiting for block_light_changed on ", bpos)
 	return false
