@@ -111,6 +111,16 @@ those of the first visit. The CI test job runs it; it prints `VIEWER BOX OK`:
 "<godot.exe>" --headless --path project -s res://tests/viewer_box_change.gd
 ```
 
+### Light API test
+
+`project/tests/light_api.gd` lights a small `VoxelTerrain` over flat ground, places a light source in the air and
+removes it, and checks what `VoxelTool.get_voxel_light` reads around it after `VoxelTerrain.block_light_changed`
+(with the release `voxel.gdextension` copied as above; the CI test job runs it too):
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/light_api.gd   # prints "Light API test passed", exit code 0
+```
+
 ## CI and artifacts
 
 `.github/workflows/extension_ci.yml` runs on every push and pull request to `dev` and `master` (and by hand). It calls
@@ -165,6 +175,7 @@ One line per patch: what, why, and whether it should go upstream.
 - Mesh block connectivity (cave culling data): the blocky mesher flood fills each block's open voxels (anything but a full opaque cube) and stores which of its six faces see each other as a 15-bit mask, `VoxelMesher::Output::connectivity_mask`, kept on `VoxelMeshBlockVT` by `VoxelTerrain` at each remesh (`meshers/blocky/blocky_connectivity.*`, `voxel_mesher_blocky.cpp`, `voxel_mesher.h`, per-model opacity baked in `blocky_baked_library.h` / `voxel_blocky_library_base.cpp`, `voxel_terrain.cpp`, `voxel_mesh_block_vt.h`, `tests/voxel/test_blocky_connectivity.*`). Why: hiding blocks the camera cannot see through open space. Upstream: maybe, together with the hiding step (it is only useful with it).
 - Block light and sky light (`storage/voxel_light.*`, `terrain/fixed_lod/voxel_terrain.*`, `meshers/blocky/voxel_blocky_model*`, `meshers/blocky/blocky_baked_library.h`, `doc/classes/VoxelTerrain.xml`, `doc/classes/VoxelBlockyModel.xml`, `tests/voxel/test_voxel_light.*`): `VoxelBlockyModel.light_emission` / `light_opacity` (0-15; `VoxelBlockyModelEmpty` defaults to opacity 0) and `VoxelTerrain.light_enabled` (off by default; nothing runs when off). Light lives in `CHANNEL_DATA5` (sky light high 4 bits, block light low 4 bits) and is computed with breadth-first removal/addition queues on a voxel thread (one lighting task at a time per terrain), after a block loads (its meshing waits for it) and after edits (`post_edit_area`, so `VoxelTool` edits), relighting only what can change and remeshing the blocks whose light changed. Unloaded space above loaded blocks counts as open sky. **Light is recomputed, not saved:** `VoxelTerrain` saves blocks without the light channel and lights loaded blocks like generated ones, so saves stay small and light rules can change without migrating worlds. Why: caves lit by the world itself instead of a box around the player (`docs/voxel_engine_audit.md`). Upstream: maybe, as an optional feature; `VoxelLodTerrain` is not covered.
 - Smooth light in the blocky mesher (`meshers/blocky/voxel_mesher_blocky.*`, `doc/classes/VoxelMesherBlocky.xml`, `tests/voxel/test_voxel_light.*`): `VoxelMesherBlocky.light_enabled` (off by default; nothing changes when off) reads the light channel and writes it per vertex to `CUSTOM0` (RG float: R = sky light, G = block light, 0-1), smoothed like ambient occlusion (each face corner averages the 4 voxels in front of it, skipping voxels of light opacity 15); `COLOR` stays model colour times AO. Needs `VoxelTerrain.light_enabled` for the light to be computed. Why: the game's block shader reads light from the mesh instead of a light-volume texture around the player. Upstream: maybe, with the light channel.
+- Light for scripts (`edition/voxel_tool*.*`, `terrain/fixed_lod/voxel_terrain.cpp`, `constants/voxel_string_names.*`, `doc/classes/VoxelTool.xml`, `doc/classes/VoxelTerrain.xml`, `project/tests/light_api.gd`, CI test job): `VoxelTool.get_voxel_light(pos) -> Vector2i` (sky, block; implemented by `VoxelToolTerrain` and `VoxelToolBuffer`) and the `VoxelTerrain.block_light_changed(position)` signal, emitted once per data block when a lighting pass finishes, for newly lit blocks and blocks whose light changed. Why: gameplay (spawning, growth, visibility) reads the same light the mesher shows. Upstream: maybe, with the light channel.
 - `generators/tobycraft/`, `doc/classes/VoxelGeneratorTobyCraft.xml`, `project/tests/tobycraft/`: `VoxelGeneratorTobyCraft`,
   a native port of TobyCraft's terrain generator (heights, biomes, surface, caves, ravines, stone blobs, ores;
   geodes and decoration to follow),

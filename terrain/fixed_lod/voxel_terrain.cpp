@@ -596,6 +596,21 @@ void VoxelTerrain::process_light() {
 		for (const Vector3i bpos : output->changed_blocks) {
 			try_schedule_mesh_update_from_data(Box3i(bpos * bs, Vector3iUtil::create(bs)));
 		}
+
+		// Tell scripts which blocks have new light: the newly lit blocks and the blocks whose light changed, once
+		// each, if they are still loaded
+		StdVector<Vector3i> &notified_blocks = output->lit_blocks;
+		notified_blocks.insert(notified_blocks.end(), output->changed_blocks.begin(), output->changed_blocks.end());
+		std::sort(notified_blocks.begin(), notified_blocks.end(), [](const Vector3i &a, const Vector3i &b) {
+			return a.x != b.x ? a.x < b.x : (a.y != b.y ? a.y < b.y : a.z < b.z);
+		});
+		notified_blocks.erase(std::unique(notified_blocks.begin(), notified_blocks.end()), notified_blocks.end());
+		const StringName &signal_name = VoxelStringNames::get_singleton().block_light_changed;
+		for (const Vector3i bpos : notified_blocks) {
+			if (_data->has_block(bpos, 0)) {
+				emit_signal(signal_name, bpos);
+			}
+		}
 	}
 
 	if (_light_queued_blocks.empty() && _light_queued_boxes.empty()) {
@@ -2945,6 +2960,8 @@ void VoxelTerrain::_bind_methods() {
 	// TODO Add back access to block, but with an API securing multithreaded access
 	ADD_SIGNAL(MethodInfo("block_loaded", PropertyInfo(Variant::VECTOR3I, "position")));
 	ADD_SIGNAL(MethodInfo("block_unloaded", PropertyInfo(Variant::VECTOR3I, "position")));
+	// Fork patch
+	ADD_SIGNAL(MethodInfo("block_light_changed", PropertyInfo(Variant::VECTOR3I, "position")));
 
 	ADD_SIGNAL(MethodInfo("mesh_block_entered", PropertyInfo(Variant::VECTOR3I, "position")));
 	ADD_SIGNAL(MethodInfo("mesh_block_exited", PropertyInfo(Variant::VECTOR3I, "position")));

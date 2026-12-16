@@ -24,6 +24,7 @@ public:
 	StringName _get_used_channels_mask;
 
 	StringName block_loaded;
+	StringName block_light_changed; // Fork patch
 	StringName block_unloaded;
 
 	StringName mesh_block_entered;
