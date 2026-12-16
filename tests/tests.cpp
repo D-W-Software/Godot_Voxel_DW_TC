@@ -15,6 +15,7 @@
 #include "util/test_threaded_task_runner.h"
 
 #include "voxel/test_block_serializer.h"
+#include "voxel/test_blocky_connectivity.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_octree.h"
@@ -82,6 +83,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_light_remove_source);
 	VOXEL_TEST(test_voxel_light_across_block_borders);
 	VOXEL_TEST(test_voxel_light_baked_model_properties);
+	VOXEL_TEST(test_voxel_mesher_blocky_light);
+	VOXEL_TEST(test_voxel_mesher_blocky_light_disabled);
 	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);
 	VOXEL_TEST(test_voxel_mesh_block_visibility_range);
 	VOXEL_TEST(test_encode_weights_packed_u16);
@@ -144,6 +147,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_flat_map);
 	VOXEL_TEST(test_expression_parser);
 	VOXEL_TEST(test_voxel_mesher_cubes);
+	VOXEL_TEST(test_blocky_connectivity_pair_bits);
+	VOXEL_TEST(test_blocky_connectivity);
+	VOXEL_TEST(test_blocky_connectivity_bench);
 	VOXEL_TEST(test_threaded_task_runner_misc);
 	VOXEL_TEST(test_threaded_task_runner_debug_names);
 	VOXEL_TEST(test_task_priority_values);
