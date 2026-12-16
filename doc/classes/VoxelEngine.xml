@@ -8,6 +8,12 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="get_main_thread_time_budget_usec" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns how much time, in microseconds, the voxel engine may spend each frame on the main thread to process time-spread tasks (such as uploading meshes to the renderer). Its initial value comes from the project setting [code]voxel/threads/main/time_budget_ms[/code].
+			</description>
+		</method>
 		<method name="get_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
@@ -101,6 +107,13 @@
 			<param index="0" name="options" type="Dictionary" />
 			<description>
 				Runs internal unit tests. This function is only available if the voxel engine is compiled with `voxel_tests=true`.
+			</description>
+		</method>
+		<method name="set_main_thread_time_budget_usec">
+			<return type="void" />
+			<param index="0" name="usec" type="int" />
+			<description>
+				Sets how much time, in microseconds, the voxel engine may spend each frame on the main thread to process time-spread tasks (such as uploading meshes to the renderer). Lower values reduce frame time spikes but make terrain appear more slowly. This overrides the project setting [code]voxel/threads/main/time_budget_ms[/code] at runtime.
 			</description>
 		</method>
 		<method name="set_thread_count">
