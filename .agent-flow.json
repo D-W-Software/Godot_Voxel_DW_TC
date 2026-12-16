@@ -1,12 +1,25 @@
 {
-  "rules": [],
-  "humans": [],
-  "checks": [],
+  "rules": [
+    "This is D-W-Software's fork of Zylann/godot_voxel for TobyCraft. Keep it a small set of patches on top of upstream: no reformatting or unrelated refactors, so upstream merges stay cheap.",
+    "Every fork patch gets a line in FORK.md (what, why, whether it should go upstream). Plain bug fixes go in their own small commits so they can be sent upstream.",
+    "Follow upstream's code style (.clang-format) and document new classes, properties and methods in doc/classes.",
+    "The plan and its reasons: docs/voxel_engine_audit.md in D-W-Software/TobyCraft-Godot (read-only from here).",
+    "Commit messages: short imperative summary line, then what and why."
+  ],
+  "humans": [
+    "justabread",
+    "EsotericRyoushi"
+  ],
+  "checks": [
+    "scons platform=windows target=editor -j8   (Windows editor library builds; Visual Studio 2026 C++ tools and SCons are installed)",
+    "The fork's GitHub Actions extension build passes on the pull request (once the CI issue has pointed it at this repository)",
+    "Unit tests in tests/ for the issue's change, run as FORK.md describes"
+  ],
   "release_checklist": [],
   "labels": {},
   "manage": {
     "parallel": 3,
-    "handoff_tokens": 100000
+    "handoff_tokens": 300000
   },
   "release": {
     "auto": true
