@@ -11,6 +11,7 @@
 #include "../../util/containers/container_funcs.h"
 #include "../../util/godot/core/string.h"
 #include "../../util/profiling.h"
+#include "blocky_connectivity.h"
 #include "blocky_fluids_meshing_impl.h"
 #include "blocky_lod_skirts.h"
 #include "blocky_shadow_occluders.h"
@@ -614,6 +615,12 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 		// TODO Handle edge case of uniform block with non-cubic voxels!
 		// If the type of voxel still produces geometry in this situation (which is an absurd use case but not an
 		// error), decompress into a backing array to still allow the use of the same algorithm.
+		{
+			RWLockRead lock(params.library->get_baked_data_rw_lock());
+			output.connectivity_mask = blocky::compute_connectivity_uniform(
+					voxels.get_voxel(Vector3i(), channel), params.library->get_baked_data()
+			);
+		}
 		return;
 
 	} else if (voxels.get_channel_compression(channel) != VoxelBuffer::COMPRESSION_NONE) {
@@ -691,6 +698,13 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 			default:
 				ERR_PRINT("Unsupported voxel depth");
 				return;
+		}
+
+		{
+			ZN_PROFILE_SCOPE_NAMED("Connectivity");
+			output.connectivity_mask = blocky::compute_connectivity(
+					raw_channel, channel_depth, block_size, PADDING, library_baked_data
+			);
 		}
 	}
 

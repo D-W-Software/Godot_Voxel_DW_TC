@@ -183,6 +183,9 @@ struct BakedLibrary {
 
 	unsigned int indexed_materials_count = 0;
 
+	// Indexed by model ID: 1 if the model blocks the view for mesh block connectivity (see blocky_connectivity.h).
+	StdVector<uint8_t> connectivity_opaque;
+
 	inline bool has_model(uint32_t i) const {
 		return i < models.size();
 	}
