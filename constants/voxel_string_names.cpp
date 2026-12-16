@@ -29,6 +29,7 @@ VoxelStringNames::VoxelStringNames() {
 	_get_used_channels_mask = StringName("_get_used_channels_mask");
 
 	block_loaded = StringName("block_loaded");
+	block_light_changed = StringName("block_light_changed"); // Fork patch
 	block_unloaded = StringName("block_unloaded");
 
 	mesh_block_entered = StringName("mesh_block_entered");

@@ -144,6 +144,11 @@
 			Note 1: you also need [VoxelViewer] to request collisions, otherwise they won't generate.
 			Note 2: If you need simple Minecraft/AABB physics, you can use [VoxelBoxMover] which may perform better in blocky worlds.
 		</member>
+		<member name="light_enabled" type="bool" setter="set_light_enabled" getter="is_light_enabled" default="false">
+			If enabled, block light and sky light are computed for every loaded block, on voxel threads, and stored in [constant VoxelBuffer.CHANNEL_DATA5]: sky light in the high 4 bits and block light in the low 4 bits of each voxel, both from 0 to 15.
+			Block light comes from voxels whose model has a [member VoxelBlockyModel.light_emission]. Sky light comes from unloaded space above loaded blocks (the open sky), and goes straight down at full strength through voxels of [member VoxelBlockyModel.light_opacity] 0. Both spread to neighbor voxels, losing levels according to [member VoxelBlockyModel.light_opacity]. Emission and opacity come from the library of the [VoxelMesherBlocky] used by the terrain.
+			A block is lit after it is loaded and before it is meshed. Edits relight only the area they can affect (including blocks below, for sky light), and the blocks whose light changed are meshed again. Light is not saved: blocks are saved without it and lit again when loaded.
+		</member>
 		<member name="material_override" type="Material" setter="set_material_override" getter="get_material_override">
 		</member>
 		<member name="max_view_distance" type="int" setter="set_max_view_distance" getter="get_max_view_distance" default="128">
@@ -155,11 +160,21 @@
 			Values other than 16 and 32 are not supported.
 			Note: this setting also affects [VoxelInstancer] chunks.
 		</member>
+		<member name="mesh_visibility_range" type="int" setter="set_mesh_visibility_range" getter="get_mesh_visibility_range" default="0">
+			Mesh blocks further than this many mesh blocks ([member mesh_block_size] voxels each) from the camera are not drawn, so the terrain can load and mesh further than it draws (for example on phones). 0 draws every loaded block.
+			Blocks beyond the range are hidden by the renderer, not unloaded: they stay in memory, keep their collisions, and reappear as soon as the camera comes closer. The distance is measured from the camera to the center of the block, in the terrain's local units (the terrain's scale is not taken into account), and is applied with [member GeometryInstance3D.visibility_range_end] on each block's mesh instance, without fading.
+		</member>
 		<member name="use_gpu_generation" type="bool" setter="set_generator_use_gpu" getter="get_generator_use_gpu" default="false">
 			Enables GPU block generation, which can speed it up. This is only valid for generators that support it. Vulkan is required.
 		</member>
 	</members>
 	<signals>
+		<signal name="block_light_changed">
+			<param index="0" name="position" type="Vector3i" />
+			<description>
+				Emitted when the light of a data block was computed or changed, once per block each time a lighting pass finishes, if [member light_enabled] is on. [param position] is in data block coordinates (multiply by [method get_data_block_size] to get voxel coordinates). It is emitted after a block is loaded and lit for the first time, and for every block whose light changed after an edit, including blocks around and below it. A block can be notified several times while blocks around it load, as each lighting pass refines its light. Read the light with [method VoxelTool.get_voxel_light].
+			</description>
+		</signal>
 		<signal name="block_loaded">
 			<param index="0" name="position" type="Vector3i" />
 			<description>

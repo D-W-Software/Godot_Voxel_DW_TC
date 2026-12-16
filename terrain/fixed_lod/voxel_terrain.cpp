@@ -10,6 +10,7 @@
 #include "../../meshers/mesh_block_task.h"
 #include "../../storage/voxel_buffer_gd.h"
 #include "../../storage/voxel_data.h"
+#include "../../storage/voxel_light.h"
 #include "../../streams/load_block_data_task.h"
 #include "../../streams/save_block_data_task.h"
 #include "../../util/containers/container_funcs.h"
@@ -30,6 +31,7 @@
 #include "../../util/profiling_clock.h"
 #include "../../util/string/format.h"
 #include "../../util/tasks/async_dependency_tracker.h"
+#include "../../util/tasks/threaded_task.h"
 #include "../voxel_data_block_enter_info.h"
 #include "../voxel_save_completion_tracker.h"
 #include "voxel_terrain_multiplayer_synchronizer.h"
@@ -43,6 +45,88 @@
 #endif
 
 namespace zylann::voxel {
+
+// Fork patch: lighting task. Relights newly loaded blocks and edited boxes on a voxel thread.
+struct VoxelTerrainLightTaskOutput {
+	// Written by the task, read on the main thread once `finished` is set
+	StdVector<Vector3i> lit_blocks;
+	StdVector<Vector3i> changed_blocks;
+	// Main thread only
+	bool finished = false;
+	std::atomic_bool cancelled = false;
+};
+
+namespace {
+
+class VoxelTerrainLightTask : public IThreadedTask {
+public:
+	std::shared_ptr<VoxelData> data;
+	light::LightTable table;
+	StdVector<Vector3i> blocks;
+	StdVector<Box3i> boxes;
+	std::shared_ptr<VoxelTerrainLightTaskOutput> output;
+
+	void run(ThreadedTaskContext &ctx) override {
+		ZN_PROFILE_SCOPE();
+		if (output->cancelled) {
+			return;
+		}
+		StdVector<Vector3i> changed_blocks;
+		int min_block_y = 0;
+		if (light::get_min_loaded_block_y(*data, min_block_y)) {
+			const int bs = data->get_block_size();
+			for (const Vector3i bpos : blocks) {
+				if (output->cancelled) {
+					return;
+				}
+				light::relight_box(
+						*data, Box3i(bpos * bs, Vector3iUtil::create(bs)), table, min_block_y, changed_blocks
+				);
+			}
+			for (const Box3i &box : boxes) {
+				if (output->cancelled) {
+					return;
+				}
+				light::relight_box(*data, box, table, min_block_y, changed_blocks);
+			}
+		}
+		std::sort(changed_blocks.begin(), changed_blocks.end(), [](const Vector3i &a, const Vector3i &b) {
+			return a.x != b.x ? a.x < b.x : (a.y != b.y ? a.y < b.y : a.z < b.z);
+		});
+		changed_blocks.erase(std::unique(changed_blocks.begin(), changed_blocks.end()), changed_blocks.end());
+		output->changed_blocks = std::move(changed_blocks);
+		output->lit_blocks = std::move(blocks);
+	}
+
+	void apply_result() override {
+		output->finished = true;
+	}
+
+	const char *get_debug_name() const override {
+		return "VoxelTerrainLight";
+	}
+};
+
+void get_light_table(const VoxelMesher *mesher, light::LightTable &table) {
+	const VoxelMesherBlocky *blocky = Object::cast_to<VoxelMesherBlocky>(mesher);
+	if (blocky == nullptr) {
+		return;
+	}
+	Ref<VoxelBlockyLibraryBase> library = blocky->get_library();
+	if (library.is_null()) {
+		return;
+	}
+	RWLockRead rlock(library->get_baked_data_rw_lock());
+	const StdVector<blocky::BakedModel> &models = library->get_baked_data().models;
+	table.emission.resize(models.size());
+	table.opacity.resize(models.size());
+	for (unsigned int i = 0; i < models.size(); ++i) {
+		table.emission[i] = models[i].light_emission;
+		table.opacity[i] = models[i].light_opacity;
+	}
+}
+
+} // namespace
 
 VoxelTerrain::VoxelTerrain() {
 	// Note: don't do anything heavy in the constructor.
@@ -373,6 +457,28 @@ void VoxelTerrain::set_max_view_distance(int distance_in_voxels) {
 #endif
 }
 
+int VoxelTerrain::get_mesh_visibility_range() const {
+	return _mesh_visibility_range;
+}
+
+void VoxelTerrain::set_mesh_visibility_range(int distance_in_blocks) {
+	ERR_FAIL_COND(distance_in_blocks < 0);
+	if (static_cast<unsigned int>(distance_in_blocks) == _mesh_visibility_range) {
+		return;
+	}
+	_mesh_visibility_range = distance_in_blocks;
+	const float end = get_mesh_visibility_range_end();
+	_mesh_map.for_each_block([end](VoxelMeshBlockVT &block) { //
+		block.set_visibility_range_end(end);
+	});
+}
+
+float VoxelTerrain::get_mesh_visibility_range_end() const {
+	// Distance from the camera to the block's center, in the terrain's local units (the terrain's scale is not
+	// accounted for). The renderer does the culling, so hidden blocks cost nothing per frame.
+	return static_cast<float>(_mesh_visibility_range * get_mesh_block_size());
+}
+
 void VoxelTerrain::set_block_enter_notification_enabled(bool enable) {
 	_block_enter_notification_enabled = enable;
 
@@ -404,6 +510,125 @@ bool VoxelTerrain::is_automatic_loading_enabled() const {
 	return _automatic_loading_enabled;
 }
 
+void VoxelTerrain::set_light_enabled(bool enable) {
+	if (enable == _light_enabled) {
+		return;
+	}
+	_light_enabled = enable;
+	if (enable) {
+		// Light the blocks already loaded
+		_data->for_each_block_position([this](Vector3i bpos) { queue_light_block(bpos); });
+	} else {
+		StdVector<Vector3i> unlit_blocks;
+		for (const auto &it : _light_unlit_blocks) {
+			unlit_blocks.push_back(it.first);
+		}
+		cancel_light();
+		// Meshing was waiting for them
+		const int bs = get_data_block_size();
+		for (const Vector3i bpos : unlit_blocks) {
+			try_schedule_mesh_update_from_data(Box3i(bpos * bs, Vector3iUtil::create(bs)));
+		}
+	}
+}
+
+bool VoxelTerrain::is_light_enabled() const {
+	return _light_enabled;
+}
+
+void VoxelTerrain::queue_light_block(Vector3i bpos) {
+	_light_queued_blocks.push_back(bpos);
+	++_light_unlit_blocks[bpos];
+}
+
+void VoxelTerrain::cancel_light() {
+	if (_light_task_output != nullptr) {
+		_light_task_output->cancelled = true;
+		_light_task_output.reset();
+	}
+	_light_queued_blocks.clear();
+	_light_queued_boxes.clear();
+	_light_unlit_blocks.clear();
+}
+
+bool VoxelTerrain::is_light_pending_in_area(const Box3i &data_blocks_box) const {
+	if (_light_unlit_blocks.empty()) {
+		return false;
+	}
+	bool pending = false;
+	data_blocks_box.for_each_cell([this, &pending](Vector3i bpos) {
+		if (!pending && _light_unlit_blocks.find(bpos) != _light_unlit_blocks.end()) {
+			pending = true;
+		}
+	});
+	return pending;
+}
+
+void VoxelTerrain::process_light() {
+	ZN_PROFILE_SCOPE();
+	if (!_light_enabled) {
+		return;
+	}
+
+	if (_light_task_output != nullptr) {
+		if (!_light_task_output->finished) {
+			// One lighting task at a time, so they don't overlap
+			return;
+		}
+		std::shared_ptr<VoxelTerrainLightTaskOutput> output = std::move(_light_task_output);
+		_light_task_output.reset();
+
+		for (const Vector3i bpos : output->lit_blocks) {
+			auto it = _light_unlit_blocks.find(bpos);
+			if (it != _light_unlit_blocks.end()) {
+				if (it->second <= 1) {
+					_light_unlit_blocks.erase(it);
+				} else {
+					--it->second;
+				}
+			}
+		}
+		// Mesh the lit blocks and remesh the blocks whose light changed
+		const int bs = get_data_block_size();
+		for (const Vector3i bpos : output->lit_blocks) {
+			try_schedule_mesh_update_from_data(Box3i(bpos * bs, Vector3iUtil::create(bs)));
+		}
+		for (const Vector3i bpos : output->changed_blocks) {
+			try_schedule_mesh_update_from_data(Box3i(bpos * bs, Vector3iUtil::create(bs)));
+		}
+
+		// Tell scripts which blocks have new light: the newly lit blocks and the blocks whose light changed, once
+		// each, if they are still loaded
+		StdVector<Vector3i> &notified_blocks = output->lit_blocks;
+		notified_blocks.insert(notified_blocks.end(), output->changed_blocks.begin(), output->changed_blocks.end());
+		std::sort(notified_blocks.begin(), notified_blocks.end(), [](const Vector3i &a, const Vector3i &b) {
+			return a.x != b.x ? a.x < b.x : (a.y != b.y ? a.y < b.y : a.z < b.z);
+		});
+		notified_blocks.erase(std::unique(notified_blocks.begin(), notified_blocks.end()), notified_blocks.end());
+		const StringName &signal_name = VoxelStringNames::get_singleton().block_light_changed;
+		for (const Vector3i bpos : notified_blocks) {
+			if (_data->has_block(bpos, 0)) {
+				emit_signal(signal_name, bpos);
+			}
+		}
+	}
+
+	if (_light_queued_blocks.empty() && _light_queued_boxes.empty()) {
+		return;
+	}
+
+	VoxelTerrainLightTask *task = ZN_NEW(VoxelTerrainLightTask);
+	task->data = _data;
+	get_light_table(_mesher.ptr(), task->table);
+	task->blocks = std::move(_light_queued_blocks);
+	task->boxes = std::move(_light_queued_boxes);
+	_light_queued_blocks.clear();
+	_light_queued_boxes.clear();
+	task->output = make_shared_instance<VoxelTerrainLightTaskOutput>();
+	_light_task_output = task->output;
+	VoxelEngine::get_singleton().push_async_task(task);
+}
+
 void VoxelTerrain::try_schedule_mesh_update(VoxelMeshBlockVT &mesh_block) {
 	ZN_PROFILE_SCOPE();
 	if (mesh_block.is_in_update_list) {
@@ -424,6 +649,11 @@ void VoxelTerrain::try_schedule_mesh_update(VoxelMeshBlockVT &mesh_block) {
 	ZN_ASSERT_RETURN(!data_box.is_empty());
 
 	const bool data_available = _data->has_all_blocks_in_area(data_box, 0);
+
+	if (data_available && _light_enabled && is_light_pending_in_area(data_box)) {
+		// Fork patch: mesh once the light is computed. The lighting task schedules it when done.
+		return;
+	}
 
 	if (data_available) {
 		// Regardless of if the updater is updating the block already,
@@ -806,6 +1036,7 @@ void VoxelTerrain::reset_map() {
 	_blocks_pending_load.clear();
 	_blocks_pending_update.clear();
 	_blocks_to_save.clear();
+	cancel_light();
 
 	// No need to care about refcounts, we drop everything anyways. Will pair it back on next process.
 	_paired_viewers.clear();
@@ -842,6 +1073,10 @@ void VoxelTerrain::post_edit_area(Box3i box_in_voxels, bool update_mesh) {
 	_data->mark_area_modified(box_in_voxels, nullptr, false);
 
 	box_in_voxels.clip(_data->get_bounds());
+
+	if (_light_enabled && !box_in_voxels.is_empty()) {
+		_light_queued_boxes.push_back(box_in_voxels);
+	}
 
 	// TODO Maybe remove this in preference for multiplayer synchronizer virtual functions?
 	if (_area_edit_notification_enabled) {
@@ -1129,8 +1364,24 @@ void VoxelTerrain::consume_block_data_save_requests(
 		for (const VoxelData::BlockToSave &b : _blocks_to_save) {
 			ZN_PRINT_VERBOSE(format("Requesting save of block {}", b.position));
 
+			std::shared_ptr<VoxelBuffer> voxels = b.voxels;
+			if (_light_enabled && voxels != nullptr) {
+				// Fork patch: light is recomputed on load, not saved. Save a copy without it (the light channel may
+				// be written by the lighting task meanwhile, so it is not read here).
+				std::shared_ptr<VoxelBuffer> copy = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
+				copy->copy_format(*voxels);
+				copy->create(voxels->get_size());
+				for (unsigned int channel_index = 0; channel_index < VoxelBuffer::MAX_CHANNELS; ++channel_index) {
+					if (channel_index != light::CHANNEL) {
+						copy->copy_channel_from(*voxels, channel_index);
+					}
+				}
+				copy->copy_voxel_metadata(*voxels);
+				voxels = copy;
+			}
+
 			SaveBlockDataTask *task = ZN_NEW(SaveBlockDataTask(
-					_volume_id, b.position, 0, b.voxels, _streaming_dependency, saving_tracker, with_flush
+					_volume_id, b.position, 0, voxels, _streaming_dependency, saving_tracker, with_flush
 			));
 
 			// No priority data, saving doesn't need sorting.
@@ -1254,6 +1505,7 @@ void VoxelTerrain::process() {
 
 	process_viewers();
 	// process_received_data_blocks();
+	process_light();
 	process_meshing();
 
 #ifdef TOOLS_ENABLED
@@ -1785,6 +2037,10 @@ void VoxelTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob) {
 
 	emit_data_block_loaded(block_pos);
 
+	if (_light_enabled) {
+		queue_light_block(block_pos);
+	}
+
 	for (unsigned int i = 0; i < loading_block.viewers_to_notify.size(); ++i) {
 		const ViewerID viewer_id = loading_block.viewers_to_notify[i];
 		notify_data_block_enter(block, block_pos, viewer_id);
@@ -1853,6 +2109,10 @@ bool VoxelTerrain::try_set_block_data(Vector3i position, std::shared_ptr<VoxelBu
 		existing_block.set_voxels(incoming_block.get_voxels_shared());
 		existing_block.set_edited(incoming_block.is_edited());
 	});
+
+	if (_light_enabled) {
+		queue_light_block(position);
+	}
 
 	// The block itself might not be suitable for meshing yet, but blocks surrounding it might be now
 	try_schedule_mesh_update_from_data(
@@ -1986,6 +2246,8 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 		return;
 	}
 
+	block->connectivity_mask = ob.surfaces.connectivity_mask;
+
 	Ref<ArrayMesh> mesh;
 	Ref<Mesh> shadow_occluder_mesh;
 	StdVector<uint16_t> material_indices;
@@ -2047,6 +2309,9 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 			? RenderingServerEnums::SHADOW_CASTING_SETTING_ON
 			: RenderingServerEnums::SHADOW_CASTING_SETTING_SHADOWS_ONLY;
 #endif
+
+	// Fork patch: before `set_mesh`, which applies it to new instances
+	block->set_visibility_range_end(get_mesh_visibility_range_end());
 
 	block->set_mesh(
 			mesh,
@@ -2415,6 +2680,12 @@ void VoxelTerrain::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_max_view_distance", "distance_in_voxels"), &Self::set_max_view_distance);
 	ClassDB::bind_method(D_METHOD("get_max_view_distance"), &Self::get_max_view_distance);
 
+	// Fork patch
+	ClassDB::bind_method(
+			D_METHOD("set_mesh_visibility_range", "distance_in_blocks"), &Self::set_mesh_visibility_range
+	);
+	ClassDB::bind_method(D_METHOD("get_mesh_visibility_range"), &Self::get_mesh_visibility_range);
+
 	ClassDB::bind_method(
 			D_METHOD("set_block_enter_notification_enabled", "enabled"), &Self::set_block_enter_notification_enabled
 	);
@@ -2450,6 +2721,9 @@ void VoxelTerrain::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("save_block", "position"), &Self::_b_save_block);
 
 	ClassDB::bind_method(D_METHOD("set_automatic_loading_enabled", "enable"), &Self::set_automatic_loading_enabled);
+	ClassDB::bind_method(D_METHOD("set_light_enabled", "enabled"), &VoxelTerrain::set_light_enabled);
+	ClassDB::bind_method(D_METHOD("is_light_enabled"), &VoxelTerrain::is_light_enabled);
+
 	ClassDB::bind_method(D_METHOD("is_automatic_loading_enabled"), &Self::is_automatic_loading_enabled);
 
 #ifdef VOXEL_ENABLE_GPU
@@ -2490,6 +2764,12 @@ void VoxelTerrain::_bind_methods() {
 
 	ADD_PROPERTY(PropertyInfo(Variant::AABB, "bounds"), "set_bounds", "get_bounds");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_view_distance"), "set_max_view_distance", "get_max_view_distance");
+	// Fork patch
+	ADD_PROPERTY(
+			PropertyInfo(Variant::INT, "mesh_visibility_range", PROPERTY_HINT_RANGE, "0,64,1,or_greater"),
+			"set_mesh_visibility_range",
+			"get_mesh_visibility_range"
+	);
 
 	ADD_GROUP("Collisions", "");
 
@@ -2542,6 +2822,9 @@ void VoxelTerrain::_bind_methods() {
 			"is_automatic_loading_enabled"
 	);
 
+	// Fork patch
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "light_enabled"), "set_light_enabled", "is_light_enabled");
+
 	ADD_GROUP("Advanced", "");
 
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "mesh_block_size"), "set_mesh_block_size", "get_mesh_block_size");
@@ -2585,6 +2868,8 @@ void VoxelTerrain::_bind_methods() {
 	// TODO Add back access to block, but with an API securing multithreaded access
 	ADD_SIGNAL(MethodInfo("block_loaded", PropertyInfo(Variant::VECTOR3I, "position")));
 	ADD_SIGNAL(MethodInfo("block_unloaded", PropertyInfo(Variant::VECTOR3I, "position")));
+	// Fork patch
+	ADD_SIGNAL(MethodInfo("block_light_changed", PropertyInfo(Variant::VECTOR3I, "position")));
 
 	ADD_SIGNAL(MethodInfo("mesh_block_entered", PropertyInfo(Variant::VECTOR3I, "position")));
 	ADD_SIGNAL(MethodInfo("mesh_block_exited", PropertyInfo(Variant::VECTOR3I, "position")));

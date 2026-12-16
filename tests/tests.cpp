@@ -15,6 +15,7 @@
 #include "util/test_threaded_task_runner.h"
 
 #include "voxel/test_block_serializer.h"
+#include "voxel/test_blocky_connectivity.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_octree.h"
@@ -23,9 +24,11 @@
 #include "voxel/test_storage_funcs.h"
 #include "voxel/test_voxel_buffer.h"
 #include "voxel/test_voxel_data_map.h"
+#include "voxel/test_voxel_light.h"
 #include "voxel/test_voxel_graph.h"
 #include "voxel/test_voxel_instancer.h"
 #include "voxel/test_voxel_mesher_cubes.h"
+#include "voxel/test_voxel_terrain_visibility_range.h"
 
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 #include "voxel/test_transvoxel.h"
@@ -74,6 +77,16 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_data_map_paste_mask);
 	VOXEL_TEST(test_voxel_data_map_paste_dst_mask);
 	VOXEL_TEST(test_voxel_data_map_copy);
+	VOXEL_TEST(test_voxel_light_torch_in_closed_room);
+	VOXEL_TEST(test_voxel_light_open_and_close_wall);
+	VOXEL_TEST(test_voxel_light_sky_under_overhang);
+	VOXEL_TEST(test_voxel_light_remove_source);
+	VOXEL_TEST(test_voxel_light_across_block_borders);
+	VOXEL_TEST(test_voxel_light_baked_model_properties);
+	VOXEL_TEST(test_voxel_mesher_blocky_light);
+	VOXEL_TEST(test_voxel_mesher_blocky_light_disabled);
+	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);
+	VOXEL_TEST(test_voxel_mesh_block_visibility_range);
 	VOXEL_TEST(test_encode_weights_packed_u16);
 	VOXEL_TEST(test_copy_3d_region_zxy);
 	VOXEL_TEST(test_voxel_graph_invalid_connection);
@@ -134,6 +147,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_flat_map);
 	VOXEL_TEST(test_expression_parser);
 	VOXEL_TEST(test_voxel_mesher_cubes);
+	VOXEL_TEST(test_blocky_connectivity_pair_bits);
+	VOXEL_TEST(test_blocky_connectivity);
+	VOXEL_TEST(test_blocky_connectivity_bench);
 	VOXEL_TEST(test_threaded_task_runner_misc);
 	VOXEL_TEST(test_threaded_task_runner_debug_names);
 	VOXEL_TEST(test_task_priority_values);

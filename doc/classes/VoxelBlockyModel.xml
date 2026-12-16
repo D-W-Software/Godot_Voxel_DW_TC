@@ -74,6 +74,12 @@
 		<member name="culls_neighbors" type="bool" setter="set_culls_neighbors" getter="get_culls_neighbors" default="true">
 			If enabled, this voxel culls the faces of its neighbors. Disabling can be useful for denser transparent voxels, such as foliage.
 		</member>
+		<member name="light_emission" type="int" setter="set_light_emission" getter="get_light_emission" default="0">
+			Light emitted by voxels of this model, from 0 (none) to 15 (brightest). Used when [member VoxelTerrain.light_enabled] is on: the light spreads through neighbor voxels, losing at least 1 level per voxel, and is stored as block light in the light channel (see [member VoxelTerrain.light_enabled]).
+		</member>
+		<member name="light_opacity" type="int" setter="set_light_opacity" getter="get_light_opacity" default="15">
+			How many light levels are lost when light enters a voxel of this model, from 0 (transparent, such as air or glass) to 15 (blocks all light, such as full solid blocks). Light always loses at least 1 level per voxel, except sky light at full strength going straight down through voxels of opacity 0. [VoxelBlockyModelEmpty] defaults to 0. Used when [member VoxelTerrain.light_enabled] is on.
+		</member>
 		<member name="lod_skirts_enabled" type="bool" setter="set_lod_skirts_enabled" getter="get_lod_skirts_enabled" default="true">
 			If enabled and the terrain has LODs, this model will produce skirts when located at the edge of a chunk. This is intented to hide "cracks" between chunks of different LOD.
 			You may turn this off if the model is transparent, as the skirt would become visible from behind other surfaces.

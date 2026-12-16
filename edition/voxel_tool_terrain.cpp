@@ -4,6 +4,7 @@
 #include "../storage/metadata/voxel_metadata_variant.h"
 #include "../storage/voxel_buffer_gd.h"
 #include "../storage/voxel_data.h"
+#include "../storage/voxel_light.h"
 #include "../terrain/fixed_lod/voxel_terrain.h"
 #include "../util/godot/classes/ref_counted.h"
 #include "../util/godot/core/array.h"
@@ -258,6 +259,15 @@ Variant VoxelToolTerrain::get_voxel_metadata(const Vector3i pos) const {
 	ERR_FAIL_COND_V(_terrain == nullptr, Variant());
 	VoxelData &data = _terrain->get_storage();
 	return data.get_voxel_metadata(pos);
+}
+
+// Fork patch
+Vector2i VoxelToolTerrain::get_voxel_light(const Vector3i pos) const {
+	ERR_FAIL_COND_V(_terrain == nullptr, Vector2i());
+	VoxelSingleValue defval;
+	defval.i = 0;
+	const uint8_t v = _terrain->get_storage().get_voxel(pos, light::CHANNEL, defval).i;
+	return Vector2i(light::get_sky(v), light::get_block(v));
 }
 
 namespace {
