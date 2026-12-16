@@ -4,6 +4,7 @@
 #include "../../util/math/funcs.h"
 
 #include <cmath>
+#include <vector>
 
 namespace zylann::voxel {
 
@@ -23,6 +24,11 @@ constexpr int UNDERROCK_TOP = -8;
 constexpr double RIVER_W = 0.045;
 constexpr int DEEP_OCEAN_H = -24;
 constexpr int AIR = 0;
+constexpr int RAVINE_CELL = 96;
+constexpr double RAVINE_CHANCE = 0.3;
+constexpr double AQUI_N = 0.3;
+constexpr int BLOB_R = 6;
+constexpr double PI = 3.1415926535897932384626433833;
 
 // Keys of the `block_ids` dictionary, in `BlockKey` order.
 const char *const BLOCK_KEYS[VoxelGeneratorTobyCraft::B_COUNT] = {
@@ -44,6 +50,7 @@ const char *const BLOCK_KEYS[VoxelGeneratorTobyCraft::B_COUNT] = {
 	"mud", //
 	"fungal_turf", //
 	"red_sand", //
+	"lava", //
 };
 
 const char *const WORLD_TYPE_NAMES[] = { "default", "flat", "large_biomes", "tall_peaks", "islands" };
@@ -99,8 +106,42 @@ struct VoxelGeneratorTobyCraft::State {
 	bool deep_ocean = false;
 	bool swamp_clay = false;
 	bool cave_biomes = false;
+	bool ravines = false;
+	bool stone_palette = false;
+	bool aquifers = false;
 
 	std::array<int, B_COUNT> ids;
+
+	// `WorldGen.ORES` ([voxel, clusters per 16^3, cluster size, y_min, y_max]), with the ore's Underrock twin from
+	// `UNDER_ORE` (-1 if it has none).
+	struct Ore {
+		int voxel;
+		int clusters;
+		int size;
+		int y_min;
+		int y_max;
+		int under;
+	};
+	std::vector<Ore> ores;
+	// `WorldGen.STONE_BLOBS`: [voxel, chance in 100 per 16^3 cell, y_min, y_max].
+	struct StoneBlob {
+		int voxel;
+		int chance;
+		int y_min;
+		int y_max;
+	};
+	std::vector<StoneBlob> stone_blobs;
+
+	// The result of `ravine_in_cell`. Vector2 fields of the script are 32-bit floats, its floats are doubles.
+	struct Ravine {
+		bool valid = false;
+		float ax, ay; // "a"
+		float dx, dy; // "dir"
+		double len;
+		int bottom;
+		int tall;
+		double phase;
+	};
 	std::array<int, MESA_BAND_COUNT> mesa_bands;
 
 	Ref<FastNoiseLite> n_cont;
@@ -111,16 +152,19 @@ struct VoxelGeneratorTobyCraft::State {
 	Ref<FastNoiseLite> n_var;
 	Ref<FastNoiseLite> n_var2;
 	Ref<FastNoiseLite> n_river;
+	Ref<FastNoiseLite> n_cave_a;
+	Ref<FastNoiseLite> n_cave_b;
+	Ref<FastNoiseLite> n_aqui;
 
 	static inline double noise(const Ref<FastNoiseLite> &n, double x, double z) {
 		// GDScript passes its doubles as real_t and gets real_t back.
 		return n->get_noise_2d(static_cast<real_t>(x), static_cast<real_t>(z));
 	}
 
-	// `_setup_noise`, for the noises the terrain uses (the cave noises are seeded in the same loop but not needed).
+	// `_setup_noise`, for the noises the terrain and the caves use.
 	void setup_noise() {
-		Ref<FastNoiseLite> loop[5];
-		for (int i = 0; i < 5; ++i) {
+		Ref<FastNoiseLite> loop[7];
+		for (int i = 0; i < 7; ++i) {
 			loop[i].instantiate();
 			loop[i]->set_seed(static_cast<int>(seed + i * 7919));
 			loop[i]->set_noise_type(FastNoiseLite::TYPE_SIMPLEX_SMOOTH);
@@ -130,6 +174,8 @@ struct VoxelGeneratorTobyCraft::State {
 		n_mount = loop[2];
 		n_temp = loop[3];
 		n_humid = loop[4];
+		n_cave_a = loop[5];
+		n_cave_b = loop[6];
 
 		n_cont->set_frequency(static_cast<real_t>(0.0018));
 		n_cont->set_fractal_type(FastNoiseLite::FRACTAL_FBM);
@@ -141,6 +187,8 @@ struct VoxelGeneratorTobyCraft::State {
 		n_mount->set_fractal_octaves(4);
 		n_temp->set_frequency(static_cast<real_t>(0.0012));
 		n_humid->set_frequency(static_cast<real_t>(0.0015));
+		n_cave_a->set_frequency(static_cast<real_t>(0.03));
+		n_cave_b->set_frequency(static_cast<real_t>(0.03));
 		if (world_type == WORLD_LARGE_BIOMES) {
 			n_temp->set_frequency(static_cast<real_t>(static_cast<double>(n_temp->get_frequency()) * 0.25));
 			n_humid->set_frequency(static_cast<real_t>(static_cast<double>(n_humid->get_frequency()) * 0.25));
@@ -151,6 +199,11 @@ struct VoxelGeneratorTobyCraft::State {
 		n_var2->set_noise_type(FastNoiseLite::TYPE_SIMPLEX_SMOOTH);
 		n_var2->set_frequency(static_cast<real_t>(0.004));
 		n_var2->set_fractal_octaves(2);
+
+		n_aqui.instantiate();
+		n_aqui->set_seed(static_cast<int>(seed + 12 * 7919));
+		n_aqui->set_noise_type(FastNoiseLite::TYPE_SIMPLEX_SMOOTH);
+		n_aqui->set_frequency(static_cast<real_t>(0.008));
 
 		n_river.instantiate();
 		n_river->set_seed(static_cast<int>(seed + 11 * 7919));
@@ -555,7 +608,279 @@ struct VoxelGeneratorTobyCraft::State {
 		}
 	}
 
-	// `_generate_block`, up to the column pass (caves, ores, decoration, trees and structures are not ported yet).
+	// `_carve_caves`, without the cave biome floors and roofs it collects for `caves.decorate` and
+	// `hush_gen.decorate` (decoration, not ported yet): they change no voxel before decoration.
+	void carve_caves(VoxelBuffer &out, Vector3i origin, Vector3i size, const std::vector<int> &heights) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const int S = 4;
+		const int nx = size.x / S + 1;
+		const int ny = size.y / S + 1;
+		const int nz = size.z / S + 1;
+		// PackedFloat32Array in the script.
+		std::vector<float> va(nx * ny * nz);
+		std::vector<float> vb(nx * ny * nz);
+		for (int iz = 0; iz < nz; ++iz) {
+			for (int iy = 0; iy < ny; ++iy) {
+				for (int ix = 0; ix < nx; ++ix) {
+					const real_t wx = static_cast<real_t>(origin.x + ix * S);
+					const real_t wy = static_cast<real_t>(static_cast<double>(origin.y + iy * S) * 1.6);
+					const real_t wz = static_cast<real_t>(origin.z + iz * S);
+					const int i = (iz * ny + iy) * nx + ix;
+					va[i] = static_cast<float>(n_cave_a->get_noise_3d(wx, wy, wz));
+					vb[i] = static_cast<float>(n_cave_b->get_noise_3d(wx, wy, wz));
+				}
+			}
+		}
+		const int WATER = ids[B_WATER];
+		const int BEDROCK = ids[B_BEDROCK];
+		const int LAVA = ids[B_LAVA];
+		const int lava_y = WORLD_BOTTOM + 10;
+		for (int lz = 0; lz < size.z; ++lz) {
+			const double fz = static_cast<double>(lz) / S;
+			const int iz0 = lz / S;
+			const double tz = fz - iz0;
+			for (int lx = 0; lx < size.x; ++lx) {
+				const double fx = static_cast<double>(lx) / S;
+				const int ix0 = lx / S;
+				const double tx = fx - ix0;
+				const int col_top = heights[lz * size.x + lx] - origin.y - 3;
+				const int ymax = math::min(size.y, col_top);
+				int table = -100000; // cave air at or below this y fills with water
+				if (aquifers) {
+					const double an = noise(n_aqui, origin.x + lx, origin.z + lz);
+					if (an > AQUI_N) {
+						table = -10 - static_cast<int>((an - AQUI_N) * 70.0);
+					}
+				}
+				for (int ly = 0; ly < ymax; ++ly) {
+					const int wy = origin.y + ly;
+					if (wy <= WORLD_BOTTOM + 3) {
+						continue;
+					}
+					const int iy0 = ly / S;
+					const double ty = static_cast<double>(ly) / S - iy0;
+					const double a = tri(va, nx, ny, ix0, iy0, iz0, tx, ty, tz);
+					if (std::abs(a) > 0.09) {
+						continue;
+					}
+					const double b = tri(vb, nx, ny, ix0, iy0, iz0, tx, ty, tz);
+					if (std::abs(b) > 0.09) {
+						continue;
+					}
+					const int cur = out.get_voxel(lx, ly, lz, ch);
+					if (cur == WATER || cur == BEDROCK) {
+						continue;
+					}
+					if (wy <= table && wy > lava_y + 4) {
+						out.set_voxel(WATER, lx, ly, lz, ch);
+						continue;
+					}
+					out.set_voxel(wy <= lava_y ? LAVA : AIR, lx, ly, lz, ch);
+				}
+			}
+		}
+	}
+
+	static inline double tri(
+			const std::vector<float> &v, int nx, int ny, int x, int y, int z, double tx, double ty, double tz) {
+		const int i000 = (z * ny + y) * nx + x;
+		const int i100 = i000 + 1;
+		const int i010 = i000 + nx;
+		const int i110 = i010 + 1;
+		const int i001 = i000 + nx * ny;
+		const int i101 = i001 + 1;
+		const int i011 = i001 + nx;
+		const int i111 = i011 + 1;
+		const double a = lerpf(lerpf(v[i000], v[i100], tx), lerpf(v[i010], v[i110], tx), ty);
+		const double b = lerpf(lerpf(v[i001], v[i101], tx), lerpf(v[i011], v[i111], tx), ty);
+		return lerpf(a, b, tz);
+	}
+
+	// `ravine_in_cell`.
+	Ravine ravine_in_cell(int64_t cx, int64_t cz) const {
+		Ravine rv;
+		const int64_t h = hash3(cx, 61, cz, seed);
+		if (static_cast<double>(h % 1000) / 1000.0 >= RAVINE_CHANCE) {
+			return rv;
+		}
+		rv.valid = true;
+		rv.ax = static_cast<float>(cx * RAVINE_CELL + (h >> 4) % RAVINE_CELL);
+		rv.ay = static_cast<float>(cz * RAVINE_CELL + (h >> 11) % RAVINE_CELL);
+		const double ang = static_cast<double>((h >> 18) % 628) / 100.0;
+		rv.len = 50.0 + static_cast<double>(hash3(cx, 62, cz, seed) % 40);
+		rv.bottom = static_cast<int>(-30 + hash3(cx, 63, cz, seed) % 45);
+		rv.tall = static_cast<int>(22 + hash3(cx, 64, cz, seed) % 14);
+		rv.dx = static_cast<float>(std::cos(ang));
+		rv.dy = static_cast<float>(std::sin(ang));
+		rv.phase = static_cast<double>(h % 97) / 10.0;
+		return rv;
+	}
+
+	// `_carve_ravines`.
+	void carve_ravines(VoxelBuffer &out, Vector3i origin, Vector3i size, const std::vector<int> &heights) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const std::array<int, B_COUNT> &B = ids;
+		const int reach = RAVINE_CELL + 100;
+		const int64_t c0x = floori(static_cast<double>(origin.x - reach) / RAVINE_CELL);
+		const int64_t c0z = floori(static_cast<double>(origin.z - reach) / RAVINE_CELL);
+		const int64_t c1x = floori(static_cast<double>(origin.x + size.x + reach) / RAVINE_CELL);
+		const int64_t c1z = floori(static_cast<double>(origin.z + size.z + reach) / RAVINE_CELL);
+		for (int64_t cz = c0z; cz <= c1z; ++cz) {
+			for (int64_t cx = c0x; cx <= c1x; ++cx) {
+				const Ravine rv = ravine_in_cell(cx, cz);
+				if (!rv.valid) {
+					continue;
+				}
+				const int bottom = rv.bottom;
+				const int top = bottom + rv.tall;
+				if (origin.y > top || origin.y + size.y <= bottom) {
+					continue;
+				}
+				// Vector2 arithmetic, in 32-bit floats.
+				const float lenf = static_cast<float>(rv.len);
+				const float bx = rv.ax + rv.dx * lenf;
+				const float by = rv.ay + rv.dy * lenf;
+				const float lo_x = static_cast<float>(math::min<double>(rv.ax, bx)) - 8.f;
+				const float lo_y = static_cast<float>(math::min<double>(rv.ay, by)) - 8.f;
+				const float hi_x = static_cast<float>(math::max<double>(rv.ax, bx)) + 8.f;
+				const float hi_y = static_cast<float>(math::max<double>(rv.ay, by)) + 8.f;
+				if (hi_x < origin.x || lo_x > origin.x + size.x || hi_y < origin.z || lo_y > origin.z + size.z) {
+					continue;
+				}
+				for (int lz = 0; lz < size.z; ++lz) {
+					for (int lx = 0; lx < size.x; ++lx) {
+						const float px = static_cast<float>(origin.x + lx) - rv.ax;
+						const float py = static_cast<float>(origin.z + lz) - rv.ay;
+						const float along = px * rv.dx + py * rv.dy;
+						if (along < 0.0 || along > rv.len) {
+							continue;
+						}
+						const double t = static_cast<double>(along) / rv.len;
+						const double side = static_cast<double>(rv.dx) * static_cast<double>(py) -
+								static_cast<double>(rv.dy) * static_cast<double>(px) - 3.0 * std::sin(t * 5.0 + rv.phase);
+						const double w = 1.0 + 3.2 * std::sin(PI * t);
+						if (std::abs(side) > w) {
+							continue;
+						}
+						const int col_top = math::min(top, heights[lz * size.x + lx] - 6);
+						const double mid = (bottom + col_top) * 0.5;
+						const double half = math::max(1.0, (col_top - bottom) * 0.5);
+						const int y_end = math::min(col_top, origin.y + size.y - 1);
+						for (int y = math::max(bottom, origin.y); y <= y_end; ++y) {
+							const double k = (static_cast<double>(y) - mid) / half;
+							if (std::abs(side) > w * (1.0 - 0.55 * k * k)) {
+								continue;
+							}
+							const int ly = y - origin.y;
+							const int cur = out.get_voxel(lx, ly, lz, ch);
+							if (cur == B[B_STONE] || cur == B[B_UNDERROCK] || cur == B[B_DIRT] || cur == B[B_GRAVEL] ||
+									cur == B[B_CLAY] || cur == B[B_DESERT_STONE] || cur == B[B_SANDSTONE]) {
+								out.set_voxel(y > -52 ? AIR : B[B_LAVA], lx, ly, lz, ch);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// `_place_stone_blobs`.
+	void place_stone_blobs(VoxelBuffer &out, Vector3i origin, Vector3i size) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const int STONE = ids[B_STONE];
+		if (out.is_uniform(ch) && out.get_voxel(0, 0, 0, ch) != STONE) {
+			return; // all air (or all water): nothing to replace
+		}
+		const Vector3i c0((origin.x - BLOB_R) >> 4, (origin.y - BLOB_R) >> 4, (origin.z - BLOB_R) >> 4);
+		const Vector3i c1((origin.x + size.x + BLOB_R) >> 4, (origin.y + size.y + BLOB_R) >> 4,
+				(origin.z + size.z + BLOB_R) >> 4);
+		for (int cz = c0.z; cz <= c1.z; ++cz) {
+			for (int cy = c0.y; cy <= c1.y; ++cy) {
+				for (int cx = c0.x; cx <= c1.x; ++cx) {
+					int k = 0;
+					for (const StoneBlob &o : stone_blobs) {
+						k += 1;
+						const int64_t h = hash3(cx, cy, cz, seed + 9001 + k * 37);
+						if (h % 100 >= o.chance) {
+							continue;
+						}
+						const int wy = static_cast<int>(cy * 16 + (h >> 8) % 16);
+						if (wy < o.y_min || wy > o.y_max) {
+							continue;
+						}
+						const Vector3i ctr(static_cast<int>(cx * 16 + (h >> 12) % 16), wy,
+								static_cast<int>(cz * 16 + (h >> 16) % 16));
+						const int r = static_cast<int>(3 + (h >> 20) % 4);
+						const double r2 = static_cast<double>(r * r);
+						const Vector3i lo = math::max(ctr - Vector3i(r, r, r) - origin, Vector3i(0, 0, 0));
+						const Vector3i hi = math::min(ctr + Vector3i(r, r, r) - origin, size - Vector3i(1, 1, 1));
+						for (int z = lo.z; z <= hi.z; ++z) {
+							for (int y = lo.y; y <= hi.y; ++y) {
+								for (int x = lo.x; x <= hi.x; ++x) {
+									// Vector3 of 32-bit floats, and its length_squared() in 32 bits.
+									const float dx = static_cast<float>(x + origin.x - ctr.x);
+									const float dy = static_cast<float>(static_cast<double>(y + origin.y - ctr.y) * 1.4);
+									const float dz = static_cast<float>(z + origin.z - ctr.z);
+									const float len2 = dx * dx + dy * dy + dz * dz;
+									const int64_t wob = posmod(static_cast<int64_t>(x + origin.x) * 7 +
+													static_cast<int64_t>(y + origin.y) * 13 +
+													static_cast<int64_t>(z + origin.z) * 5 + h,
+											5);
+									if (len2 > r2 - static_cast<double>(wob)) {
+										continue;
+									}
+									if (out.get_voxel(x, y, z, ch) == STONE) {
+										out.set_voxel(o.voxel, x, y, z, ch);
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// `_place_ores`.
+	void place_ores(VoxelBuffer &out, Vector3i origin, Vector3i size) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const int STONE = ids[B_STONE];
+		const int UNDERROCK = ids[B_UNDERROCK];
+		const int bx = origin.x >> 4;
+		const int by = origin.y >> 4;
+		const int bz = origin.z >> 4;
+		int k = 0;
+		for (const Ore &o : ores) {
+			k += 1;
+			if (origin.y + size.y < o.y_min || origin.y > o.y_max) {
+				continue;
+			}
+			for (int c = 0; c < o.clusters; ++c) {
+				const int64_t hsh = hash3(bx, by, bz, seed + k * 131 + c * 17);
+				const int x = static_cast<int>(hsh % 16);
+				const int y = static_cast<int>((hsh >> 4) % 16);
+				const int z = static_cast<int>((hsh >> 8) % 16);
+				if (origin.y + y < o.y_min || origin.y + y > o.y_max) {
+					continue;
+				}
+				for (int n = 0; n < o.size; ++n) {
+					const int64_t hh = hash3(static_cast<int64_t>(bx) * 31 + c, static_cast<int64_t>(by) * 17 + n, bz,
+							seed + k);
+					const int px = math::clamp(static_cast<int>(x + (hh % 3) - 1 + (n % 2)), 0, 15);
+					const int py = math::clamp(static_cast<int>(y + ((hh >> 3) % 3) - 1), 0, 15);
+					const int pz = math::clamp(static_cast<int>(z + ((hh >> 6) % 3) - 1 + (n / 3) % 2), 0, 15);
+					const int cur = out.get_voxel(px, py, pz, ch);
+					if (cur == STONE) {
+						out.set_voxel(o.voxel, px, py, pz, ch);
+					} else if (cur == UNDERROCK && o.under >= 0) {
+						out.set_voxel(o.under, px, py, pz, ch);
+					}
+				}
+			}
+		}
+	}
+
+	// `_generate_block`, up to the ores (geodes, decoration, trees and structures are not ported yet).
 	void generate_block(VoxelBuffer &out, Vector3i origin) const {
 		const Vector3i size = out.get_size();
 		const int oy = origin.y;
@@ -566,14 +891,29 @@ struct VoxelGeneratorTobyCraft::State {
 			generate_flat(out, origin, size);
 			return;
 		}
+		std::vector<int> heights(size.x * size.z);
+		int max_h = -100000;
 		for (int lz = 0; lz < size.z; ++lz) {
 			for (int lx = 0; lx < size.x; ++lx) {
 				const int wx = origin.x + lx;
 				const int wz = origin.z + lz;
 				const int h = height_at(wx, wz);
 				const int bi = biome_at(wx, wz, h);
+				heights[lz * size.x + lx] = h;
+				max_h = math::max(max_h, h);
 				fill_column(out, origin, lx, lz, h, bi, size.y);
 			}
+		}
+		if (oy < max_h - 4) {
+			carve_caves(out, origin, size, heights);
+			if (ravines) {
+				carve_ravines(out, origin, size, heights);
+			}
+			// Chime Geodes (`caves.geodes`, cave_biomes worlds) come here in the script: not ported yet.
+			if (stone_palette) {
+				place_stone_blobs(out, origin, size);
+			}
+			place_ores(out, origin, size);
 		}
 	}
 };
@@ -603,12 +943,27 @@ std::shared_ptr<const VoxelGeneratorTobyCraft::State> VoxelGeneratorTobyCraft::m
 	state->deep_ocean = settings.deep_ocean;
 	state->swamp_clay = settings.swamp_clay;
 	state->cave_biomes = settings.cave_biomes;
+	state->ravines = settings.ravines;
+	state->stone_palette = settings.stone_palette;
+	state->aquifers = settings.aquifers;
 	for (int i = 0; i < B_COUNT; ++i) {
 		state->ids[i] = settings.block_ids.get(String(BLOCK_KEYS[i]), 0);
 	}
 	const PackedInt32Array bands = settings.block_ids.get(String("mesa_bands"), PackedInt32Array());
 	for (int i = 0; i < MESA_BAND_COUNT; ++i) {
 		state->mesa_bands[i] = i < bands.size() ? bands[i] : 0;
+	}
+	for (int i = 0; i < settings.ores.size(); ++i) {
+		const Array o = settings.ores[i];
+		ERR_CONTINUE(o.size() < 5);
+		const int voxel = o[0];
+		const int under = settings.underrock_ores.get(voxel, -1);
+		state->ores.push_back(State::Ore{ voxel, o[1], o[2], o[3], o[4], under });
+	}
+	for (int i = 0; i < settings.stone_blobs.size(); ++i) {
+		const Array o = settings.stone_blobs[i];
+		ERR_CONTINUE(o.size() < 4);
+		state->stone_blobs.push_back(State::StoneBlob{ o[0], o[1], o[2], o[3] });
 	}
 	state->setup_noise();
 	return state;
@@ -684,8 +1039,38 @@ TOBYCRAFT_BOOL_SETTING(rivers)
 TOBYCRAFT_BOOL_SETTING(deep_ocean)
 TOBYCRAFT_BOOL_SETTING(swamp_clay)
 TOBYCRAFT_BOOL_SETTING(cave_biomes)
+TOBYCRAFT_BOOL_SETTING(ravines)
+TOBYCRAFT_BOOL_SETTING(stone_palette)
+TOBYCRAFT_BOOL_SETTING(aquifers)
 
 #undef TOBYCRAFT_BOOL_SETTING
+
+void VoxelGeneratorTobyCraft::set_ores(Array ores) {
+	update_settings([ores](Settings &s) { s.ores = ores.duplicate(true); });
+}
+
+Array VoxelGeneratorTobyCraft::get_ores() const {
+	RWLockRead rlock(_lock);
+	return _settings.ores.duplicate(true);
+}
+
+void VoxelGeneratorTobyCraft::set_stone_blobs(Array blobs) {
+	update_settings([blobs](Settings &s) { s.stone_blobs = blobs.duplicate(true); });
+}
+
+Array VoxelGeneratorTobyCraft::get_stone_blobs() const {
+	RWLockRead rlock(_lock);
+	return _settings.stone_blobs.duplicate(true);
+}
+
+void VoxelGeneratorTobyCraft::set_underrock_ores(Dictionary ores) {
+	update_settings([ores](Settings &s) { s.underrock_ores = ores.duplicate(); });
+}
+
+Dictionary VoxelGeneratorTobyCraft::get_underrock_ores() const {
+	RWLockRead rlock(_lock);
+	return _settings.underrock_ores.duplicate();
+}
 
 int VoxelGeneratorTobyCraft::_b_height_at(double x, double z) const {
 	std::shared_ptr<const State> state = get_state();
@@ -726,6 +1111,19 @@ void VoxelGeneratorTobyCraft::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_cave_biomes", "enabled"), &Self::set_cave_biomes);
 	ClassDB::bind_method(D_METHOD("get_cave_biomes"), &Self::get_cave_biomes);
 
+	ClassDB::bind_method(D_METHOD("set_ravines", "enabled"), &Self::set_ravines);
+	ClassDB::bind_method(D_METHOD("get_ravines"), &Self::get_ravines);
+	ClassDB::bind_method(D_METHOD("set_stone_palette", "enabled"), &Self::set_stone_palette);
+	ClassDB::bind_method(D_METHOD("get_stone_palette"), &Self::get_stone_palette);
+	ClassDB::bind_method(D_METHOD("set_aquifers", "enabled"), &Self::set_aquifers);
+	ClassDB::bind_method(D_METHOD("get_aquifers"), &Self::get_aquifers);
+	ClassDB::bind_method(D_METHOD("set_ores", "ores"), &Self::set_ores);
+	ClassDB::bind_method(D_METHOD("get_ores"), &Self::get_ores);
+	ClassDB::bind_method(D_METHOD("set_stone_blobs", "blobs"), &Self::set_stone_blobs);
+	ClassDB::bind_method(D_METHOD("get_stone_blobs"), &Self::get_stone_blobs);
+	ClassDB::bind_method(D_METHOD("set_underrock_ores", "ores"), &Self::set_underrock_ores);
+	ClassDB::bind_method(D_METHOD("get_underrock_ores"), &Self::get_underrock_ores);
+
 	ClassDB::bind_method(D_METHOD("height_at", "x", "z"), &Self::_b_height_at);
 	ClassDB::bind_method(D_METHOD("biome_at", "x", "z", "height"), &Self::_b_biome_at);
 	ClassDB::bind_method(D_METHOD("climate", "x", "z"), &Self::_b_climate);
@@ -744,6 +1142,12 @@ void VoxelGeneratorTobyCraft::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "deep_ocean"), "set_deep_ocean", "get_deep_ocean");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "swamp_clay"), "set_swamp_clay", "get_swamp_clay");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cave_biomes"), "set_cave_biomes", "get_cave_biomes");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ravines"), "set_ravines", "get_ravines");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "stone_palette"), "set_stone_palette", "get_stone_palette");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "aquifers"), "set_aquifers", "get_aquifers");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "ores"), "set_ores", "get_ores");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "stone_blobs"), "set_stone_blobs", "get_stone_blobs");
+	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "underrock_ores"), "set_underrock_ores", "get_underrock_ores");
 }
 
 } // namespace zylann::voxel
