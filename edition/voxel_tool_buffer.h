@@ -33,6 +33,7 @@ public:
 
 	void set_voxel_metadata(const Vector3i pos, const Variant &meta) override;
 	Variant get_voxel_metadata(const Vector3i pos) const override;
+	Vector2i get_voxel_light(const Vector3i pos) const override; // Fork patch
 
 	void do_sphere(Vector3 center, float radius) override;
 	void do_box(Vector3i begin, Vector3i end) override;

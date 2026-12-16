@@ -459,6 +459,28 @@ void VoxelTerrain::set_max_view_distance(int distance_in_voxels) {
 #endif
 }
 
+int VoxelTerrain::get_mesh_visibility_range() const {
+	return _mesh_visibility_range;
+}
+
+void VoxelTerrain::set_mesh_visibility_range(int distance_in_blocks) {
+	ERR_FAIL_COND(distance_in_blocks < 0);
+	if (static_cast<unsigned int>(distance_in_blocks) == _mesh_visibility_range) {
+		return;
+	}
+	_mesh_visibility_range = distance_in_blocks;
+	const float end = get_mesh_visibility_range_end();
+	_mesh_map.for_each_block([end](VoxelMeshBlockVT &block) { //
+		block.set_visibility_range_end(end);
+	});
+}
+
+float VoxelTerrain::get_mesh_visibility_range_end() const {
+	// Distance from the camera to the block's center, in the terrain's local units (the terrain's scale is not
+	// accounted for). The renderer does the culling, so hidden blocks cost nothing per frame.
+	return static_cast<float>(_mesh_visibility_range * get_mesh_block_size());
+}
+
 void VoxelTerrain::set_block_enter_notification_enabled(bool enable) {
 	_block_enter_notification_enabled = enable;
 
@@ -716,6 +738,21 @@ void VoxelTerrain::process_light() {
 		}
 		for (const Vector3i bpos : output->changed_blocks) {
 			try_schedule_mesh_update_from_data(Box3i(bpos * bs, Vector3iUtil::create(bs)));
+		}
+
+		// Tell scripts which blocks have new light: the newly lit blocks and the blocks whose light changed, once
+		// each, if they are still loaded
+		StdVector<Vector3i> &notified_blocks = output->lit_blocks;
+		notified_blocks.insert(notified_blocks.end(), output->changed_blocks.begin(), output->changed_blocks.end());
+		std::sort(notified_blocks.begin(), notified_blocks.end(), [](const Vector3i &a, const Vector3i &b) {
+			return a.x != b.x ? a.x < b.x : (a.y != b.y ? a.y < b.y : a.z < b.z);
+		});
+		notified_blocks.erase(std::unique(notified_blocks.begin(), notified_blocks.end()), notified_blocks.end());
+		const StringName &signal_name = VoxelStringNames::get_singleton().block_light_changed;
+		for (const Vector3i bpos : notified_blocks) {
+			if (_data->has_block(bpos, 0)) {
+				emit_signal(signal_name, bpos);
+			}
 		}
 	}
 
@@ -2429,6 +2466,9 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 			: RenderingServerEnums::SHADOW_CASTING_SETTING_SHADOWS_ONLY;
 #endif
 
+	// Fork patch: before `set_mesh`, which applies it to new instances
+	block->set_visibility_range_end(get_mesh_visibility_range_end());
+
 	block->set_mesh(
 			mesh,
 			get_gi_mode(),
@@ -2797,6 +2837,12 @@ void VoxelTerrain::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_max_view_distance", "distance_in_voxels"), &Self::set_max_view_distance);
 	ClassDB::bind_method(D_METHOD("get_max_view_distance"), &Self::get_max_view_distance);
 
+	// Fork patch
+	ClassDB::bind_method(
+			D_METHOD("set_mesh_visibility_range", "distance_in_blocks"), &Self::set_mesh_visibility_range
+	);
+	ClassDB::bind_method(D_METHOD("get_mesh_visibility_range"), &Self::get_mesh_visibility_range);
+
 	ClassDB::bind_method(
 			D_METHOD("set_block_enter_notification_enabled", "enabled"), &Self::set_block_enter_notification_enabled
 	);
@@ -2886,6 +2932,12 @@ void VoxelTerrain::_bind_methods() {
 
 	ADD_PROPERTY(PropertyInfo(Variant::AABB, "bounds"), "set_bounds", "get_bounds");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_view_distance"), "set_max_view_distance", "get_max_view_distance");
+	// Fork patch
+	ADD_PROPERTY(
+			PropertyInfo(Variant::INT, "mesh_visibility_range", PROPERTY_HINT_RANGE, "0,64,1,or_greater"),
+			"set_mesh_visibility_range",
+			"get_mesh_visibility_range"
+	);
 
 	ADD_GROUP("Collisions", "");
 
@@ -2999,6 +3051,8 @@ void VoxelTerrain::_bind_methods() {
 	// TODO Add back access to block, but with an API securing multithreaded access
 	ADD_SIGNAL(MethodInfo("block_loaded", PropertyInfo(Variant::VECTOR3I, "position")));
 	ADD_SIGNAL(MethodInfo("block_unloaded", PropertyInfo(Variant::VECTOR3I, "position")));
+	// Fork patch
+	ADD_SIGNAL(MethodInfo("block_light_changed", PropertyInfo(Variant::VECTOR3I, "position")));
 
 	ADD_SIGNAL(MethodInfo("mesh_block_entered", PropertyInfo(Variant::VECTOR3I, "position")));
 	ADD_SIGNAL(MethodInfo("mesh_block_exited", PropertyInfo(Variant::VECTOR3I, "position")));

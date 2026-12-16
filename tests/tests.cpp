@@ -29,6 +29,7 @@
 #include "voxel/test_voxel_graph.h"
 #include "voxel/test_voxel_instancer.h"
 #include "voxel/test_voxel_mesher_cubes.h"
+#include "voxel/test_voxel_terrain_visibility_range.h"
 
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 #include "voxel/test_transvoxel.h"
@@ -85,6 +86,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_light_baked_model_properties);
 	VOXEL_TEST(test_voxel_mesher_blocky_light);
 	VOXEL_TEST(test_voxel_mesher_blocky_light_disabled);
+	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);
+	VOXEL_TEST(test_voxel_mesh_block_visibility_range);
 	VOXEL_TEST(test_encode_weights_packed_u16);
 	VOXEL_TEST(test_copy_3d_region_zxy);
 	VOXEL_TEST(test_voxel_graph_invalid_connection);

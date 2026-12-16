@@ -1,5 +1,6 @@
 #include "voxel_tool_buffer.h"
 #include "../storage/voxel_buffer_gd.h"
+#include "../storage/voxel_light.h"
 #include "../util/godot/core/packed_arrays.h"
 #include "../util/math/conv.h"
 #include "../util/profiling.h"
@@ -120,6 +121,15 @@ void VoxelToolBuffer::set_voxel_metadata(const Vector3i pos, const Variant &meta
 Variant VoxelToolBuffer::get_voxel_metadata(const Vector3i pos) const {
 	ERR_FAIL_COND_V(_buffer.is_null(), Variant());
 	return _buffer->get_voxel_metadata(pos);
+}
+
+// Fork patch
+Vector2i VoxelToolBuffer::get_voxel_light(const Vector3i pos) const {
+	ERR_FAIL_COND_V(_buffer.is_null(), Vector2i());
+	const VoxelBuffer &buffer = _buffer->get_buffer();
+	ERR_FAIL_COND_V(!buffer.is_position_valid(pos), Vector2i());
+	const uint8_t v = buffer.get_voxel(pos, light::CHANNEL);
+	return Vector2i(light::get_sky(v), light::get_block(v));
 }
 
 void VoxelToolBuffer::paste(Vector3i p_pos, const VoxelBuffer &src, uint8_t channels_mask) {

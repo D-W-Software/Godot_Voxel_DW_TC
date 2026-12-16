@@ -163,6 +163,10 @@
 			Values other than 16 and 32 are not supported.
 			Note: this setting also affects [VoxelInstancer] chunks.
 		</member>
+		<member name="mesh_visibility_range" type="int" setter="set_mesh_visibility_range" getter="get_mesh_visibility_range" default="0">
+			Mesh blocks further than this many mesh blocks ([member mesh_block_size] voxels each) from the camera are not drawn, so the terrain can load and mesh further than it draws (for example on phones). 0 draws every loaded block.
+			Blocks beyond the range are hidden by the renderer, not unloaded: they stay in memory, keep their collisions, and reappear as soon as the camera comes closer. The distance is measured from the camera to the center of the block, in the terrain's local units (the terrain's scale is not taken into account), and is applied with [member GeometryInstance3D.visibility_range_end] on each block's mesh instance, without fading.
+		</member>
 		<member name="occlusion_culling_camera_path" type="NodePath" setter="set_occlusion_culling_camera_path" getter="get_occlusion_culling_camera_path" default="NodePath(&quot;&quot;)">
 			The [Camera3D] used by [member occlusion_culling_enabled]. If empty, the current camera of the terrain's viewport is used.
 		</member>
@@ -176,6 +180,12 @@
 		</member>
 	</members>
 	<signals>
+		<signal name="block_light_changed">
+			<param index="0" name="position" type="Vector3i" />
+			<description>
+				Emitted when the light of a data block was computed or changed, once per block each time a lighting pass finishes, if [member light_enabled] is on. [param position] is in data block coordinates (multiply by [method get_data_block_size] to get voxel coordinates). It is emitted after a block is loaded and lit for the first time, and for every block whose light changed after an edit, including blocks around and below it. A block can be notified several times while blocks around it load, as each lighting pass refines its light. Read the light with [method VoxelTool.get_voxel_light].
+			</description>
+		</signal>
 		<signal name="block_loaded">
 			<param index="0" name="position" type="Vector3i" />
 			<description>
