@@ -93,9 +93,10 @@ git checkout project/
   (`ravine_in_cell` over cells -20..20, z then x), which the grid may miss; with the feature flags on, also blocks
   through the first 8 Chime Geodes, round the first 8 Pale Hollow trees and at the foot of the first tree of each
   rarer kind (mangrove, ice spike, acacia, red and brown caps, poplar, blossom, jungle). In every configuration, blocks
-  centred on the first 8 structures of the region scan over -24..24 (z then x) and on the first of each other built-in
+  centred on the first 8 structures of the region scan over -40..40 (z then x) and on the first of each other built-in
   kind found later (ruin, watchtower, shrine, dungeon, mineshaft, witch hut), and, with the flags on, on the first 4
-  hamlets: their well, field and every cottage, and just outside two corners of their tree-free land.
+  hamlets: their well, field and every cottage, and just outside two corners of their tree-free land (the harness fails
+  if the scan finds fewer).
 - World types and features: `default` with every feature flag on and with all off, `large_biomes`, `tall_peaks`,
   `islands` and `flat` with every flag on (the flags: `new_biomes`, `more_biomes`, `rivers`, `deep_ocean`,
   `swamp_clay`, `cave_biomes`, `ravines`, `stone_palette`, `aquifers`, `more_flowers`, `cold_fruit`, `seabed`,

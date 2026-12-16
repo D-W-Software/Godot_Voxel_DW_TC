@@ -80,7 +80,7 @@ const CROP_STATES := {"wheat_crop": 8, "carrot_crop": 4, "potato_crop": 4, "beet
 ## Structure families the world turns on by feature (World sets them from the save's "features").
 const STRUCT_FLAGS := ["mineshafts", "hamlets", "witch_huts"]
 ## Extra blocks per seed centred on the first STRUCTURE_BLOCKS structures (and the first of each kind, if later) and
-## on the first HAMLET_BLOCKS hamlets (region scan over -24..24, z then x): a hamlet gets one on its well, its field,
+## on the first HAMLET_BLOCKS hamlets (region scan over -40..40, z then x): a hamlet gets one on its well, its field,
 ## each cottage and just outside two corners of the land kept free of trees.
 const STRUCTURE_BLOCKS := 8
 const HAMLET_BLOCKS := 4
@@ -195,14 +195,21 @@ func _feature_origins(ref) -> Array:
 	return res
 
 
+## Structures and hamlets _structure_origins found for the last seed.
+var _found_structures := 0
+var _found_hamlets := 0
+
+
 ## Origins of blocks centred on structures and hamlets (see STRUCTURE_BLOCKS).
 func _structure_origins(ref) -> Array:
 	var res := []
 	var kinds := STRUCT_KINDS.duplicate()
 	var n := 0
 	var nh := 0
-	for rz in range(-24, 25):
-		for rx in range(-24, 25):
+	for rz in range(-40, 41):
+		for rx in range(-40, 41):
+			if n >= STRUCTURE_BLOCKS and kinds.is_empty() and nh == HAMLET_BLOCKS:
+				break
 			var s: Dictionary = ref.structures.in_region(rx, rz)
 			if s.is_empty():
 				continue
@@ -226,6 +233,8 @@ func _structure_origins(ref) -> Array:
 				n += 1
 				kinds.erase(s.kind)
 				res.append(Vector3i(s.x - 8, s.y - 8 + (4 if s.kind == "watchtower" else 0), s.z - 8))
+	_found_structures = n
+	_found_hamlets = nh
 	return res
 
 
@@ -273,6 +282,9 @@ func _initialize() -> void:
 			if cfg[1]:
 				origins.append_array(_feature_origins(ref))
 			var so := _structure_origins(ref)
+			if _found_structures < STRUCTURE_BLOCKS or (cfg[1] and _found_hamlets < HAMLET_BLOCKS):
+				print("  TOO FEW seed %d %s: %d structures, %d hamlets" % [s, cfg[0], _found_structures, _found_hamlets])
+				failed = true
 			nstruct += so.size()
 			var first_struct := origins.size()
 			origins.append_array(so)
