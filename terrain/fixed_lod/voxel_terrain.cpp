@@ -15,6 +15,7 @@
 #include "../../streams/save_block_data_task.h"
 #include "../../util/containers/container_funcs.h"
 #include "../../util/godot/classes/base_material_3d.h" // For property hint in release mode in GDExtension...
+#include "../../util/godot/classes/camera_3d.h"
 #include "../../util/godot/classes/concave_polygon_shape_3d.h"
 #include "../../util/godot/classes/engine.h"
 #include "../../util/godot/classes/mesh_instance_3d.h"
@@ -23,6 +24,7 @@
 #include "../../util/godot/classes/scene_tree.h"
 #include "../../util/godot/classes/script.h"
 #include "../../util/godot/classes/shader_material.h"
+#include "../../util/godot/classes/viewport.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/string.h"
 #include "../../util/macros.h"
@@ -536,6 +538,147 @@ bool VoxelTerrain::is_light_enabled() const {
 	return _light_enabled;
 }
 
+// Fork patch: occlusion culling
+
+void VoxelTerrain::set_occlusion_culling_enabled(bool enable) {
+	if (enable == _occlusion_culling_enabled) {
+		return;
+	}
+	_occlusion_culling_enabled = enable;
+	_occlusion_culling_dirty = true;
+	if (!enable) {
+		set_all_mesh_blocks_occlusion_visible();
+	}
+}
+
+bool VoxelTerrain::is_occlusion_culling_enabled() const {
+	return _occlusion_culling_enabled;
+}
+
+void VoxelTerrain::set_occlusion_culling_camera_path(NodePath path) {
+	_occlusion_culling_camera_path = path;
+	_occlusion_culling_dirty = true;
+	_occlusion_culling_has_prev_camera_position = false;
+}
+
+NodePath VoxelTerrain::get_occlusion_culling_camera_path() const {
+	return _occlusion_culling_camera_path;
+}
+
+void VoxelTerrain::update_mesh_block_visibility(VoxelMeshBlockVT &block) const {
+	block.set_visible(block.mesh_viewers.get() > 0 && block.occlusion_visible);
+}
+
+void VoxelTerrain::set_all_mesh_blocks_occlusion_visible() {
+	_mesh_map.for_each_block([this](VoxelMeshBlockVT &block) {
+		if (!block.occlusion_visible) {
+			block.occlusion_visible = true;
+			update_mesh_block_visibility(block);
+		}
+	});
+	_occlusion_culling_has_prev_camera_position = false;
+	_stats.occlusion_culled_blocks = 0;
+}
+
+bool VoxelTerrain::get_occlusion_culling_camera_position(Vector3 &out_position) const {
+#ifdef TOOLS_ENABLED
+	if (Engine::get_singleton()->is_editor_hint()) {
+		// The editor renders the scene with its own cameras, which nodes of the edited scene cannot follow reliably
+		return false;
+	}
+#endif
+	const Camera3D *camera = nullptr;
+	if (_occlusion_culling_camera_path.is_empty()) {
+		const Viewport *viewport = get_viewport();
+		if (viewport != nullptr) {
+			camera = viewport->get_camera_3d();
+		}
+	} else {
+		camera = Object::cast_to<Camera3D>(get_node_or_null(_occlusion_culling_camera_path));
+	}
+	if (camera == nullptr || !camera->is_inside_tree()) {
+		return false;
+	}
+	out_position = camera->get_global_transform().origin;
+	return true;
+}
+
+void VoxelTerrain::process_occlusion_culling() {
+	ZN_PROFILE_SCOPE();
+
+	if (!_occlusion_culling_enabled) {
+		return;
+	}
+
+	ProfilingClock profiling_clock;
+
+	Vector3 camera_position;
+	if (!is_inside_tree() || !get_occlusion_culling_camera_position(camera_position)) {
+		// No camera: show everything
+		if (_occlusion_culling_has_prev_camera_position) {
+			set_all_mesh_blocks_occlusion_visible();
+		}
+		_stats.time_occlusion_culling = profiling_clock.restart();
+		return;
+	}
+
+	const Vector3 local_position = get_global_transform().affine_inverse().xform(camera_position);
+	const int block_size = get_mesh_block_size();
+
+	// The flood starts from every block within a margin of the camera. The margin grows with how far the camera
+	// moved since the last frame, so the block it moves into next is already shown, even when the camera moves after
+	// this runs in the frame (no pop-in when entering a cave).
+	real_t margin = 1.0;
+	if (_occlusion_culling_has_prev_camera_position) {
+		margin += math::min(
+				local_position.distance_to(_occlusion_culling_prev_camera_position), static_cast<real_t>(block_size)
+		);
+	}
+	_occlusion_culling_prev_camera_position = local_position;
+	_occlusion_culling_has_prev_camera_position = true;
+
+	const Vector3 margin3(margin, margin, margin);
+	const Vector3i seed_min = math::floor_to_int((local_position - margin3) / block_size);
+	const Vector3i seed_max = math::floor_to_int((local_position + margin3) / block_size);
+
+	if (!_occlusion_culling_dirty && seed_min == _occlusion_culling_seed_min &&
+		seed_max == _occlusion_culling_seed_max) {
+		_stats.time_occlusion_culling = profiling_clock.restart();
+		return;
+	}
+	_occlusion_culling_dirty = false;
+	_occlusion_culling_seed_min = seed_min;
+	_occlusion_culling_seed_max = seed_max;
+
+	// The grid covers the blocks the camera can see at most: blocks outside of it are not culled
+	const int radius = static_cast<int>((_max_view_distance_voxels + block_size - 1) / block_size) + 1;
+	const Vector3i grid_origin = seed_min - Vector3iUtil::create(radius);
+	MeshBlockVisibilityGrid &grid = _occlusion_culling_grid;
+	grid.reset(grid_origin, seed_max + Vector3iUtil::create(radius + 1) - grid_origin);
+
+	_mesh_map.for_each_block([&grid](const VoxelMeshBlockVT &block) { //
+		grid.set_block(block.position, block.connectivity_mask);
+	});
+
+	// If the camera is outside of the blocks, there is nothing to flood from: show everything
+	const bool show_all = grid.flood(seed_min, seed_max) == 0;
+	int culled_count = 0;
+
+	_mesh_map.for_each_block([this, show_all, &grid, &culled_count](VoxelMeshBlockVT &block) {
+		const bool visible = show_all || !grid.contains(block.position) || grid.is_reached(block.position);
+		if (!visible && block.has_mesh()) {
+			++culled_count;
+		}
+		if (visible != block.occlusion_visible) {
+			block.occlusion_visible = visible;
+			update_mesh_block_visibility(block);
+		}
+	});
+
+	_stats.occlusion_culled_blocks = culled_count;
+	_stats.time_occlusion_culling = profiling_clock.restart();
+}
+
 void VoxelTerrain::queue_light_block(Vector3i bpos) {
 	_light_queued_blocks.push_back(bpos);
 	++_light_unlit_blocks[bpos];
@@ -676,6 +819,8 @@ void VoxelTerrain::view_mesh_block(Vector3i bpos, bool mesh_flag, bool collision
 		block = ZN_NEW(VoxelMeshBlockVT(bpos, get_mesh_block_size()));
 		block->set_world(get_world_3d());
 		_mesh_map.set_block(bpos, block);
+		// Fork patch: occlusion culling
+		_occlusion_culling_dirty = true;
 	}
 	CRASH_COND(block == nullptr);
 
@@ -801,6 +946,8 @@ void VoxelTerrain::unload_mesh_block(Vector3i bpos) {
 	// Fork patch: if the block is in `_blocks_pending_update`, `process_meshing` skips its entry (it was a linear
 	// search and removal here).
 	_mesh_map.remove_block(bpos, [&was_loaded](const VoxelMeshBlockVT &block) { was_loaded = block.is_loaded; });
+	// Fork patch: occlusion culling
+	_occlusion_culling_dirty = true;
 
 #ifdef VOXEL_ENABLE_INSTANCER
 	if (_instancer != nullptr) {
@@ -964,6 +1111,9 @@ Dictionary VoxelTerrain::_b_get_statistics() const {
 	d["time_request_blocks_to_load"] = _stats.time_request_blocks_to_load;
 	d["time_process_load_responses"] = _stats.time_process_load_responses;
 	d["time_request_blocks_to_update"] = _stats.time_request_blocks_to_update;
+	// Fork patch: occlusion culling
+	d["time_occlusion_culling"] = _stats.time_occlusion_culling;
+	d["occlusion_culled_blocks"] = _stats.occlusion_culled_blocks;
 
 	d["dropped_block_loads"] = _stats.dropped_block_loads;
 	d["dropped_block_meshs"] = _stats.dropped_block_meshs;
@@ -1593,6 +1743,8 @@ void VoxelTerrain::process() {
 	// process_received_data_blocks();
 	process_light();
 	process_meshing();
+	// Fork patch: last, so it sees this frame's mesh block changes
+	process_occlusion_culling();
 
 #ifdef TOOLS_ENABLED
 	if (debug_is_draw_enabled() && is_visible_in_tree()) {
@@ -2338,7 +2490,11 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 		return;
 	}
 
-	block->connectivity_mask = ob.surfaces.connectivity_mask;
+	if (block->connectivity_mask != ob.surfaces.connectivity_mask) {
+		block->connectivity_mask = ob.surfaces.connectivity_mask;
+		// Fork patch: occlusion culling
+		_occlusion_culling_dirty = true;
+	}
 
 	Ref<ArrayMesh> mesh;
 	Ref<Mesh> shadow_occluder_mesh;
@@ -2443,7 +2599,8 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 		block->set_collision_mask(_collision_mask);
 	}
 
-	block->set_visible(block->mesh_viewers.get() > 0);
+	// Fork patch: occlusion culling may keep the block hidden
+	update_mesh_block_visibility(*block);
 	block->set_collision_enabled(gen_collisions);
 	block->set_parent_visible(is_visible());
 	block->set_parent_transform(get_global_transform());
@@ -2816,6 +2973,17 @@ void VoxelTerrain::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_light_enabled", "enabled"), &VoxelTerrain::set_light_enabled);
 	ClassDB::bind_method(D_METHOD("is_light_enabled"), &VoxelTerrain::is_light_enabled);
 
+	ClassDB::bind_method(
+			D_METHOD("set_occlusion_culling_enabled", "enabled"), &VoxelTerrain::set_occlusion_culling_enabled
+	);
+	ClassDB::bind_method(D_METHOD("is_occlusion_culling_enabled"), &VoxelTerrain::is_occlusion_culling_enabled);
+	ClassDB::bind_method(
+			D_METHOD("set_occlusion_culling_camera_path", "path"), &VoxelTerrain::set_occlusion_culling_camera_path
+	);
+	ClassDB::bind_method(
+			D_METHOD("get_occlusion_culling_camera_path"), &VoxelTerrain::get_occlusion_culling_camera_path
+	);
+
 	ClassDB::bind_method(D_METHOD("is_automatic_loading_enabled"), &Self::is_automatic_loading_enabled);
 
 #ifdef VOXEL_ENABLE_GPU
@@ -2916,6 +3084,21 @@ void VoxelTerrain::_bind_methods() {
 
 	// Fork patch
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "light_enabled"), "set_light_enabled", "is_light_enabled");
+	ADD_PROPERTY(
+			PropertyInfo(Variant::BOOL, "occlusion_culling_enabled"),
+			"set_occlusion_culling_enabled",
+			"is_occlusion_culling_enabled"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(
+					Variant::NODE_PATH,
+					"occlusion_culling_camera_path",
+					PROPERTY_HINT_NODE_PATH_VALID_TYPES,
+					"Camera3D"
+			),
+			"set_occlusion_culling_camera_path",
+			"get_occlusion_culling_camera_path"
+	);
 
 	ADD_GROUP("Advanced", "");
 

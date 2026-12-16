@@ -61,9 +61,12 @@
 					"remaining_main_thread_blocks": int,
 					"dropped_block_loads": int,
 					"dropped_block_meshs": int,
-					"updated_blocks": int
+					"updated_blocks": int,
+					"time_occlusion_culling": int,
+					"occlusion_culled_blocks": int
 				}
 				[/codeblock]
+				[code]time_occlusion_culling[/code] is the time spent by [member occlusion_culling_enabled] in the last process call, in microseconds, and [code]occlusion_culled_blocks[/code] how many mesh blocks with a mesh it hides.
 			</description>
 		</method>
 		<method name="get_viewer_network_peer_ids_in_area" qualifiers="const">
@@ -163,6 +166,14 @@
 		<member name="mesh_visibility_range" type="int" setter="set_mesh_visibility_range" getter="get_mesh_visibility_range" default="0">
 			Mesh blocks further than this many mesh blocks ([member mesh_block_size] voxels each) from the camera are not drawn, so the terrain can load and mesh further than it draws (for example on phones). 0 draws every loaded block.
 			Blocks beyond the range are hidden by the renderer, not unloaded: they stay in memory, keep their collisions, and reappear as soon as the camera comes closer. The distance is measured from the camera to the center of the block, in the terrain's local units (the terrain's scale is not taken into account), and is applied with [member GeometryInstance3D.visibility_range_end] on each block's mesh instance, without fading.
+		</member>
+		<member name="occlusion_culling_camera_path" type="NodePath" setter="set_occlusion_culling_camera_path" getter="get_occlusion_culling_camera_path" default="NodePath(&quot;&quot;)">
+			The [Camera3D] used by [member occlusion_culling_enabled]. If empty, the current camera of the terrain's viewport is used.
+		</member>
+		<member name="occlusion_culling_enabled" type="bool" setter="set_occlusion_culling_enabled" getter="is_occlusion_culling_enabled" default="false">
+			If enabled, mesh blocks the camera cannot see through open space are hidden (for example caves below the ground), without freeing their meshes. This uses the face-to-face connectivity of each mesh block, computed when it is meshed; only [VoxelMesherBlocky] computes it (other meshers count every block as open, so nothing is hidden).
+			When the camera enters another mesh block, or mesh blocks are added, removed or change connectivity, a breadth-first search starts from the blocks around the camera and goes from block to block through faces that are connected inside each block, only moving away from the camera along each axis. Blocks it does not reach are hidden. It runs on the main thread at the end of the terrain's process; its cost is reported by [method get_statistics].
+			The blocks around the camera include a margin as large as the camera's last movement, so a block the camera moves into is already shown. Blocks farther than [member max_view_distance] from the camera are not hidden. Hiding a block does not change collisions. If there is no camera (or in the editor), every block is shown.
 		</member>
 		<member name="use_gpu_generation" type="bool" setter="set_generator_use_gpu" getter="get_generator_use_gpu" default="false">
 			Enables GPU block generation, which can speed it up. This is only valid for generators that support it. Vulkan is required.

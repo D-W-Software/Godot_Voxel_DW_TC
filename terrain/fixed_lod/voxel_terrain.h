@@ -13,6 +13,7 @@
 #include "../voxel_data_block_enter_info.h"
 #include "../voxel_mesh_map.h"
 #include "../voxel_node.h"
+#include "mesh_block_visibility.h"
 #include "voxel_mesh_block_vt.h"
 #include "voxel_terrain_multiplayer_synchronizer.h"
 
@@ -106,6 +107,13 @@ public:
 	void set_light_enabled(bool enable);
 	bool is_light_enabled() const;
 
+	// Fork patch: hides mesh blocks the camera cannot see through open space (see mesh_block_visibility.h).
+	void set_occlusion_culling_enabled(bool enable);
+	bool is_occlusion_culling_enabled() const;
+
+	void set_occlusion_culling_camera_path(NodePath path);
+	NodePath get_occlusion_culling_camera_path() const;
+
 	void set_material_override(Ref<Material> material);
 	Ref<Material> get_material_override() const;
 
@@ -148,6 +156,9 @@ public:
 		uint32_t time_request_blocks_to_load = 0;
 		uint32_t time_process_load_responses = 0;
 		uint32_t time_request_blocks_to_update = 0;
+		// Fork patch: occlusion culling
+		uint32_t time_occlusion_culling = 0;
+		int occlusion_culled_blocks = 0;
 	};
 
 	const Stats &get_stats() const;
@@ -255,6 +266,12 @@ private:
 	void process_light();
 	void cancel_light();
 	bool is_light_pending_in_area(const Box3i &data_blocks_box) const;
+
+	// Fork patch: occlusion culling
+	void process_occlusion_culling();
+	bool get_occlusion_culling_camera_position(Vector3 &out_position) const;
+	void set_all_mesh_blocks_occlusion_visible();
+	void update_mesh_block_visibility(VoxelMeshBlockVT &block) const;
 
 	void save_all_modified_blocks(bool with_copy, std::shared_ptr<AsyncDependencyTracker> tracker) override;
 	void get_viewer_pos_and_direction(Vector3 &out_pos, Vector3 &out_direction) const;
@@ -407,6 +424,17 @@ private:
 	StdVector<Box3i> _light_queued_boxes;
 	StdUnorderedMap<Vector3i, unsigned int> _light_unlit_blocks;
 	std::shared_ptr<VoxelTerrainLightTaskOutput> _light_task_output;
+
+	// Fork patch: occlusion culling. The flood runs again when the blocks around the camera change, or when it is
+	// marked dirty (mesh blocks added or removed, connectivity changed).
+	bool _occlusion_culling_enabled = false;
+	bool _occlusion_culling_dirty = true;
+	bool _occlusion_culling_has_prev_camera_position = false;
+	NodePath _occlusion_culling_camera_path;
+	Vector3 _occlusion_culling_prev_camera_position;
+	Vector3i _occlusion_culling_seed_min;
+	Vector3i _occlusion_culling_seed_max;
+	MeshBlockVisibilityGrid _occlusion_culling_grid;
 
 	Ref<Material> _material_override;
 
