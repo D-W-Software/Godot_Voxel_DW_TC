@@ -1,0 +1,15 @@
+{
+  "rules": [],
+  "humans": [],
+  "checks": [],
+  "release_checklist": [],
+  "labels": {},
+  "manage": {
+    "parallel": 3,
+    "handoff_tokens": 100000
+  },
+  "release": {
+    "auto": true
+  },
+  "enabled_at": "2026-12-16T00:57:49Z"
+}

@@ -18,3 +18,7 @@
 shaders/dev/.godot/
 *.gen.glsl
 *.gen.h
+
+# agent-flow: local files for agents, never committed (github.com/D-W-Software/agent-flow)
+/AGENT-FLOW.md
+/CLAUDE.local.md
