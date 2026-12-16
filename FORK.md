@@ -50,7 +50,7 @@ git checkout project/   # undo the copy and the import files Godot rewrote; dele
 ```
 
 After `--`, `--include=a,b` runs only those tests and `--exclude=a,b` skips them (fork addition to
-`project/tests/runner.gd`). The other 93 tests pass on Windows with Godot 4.8-stable.
+`project/tests/runner.gd`). The other 99 tests pass on Windows with Godot 4.8-stable.
 
 In CI the `test` job of `extension_builds.yml` does the same on `windows-latest`, with the Windows editor build
 (`libvoxel-windows-x86_64-single-editor`) and the Godot 4.8-stable win64 console executable.
@@ -150,6 +150,7 @@ One line per patch: what, why, and whether it should go upstream.
 - `terrain/fixed_lod/voxel_terrain.cpp`: in the "Cancel missing blocks" loop, a block that was never requested no longer makes the update return early and skip the remaining blocks for that frame (`return` -> `continue`). Bug fix: send upstream.
 - `engine/voxel_engine_gd.cpp`: the `voxel/threads/*` project settings are read with `get_setting_with_override`, so feature-tag overrides such as `.mobile` apply. Bug fix: send upstream.
 - `engine/voxel_engine_gd.cpp`, `doc/classes/VoxelEngine.xml`: `VoxelEngine.get_main_thread_time_budget_usec` / `set_main_thread_time_budget_usec` are bound and documented, so scripts can change the main-thread time budget at runtime. Send upstream.
+- Block light and sky light (`storage/voxel_light.*`, `terrain/fixed_lod/voxel_terrain.*`, `meshers/blocky/voxel_blocky_model*`, `meshers/blocky/blocky_baked_library.h`, `doc/classes/VoxelTerrain.xml`, `doc/classes/VoxelBlockyModel.xml`, `tests/voxel/test_voxel_light.*`): `VoxelBlockyModel.light_emission` / `light_opacity` (0-15; `VoxelBlockyModelEmpty` defaults to opacity 0) and `VoxelTerrain.light_enabled` (off by default; nothing runs when off). Light lives in `CHANNEL_DATA5` (sky light high 4 bits, block light low 4 bits) and is computed with breadth-first removal/addition queues on a voxel thread (one lighting task at a time per terrain), after a block loads (its meshing waits for it) and after edits (`post_edit_area`, so `VoxelTool` edits), relighting only what can change and remeshing the blocks whose light changed. Unloaded space above loaded blocks counts as open sky. **Light is recomputed, not saved:** `VoxelTerrain` saves blocks without the light channel and lights loaded blocks like generated ones, so saves stay small and light rules can change without migrating worlds. Why: caves lit by the world itself instead of a box around the player (`docs/voxel_engine_audit.md`). Upstream: maybe, as an optional feature; `VoxelLodTerrain` is not covered.
 - `generators/tobycraft/`, `doc/classes/VoxelGeneratorTobyCraft.xml`, `project/tests/tobycraft/`: `VoxelGeneratorTobyCraft`,
   a native port of TobyCraft's terrain generator (heights, biomes, surface, caves, ravines, stone blobs, ores;
   geodes and decoration to follow),

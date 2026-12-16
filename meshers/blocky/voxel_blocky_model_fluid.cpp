@@ -147,6 +147,8 @@ void bake_fluid_model(
 	baked_model.box_collision_mask = fluid_model.get_collision_mask();
 	baked_model.tags_mask = fluid_model.get_tags_mask();
 	baked_model.box_collision_aabbs = fluid_model.get_collision_aabbs_v();
+	baked_model.light_emission = fluid_model.get_light_emission();
+	baked_model.light_opacity = fluid_model.get_light_opacity();
 
 	// This is to be decided dynamically. The top side is always empty.
 	baked_model.model.empty_sides_mask = (1 << Cube::SIDE_POSITIVE_Y);

@@ -23,6 +23,7 @@
 #include "voxel/test_storage_funcs.h"
 #include "voxel/test_voxel_buffer.h"
 #include "voxel/test_voxel_data_map.h"
+#include "voxel/test_voxel_light.h"
 #include "voxel/test_voxel_graph.h"
 #include "voxel/test_voxel_instancer.h"
 #include "voxel/test_voxel_mesher_cubes.h"
@@ -74,6 +75,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_data_map_paste_mask);
 	VOXEL_TEST(test_voxel_data_map_paste_dst_mask);
 	VOXEL_TEST(test_voxel_data_map_copy);
+	VOXEL_TEST(test_voxel_light_torch_in_closed_room);
+	VOXEL_TEST(test_voxel_light_open_and_close_wall);
+	VOXEL_TEST(test_voxel_light_sky_under_overhang);
+	VOXEL_TEST(test_voxel_light_remove_source);
+	VOXEL_TEST(test_voxel_light_across_block_borders);
+	VOXEL_TEST(test_voxel_light_baked_model_properties);
 	VOXEL_TEST(test_encode_weights_packed_u16);
 	VOXEL_TEST(test_copy_3d_region_zxy);
 	VOXEL_TEST(test_voxel_graph_invalid_connection);
