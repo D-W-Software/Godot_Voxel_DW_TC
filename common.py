@@ -199,6 +199,7 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_util.cpp",
             "tests/voxel/test_voxel_buffer.cpp",
             "tests/voxel/test_voxel_data_map.cpp",
+            "tests/voxel/test_voxel_light.cpp",
             "tests/voxel/test_voxel_graph.cpp",
             "tests/voxel/test_voxel_instancer.cpp",
             "tests/voxel/test_voxel_mesher_cubes.cpp",

@@ -29,6 +29,7 @@ class VoxelTool;
 class VoxelSaveCompletionTracker;
 class VoxelTerrainMultiplayerSynchronizer;
 class BufferedTaskScheduler;
+struct VoxelTerrainLightTaskOutput;
 
 #ifdef VOXEL_ENABLE_INSTANCER
 class VoxelInstancer;
@@ -95,6 +96,10 @@ public:
 
 	void set_automatic_loading_enabled(bool enable);
 	bool is_automatic_loading_enabled() const;
+
+	// Fork patch: block light and sky light, computed on voxel threads (see storage/voxel_light.h).
+	void set_light_enabled(bool enable);
+	bool is_light_enabled() const;
 
 	void set_material_override(Ref<Material> material);
 	Ref<Material> get_material_override() const;
@@ -236,6 +241,12 @@ private:
 	void try_schedule_mesh_update(VoxelMeshBlockVT &block);
 	void try_schedule_mesh_update_from_data(const Box3i &box_in_voxels);
 
+	// Fork patch: lighting
+	void queue_light_block(Vector3i bpos);
+	void process_light();
+	void cancel_light();
+	bool is_light_pending_in_area(const Box3i &data_blocks_box) const;
+
 	void save_all_modified_blocks(bool with_copy, std::shared_ptr<AsyncDependencyTracker> tracker) override;
 	void get_viewer_pos_and_direction(Vector3 &out_pos, Vector3 &out_direction) const;
 	void send_data_load_requests();
@@ -362,6 +373,14 @@ private:
 	// If enabled, VoxelViewers will cause blocks to automatically load around them.
 	bool _automatic_loading_enabled = true;
 	bool _generator_use_gpu = false;
+
+	// Fork patch: lighting. Blocks and edited boxes waiting to be relit, data blocks not lit yet (with how many
+	// times they are queued or being lit), and the output of the lighting task in progress, if any.
+	bool _light_enabled = false;
+	StdVector<Vector3i> _light_queued_blocks;
+	StdVector<Box3i> _light_queued_boxes;
+	StdUnorderedMap<Vector3i, unsigned int> _light_unlit_blocks;
+	std::shared_ptr<VoxelTerrainLightTaskOutput> _light_task_output;
 
 	Ref<Material> _material_override;
 

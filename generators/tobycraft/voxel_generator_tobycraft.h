@@ -7,6 +7,7 @@
 
 #include "../../storage/voxel_buffer.h"
 #include "../../util/godot/classes/fast_noise_lite.h"
+#include "../../util/godot/core/array.h"
 #include "../../util/godot/core/dictionary.h"
 #include "../../util/godot/core/string.h"
 #include "../../util/godot/core/vector2.h"
@@ -84,6 +85,7 @@ public:
 		B_MUD,
 		B_FUNGAL_TURF,
 		B_RED_SAND,
+		B_LAVA,
 		B_COUNT
 	};
 
@@ -125,6 +127,24 @@ public:
 	void set_cave_biomes(bool enabled);
 	bool get_cave_biomes() const;
 
+	void set_ravines(bool enabled);
+	bool get_ravines() const;
+
+	void set_stone_palette(bool enabled);
+	bool get_stone_palette() const;
+
+	void set_aquifers(bool enabled);
+	bool get_aquifers() const;
+
+	void set_ores(Array ores);
+	Array get_ores() const;
+
+	void set_stone_blobs(Array blobs);
+	Array get_stone_blobs() const;
+
+	void set_underrock_ores(Dictionary ores);
+	Dictionary get_underrock_ores() const;
+
 	// Immutable state shared by generation threads. Settings changes build a new one.
 	struct State;
 
@@ -153,7 +173,13 @@ private:
 		bool deep_ocean = false;
 		bool swamp_clay = false;
 		bool cave_biomes = false;
+		bool ravines = false;
+		bool stone_palette = false;
+		bool aquifers = false;
 		Dictionary block_ids;
+		Array ores;
+		Array stone_blobs;
+		Dictionary underrock_ores;
 	};
 
 	Settings _settings;
