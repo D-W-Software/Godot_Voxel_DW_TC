@@ -6,6 +6,7 @@
 #include "../../util/math/vector4f.h"
 #include "../../util/profiling.h"
 // #include "../../util/string/format.h" // DEBUG
+#include "blocky_connectivity.h"
 #include "voxel_blocky_model.h"
 #include "voxel_mesher_blocky.h"
 #include <bitset>
@@ -811,6 +812,8 @@ void generate_side_culling_matrix(BakedLibrary &baked_data) {
 	}
 
 	generate_library_cutout_sides(baked_data);
+
+	generate_connectivity_opacity(baked_data);
 
 	// DEBUG
 	/*print_line("");

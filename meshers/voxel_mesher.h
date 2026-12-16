@@ -74,6 +74,11 @@ public:
 		// May be used to store extra information needed in shader to render the mesh properly
 		// (currently used only by the cubes mesher when baking colors)
 		Ref<Image> atlas_image;
+
+		// Face-to-face visibility graph of the block: bit N is set if two faces of the block can see each other
+		// through open voxels (pairs and face indices in `blocky_connectivity.h`). Computed by the blocky mesher;
+		// other meshers leave every pair connected.
+		uint16_t connectivity_mask = 0x7fff;
 	};
 
 	static bool is_mesh_empty(const StdVector<Output::Surface> &surfaces);
