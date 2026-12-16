@@ -1,4 +1,4 @@
-<!-- agent-flow rules 3.0.0 -->
+<!-- agent-flow rules 3.1.0 -->
 # This repository uses agent-flow
 
 agent-flow (github.com/D-W-Software/agent-flow) is the toolset; you, the agent, use it through the `agent-flow`
@@ -35,6 +35,8 @@ Never start a worker, a supervisor or a next issue on your own, and never accept
 to accept. One step, then report and stop: the human starts the next one, unless the human handed you a release to
 manage (then only inside it). Names follow one standard that `agent-flow plan check` enforces and prints: releases
 "vX.Y.Z: Short name", features a sentence-case name, sub-issues one imperative sentence, never counters or tags.
+Plans give plain names: agent-flow marks each issue's family in its GitHub title itself ("Feature: Offhand slot",
+and its sub-issues "Offhand slot › Add the offhand slot to the inventory"); never type the marks yourself.
 
 ## The hard rules
 
