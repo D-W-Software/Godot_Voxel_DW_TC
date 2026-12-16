@@ -2,6 +2,7 @@
 #define VOXEL_MESH_BLOCK_VT_H
 
 #include "../../util/godot/classes/material.h"
+#include "../../util/profiling.h"
 #include "../voxel_mesh_block.h"
 
 namespace zylann::voxel {
