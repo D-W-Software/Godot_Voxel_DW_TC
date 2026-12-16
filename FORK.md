@@ -81,8 +81,9 @@ it is fixed.
 `VoxelGeneratorTobyCraft` (`generators/tobycraft/`) must generate exactly what the game's GDScript generator
 (`game/features/world/worldgen.gd`) does. `project/tests/tobycraft/worldgen_reference.gd` is a test fixture, never
 shipped: a copy of that script with the generator helpers it calls (`cave_gen.gd`, `hush_gen.gd`, `seabed.gd`,
-`canes.gd`, `flora.gd`) as inner classes, without structures (its header says what changed and which game commit it
-copies; refresh it when the game changes that code). `project/tests/tobycraft/parity.gd`
+`canes.gd`, `flora.gd`, `structures.gd` and the generation part of `hamlets.gd`) as inner classes, with stubs for the
+structure generators not ported yet (its header says what changed and which game commit it copies; refresh it when
+the game changes that code). `project/tests/tobycraft/parity.gd`
 generates blocks with both and compares every voxel, then compares `height_at` and `biome_at`:
 
 ```sh
@@ -98,21 +99,30 @@ git checkout project/
   or 16 if that is one of the others): 64 blocks. Then 8 blocks through the middles of the first 8 ravines
   (`ravine_in_cell` over cells -20..20, z then x), which the grid may miss; with the feature flags on, also blocks
   through the first 8 Chime Geodes, round the first 8 Pale Hollow trees and at the foot of the first tree of each
-  rarer kind (mangrove, ice spike, acacia, red and brown caps, poplar, blossom, jungle).
+  rarer kind (mangrove, ice spike, acacia, red and brown caps, poplar, blossom, jungle). In every configuration, blocks
+  centred on the first 8 structures of the region scan over -40..40 (z then x) and on the first of each other built-in
+  kind found later (ruin, watchtower, shrine, dungeon, mineshaft, witch hut), and, with the flags on, on the first 4
+  hamlets: their well, field and every cottage, and just outside two corners of their tree-free land (the harness fails
+  if the scan finds fewer).
 - World types and features: `default` with every feature flag on and with all off, `large_biomes`, `tall_peaks`,
   `islands` and `flat` with every flag on (the flags: `new_biomes`, `more_biomes`, `rivers`, `deep_ocean`,
   `swamp_clay`, `cave_biomes`, `ravines`, `stone_palette`, `aquifers`, `more_flowers`, `cold_fruit`, `seabed`,
-  `glow_pods`, `hush`, `pale_hollows`, `reedwood`, `tall_flora`).
+  `glow_pods`, `hush`, `pale_hollows`, `reedwood`, `tall_flora`, and the structure families `mineshafts`, `hamlets`,
+  `witch_huts`; `flat` gets `flat_structures` with them). Structures are on in every configuration (ruins,
+  watchtowers, shrines and dungeons need no flag).
 - Columns: 4096 per seed and world type, x and z uniform in [-20000, 20000] from `RandomNumberGenerator` seeded with
   the world seed.
 
 - Ores, stone blobs and Underrock ores: the game's lists at the fixture's commit, with stand-in voxel ids (`parity.gd`).
 - Decoration blocks: stand-in voxel ids from 100 up; wild berries and fruit trees from the game's crops at the
   fixture's commit; a stand-in set of replaceable blocks.
+- Structure blocks: stand-in voxel ids 16 apart from 400 up (room for facings, crop stages and pane arms), with
+  stand-in crop state counts.
+- The summary line of each configuration also gives the time per block of the blocks centred on structures.
 
-Structures (`structures.gd` and the site, deep, manor and hamlet generators it uses) are not ported yet, so neither
-side generates them. They come in two follow-up issues: #25 (structure placement, built-in structures, hamlets and the
-hamlet check in `tree_in_cell`) and #26 (deep halls, manors, explorer sites and pack structures).
+Deep halls, manors, explorer sites, pack structures and sifting blocks (`deep_gen.gd`, `manor_gen.gd`, `site_gen.gd`)
+are not ported yet: the fixture stubs them, so neither side generates them. They come in #26, which slots them into
+the dispatch points `stamp_into`, `_pick` and `blocks_tree` keep for them.
 The CI test job runs the harness after the unit tests.
 
 ### Viewer box changes
@@ -195,8 +205,10 @@ One line per patch: what, why, and whether it should go upstream.
 - Light for scripts (`edition/voxel_tool*.*`, `terrain/fixed_lod/voxel_terrain.cpp`, `constants/voxel_string_names.*`, `doc/classes/VoxelTool.xml`, `doc/classes/VoxelTerrain.xml`, `project/tests/light_api.gd`, CI test job): `VoxelTool.get_voxel_light(pos) -> Vector2i` (sky, block; implemented by `VoxelToolTerrain` and `VoxelToolBuffer`) and the `VoxelTerrain.block_light_changed(position)` signal, emitted once per data block when a lighting pass finishes, for newly lit blocks and blocks whose light changed. Why: gameplay (spawning, growth, visibility) reads the same light the mesher shows. Upstream: maybe, with the light channel.
 - `generators/tobycraft/`, `doc/classes/VoxelGeneratorTobyCraft.xml`, `project/tests/tobycraft/`: `VoxelGeneratorTobyCraft`,
   a native port of TobyCraft's terrain generator (heights, biomes, surface, caves, ravines, stone blobs, ores, Chime
-  Geodes, cave biome and Hush decoration, plants, trees, reedwood, the seabed, Pale Hollows, tall flora; structures
-  to follow in #25 and #26),
+  Geodes, cave biome and Hush decoration, plants, trees, reedwood, the seabed, Pale Hollows, tall flora, and
+  structures: region picking, ruins, watchtowers, shrines, dungeons, mineshafts, witch huts and hamlets, with the
+  `mineshafts`, `hamlets`, `witch_huts` and `flat_structures` properties; deep halls, manors and explorer sites
+  follow in #26),
   registered with the basic generators, and its parity harness against the GDScript reference, run by the CI test
   job. Why: generating in GDScript costs several ms a block (audit row 5). Upstream: no (game-specific).
 - `terrain/fixed_lod/voxel_terrain.*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `util/godot/direct_mesh_instance.*`, `doc/classes/VoxelTerrain.xml`, `tests/voxel/test_voxel_terrain_visibility_range.*`: `VoxelTerrain.mesh_visibility_range` (mesh blocks, 0 = off): mesh blocks further from the camera than this are not drawn but stay loaded, with collisions, and reappear when the camera comes closer. Applied as the visibility range end of each block's mesh and shadow-occluder instances, so the renderer culls them with no per-frame work. Why: phones can stream and keep collisions wider than they draw (audit, cave culling and streaming). Upstream: maybe (small, optional).

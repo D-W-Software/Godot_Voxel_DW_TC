@@ -6,8 +6,11 @@ extends VoxelGeneratorScript
 ## - `_init` takes the block-id table (`ids`, also what VoxelGeneratorTobyCraft.block_ids gets) and reads it through
 ##   `Reg`, a stand-in for the game's Registry; the ore, stone blob and Underrock ore lists, the mesa bands, wild berries and
 ##   fruit trees, which the game builds from its Registry's blocks and crops, come from the table as they are.
-## - Structures (`structures.gd` and the generators it uses) are left out: not ported to the native generator yet.
-##   `structures` stays null, so `tree_in_cell` never asks it and `_generate_block` stamps none.
+## - Structures: `structures.gd` and the generation part of `hamlets.gd` (not its trade, folk and greeting statics) are
+##   inner classes too, reading the game's Registry through `Reg` (`Registry.voxel_id(id, state)` reads the table's
+##   "id:state" entry for a state other than 0; a crop's state count comes from the table's `crop_states`). The
+##   generators of #26 (`SiteGen`, `DeepGen`, `ManorGen`) are stubs that never place anything, `gen is SpaceGen` (the
+##   game's space generator, which this script never is) is `false`, and a hamlet's name (from `Exploration`) is left out, so those kinds stay off while every call to them stays in place.
 ## - In the helpers `R: Node` is `R: Reg`, Flora reads its ids and `is_replaceable` through `Reg` too, and the
 ##   runtime parts (random ticks, bone meal) are left out.
 ## `WorldGen` below is this script.
@@ -123,7 +126,7 @@ var MUSHROOM_STEM: int; var BROWN_CAP: int; var RED_CAP: int
 var MESA_BANDS: PackedInt32Array
 var UNDER_ORE := {}      ## M141 ore voxel -> its Underrock twin
 var _ground_ok: Dictionary = {}
-var structures = null   ## fixture: structures are not ported (see the header)
+var structures: Structures   ## M11 ruins, watchtowers, shrines, dungeons
 var _is_log: Dictionary = {}
 
 
@@ -188,6 +191,12 @@ func _init(p_seed := 12345, ids: Dictionary = {}, p_type := "default", p_flat_st
 	hush_gen = HushGen.new(self, R)  # M147
 	seabed_gen = Seabed.new(R)
 	Flora.Registry = R  # fixture: Flora reads the game's Registry autoload
+	Structures.Registry = R  # fixture: likewise Structures and Hamlets
+	Hamlets.Registry = R
+	structures = Structures.new(self)
+	if world_type == "flat":  # M110: only surface structures, and only when asked for
+		structures.enabled = flat_structures
+		structures.surface_only = true
 
 
 func _setup_noise() -> void:
@@ -530,6 +539,7 @@ func _generate_block(out: VoxelBuffer, origin: Vector3i, lod: int) -> void:
 			hush_gen.pale(self, out, origin, size)
 	if tall_flora and oy <= max_h + 1 and oy + size.y > SEA_LEVEL - 2:  # M149 tall flowers, swamp huge mushrooms (after
 		Flora.decorate(self, out, origin, size, heights, biomes)  # the trees, so no canopy hangs into a flower's top)
+	structures.stamp_into(out, origin)
 
 
 ## M110 flat worlds: bedrock, stone, three dirt and grass, plants and trees; with structures, also surface
@@ -555,6 +565,7 @@ func _generate_flat(out: VoxelBuffer, origin: Vector3i, size: Vector3i) -> void:
 		_decorate(out, origin, size, heights, biomes)
 	if oy + size.y > FLAT_TOP and oy <= FLAT_TOP + 16:
 		_place_trees(out, origin, size)
+	structures.stamp_into(out, origin)
 
 
 func _fill_column(out: VoxelBuffer, origin: Vector3i, lx: int, lz: int, h: int, bi: int, sy: int) -> void:
@@ -1275,8 +1286,13 @@ class Reg:
 		ids = p_ids
 		block_by_id = p_ids
 
-	## The voxel the generator places for block `id` (the table holds that state's voxel already).
-	func voxel_id(id: String, _state := 0) -> int:
+	const AIR := 0
+
+	## The voxel the generator places for block `id`: the table's "id:state" entry for a state other than 0 if it
+	## has one, else its "id" entry (which holds that state's voxel already, as for water and lava).
+	func voxel_id(id: String, state := 0) -> int:
+		if state != 0 and ids.has("%s:%d" % [id, state]):
+			return int(ids["%s:%d" % [id, state]])
 		return int(ids.get(id, 0))
 
 	func is_replaceable(voxel: int) -> bool:
@@ -1936,3 +1952,1034 @@ class Flora:
 			var cur := out.get_voxel(p.x, p.y, p.z)
 			if cur == gen.AIR or cur == gen.TALL_GRASS or cur == gen.FERN or (bool(c[2]) and Registry.is_replaceable(cur)):
 				out.set_voxel(int(c[1]), p.x, p.y, p.z)
+
+
+# ------------------------------------------------------------------ fixture: structures.gd
+class Structures:
+	## M11 generated structures. The world is split into REGION x REGION columns; each region holds at most one
+	## structure, picked from the seed (so any chunk, on any thread, can work out what overlaps it).
+	## Kinds: ruin (loot chest), watchtower (raiders + chest on top), shrine (waystone), dungeon (underground,
+	## monster cage + 2 chests), mineshaft (M63: underground tunnels with rails, timber and 2 chests; only in worlds
+	## made since, in regions that had no structure, so older worlds never get one half cut off), hamlet (M106: a
+	## village of cottages round a well, class Hamlets; likewise only in worlds made since, in a region with no other
+	## structure, tried before the mineshaft), witch hut (M134: a hedge witch's hut on stilts in a swamp; only in worlds
+	## made with the "witch_huts" feature, in a swamp region with no other structure, tried after the mineshaft).
+	## M143: with the "explorer_sites" feature, regions still empty after all that get a kind from SiteGen (SITE_KINDS:
+	## sand temples, jungle shrines, proving halls, sunken keeps, camps, snow huts, shipwrecks, ocean ruins); with
+	## "sifting", ruins and hamlet wells get sifting blocks (features/explore/site_gen.gd).
+	## Templates are lists of [dx, dy, dz, block, keep chance] around the
+	## structure origin.
+
+	const REGION := 96
+	const MARGIN := 14
+	const CHANCE := 0.6
+	const KINDS := ["ruin", "watchtower", "shrine", "dungeon", "mineshaft", "hamlet", "witch_hut"]
+	const SITE_KINDS := SiteGen.KINDS  ## M143 (worlds with "explorer_sites" only)
+	const NAMES := {"ruin": "Ruin", "watchtower": "Watchtower", "shrine": "Waystone Shrine", "dungeon": "Dungeon",
+		"mineshaft": "Mineshaft", "hamlet": "Hamlet", "witch_hut": "Witch Hut", "sand_temple": "Sand Temple",
+		"jungle_shrine": "Jungle Shrine", "proving_halls": "Proving Halls", "sunken_keep": "Sunken Keep",
+		"abandoned_camp": "Abandoned Camp", "snow_hut": "Snow Hut", "shipwreck": "Shipwreck", "ocean_ruin": "Ocean Ruin",
+		"hushed_hall": "Hushed Hall", "tidewatch_temple": "Tidewatch Temple", "old_manor": "Old Manor",
+		"fallen_gate": "Fallen Gate"}  # M155
+	const DEEP_KINDS := DeepGen.DEEP_KINDS  ## M147 (worlds with "the_hush" / "tidewatch" only)
+	const MANOR_KINDS := ManorGen.MANOR_KINDS  ## M150 (worlds with "old_manors" only)
+	const SHAFT_LEN := 20  ## tunnel length each way from the hub (stamp_into reaches MARGIN + 10 = 24 at most)
+	const SURFACE := {"ruin": true, "watchtower": true, "shrine": true}
+	const LOOT := {"ruin": "ruin", "watchtower": "tower", "dungeon": "dungeon", "mineshaft": "mineshaft", "hamlet": "hamlet",
+		"witch_hut": "witch_hut"}
+	const HUT_CHANCE := 0.8  ## M134: of swamp regions left empty, how many get a witch hut
+	const HUT_FLOOR := 2     ## the hut's floor stands this far above the water (or ground)
+	const REACH := 32  ## how far past a chunk to look for structures that may reach into it (a hamlet's lane)
+
+	static var Registry: Reg  ## fixture: set by WorldGen._init
+	var gen: WorldGen
+	var _v := {}             ## block id -> voxel
+	var _templates := {}     ## kind -> Array of [dx, dy, dz, voxel or -1 (brick mix) or -2 (cobble mix), keep]
+	var _radius := {"ruin": 6, "watchtower": 3, "shrine": 3, "dungeon": 4, "mineshaft": SHAFT_LEN, "hamlet": Hamlets.RADIUS,
+		"witch_hut": 3}
+	var mineshafts := false  ## M63: set by World from the save's "features" (new worlds only)
+	var hamlets := false     ## M106: likewise
+	var witch_huts := false  ## M134: likewise
+	var sites := false       ## M143: likewise ("explorer_sites": SiteGen kinds in regions left empty)
+	var sifting := false     ## M143: likewise ("sifting": sifting blocks in ruins and round hamlet wells)
+	var site_gen: SiteGen
+	var deep_gen: DeepGen    ## M147 Hushed Halls, Tidewatch Temples, infested keep bricks (flags on deep_gen, set by World)
+	var manor_gen: ManorGen  ## M150 Old Manors (flag manor_gen.on, set by World)
+	var enabled := true      ## M110: false in flat worlds made without structures
+	var surface_only := false  ## M110: flat worlds have no dungeons or mineshafts (nothing underground to hold them)
+	var hamlet_gen: Hamlets
+	var _cache := {}         ## Vector2i region -> Dictionary (thread-safe enough: values are immutable once set)
+	var _mutex := Mutex.new()
+
+
+	func _init(p_gen: WorldGen) -> void:
+		gen = p_gen
+		for id in ["air", "stone_bricks", "mossy_stone_bricks", "cracked_stone_bricks", "cobblestone", "mossy_cobblestone",
+				"chest", "waystone", "monster_cage", "oak_planks", "torch", "oak_fence", "oak_log", "cauldron",
+				"red_mushroom", "brown_mushroom"]:
+			_v[id] = Registry.voxel_id(id) if id != "air" else Registry.AIR
+		_v["rail_ns"] = Registry.voxel_id("rail", 0)
+		_v["rail_ew"] = Registry.voxel_id("rail", 1)
+		for k in KINDS:
+			_templates[k] = _build(k)
+		hamlet_gen = Hamlets.new(gen)
+		site_gen = SiteGen.new(self)
+		_radius.merge(SiteGen.RADIUS)
+		deep_gen = DeepGen.new(self)  # M147
+		_radius.merge(DeepGen.D_RADIUS)
+		manor_gen = ManorGen.new(self)  # M150
+		_radius.merge(ManorGen.M_RADIUS)
+
+
+	# ------------------------------------------------------------------ placement
+	## The structure in region (rx, rz), or {} for none.
+	func in_region(rx: int, rz: int) -> Dictionary:
+		var key := Vector2i(rx, rz)
+		_mutex.lock()
+		var hit = _cache.get(key)
+		_mutex.unlock()
+		if hit != null:
+			return hit
+		var s := _pick(rx, rz)
+		_mutex.lock()
+		_cache[key] = s
+		_mutex.unlock()
+		return s
+
+
+	func _pick(rx: int, rz: int) -> Dictionary:
+		var s := pick_base(rx, rz)
+		if s.is_empty() and (deep_gen.hush or deep_gen.tidewatch) and not (false) and enabled:
+			var d := deep_gen.pick_deep(rx, rz)  # M147
+			if not d.is_empty():
+				return d
+		if s.is_empty() and manor_gen.on and not (false) and enabled:
+			var mn := manor_gen.pick_manor(rx, rz)  # M150
+			if not mn.is_empty():
+				return mn
+		if s.is_empty() and sites and not (false) and enabled:
+			return site_gen.pick(rx, rz)  # M143
+		return s
+
+
+	## Every kind but the M143 ones (SiteGen.keep_region asks this, so it never sees a keep).
+	func pick_base(rx: int, rz: int) -> Dictionary:
+		if false or not enabled:
+			return {}
+		var sd := gen.seed_value
+		if WorldGen.hashf(rx, 501, rz, sd) > CHANCE:
+			if hamlets:
+				var hm := hamlet_gen.pick(rx, rz)
+				if not hm.is_empty():
+					return hm
+			var ms := _pick_mineshaft(rx, rz) if mineshafts and not surface_only else {}
+			if ms.is_empty() and witch_huts:
+				return _pick_hut(rx, rz)  # M134
+			return ms
+		var h := WorldGen.hash3(rx, 502, rz, sd)
+		var span := REGION - 2 * MARGIN
+		var x := rx * REGION + MARGIN + h % span
+		var z := rz * REGION + MARGIN + (h >> 8) % span
+		var top := gen.height_at(x, z)
+		var r := WorldGen.hashf(rx, 503, rz, sd)
+		var kind := "ruin" if r < 0.3 else ("watchtower" if r < 0.5 else ("shrine" if r < 0.7 else "dungeon"))
+		var bi := gen.biome_at(x, z, top)
+		var dry := top > WorldGen.SEA_LEVEL + 1 and not WorldGen.is_ocean(bi) and top < 90
+		if SURFACE.has(kind) and not dry:
+			kind = "dungeon"
+		var y := top + 1
+		if kind == "dungeon" and surface_only:
+			return {}
+		if kind == "dungeon":
+			y = clampi(top - 18, WorldGen.WORLD_BOTTOM + 8, 40)
+			if top < WorldGen.SEA_LEVEL - 40:
+				return {}
+		var s := {"kind": kind, "x": x, "y": y, "z": z, "pos": Vector3i(x, y, z)}
+		match kind:
+			"ruin":
+				s.chests = [Vector3i(x + 2, y, z - 2)]
+			"watchtower":
+				s.chests = [Vector3i(x, y + 11, z)]
+				s.top = Vector3i(x, y + 11, z)
+			"shrine":
+				s.chests = []
+				s.waystone = Vector3i(x, y, z)
+			"dungeon":
+				s.chests = [Vector3i(x + 3, y, z - 3), Vector3i(x - 3, y, z + 3)]
+				s.cage = Vector3i(x, y, z)
+		return s
+
+
+	## M63: a mineshaft in a region with no other structure (a separate roll, so no other region changes).
+	func _pick_mineshaft(rx: int, rz: int) -> Dictionary:
+		var sd := gen.seed_value
+		if WorldGen.hashf(rx, 504, rz, sd) > 0.45:
+			return {}
+		var h := WorldGen.hash3(rx, 505, rz, sd)
+		var span := REGION - 2 * MARGIN
+		var x := rx * REGION + MARGIN + h % span
+		var z := rz * REGION + MARGIN + (h >> 8) % span
+		var top := gen.height_at(x, z)
+		if top < WorldGen.SEA_LEVEL - 30:
+			return {}
+		var y := clampi(top - 16, WorldGen.WORLD_BOTTOM + 8, 36)
+		return {"kind": "mineshaft", "x": x, "y": y, "z": z, "pos": Vector3i(x, y, z),
+			"chests": [Vector3i(x + SHAFT_LEN - 1, y, z + 1), Vector3i(x - 1, y, z - SHAFT_LEN + 1)]}
+
+
+	## M134: a hedge witch's hut in a swamp region with no other structure: the first of a few seeded spots that is
+	## swamp. Its floor stands HUT_FLOOR above the water (or the ground); "pos" is the floor's middle where she stands.
+	func _pick_hut(rx: int, rz: int) -> Dictionary:
+		var sd := gen.seed_value
+		if WorldGen.hashf(rx, 506, rz, sd) > HUT_CHANCE:
+			return {}
+		var span := REGION - 2 * MARGIN
+		for k in 6:
+			var h := WorldGen.hash3(rx, 507 + k, rz, sd)
+			var x := rx * REGION + MARGIN + h % span
+			var z := rz * REGION + MARGIN + (h >> 8) % span
+			var top := gen.height_at(x, z)
+			if gen.biome_at(x, z, top) != WorldGen.Biome.SWAMP or top > WorldGen.SEA_LEVEL + 6:
+				continue
+			var y := maxi(top, WorldGen.SEA_LEVEL - 1) + HUT_FLOOR
+			return {"kind": "witch_hut", "x": x, "y": y, "z": z, "pos": Vector3i(x, y + 1, z), "key": "%d,%d" % [rx, rz],
+				"chests": [Vector3i(x - 1, y + 1, z - 1)]}
+		return {}
+
+
+	static func region_of(x: float, z: float) -> Vector2i:
+		return Vector2i(floori(x / REGION), floori(z / REGION))
+
+
+	## Structures whose origin lies within `r` blocks (horizontally) of `p`.
+	func near(p: Vector3, r: float) -> Array:
+		var out := []
+		var a := region_of(p.x - r, p.z - r)
+		var b := region_of(p.x + r, p.z + r)
+		for rz in range(a.y, b.y + 1):
+			for rx in range(a.x, b.x + 1):
+				var s := in_region(rx, rz)
+				if not s.is_empty() and Vector2(s.x, s.z).distance_to(Vector2(p.x, p.z)) <= r:
+					out.append(s)
+		return out
+
+
+	## Nearest structure of `kind` from `p`, searching outwards up to `max_regions` rings. {} if none.
+	func nearest(kind: String, p: Vector3, max_regions := 24) -> Dictionary:
+		var c := region_of(p.x, p.z)
+		var best := {}
+		var best_d := INF
+		for ring in max_regions + 1:
+			for rz in range(c.y - ring, c.y + ring + 1):
+				for rx in range(c.x - ring, c.x + ring + 1):
+					if maxi(absi(rx - c.x), absi(rz - c.y)) != ring:
+						continue
+					var s := in_region(rx, rz)
+					if s.is_empty() or s.kind != kind:
+						continue
+					var d := Vector2(s.x, s.z).distance_to(Vector2(p.x, p.z))
+					if d < best_d:
+						best_d = d
+						best = s
+			# Anything in a further ring is at least (ring) regions away.
+			if not best.is_empty() and best_d < float(ring) * REGION:
+				return best
+		return best
+
+
+	## Loot table for a generated chest at `pos` ("" when it is not one).
+	func loot_at(pos: Vector3i) -> String:
+		var r := region_of(pos.x, pos.z)
+		var s := in_region(r.x, r.y)
+		if not s.is_empty() and s.has("loot") and s.loot.has(pos):  # M143: each chest names its own table
+			return str(s.loot[pos])
+		if not s.is_empty() and LOOT.has(s.kind) and not s.has("loot") and pos in s.chests:
+			return LOOT[s.kind]
+		if sites or deep_gen.hush or deep_gen.tidewatch or manor_gen.on:  # M143: big halls and keeps reach past their region's edge (M147 too)
+			for dz in range(-1, 2):
+				for dx in range(-1, 2):
+					var n := in_region(r.x + dx, r.y + dz)
+					if (dx != 0 or dz != 0) and n.has("loot") and n.loot.has(pos):
+						return str(n.loot[pos])
+		return ""
+
+
+	## M106: no tree grows in or right beside a hamlet.
+	func blocks_tree(x: int, z: int) -> bool:
+		if not hamlets and not witch_huts and not sites and not manor_gen.on:
+			return false
+		var reach := 20 if manor_gen.on else (14 if sites else 6)  # M143: a jungle shrine reaches 13 from its middle; M150 a manor 18
+		var a := region_of(x - reach, z - reach)
+		var b := region_of(x + reach, z + reach)
+		for rz in range(a.y, b.y + 1):
+			for rx in range(a.x, b.x + 1):
+				var s := in_region(rx, rz)
+				if not s.is_empty() and s.kind == "hamlet" and Hamlets.covers(s, x, z):
+					return true
+				if not s.is_empty() and s.kind == "witch_hut" and absi(x - int(s.x)) <= 5 and absi(z - int(s.z)) <= 5:
+					return true  # M134
+				if not s.is_empty() and site_gen.handles(s.kind) and site_gen.blocks_tree(s, x, z):
+					return true  # M143 temples, shrines, camps, snow huts
+				if not s.is_empty() and manor_gen.handles(s.kind) and manor_gen.blocks_tree(s, x, z):
+					return true  # M150
+		return false
+
+
+	# ------------------------------------------------------------------ stamping
+	func stamp_into(out: VoxelBuffer, origin: Vector3i) -> void:
+		var size := out.get_size()
+		var a := region_of(origin.x - REACH, origin.z - REACH)
+		var b := region_of(origin.x + size.x + REACH, origin.z + size.z + REACH)
+		for rz in range(a.y, b.y + 1):
+			for rx in range(a.x, b.x + 1):
+				var s := in_region(rx, rz)
+				if s.is_empty():
+					continue
+				var rad: int = _radius[s.kind]
+				if s.x + rad < origin.x or s.x - rad >= origin.x + size.x or s.z + rad < origin.z or s.z - rad >= origin.z + size.z:
+					continue
+				if deep_gen.handles(s.kind):  # M147
+					deep_gen.stamp(out, origin, s)
+					continue
+				if manor_gen.handles(s.kind):  # M150
+					manor_gen.stamp(out, origin, s)
+					continue
+				if site_gen.handles(s.kind):  # M143
+					site_gen.stamp(out, origin, s)
+					if deep_gen.mites and s.kind == "sunken_keep":  # M147: burrow mites in some of its bricks
+						deep_gen.infest(out, origin, s)
+					continue
+				if s.kind == "hamlet":
+					hamlet_gen.stamp(out, origin, s)
+					if sifting:  # M143: sifting gravel round the well
+						site_gen.hamlet_sifting(out, origin, s)
+					continue
+				if s.y + 14 < origin.y or s.y - 10 >= origin.y + size.y:
+					continue
+				_stamp(out, origin, s)
+
+
+	func _stamp(out: VoxelBuffer, origin: Vector3i, s: Dictionary) -> void:
+		var size := out.get_size()
+		var sd := gen.seed_value
+		var base := Vector3i(s.x, s.y, s.z)
+		if s.kind == "witch_hut":  # M134: oak stilts at the corners, down into the water or ground
+			for c: Vector2i in [Vector2i(-2, -2), Vector2i(2, -2), Vector2i(-2, 2), Vector2i(2, 2)]:
+				var wx: int = s.x + c.x
+				var wz: int = s.z + c.y
+				for wy in range(gen.height_at(wx, wz) + 1, s.y):
+					var l := Vector3i(wx, wy, wz) - origin
+					if l.x >= 0 and l.y >= 0 and l.z >= 0 and l.x < size.x and l.y < size.y and l.z < size.z:
+						out.set_voxel(_v.oak_log, l.x, l.y, l.z)
+		if SURFACE.has(s.kind):  # foundations down to the ground
+			var rad: int = _radius[s.kind]
+			var fill: int = _v.cobblestone
+			for dz in range(-rad, rad + 1):
+				for dx in range(-rad, rad + 1):
+					var wx: int = s.x + dx
+					var wz: int = s.z + dz
+					var ground := gen.height_at(wx, wz)
+					for wy in range(ground + 1, s.y - 1):
+						var l := Vector3i(wx, wy, wz) - origin
+						if l.x >= 0 and l.y >= 0 and l.z >= 0 and l.x < size.x and l.y < size.y and l.z < size.z:
+							out.set_voxel(fill, l.x, l.y, l.z)
+		for e: Array in _templates[s.kind]:
+			var w: Vector3i = base + Vector3i(e[0], e[1], e[2])
+			var l := w - origin
+			if l.x < 0 or l.y < 0 or l.z < 0 or l.x >= size.x or l.y >= size.y or l.z >= size.z:
+				continue
+			var keep: float = e[4]
+			if keep < 1.0 and WorldGen.hashf(w.x, w.y, w.z, sd + 7) > keep:
+				continue
+			var v: int = e[3]
+			if v == -1:
+				var r := WorldGen.hashf(w.x, w.y, w.z, sd + 9)
+				v = _v.stone_bricks if r < 0.5 else (_v.mossy_stone_bricks if r < 0.78 else _v.cracked_stone_bricks)
+			elif v == -2:
+				v = _v.mossy_cobblestone if WorldGen.hashf(w.x, w.y, w.z, sd + 11) < 0.4 else _v.cobblestone
+			if out.get_voxel(l.x, l.y, l.z) == gen.BEDROCK:
+				continue
+			out.set_voxel(v, l.x, l.y, l.z)
+		if sifting and s.kind == "ruin":  # M143
+			site_gen.ruin_sifting(out, origin, s)
+
+
+	# ------------------------------------------------------------------ templates
+	func _build(kind: String) -> Array:
+		var t := []
+		var add := func(x: int, y: int, z: int, v: int, keep := 1.0): t.append([x, y, z, v, keep])
+		match kind:
+			"ruin":
+				for x in range(-5, 6):
+					for z in range(-5, 6):
+						add.call(x, -1, z, -1, 0.9)
+						for y in range(0, 5):
+							var edge := absi(x) == 5 or absi(z) == 5
+							if edge and y < 4:
+								add.call(x, y, z, -1, [0.95, 0.75, 0.45, 0.2][y])
+							elif not edge:
+								add.call(x, y, z, _v.air)
+				add.call(2, 0, -2, _v.chest)
+				add.call(-2, 0, 2, _v.cobblestone)
+				add.call(-2, 1, 2, _v.torch)
+			"watchtower":
+				var ring := []  # interior ring (radius 2) in walking order
+				for x in range(-2, 3): ring.append(Vector2i(x, -2))
+				for z in range(-1, 3): ring.append(Vector2i(2, z))
+				for x in range(1, -3, -1): ring.append(Vector2i(x, 2))
+				for z in range(1, -2, -1): ring.append(Vector2i(-2, z))
+				for x in range(-3, 4):
+					for z in range(-3, 4):
+						add.call(x, -1, z, -2)
+						var edge := absi(x) == 3 or absi(z) == 3
+						for y in range(0, 10):
+							add.call(x, y, z, -2 if edge else _v.air)
+						# Top floor, open above the last steps.
+						var hole := false
+						for k in [7, 8, 9]:
+							if ring[k] == Vector2i(x, z):
+								hole = true
+						add.call(x, 10, z, _v.air if hole else _v.oak_planks)
+						for y in range(11, 13):
+							add.call(x, y, z, _v.air)
+						if edge and (x + z) % 2 == 0:
+							add.call(x, 11, z, -2)
+				for y in range(0, 10):  # stairs winding up the inside
+					var c: Vector2i = ring[y % ring.size()]
+					add.call(c.x, y, c.y, _v.cobblestone)
+				add.call(0, 0, 3, _v.air)  # door
+				add.call(0, 1, 3, _v.air)
+				add.call(0, 11, 0, _v.chest)
+			"shrine":
+				for x in range(-3, 4):
+					for z in range(-3, 4):
+						add.call(x, -1, z, -1)
+						for y in range(0, 4):
+							add.call(x, y, z, _v.air)
+						if absi(x) == 3 or absi(z) == 3:
+							add.call(x, 4, z, -1, 0.85)
+				for c in [Vector2i(-3, -3), Vector2i(3, -3), Vector2i(-3, 3), Vector2i(3, 3)]:
+					for y in range(0, 4):
+						add.call(c.x, y, c.y, -1)
+				add.call(0, 0, 0, _v.waystone)
+			"dungeon":
+				for x in range(-4, 5):
+					for z in range(-4, 5):
+						for y in range(-1, 6):
+							var shell := absi(x) == 4 or absi(z) == 4 or y == -1 or y == 5
+							add.call(x, y, z, -2 if shell else _v.air)
+				add.call(0, 0, 0, _v.monster_cage)
+				add.call(3, 0, -3, _v.chest)
+				add.call(-3, 0, 3, _v.chest)
+			"mineshaft":
+				# A hub room and four tunnels (3 wide, 3 high) with track down the middle, timber every 4 blocks.
+				for x in range(-2, 3):
+					for z in range(-2, 3):
+						for y in range(0, 4):
+							add.call(x, y, z, _v.air)
+						add.call(x, -1, z, _v.oak_planks, 0.8)
+				for arm in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					var side := Vector2i(arm.y, arm.x)  # across the tunnel
+					for i in range(3, SHAFT_LEN + 1):
+						for w in range(-1, 2):
+							var c: Vector2i = arm * i + side * w
+							for y in range(0, 3):
+								add.call(c.x, y, c.y, _v.air)
+							add.call(c.x, -1, c.y, _v.oak_planks, 0.55)
+						var mid: Vector2i = arm * i
+						add.call(mid.x, -1, mid.y, _v.oak_planks)  # track bed
+						add.call(mid.x, 0, mid.y, _v.rail_ew if arm.x != 0 else _v.rail_ns, 0.85)
+						if i % 4 == 0 and i < SHAFT_LEN:
+							for w in [-1, 1]:
+								var pc: Vector2i = arm * i + side * w
+								add.call(pc.x, 0, pc.y, _v.oak_fence)
+								add.call(pc.x, 1, pc.y, _v.oak_fence)
+							for w in range(-1, 2):
+								var bc: Vector2i = arm * i + side * w
+								add.call(bc.x, 2, bc.y, _v.oak_log)
+							if i % 8 == 0:
+								var tc: Vector2i = arm * (i + 1) + side * -1
+								add.call(tc.x, 0, tc.y, _v.torch, 0.7)
+				add.call(SHAFT_LEN - 1, 0, 1, _v.chest)
+				add.call(-1, 0, -SHAFT_LEN + 1, _v.chest)
+			"witch_hut":
+				# M134: a 5x5 plank hut on a plank deck (origin = the floor's middle), log corners, a mossy roof, a doorway
+				# on the +Z side onto the deck, a window each side; a cauldron, a chest, mushrooms.
+				for x in range(-3, 4):
+					for z in range(-3, 4):
+						add.call(x, 0, z, _v.oak_planks)  # deck and floor
+						for y in range(1, 5):
+							add.call(x, y, z, _v.air)
+				for x in range(-2, 3):
+					for z in range(-2, 3):
+						var edge := absi(x) == 2 or absi(z) == 2
+						var corner := absi(x) == 2 and absi(z) == 2
+						for y in range(1, 4):
+							if corner:
+								add.call(x, y, z, _v.oak_log)
+							elif edge:
+								add.call(x, y, z, _v.oak_planks)
+						add.call(x, 4, z, -2 if edge else _v.oak_planks)
+				add.call(0, 1, 2, _v.air)  # the doorway
+				add.call(0, 2, 2, _v.air)
+				add.call(2, 2, 0, _v.air)  # windows
+				add.call(-2, 2, 0, _v.air)
+				add.call(0, 2, -2, _v.air)
+				add.call(1, 1, -1, _v.cauldron)
+				add.call(-1, 1, -1, _v.chest)
+				add.call(1, 1, 1, _v.red_mushroom, 0.7)
+				add.call(-1, 1, 1, _v.brown_mushroom, 0.7)
+		return t
+
+
+# ------------------------------------------------------------------ fixture: hamlets.gd (generation part)
+class Hamlets:
+	## M106 hamlets: small farming villages, worked out from the seed like the other structures (Structures picks
+	## one for a region with no other structure, only in worlds made since; see World.FEATURES "hamlets").
+	## A lane (footpath) runs through a well in the middle; lots of 14 x 9 blocks sit either side of it at 8 and 22
+	## blocks along, each holding a cottage (its door to the lane) or the crop field. Every cottage stands on its own
+	## level pad (filled under, cleared above), so nothing floats or is buried, and every chunk works out the same
+	## blocks for itself (deterministic, chunk-edge safe). Lane coordinates: u along the lane, v across it.
+	## Residents (HamletFolk, one per cottage) trade by role; their stock is picked by world, hamlet, role and day.
+
+	const MARGIN := 32       ## from the region edge to the well: the whole hamlet (and its tree-free ring) stays inside
+	const CHANCE := 0.5      ## of a structure-free region (in a fitting biome, on fitting ground) getting a hamlet
+	const LOT_U := [8, 22]   ## lot centres along the lane (both sides, both directions)
+	const RADIUS := 30       ## farthest block from the well along the lane
+	const HOUSE_ROLES := ["grower", "smith", "weaver", "wayfinder", "cook"]  ## who the generator puts in cottages (never change)
+	## M145: every trade, the cottage ones first (a trade key's y is the index + 1, so never reorder). The later ones
+	## are taken up only at a workstation (HamletLife.WORKSTATIONS).
+	const ROLES := ["grower", "smith", "weaver", "wayfinder", "cook", "mason", "herbalist", "scribe", "tanner", "fisher"]
+	const ROLE_NAMES := {"grower": "Grower", "smith": "Smith", "weaver": "Weaver", "wayfinder": "Wayfinder",
+		"cook": "Cook", "mason": "Mason", "herbalist": "Herbalist", "scribe": "Scribe", "tanner": "Tanner",
+		"fisher": "Fisher", "": "Dweller"}
+	## What each role sells, and the coin price. A day's stock is STOCK_SIZE of them.
+	const STOCK := {
+		"grower": {"wheat_seeds": 1, "carrot_seeds": 1, "potato_seeds": 1, "pumpkin_seeds": 2, "oak_sapling": 2,
+			"apple": 1, "bread": 2, "egg": 1, "bone_meal": 1, "hay_bale": 4, "honey": 3},
+		"smith": {"iron_ingot": 3, "iron_pickaxe": 10, "iron_axe": 9, "iron_shovel": 5, "iron_hoe": 5, "shears": 4,
+			"bucket": 4, "lantern": 3, "iron_bars": 2, "rail": 1, "shield": 6, "iron_helmet": 12, "anvil": 24},
+		"weaver": {"wool": 1, "string": 1, "white_carpet": 1, "red_dye": 1, "blue_dye": 1, "yellow_dye": 1,
+			"green_dye": 1, "bed": 5, "leather": 2, "leather_helmet": 5, "leather_chestplate": 8, "leather_boots": 4,
+			"name_tag": 4},
+		"wayfinder": {"paper": 1, "book": 3, "compass": 6, "explorer_compass": 10, "survey_map": 10, "old_map": 12,
+			"spyglass": 7, "waystone": 14, "lead": 3},
+		"cook": {"bread": 2, "cookie": 1, "cake": 6, "fruit_pie": 4, "pumpkin_pie": 4, "vegetable_soup": 3,
+			"beef_stew": 4, "cooked_fish": 2, "cheese": 3, "pancakes": 3},
+		# M145: trades taken up at a workstation
+		"mason": {"stone_bricks": 1, "bricks": 1, "polished_stone": 1, "chiseled_stone_bricks": 2, "mossy_stone_bricks": 2,
+			"clay_ball": 1, "white_glazed_tile": 2, "blue_glazed_tile": 2},
+		"herbalist": {"honey_base": 2, "ginger": 1, "garlic": 1, "chili_pepper": 1, "swift_tonic": 6, "mending_tonic": 7,
+			"pearl_dust": 4},
+		"scribe": {"paper": 1, "book": 3, "blank_scroll": 2, "black_dye": 1, "writable_book": 4, "bookshelf": 6},
+		"tanner": {"leather": 2, "jerky": 2, "dried_fish": 2, "leather_boots": 4, "leather_helmet": 5,
+			"leather_leggings": 7, "saddle": 9},
+		"fisher": {"raw_fish": 1, "cooked_fish": 2, "raw_salmon": 2, "cooked_salmon": 3, "fishing_rod": 4,
+			"fish_trap": 5, "river_pearl": 9},
+	}
+	## M145: better goods and their prices, sold only by folk of TIER's trade level or above (HamletLife.offers).
+	const BETTER := {"iron_chestplate": 18, "iron_leggings": 15, "iron_boots": 9, "diamond": 20, "diamond_pickaxe": 40,
+			"diamond_sword": 36, "survey_map": 9, "explorer_compass": 9, "rune_scroll": 24, "strong_tonic": 9,
+			"night_eye_tonic": 8, "mending_tonic_strong": 14, "maple_syrup": 3, "syrup_pancakes": 4,
+			"cooked_catfish": 3, "cooked_sunfish": 3, "red_wool": 1, "white_bed": 4, "saddle": 8}
+	## M145: which trade sells each better good, and from which trade level (HamletLife.LEVELS).
+	const TIER := {
+		"grower": {"maple_syrup": 3}, "smith": {"iron_boots": 2, "iron_leggings": 3, "iron_chestplate": 3, "diamond": 4,
+			"diamond_sword": 5, "diamond_pickaxe": 5}, "weaver": {"red_wool": 2, "white_bed": 3, "saddle": 4},
+		"wayfinder": {"survey_map": 2, "explorer_compass": 3}, "cook": {"syrup_pancakes": 2},
+		"mason": {}, "herbalist": {"night_eye_tonic": 2, "strong_tonic": 3, "mending_tonic_strong": 5},
+		"scribe": {"rune_scroll": 3}, "tanner": {}, "fisher": {"cooked_catfish": 2, "cooked_sunfish": 3},
+	}
+	const STOCK_SIZE := 5
+	## Building wood by biome: planks, log, stairs, slab, door, fence.
+	const STYLES := {
+		"oak": ["oak_planks", "oak_log", "oak_stairs", "oak_slab", "oak_door", "oak_fence"],
+		"acacia": ["acacia_planks", "acacia_log", "acacia_stairs", "acacia_slab", "acacia_door", "acacia_fence"],
+		"pine": ["pine_planks", "pine_log", "pine_stairs", "pine_slab", "pine_door", "pine_fence"],
+		"maple": ["maple_planks", "birch_log", "maple_stairs", "maple_slab", "maple_door", "maple_fence"],
+	}
+	const DECOR := {"grower": "hay_bale", "smith": "furnace", "weaver": "red_wool", "wayfinder": "bookshelf",
+		"cook": "barrel"}
+	const BEDS := {"grower": "green_bed", "smith": "grey_bed", "weaver": "purple_bed", "wayfinder": "blue_bed",
+		"cook": "bed"}
+	const NO_LOT_BIOMES := [WorldGen.Biome.OCEAN, WorldGen.Biome.BEACH, WorldGen.Biome.SWAMP, WorldGen.Biome.DESERT,
+		WorldGen.Biome.MOUNTAINS, WorldGen.Biome.JUNGLE, WorldGen.Biome.MANGROVE_MIRE, WorldGen.Biome.REDROCK_MESA,
+		WorldGen.Biome.FUNGAL_ISLE, WorldGen.Biome.FROST_SPIRES, WorldGen.Biome.SHADE_WOOD,  # M141 new biomes too
+		WorldGen.Biome.RIVER, WorldGen.Biome.DEEP_OCEAN, WorldGen.Biome.STONY_SHORE, WorldGen.Biome.WINDSWEPT_HILLS,
+		WorldGen.Biome.SPARSE_JUNGLE]  # M156, M157, M159
+	const NONE := -99999
+	## M108: arrival greetings (local) and thanks after a raid is driven off.
+	const GREET_COOLDOWN := 180.0  ## seconds before walking into the same hamlet greets again
+	const GREET_TIME := 3.2        ## seconds the title stays up (fading in and out)
+	const PLURAL := {"grower": "growers", "smith": "smiths", "weaver": "weavers", "wayfinder": "wayfinders",
+		"cook": "cooks", "mason": "masons", "herbalist": "herbalists", "scribe": "scribes", "tanner": "tanners",
+		"fisher": "fishers"}
+	const THANKS_DAYS := 3         ## days the folk's goods cost less after their hamlet is defended
+
+	static var Registry: Reg  ## fixture: set by WorldGen._init
+	var gen: WorldGen
+	var _v := {}          ## block id -> voxel (state 0)
+	var _style := {}      ## style -> {planks, log, stairs, slab, door, fence: voxel}
+	var _crop_states := {}  ## crop block id -> state count
+	var _tpl := {}        ## "style|hw|q" -> Array of [dx, dy, dz, voxel]
+	var _mutex := Mutex.new()
+
+
+	func _init(p_gen: WorldGen) -> void:
+		gen = p_gen
+		for id in ["cobblestone", "dirt", "grass", "farmland", "footpath", "glass_pane", "chest", "wall_torch", "lantern",
+				"oak_fence", "cobblestone_slab", "hay_bale", "furnace", "red_wool", "bookshelf", "barrel", "wheat_crop",
+				"carrot_crop", "potato_crop", "beet_crop", "buckwheat_crop", "cabbage_crop", "bed", "green_bed",
+				"grey_bed", "purple_bed", "blue_bed", "town_bell"]:
+			_v[id] = Registry.voxel_id(id) if Registry.block_by_id.has(id) else -1
+		_v["water"] = gen.WATER
+		_v["farmland_wet"] = Registry.voxel_id("farmland", 1)
+		_v["barrel_up"] = Registry.voxel_id("barrel", 2) if Registry.block_by_id.has("barrel") else -1
+		for c in ["wheat_crop", "carrot_crop", "potato_crop", "beet_crop", "buckwheat_crop", "cabbage_crop"]:
+			_crop_states[c] = int(Registry.ids.get("crop_states", {}).get(c, 1))  # fixture: from the table
+		for st: String in STYLES:
+			var names: Array = STYLES[st]
+			_style[st] = {"planks": Registry.voxel_id(names[0]), "log": Registry.voxel_id(names[1]),
+				"stairs": Registry.voxel_id(names[2]), "slab": Registry.voxel_id(names[3]),
+				"door": Registry.voxel_id(names[4]), "fence": Registry.voxel_id(names[5])}
+
+
+	static func style_for(biome: int) -> String:
+		match biome:
+			WorldGen.Biome.GRASSLAND, WorldGen.Biome.MEADOW, WorldGen.Biome.FLOWER_FIELD: return "oak"  # M159 too
+			WorldGen.Biome.SAVANNA: return "acacia"
+			WorldGen.Biome.CONIFEROUS, WorldGen.Biome.OLD_PINEWOOD, WorldGen.Biome.SNOWY_PINEWOOD: return "pine"
+			WorldGen.Biome.MAPLE_FOREST: return "maple"
+		return ""
+
+
+	## Lane coordinates (u along, v across) to world x, z.
+	static func lane_xz(cx: int, cz: int, axis: int, u: int, v: int) -> Vector2i:
+		return Vector2i(cx + u, cz + v) if axis == 0 else Vector2i(cx + v, cz + u)
+
+
+	## A local offset turned `q` quarter turns about +Y (as Basis(UP, q * PI / 2) turns it; FACING4 order).
+	static func rot(dx: int, dz: int, q: int) -> Vector2i:
+		var r := Vector2i(dx, dz)
+		for i in posmod(q, 4):
+			r = Vector2i(r.y, -r.x)
+		return r
+
+
+	## A FACING4 index turned `q` quarter turns.
+	static func rot_face(i: int, q: int) -> int:
+		return posmod(i - q, 4)
+
+
+	# ------------------------------------------------------------------ placement
+	## The hamlet for region (rx, rz) (one with no other structure), or {}.
+	func pick(rx: int, rz: int) -> Dictionary:
+		var sd := gen.seed_value
+		if WorldGen.hashf(rx, 506, rz, sd) > CHANCE:
+			return {}
+		var h := WorldGen.hash3(rx, 507, rz, sd)
+		var span := Structures.REGION - 2 * MARGIN
+		var cx := rx * Structures.REGION + MARGIN + h % span
+		var cz := rz * Structures.REGION + MARGIN + (h >> 8) % span
+		var w := gen.height_at(cx, cz)
+		if w <= WorldGen.SEA_LEVEL + 1 or w >= 70:
+			return {}
+		var style := style_for(gen.biome_at(cx, cz, w))
+		if style == "":
+			return {}
+		var axis := (h >> 16) & 1
+		var rng := RandomNumberGenerator.new()
+		rng.seed = WorldGen.hash3(rx, 508, rz, sd)
+		var lots := []
+		for ring: int in LOT_U:
+			var rl := [[-ring, -1], [-ring, 1], [ring, -1], [ring, 1]]
+			for i in range(3, 0, -1):
+				var j := rng.randi_range(0, i)
+				var t = rl[i]
+				rl[i] = rl[j]
+				rl[j] = t
+			lots.append_array(rl)
+		var want := 3 + rng.randi_range(0, 3)
+		var houses := []
+		var field := {}
+		var used_u := 0
+		var lo := w
+		var hi := w
+		var role_at := rng.randi_range(0, HOUSE_ROLES.size() - 1)
+		for lot: Array in lots:
+			if houses.size() >= want and not field.is_empty():
+				break
+			var lu: int = lot[0]
+			var s: int = lot[1]
+			var make_field := field.is_empty() and houses.size() >= 1
+			if not make_field and houses.size() >= want:
+				continue
+			var f := _lot_level(cx, cz, axis, lu, s, 6 if make_field else 2)
+			if f == NONE:
+				continue
+			lo = mini(lo, f)
+			hi = maxi(hi, f)
+			used_u = maxi(used_u, absi(lu))
+			if make_field:
+				var cold := style == "pine"
+				var crops: Array = ["buckwheat_crop", "cabbage_crop", "potato_crop"] if cold \
+					else ["wheat_crop", "carrot_crop", "potato_crop", "beet_crop"]
+				crops = crops.filter(func(c): return int(_v.get(c, -1)) >= 0)
+				var a: String = crops[rng.randi_range(0, crops.size() - 1)]
+				var b: String = crops[rng.randi_range(0, crops.size() - 1)]
+				field = {"lu": lu, "s": s, "f": f, "crops": [a, b]}
+				continue
+			var role: String = HOUSE_ROLES[(role_at + houses.size()) % HOUSE_ROLES.size()]
+			houses.append(_house(cx, cz, axis, lu, s, f, 3 + (rng.randi_range(0, 2) >> 1), role))
+		if houses.size() < 3:
+			return {}
+		var umax := used_u + 5
+		var chests := []
+		var spots := []
+		for hs: Dictionary in houses:
+			chests.append(hs.chest)
+			spots.append(hs.door_out)
+		for c in [Vector2i(-2, -2), Vector2i(2, 2), Vector2i(-2, 2), Vector2i(2, -2)]:
+			var p := lane_xz(cx, cz, axis, c.x, c.y)
+			spots.append(Vector3i(p.x, w + 1, p.y))
+		for u in [-umax + 2, -(umax >> 1), umax >> 1, umax - 2]:
+			var p := lane_xz(cx, cz, axis, u, 0)
+			spots.append(Vector3i(p.x, gen.height_at(p.x, p.y) + 1, p.y))
+		var a := lane_xz(cx, cz, axis, -umax - 1, -10)
+		var b := lane_xz(cx, cz, axis, umax + 1, 10)
+		var nh := WorldGen.hash3(rx, 509, rz, sd)
+		var bp := lane_xz(cx, cz, axis, 0, 3 if (h >> 17) & 1 == 1 else -3)  # M108: the town bell beside the well
+		return {"kind": "hamlet", "x": cx, "y": w + 1, "z": cz, "pos": Vector3i(cx, w + 1, cz),
+			"key": "%d,%d" % [rx, rz], "name": "",  # fixture: the name (from Exploration) is left out
+			"style": style, "axis": axis, "umax": umax, "houses": houses, "field": field, "chests": chests,
+			"spots": spots, "bell": Vector3i(bp.x, w + 1, bp.y), "ylo": lo - 12, "yhi": hi + 12,
+			"box": [mini(a.x, b.x), mini(a.y, b.y), maxi(a.x, b.x), maxi(a.y, b.y)]}
+
+
+	## The level of a lot's pad (the ground at row v = s * k), or NONE when the lot is too steep, wet or wild.
+	func _lot_level(cx: int, cz: int, axis: int, lu: int, s: int, k: int) -> int:
+		var m := lane_xz(cx, cz, axis, lu, s * k)
+		var f := gen.height_at(m.x, m.y)
+		for du in [-5, 0, 5]:
+			for kv in [2, 6, 10]:
+				var p := lane_xz(cx, cz, axis, lu + du, s * kv)
+				var hp := gen.height_at(p.x, p.y)
+				if absi(hp - f) > 3 or hp <= WorldGen.SEA_LEVEL + 1 or hp >= 70:
+					return NONE
+				if gen.biome_at(p.x, p.y, hp) in NO_LOT_BIOMES:
+					return NONE
+		return f
+
+
+	func _house(cx: int, cz: int, axis: int, lu: int, s: int, f: int, hw: int, role: String) -> Dictionary:
+		var q := axis + (2 if s > 0 else 0)  # the door (local +z) faces the lane
+		var c := lane_xz(cx, cz, axis, lu, s * 6)
+		return {"c": c, "f": f, "q": q, "hw": hw, "role": role,
+			"door": _at(c, f, Vector3i(0, 1, 3), q), "door_out": _at(c, f, Vector3i(0, 1, 4), q),
+			"home": _at(c, f, Vector3i(0, 1, 0), q), "chest": _at(c, f, Vector3i(hw - 1, 1, -2), q),
+			"bed": _at(c, f, Vector3i(-hw + 1, 1, -2), q)}
+
+
+	static func _at(c: Vector2i, f: int, l: Vector3i, q: int) -> Vector3i:
+		var r := rot(l.x, l.z, q)
+		return Vector3i(c.x + r.x, f + l.y, c.y + r.y)
+
+
+	## True when (x, z) is in or within a few blocks of a hamlet (trees are not grown there).
+	static func covers(s: Dictionary, x: int, z: int, pad := 5) -> bool:
+		var b: Array = s.box
+		return x >= int(b[0]) - pad and x <= int(b[2]) + pad and z >= int(b[1]) - pad and z <= int(b[3]) + pad
+
+
+	# ------------------------------------------------------------------ stamping
+	func stamp(out: VoxelBuffer, origin: Vector3i, s: Dictionary) -> void:
+		var size := out.get_size()
+		if s.yhi + 4 < origin.y or s.ylo >= origin.y + size.y:
+			return
+		var cx: int = s.x
+		var cz: int = s.z
+		var axis: int = s.axis
+		var umax: int = s.umax
+		var w: int = s.y - 1
+		var path: int = _v.footpath if int(_v.footpath) >= 0 else gen.GRAVEL
+		# The lane, at the ground's own height (only the plants above it go).
+		for u in range(-umax, umax + 1):
+			for v in range(-1, 2):
+				if absi(u) <= 2:
+					continue
+				var p := lane_xz(cx, cz, axis, u, v)
+				if _outside(out, origin, p):
+					continue
+				var g := gen.height_at(p.x, p.y)
+				_col(out, origin, p.x, p.y, g, path, -1, g + 3)
+		# The square round the well, level with it.
+		for u in range(-2, 3):
+			for v in range(-2, 3):
+				if absi(u) <= 1 and absi(v) <= 1:
+					continue
+				var p := lane_xz(cx, cz, axis, u, v)
+				if not _outside(out, origin, p):
+					_col(out, origin, p.x, p.y, w, path, gen.DIRT, w + 4)
+		if not s.field.is_empty():
+			_stamp_field(out, origin, s)
+		for hs: Dictionary in s.houses:
+			_stamp_house(out, origin, s, hs, path)
+		_stamp_well(out, origin, s)
+		_stamp_bell(out, origin, s, path)
+		# Lamp posts at the lane ends (and between the lots on a long lane).
+		var lamps := [[-umax - 1, 0], [umax + 1, 0]]
+		if umax > 20:
+			lamps.append_array([[-15, 2], [15, -2]])
+		var fence: int = _style[s.style].fence
+		for l: Array in lamps:
+			var p := lane_xz(cx, cz, axis, l[0], l[1])
+			if _outside(out, origin, p):
+				continue
+			var g := gen.height_at(p.x, p.y)
+			_col(out, origin, p.x, p.y, g, -1, -1, g + 4)
+			_put(out, origin, Vector3i(p.x, g + 1, p.y), fence)
+			_put(out, origin, Vector3i(p.x, g + 2, p.y), fence)
+			_put(out, origin, Vector3i(p.x, g + 3, p.y), _v.lantern)
+
+
+	func _stamp_field(out: VoxelBuffer, origin: Vector3i, s: Dictionary) -> void:
+		var fd: Dictionary = s.field
+		var lu: int = fd.lu
+		var sv: int = fd.s
+		var f: int = fd.f
+		var sd := gen.seed_value
+		for du in range(-5, 6):
+			for k in range(2, 11):
+				var p := lane_xz(s.x, s.z, s.axis, lu + du, sv * k)
+				if _outside(out, origin, p):
+					continue
+				if absi(du) == 5 or k == 2 or k == 10:
+					_col(out, origin, p.x, p.y, f, _v.grass, gen.DIRT, f + 5)
+					if k == 10 and du >= 4:
+						_put(out, origin, Vector3i(p.x, f + 1, p.y), _v.hay_bale)
+				elif k == 6:
+					_col(out, origin, p.x, p.y, f, _v.water, gen.DIRT, f + 5)
+				else:
+					_col(out, origin, p.x, p.y, f, _v.farmland_wet, gen.DIRT, f + 5)
+					var crop: String = fd.crops[0] if k < 6 else fd.crops[1]
+					var n: int = _crop_states.get(crop, 1)
+					_put(out, origin, Vector3i(p.x, f + 1, p.y), int(_v[crop]) + WorldGen.hash3(p.x, f, p.y, sd + 31) % n)
+
+
+	func _stamp_house(out: VoxelBuffer, origin: Vector3i, s: Dictionary, hs: Dictionary, path: int) -> void:
+		var size := out.get_size()
+		var c: Vector2i = hs.c
+		var f: int = hs.f
+		var q: int = hs.q
+		var hw: int = hs.hw
+		if c.x + 7 < origin.x or c.x - 7 >= origin.x + size.x or c.y + 7 < origin.z or c.y - 7 >= origin.z + size.z:
+			return
+		if f + 10 < origin.y or f - 8 >= origin.y + size.y:
+			return
+		var st: Dictionary = _style[s.style]
+		# The pad: floor inside, a stone footing under the walls, grass round about, the path to the door.
+		for dz in range(-4, 5):
+			for dx in range(-hw - 1, hw + 2):
+				var r := rot(dx, dz, q)
+				var p := Vector2i(c.x + r.x, c.y + r.y)
+				if _outside(out, origin, p):
+					continue
+				var inside := absi(dx) <= hw and absi(dz) <= 3
+				var perim := inside and (absi(dx) == hw or absi(dz) == 3)
+				var top: int = _v.grass
+				if inside:
+					top = _v.cobblestone if perim else st.planks
+				elif dz == 4 and absi(dx) <= 1:
+					top = path
+				_col(out, origin, p.x, p.y, f, top, _v.cobblestone if perim else gen.DIRT, f + 10)
+		for e: Array in _template(s.style, hw, q):
+			_put(out, origin, Vector3i(c.x + e[0], f + e[1], c.y + e[2]), e[3])
+		var role: String = hs.role
+		_put(out, origin, hs.bed, int(_v.get(BEDS[role], _v.bed)) + rot_face(2, q))
+		var dv: int = _v.get(DECOR[role], -1)
+		if dv >= 0:
+			var dp := _at(c, f, Vector3i(hw - 1, 1, 0), q)
+			if DECOR[role] == "furnace":
+				dv += rot_face(1, q)
+			elif DECOR[role] == "barrel":
+				dv = _v.barrel_up
+			_put(out, origin, dp, dv)
+
+
+	func _stamp_well(out: VoxelBuffer, origin: Vector3i, s: Dictionary) -> void:
+		var w: int = s.y - 1
+		var fence: int = _style[s.style].fence
+		var slab: int = _style[s.style].slab
+		for u in range(-1, 2):
+			for v in range(-1, 2):
+				var p := lane_xz(s.x, s.z, s.axis, u, v)
+				if _outside(out, origin, p):
+					continue
+				if u == 0 and v == 0:
+					_put(out, origin, Vector3i(p.x, w - 3, p.y), _v.cobblestone)
+					for y in range(w - 2, w + 1):
+						_put(out, origin, Vector3i(p.x, y, p.y), _v.water)
+					for y in range(w + 1, w + 4):
+						_put(out, origin, Vector3i(p.x, y, p.y), Registry.AIR)
+					_put(out, origin, Vector3i(p.x, w + 5, p.y), _v.lantern)
+				else:
+					for y in range(w - 3, w + 2):
+						_put(out, origin, Vector3i(p.x, y, p.y), _v.cobblestone)
+					var corner := absi(u) == 1 and absi(v) == 1
+					for y in range(w + 2, w + 4):
+						_put(out, origin, Vector3i(p.x, y, p.y), fence if corner else Registry.AIR)
+				_put(out, origin, Vector3i(p.x, w + 4, p.y), slab)
+
+
+	## M108: the town bell on a little paved spot beside the well square (its own column, so chunk-edge safe).
+	func _stamp_bell(out: VoxelBuffer, origin: Vector3i, s: Dictionary, path: int) -> void:
+		var bp: Vector3i = s.bell
+		var p := Vector2i(bp.x, bp.z)
+		if int(_v.town_bell) < 0 or _outside(out, origin, p):
+			return
+		_col(out, origin, p.x, p.y, bp.y - 1, path, gen.DIRT, bp.y + 3)
+		_put(out, origin, bp, _v.town_bell)
+
+
+	## A cottage's walls, windows, door, roof and fittings (not the floor), turned to face q. Cached.
+	func _template(style: String, hw: int, q: int) -> Array:
+		var key := "%s|%d|%d" % [style, hw, q]
+		_mutex.lock()
+		var hit = _tpl.get(key)
+		_mutex.unlock()
+		if hit != null:
+			return hit
+		var st: Dictionary = _style[style]
+		var t := []
+		var put := func(x: int, y: int, z: int, v: int) -> void:
+			var r := rot(x, z, q)
+			t.append([r.x, y, r.y, v])
+		for y in range(1, 4):
+			for dz in range(-3, 4):
+				for dx in range(-hw, hw + 1):
+					if absi(dx) != hw and absi(dz) != 3:
+						continue
+					put.call(dx, y, dz, st.log if absi(dx) == hw and absi(dz) == 3 else st.planks)
+		var pane: int = _v.glass_pane
+		var along_x := 10 if q % 2 == 0 else 5   # a pane's arms run along its wall (mask: -Z 1, +X 2, +Z 4, -X 8)
+		var along_z := 5 if q % 2 == 0 else 10
+		if pane >= 0:
+			for dx in [-2, 2]:
+				put.call(dx, 2, 3, pane + along_x)
+				put.call(dx, 2, -3, pane + along_x)
+			put.call(-hw, 2, 0, pane + along_z)
+			put.call(hw, 2, 0, pane + along_z)
+		put.call(0, 1, 3, st.door + rot_face(0, q))
+		put.call(0, 2, 3, st.door + (rot_face(0, q) | 8))
+		for dx in range(-hw, hw + 1):  # wall plates under the eaves
+			put.call(dx, 4, 3, st.planks)
+			put.call(dx, 4, -3, st.planks)
+		for k in 4:  # gable ends
+			for dz in range(-(3 - k), 4 - k):
+				put.call(-hw, 4 + k, dz, st.planks)
+				put.call(hw, 4 + k, dz, st.planks)
+		for dx in range(-hw - 1, hw + 2):  # roof: stairs rising from both eaves to a slab ridge
+			for k in 4:
+				put.call(dx, 4 + k, -(4 - k), st.stairs + rot_face(2, q))
+				put.call(dx, 4 + k, 4 - k, st.stairs + rot_face(0, q))
+			put.call(dx, 8, 0, st.slab)
+		if int(_v.chest) >= 0:
+			put.call(hw - 1, 1, -2, _v.chest + rot_face(0, q))
+		put.call(0, 3, -2, _v.wall_torch + rot_face(0, q))  # inside, on the back wall
+		put.call(1, 2, 4, _v.wall_torch + rot_face(0, q))   # outside, beside the door
+		_mutex.lock()
+		_tpl[key] = t
+		_mutex.unlock()
+		return t
+
+
+	static func _outside(out: VoxelBuffer, origin: Vector3i, p: Vector2i) -> bool:
+		var size := out.get_size()
+		return p.x < origin.x or p.y < origin.z or p.x >= origin.x + size.x or p.y >= origin.z + size.z
+
+
+	func _put(out: VoxelBuffer, origin: Vector3i, w: Vector3i, v: int) -> void:
+		if v < 0:
+			return
+		var l := w - origin
+		var size := out.get_size()
+		if l.x < 0 or l.y < 0 or l.z < 0 or l.x >= size.x or l.y >= size.y or l.z >= size.z:
+			return
+		if out.get_voxel(l.x, l.y, l.z) == gen.BEDROCK:
+			return
+		out.set_voxel(v, l.x, l.y, l.z)
+
+
+	## One column: `top_v` at `top` (none if < 0), `fill_v` from the ground up to it (none if < 0), air above up to
+	## `clear_to`.
+	func _col(out: VoxelBuffer, origin: Vector3i, x: int, z: int, top: int, top_v: int, fill_v: int, clear_to: int) -> void:
+		var size := out.get_size()
+		var lx := x - origin.x
+		var lz := z - origin.z
+		var y0 := origin.y
+		var y1 := origin.y + size.y
+		if fill_v >= 0:
+			var ground := gen.height_at(x, z)
+			for y in range(maxi(ground + 1, y0), mini(top, y1)):
+				out.set_voxel(fill_v, lx, y - y0, lz)
+		if top_v >= 0 and top >= y0 and top < y1:
+			out.set_voxel(top_v, lx, top - y0, lz)
+		for y in range(maxi(top + 1, y0), mini(clear_to + 1, y1)):
+			out.set_voxel(Registry.AIR, lx, y - y0, lz)
+
+
+# ------------------------------------------------------------------ fixture: stubs for the generators of #26
+class SiteGen:
+	## Fixture stub for `site_gen.gd` (explorer sites, sifting; ported in #26): no kinds, never places anything.
+	const KINDS := []
+	const RADIUS := {}
+	func _init(_s) -> void:
+		pass
+	func pick(_rx: int, _rz: int) -> Dictionary:
+		return {}
+	func handles(_kind: String) -> bool:
+		return false
+	func blocks_tree(_s: Dictionary, _x: int, _z: int) -> bool:
+		return false
+	func stamp(_out: VoxelBuffer, _origin: Vector3i, _s: Dictionary) -> void:
+		pass
+	func ruin_sifting(_out: VoxelBuffer, _origin: Vector3i, _s: Dictionary) -> void:
+		pass
+	func hamlet_sifting(_out: VoxelBuffer, _origin: Vector3i, _s: Dictionary) -> void:
+		pass
+
+
+class DeepGen:
+	## Fixture stub for `deep_gen.gd` (Hushed Halls, Tidewatch Temples, burrow mites; ported in #26): all off.
+	const DEEP_KINDS := []
+	const D_RADIUS := {}
+	var hush := false
+	var tidewatch := false
+	var mites := false
+	func _init(_s) -> void:
+		pass
+	func handles(_kind: String) -> bool:
+		return false
+	func pick_deep(_rx: int, _rz: int) -> Dictionary:
+		return {}
+	func stamp(_out: VoxelBuffer, _origin: Vector3i, _s: Dictionary) -> void:
+		pass
+	func infest(_out: VoxelBuffer, _origin: Vector3i, _s: Dictionary) -> void:
+		pass
+
+
+class ManorGen:
+	## Fixture stub for `manor_gen.gd` (Old Manors; ported in #26): off.
+	const MANOR_KINDS := []
+	const M_RADIUS := {}
+	var on := false
+	func _init(_s) -> void:
+		pass
+	func handles(_kind: String) -> bool:
+		return false
+	func pick_manor(_rx: int, _rz: int) -> Dictionary:
+		return {}
+	func blocks_tree(_s: Dictionary, _x: int, _z: int) -> bool:
+		return false
+	func stamp(_out: VoxelBuffer, _origin: Vector3i, _s: Dictionary) -> void:
+		pass
