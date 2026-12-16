@@ -77,10 +77,9 @@ inline int64_t posmod(int64_t a, int64_t b) {
 
 // `WorldGen.hash3`: 64-bit integer arithmetic that wraps on overflow, like GDScript's.
 inline int64_t hash3(int64_t x, int64_t y, int64_t z, int64_t s) {
-	int64_t h = static_cast<int64_t>(
-			(static_cast<uint64_t>(x) * 73856093ull) ^ (static_cast<uint64_t>(y) * 19349663ull) ^
-			(static_cast<uint64_t>(z) * 83492791ull) ^ (static_cast<uint64_t>(s) * 2654435761ull)
-	);
+	int64_t h =
+			static_cast<int64_t>((static_cast<uint64_t>(x) * 73856093ull) ^ (static_cast<uint64_t>(y) * 19349663ull) ^
+								 (static_cast<uint64_t>(z) * 83492791ull) ^ (static_cast<uint64_t>(s) * 2654435761ull));
 	h = static_cast<int64_t>(static_cast<uint64_t>(h ^ (h >> 13)) * 1274126177ull);
 	return (h ^ (h >> 16)) & 0x7fffffff;
 }
@@ -159,9 +158,9 @@ struct VoxelGeneratorTobyCraft::State {
 		n_river->set_frequency(static_cast<real_t>(0.0022));
 		n_river->set_fractal_octaves(2);
 		n_river->set_offset(Vector3( //
-				static_cast<real_t>(4100.5 + static_cast<double>(seed % 997) * 3.1), 0.f,
-				static_cast<real_t>(-2900.5 - static_cast<double>(seed % 991) * 2.7)
-		));
+				static_cast<real_t>(4100.5 + static_cast<double>(seed % 997) * 3.1),
+				0.f,
+				static_cast<real_t>(-2900.5 - static_cast<double>(seed % 991) * 2.7)));
 
 		n_var.instantiate();
 		n_var->set_seed(static_cast<int>(seed + 8 * 7919));
@@ -407,7 +406,8 @@ struct VoxelGeneratorTobyCraft::State {
 			case MOUNTAINS: {
 				const int lift = peak_lift();
 				set(h > 95 + lift ? B[B_SNOWY_GRASS] : (h > 82 + lift ? B[B_STONE] : B[B_GRASS]),
-					h <= 82 + lift ? B[B_DIRT] : B[B_STONE], B[B_STONE]);
+					h <= 82 + lift ? B[B_DIRT] : B[B_STONE],
+					B[B_STONE]);
 			} break;
 			case SWAMP:
 				set(B[B_GRASS], B[B_DIRT], B[B_CLAY]);
@@ -431,7 +431,8 @@ struct VoxelGeneratorTobyCraft::State {
 				set(h >= SEA_LEVEL - 1 ? B[B_STONE] : B[B_GRAVEL], B[B_GRAVEL], B[B_STONE]);
 				break;
 			case WINDSWEPT_HILLS:
-				set((h * 7) % 5 < 2 ? B[B_STONE] : ((h * 3) % 7 == 0 ? B[B_GRAVEL] : B[B_GRASS]), B[B_DIRT],
+				set((h * 7) % 5 < 2 ? B[B_STONE] : ((h * 3) % 7 == 0 ? B[B_GRAVEL] : B[B_GRASS]),
+					B[B_DIRT],
 					B[B_STONE]);
 				break;
 			default:
@@ -451,14 +452,14 @@ struct VoxelGeneratorTobyCraft::State {
 
 		const int stone_top = math::min(top_local - 4, sy);
 		if (stone_top > 0) {
-			out.fill_area(
-					bi == DESERT || bi == BEACH ? sb[2] : B[B_STONE], Vector3i(lx, 0, lz),
-					Vector3i(lx + 1, stone_top, lz + 1), ch
-			);
+			out.fill_area(bi == DESERT || bi == BEACH ? sb[2] : B[B_STONE],
+						  Vector3i(lx, 0, lz),
+						  Vector3i(lx + 1, stone_top, lz + 1),
+						  ch);
 			if (cave_biomes) {
 				const int under_hi = math::min(
-						static_cast<int>(UNDERROCK_TOP - hash3(origin.x + lx, 3, origin.z + lz, seed) % 3 - oy), stone_top
-				);
+						static_cast<int>(UNDERROCK_TOP - hash3(origin.x + lx, 3, origin.z + lz, seed) % 3 - oy),
+						stone_top);
 				if (under_hi > 0) {
 					out.fill_area(B[B_UNDERROCK], Vector3i(lx, 0, lz), Vector3i(lx + 1, under_hi, lz + 1), ch);
 				}
@@ -485,10 +486,10 @@ struct VoxelGeneratorTobyCraft::State {
 				gravel_bed = patch == 1;
 				const int bed_lo = math::max(top_local - 2, 0);
 				if ((clay_bed || gravel_bed) && filler_hi > bed_lo) {
-					out.fill_area(
-							clay_bed ? B[B_CLAY] : B[B_GRAVEL], Vector3i(lx, bed_lo, lz),
-							Vector3i(lx + 1, filler_hi, lz + 1), ch
-					);
+					out.fill_area(clay_bed ? B[B_CLAY] : B[B_GRAVEL],
+								  Vector3i(lx, bed_lo, lz),
+								  Vector3i(lx + 1, filler_hi, lz + 1),
+								  ch);
 				}
 			}
 		}
@@ -548,7 +549,8 @@ struct VoxelGeneratorTobyCraft::State {
 		for (const auto &layer : layers) {
 			const int ly = layer[0] - oy;
 			if (ly >= 0 && ly < size.y) {
-				out.fill_area(layer[1], Vector3i(0, ly, 0), Vector3i(size.x, ly + 1, size.z), VoxelBuffer::CHANNEL_TYPE);
+				out.fill_area(
+						layer[1], Vector3i(0, ly, 0), Vector3i(size.x, ly + 1, size.z), VoxelBuffer::CHANNEL_TYPE);
 			}
 		}
 	}
@@ -730,9 +732,10 @@ void VoxelGeneratorTobyCraft::_bind_methods() {
 
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "world_seed"), "set_world_seed", "get_world_seed");
 	ADD_PROPERTY(
-			PropertyInfo(Variant::STRING, "world_type", PROPERTY_HINT_ENUM, "default,flat,large_biomes,tall_peaks,islands"),
-			"set_world_type", "get_world_type"
-	);
+			PropertyInfo(
+					Variant::STRING, "world_type", PROPERTY_HINT_ENUM, "default,flat,large_biomes,tall_peaks,islands"),
+			"set_world_type",
+			"get_world_type");
 	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "block_ids"), "set_block_ids", "get_block_ids");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "flat_structures"), "set_flat_structures", "get_flat_structures");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "new_biomes"), "set_new_biomes", "get_new_biomes");
