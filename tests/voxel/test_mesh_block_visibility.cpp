@@ -1,0 +1,160 @@
+#include "test_mesh_block_visibility.h"
+#include "../../terrain/fixed_lod/mesh_block_visibility.h"
+#include "../../util/godot/core/print_string.h"
+#include "../../util/profiling_clock.h"
+#include "../../util/godot/core/array.h"
+#include "../../util/godot/core/string.h"
+#include "../../meshers/blocky/blocky_connectivity.h"
+#include "../../util/containers/std_unordered_map.h"
+#include "../../util/testing/test_macros.h"
+
+namespace zylann::voxel::tests {
+
+using namespace blocky;
+
+namespace {
+
+uint16_t pair(ConnectivityFace a, ConnectivityFace b) {
+	return 1 << get_connectivity_pair_bit_index(a, b);
+}
+
+// Mesh blocks from -2 to 2 on X and Z, -4 to 1 on Y. The camera is in block (0, 0, 0). Everything is open except
+// the layer at Y = -1, which is solid ground: below it are closed caves.
+struct TestWorld {
+	StdUnorderedMap<Vector3i, uint16_t> masks;
+
+	TestWorld() {
+		Vector3i pos;
+		for (pos.z = -2; pos.z <= 2; ++pos.z) {
+			for (pos.x = -2; pos.x <= 2; ++pos.x) {
+				for (pos.y = -4; pos.y <= 1; ++pos.y) {
+					masks[pos] = pos.y == -1 ? CONNECTIVITY_NONE : CONNECTIVITY_ALL;
+				}
+			}
+		}
+	}
+
+	MeshBlockVisibilityGrid grid;
+
+	unsigned int flood(Vector3i seed_min, Vector3i seed_max) {
+		grid.reset(Vector3i(-2, -4, -2), Vector3i(5, 6, 5));
+		for (const auto &it : masks) {
+			grid.set_block(it.first, it.second);
+		}
+		return grid.flood(seed_min, seed_max);
+	}
+
+	bool has(Vector3i pos) const {
+		return grid.is_reached(pos);
+	}
+};
+
+} // namespace
+
+void test_mesh_block_visibility_flood() {
+	// Everything open: every block is reached
+	{
+		TestWorld world;
+		for (auto &it : world.masks) {
+			it.second = CONNECTIVITY_ALL;
+		}
+		ZN_TEST_ASSERT(world.flood(Vector3i(), Vector3i()) == 1);
+		ZN_TEST_ASSERT(world.grid.get_reached_count() == world.masks.size());
+	}
+	// Closed caves below solid ground: the ground is reached (its top can be seen), the caves are not
+	{
+		TestWorld world;
+		ZN_TEST_ASSERT(world.flood(Vector3i(), Vector3i()) == 1);
+		ZN_TEST_ASSERT(world.has(Vector3i(0, -1, 0)));
+		ZN_TEST_ASSERT(world.has(Vector3i(2, -1, -2)));
+		ZN_TEST_ASSERT(world.has(Vector3i(2, 1, 2)));
+		ZN_TEST_ASSERT(!world.has(Vector3i(0, -2, 0)));
+		ZN_TEST_ASSERT(!world.has(Vector3i(-2, -4, 2)));
+		ZN_TEST_ASSERT(world.grid.get_reached_count() == 5 * 5 * 3);
+		ZN_TEST_ASSERT(world.grid.get_entry_faces(Vector3i(0, 0, 0)) == 0b111111);
+	}
+	// A cave opening: a shaft through the ground at (1, -1, 0) shows the cave below it, moving away from the camera
+	{
+		TestWorld world;
+		world.masks[Vector3i(1, -1, 0)] = pair(CONNECTIVITY_FACE_POSITIVE_Y, CONNECTIVITY_FACE_NEGATIVE_Y);
+		world.flood(Vector3i(), Vector3i());
+		ZN_TEST_ASSERT(world.has(Vector3i(1, -2, 0)));
+		ZN_TEST_ASSERT(world.has(Vector3i(1, -4, 0)));
+		ZN_TEST_ASSERT(world.has(Vector3i(2, -2, 0)));
+		ZN_TEST_ASSERT(world.has(Vector3i(1, -3, 2)));
+		ZN_TEST_ASSERT(world.has(Vector3i(2, -4, -2)));
+		// Going back towards the camera on X is not allowed
+		ZN_TEST_ASSERT(!world.has(Vector3i(0, -2, 0)));
+		ZN_TEST_ASSERT(!world.has(Vector3i(-1, -2, 0)));
+		// It was entered from above
+		ZN_TEST_ASSERT(world.grid.get_entry_faces(Vector3i(1, -2, 0)) == (1 << CONNECTIVITY_FACE_POSITIVE_Y));
+	}
+	// The same opening, with the camera between blocks 0 and 1 on X: both are seeds, so below the opening the search
+	// may go towards -X too, and reaches the whole cave
+	{
+		TestWorld world;
+		world.masks[Vector3i(1, -1, 0)] = pair(CONNECTIVITY_FACE_POSITIVE_Y, CONNECTIVITY_FACE_NEGATIVE_Y);
+		ZN_TEST_ASSERT(world.flood(Vector3i(0, 0, 0), Vector3i(1, 0, 0)) == 2);
+		ZN_TEST_ASSERT(world.has(Vector3i(0, -2, 0)));
+		ZN_TEST_ASSERT(world.has(Vector3i(-2, -4, -2)));
+		ZN_TEST_ASSERT(world.grid.get_reached_count() == 5 * 5 * 6);
+	}
+	// A bent passage in the ground (top to +X) does not lead down
+	{
+		TestWorld world;
+		world.masks[Vector3i(1, -1, 0)] = pair(CONNECTIVITY_FACE_POSITIVE_Y, CONNECTIVITY_FACE_POSITIVE_X);
+		world.masks[Vector3i(2, -1, 0)] = pair(CONNECTIVITY_FACE_NEGATIVE_X, CONNECTIVITY_FACE_NEGATIVE_Y);
+		world.flood(Vector3i(), Vector3i());
+		ZN_TEST_ASSERT(!world.has(Vector3i(1, -2, 0)));
+		// But following it does
+		ZN_TEST_ASSERT(world.has(Vector3i(2, -2, 0)));
+	}
+	// A block entered through two faces: entered first from above (no way on from there), then from -X (which
+	// leads down). Both entries count.
+	{
+		TestWorld world;
+		world.masks[Vector3i(1, -1, 0)] = pair(CONNECTIVITY_FACE_NEGATIVE_X, CONNECTIVITY_FACE_NEGATIVE_Y);
+		world.masks[Vector3i(0, -1, 0)] = pair(CONNECTIVITY_FACE_POSITIVE_Y, CONNECTIVITY_FACE_POSITIVE_X);
+		world.flood(Vector3i(), Vector3i());
+		ZN_TEST_ASSERT(
+				world.grid.get_entry_faces(Vector3i(1, -1, 0)) == ((1 << CONNECTIVITY_FACE_POSITIVE_Y) | (1 << CONNECTIVITY_FACE_NEGATIVE_X))
+		);
+		ZN_TEST_ASSERT(world.has(Vector3i(1, -2, 0)));
+		ZN_TEST_ASSERT(!world.has(Vector3i(0, -2, 0)));
+	}
+	// No block around the camera: nothing to start from
+	{
+		TestWorld world;
+		ZN_TEST_ASSERT(world.flood(Vector3i(10, 0, 0), Vector3i(11, 1, 0)) == 0);
+		ZN_TEST_ASSERT(world.grid.get_reached_count() == 0);
+	}
+}
+
+void test_mesh_block_visibility_flood_bench() {
+	// A view distance of 256 voxels with 16-voxel blocks, all open: the worst case. Includes filling the grid.
+	const int r = 17;
+	const Vector3i grid_origin(-r, -r, -r);
+	const Vector3i grid_size = Vector3iUtil::create(2 * r + 1);
+	MeshBlockVisibilityGrid grid;
+	ProfilingClock clock;
+	const int iterations = 10;
+	for (int i = 0; i < iterations; ++i) {
+		grid.reset(grid_origin, grid_size);
+		Vector3i pos;
+		for (pos.z = -r; pos.z <= r; ++pos.z) {
+			for (pos.x = -r; pos.x <= r; ++pos.x) {
+				for (pos.y = -r; pos.y <= r; ++pos.y) {
+					grid.set_block(pos, CONNECTIVITY_ALL);
+				}
+			}
+		}
+		grid.flood(Vector3i(), Vector3i());
+	}
+	const uint64_t usec = clock.restart();
+	const int64_t block_count = static_cast<int64_t>(grid_size.x) * grid_size.y * grid_size.z;
+	ZN_TEST_ASSERT(grid.get_reached_count() == block_count);
+	print_line(String("Mesh block visibility flood of {0} blocks: {1} us")
+					   .format(varray(block_count, static_cast<int64_t>(usec / iterations))));
+}
+
+} // namespace zylann::voxel::tests

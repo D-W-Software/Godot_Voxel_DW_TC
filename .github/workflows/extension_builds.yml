@@ -238,6 +238,14 @@ jobs:
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "Voxel tests end" tests.log
 
+      - name: Run the occlusion culling scene test
+        shell: bash
+        run: |
+          # Fork addition: VoxelTerrain.occlusion_culling_enabled hides a closed cave and shows an open one (see FORK.md).
+          ./Godot_v${GODOT_VERSION}_win64_console.exe --headless --path project -s res://tests/occlusion_culling.gd 2>&1 | tee occlusion.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "OCCLUSION CULLING OK" occlusion.log
+
       - name: Check the TobyCraft generator against its GDScript reference
         shell: bash
         run: |

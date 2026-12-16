@@ -35,6 +35,10 @@ public:
 	// `VoxelMesher::Output::connectivity_mask`). All connected until the block is meshed.
 	uint16_t connectivity_mask = 0x7fff;
 
+	// False if occlusion culling found that the camera cannot see this block (see `VoxelTerrain`). The block is then
+	// hidden but keeps its mesh.
+	bool occlusion_visible = true;
+
 	VoxelMeshBlockVT(const Vector3i bpos, unsigned int size) : VoxelMeshBlock(bpos) {
 		_position_in_voxels = bpos * size;
 	}

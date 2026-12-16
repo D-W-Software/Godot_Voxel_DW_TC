@@ -16,6 +16,7 @@
 
 #include "voxel/test_block_serializer.h"
 #include "voxel/test_blocky_connectivity.h"
+#include "voxel/test_mesh_block_visibility.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_octree.h"
@@ -147,6 +148,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_blocky_connectivity_pair_bits);
 	VOXEL_TEST(test_blocky_connectivity);
 	VOXEL_TEST(test_blocky_connectivity_bench);
+	VOXEL_TEST(test_mesh_block_visibility_flood);
+	VOXEL_TEST(test_mesh_block_visibility_flood_bench);
 	VOXEL_TEST(test_threaded_task_runner_misc);
 	VOXEL_TEST(test_threaded_task_runner_debug_names);
 	VOXEL_TEST(test_task_priority_values);
