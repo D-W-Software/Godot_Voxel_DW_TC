@@ -104,7 +104,8 @@ git checkout project/
   fixture's commit; a stand-in set of replaceable blocks.
 
 Structures (`structures.gd` and the site, deep, manor and hamlet generators it uses) are not ported yet, so neither
-side generates them.
+side generates them. They come in two follow-up issues: #25 (structure placement, built-in structures, hamlets and the
+hamlet check in `tree_in_cell`) and #26 (deep halls, manors, explorer sites and pack structures).
 The CI test job runs the harness after the unit tests.
 
 ## CI and artifacts
@@ -161,6 +162,6 @@ One line per patch: what, why, and whether it should go upstream.
 - `generators/tobycraft/`, `doc/classes/VoxelGeneratorTobyCraft.xml`, `project/tests/tobycraft/`: `VoxelGeneratorTobyCraft`,
   a native port of TobyCraft's terrain generator (heights, biomes, surface, caves, ravines, stone blobs, ores, Chime
   Geodes, cave biome and Hush decoration, plants, trees, reedwood, the seabed, Pale Hollows, tall flora; structures
-  to follow),
+  to follow in #25 and #26),
   registered with the basic generators, and its parity harness against the GDScript reference, run by the CI test
   job. Why: generating in GDScript costs several ms a block (audit row 5). Upstream: no (game-specific).
