@@ -88,6 +88,10 @@ public:
 	int get_max_view_distance() const;
 	void set_max_view_distance(int distance_in_voxels);
 
+	// Fork patch: mesh blocks further than this many mesh blocks from the camera are not drawn (0 = off).
+	int get_mesh_visibility_range() const;
+	void set_mesh_visibility_range(int distance_in_blocks);
+
 	void set_block_enter_notification_enabled(bool enable);
 	bool is_block_enter_notification_enabled() const;
 
@@ -208,6 +212,7 @@ protected:
 	void _on_render_layers_mask_changed() override;
 
 private:
+	float get_mesh_visibility_range_end() const;
 	void process();
 	void process_viewers();
 	void process_viewer_data_box_change(
@@ -324,6 +329,8 @@ private:
 	uint32_t _mesh_block_size_po2 = constants::DEFAULT_BLOCK_SIZE_PO2;
 
 	unsigned int _max_view_distance_voxels = 128;
+	// Fork patch, in mesh blocks
+	unsigned int _mesh_visibility_range = 0;
 
 	// TODO Terrains only need to handle the visible portion of voxels, which reduces the bounds blocks to handle.
 	// Therefore, could a simple grid be better to use than a hashmap?
