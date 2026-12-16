@@ -20,6 +20,13 @@ on:
         type: string
         default: no
 
+      # Fork: "no" leaves out the macOS and iOS builds (pull requests: GitHub's macOS runners are often not
+      # available, and the game ships only Windows and Android). "yes" builds every platform.
+      with_apple: # "yes" or "no"
+        required: false
+        type: string
+        default: "yes"
+
 concurrency:
   # Cancel in-progress builds when triggering new ones, to save resources.
   # Not using `${{ github.workflow }}` because when called from another workflow, it takes the value of the caller,
@@ -57,6 +64,9 @@ jobs:
           ]
         target-type: [editor, template_release]
         float-precision: ${{ fromJson(inputs.float-precisions) }}
+        # Fork: with `with_apple: no` the Apple entries are not in the matrix at all (no skipped or failed jobs).
+        # These must match the `target` entries above exactly.
+        exclude: ${{ fromJson(inputs.with_apple == 'no' && '[{"target":{"platform":"macos","arch":"universal","os":"macos-latest"}},{"target":{"platform":"ios","arch":"arm64","os":"macos-latest"}}]' || '[]') }}
 
         # include: # Also build a release version for these specific targets. Remove if you add template_release above.
         #   - target: { platform: linux, arch: x86_64, os: ubuntu-22.04 }
@@ -188,7 +198,9 @@ jobs:
   # Fork: runs the unit tests (tests/) with the Linux editor build, in a headless Godot.
   # The tests crash the process (trap) on the first failed assertion, so a failure gives a non-zero exit code.
   test:
-    if: ${{ inputs.with_tests == 'yes' }}
+    # Fork: waits for the whole build matrix but needs only the Windows editor build, so it also runs when another
+    # build failed or was cancelled. If the Windows editor artifact is missing, the download step below fails.
+    if: ${{ !cancelled() && inputs.with_tests == 'yes' }}
     # Windows, like the local run in FORK.md: on Linux test_region_file cannot remove its test directory.
     # (The console exe starts the GUI exe next to it, so both keep their release names.)
     runs-on: windows-latest
@@ -199,6 +211,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Get the Windows editor build
+        # Fails ("Unable to download artifact(s)") when the Windows editor build did not succeed.
         uses: actions/download-artifact@v4
         with:
           name: ${{env.LIB_NAME}}-windows-x86_64-single-editor

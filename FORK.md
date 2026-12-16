@@ -76,6 +76,12 @@ this repository's own `extension_builds.yml` (upstream's calls `Zylann/godot_vox
 `template_release` for Windows x86_64, Linux x86_64 and arm64, Android arm64 and x86_64, macOS universal and iOS arm64,
 with the unit tests compiled in, then runs the tests.
 
+Pull requests skip the macOS and iOS builds (`with_apple: no`; GitHub's macOS runners are often not available and the
+game ships only Windows and Android); pushes to `dev`/`master` and manual runs build them, and `extension_release.yml`
+always builds every platform. The `test` job waits for the build matrix but needs only the Windows editor build: it
+runs even when another build failed, and fails if the `libvoxel-windows-x86_64-single-editor` artifact is missing.
+The `merge` job (the `libvoxel` artifact) needs every build of the run.
+
 Artifacts are kept 30 days: one per platform and target (`libvoxel-<platform>-<arch>-single-<target>`) and `libvoxel`
 with all of them. Download them by run id:
 
@@ -107,6 +113,7 @@ pull request into `dev`. Never rebase `dev` or `master`.
 One line per patch: what, why, and whether it should go upstream.
 
 - CI builds the fork's own code on `dev`/`master`, keeps per-platform artifacts 30 days and runs the unit tests;
-  module workflows are manual only; the test runner takes `--include`/`--exclude`; `thirdparty/godot-cpp` and
+  pull requests skip the macOS/iOS builds and the tests need only the Windows editor build; module workflows are
+  manual only; the test runner takes `--include`/`--exclude`; `thirdparty/godot-cpp` and
   `doc_data.gen.cpp` ignored (`.github/workflows/*`, `project/tests/runner.gd`, `.gitignore`). Why: the
   game needs every platform's library from fork changes. Upstream: no (fork-specific).
