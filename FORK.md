@@ -50,16 +50,24 @@ git checkout project/   # undo the copy and the import files Godot rewrote; dele
 ```
 
 After `--`, `--include=a,b` runs only those tests and `--exclude=a,b` skips them (fork addition to
-`project/tests/runner.gd`). Excluded today, on Godot 4.8-stable:
+`project/tests/runner.gd`). The other 93 tests pass on Windows with Godot 4.8-stable.
 
-- `test_normalmap_render_gpu`: needs a GPU, which `--headless` does not have (times out).
-- `test_voxel_buffer_metadata_gd` (`vb2->get_buffer().equals(vb->get_buffer())`, `tests/voxel/test_voxel_buffer.cpp:262`)
-  and `test_block_serializer_stream_peer` (`dst.size() == src_size`): fail in the extension build at the upstream
-  base. To investigate in a later issue; drop them from the list (here and in `extension_builds.yml`) once fixed.
+In CI the `test` job of `extension_builds.yml` does the same on `windows-latest`, with the Windows editor build
+(`libvoxel-windows-x86_64-single-editor`) and the Godot 4.8-stable win64 console executable.
 
-The other 93 tests pass.
+### Known failing tests
 
-In CI the `test` job of `extension_builds.yml` does the same with the Linux editor build and Godot 4.8-stable.
+Each of these is a follow-up issue to open; drop a test from the lists (here and in `extension_builds.yml`) once
+it is fixed.
+
+- `test_normalmap_render_gpu` (excluded): needs a GPU, which `--headless` does not have (times out).
+- `test_voxel_buffer_metadata_gd` (excluded): fails in the extension build at the upstream base, on
+  `vb2->get_buffer().equals(vb->get_buffer())` (`tests/voxel/test_voxel_buffer.cpp:262`).
+- `test_block_serializer_stream_peer` (excluded): fails in the extension build at the upstream base, on
+  `dst.size() == src_size`.
+- `test_region_file` and `test_voxel_stream_region_files` (not excluded; the reason CI runs on Windows): on
+  Linux (`ubuntu-22.04`) `test_region_file` cannot remove its test directory (`util/testing/test_directory.cpp:46`),
+  then `test_voxel_stream_region_files` traps on `test_dir.is_valid()`. They pass on Windows.
 
 ## CI and artifacts
 
