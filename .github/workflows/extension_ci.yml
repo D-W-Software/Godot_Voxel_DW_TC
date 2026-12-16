@@ -1,13 +1,15 @@
 name: 📊 Build extension on code changes
 on:
   push:
-    branches: [ master ]
+    branches: [ dev, master ]
   pull_request:
-    branches: [ master ]
+    branches: [ dev, master ]
+  workflow_dispatch:
 
 jobs:
   build_binaries:
-    uses: Zylann/godot_voxel/.github/workflows/extension_builds.yml@master
+    # Fork: build this repository's own workflow (and so its own code), not upstream's.
+    uses: ./.github/workflows/extension_builds.yml
     with:
       # TODO Using slightly older commit because it fails to compile cast_to<const T*>
       # https://github.com/godotengine/godot-cpp/pull/1974#issuecomment-4434507799

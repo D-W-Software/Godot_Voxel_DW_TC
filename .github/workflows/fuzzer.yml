@@ -1,9 +1,7 @@
 name: 🐺️ Fuzzer
+# Fork: not needed for the extension; run it by hand only.
 on:
-  push:
-  pull_request:
-  schedule:
-    - cron: '0 0 * * *'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

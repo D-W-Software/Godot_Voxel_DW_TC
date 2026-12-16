@@ -167,6 +167,8 @@ jobs:
           name: ${{env.LIB_NAME}}-${{ matrix.target.platform }}-${{ matrix.target.arch }}-${{ matrix.float-precision }}-${{ matrix.target-type }}
           path: |
             ${{ github.workspace }}/project/addons/zylann.voxel/bin/**
+          # Fork: the game downloads these by run id (`gh run download`), keep them a while.
+          retention-days: 30
 
   # Merges all the build artifacts together into a single godot-cpp-template artifact.
   # If you comment out this step, all the builds will be uploaded individually.
@@ -179,4 +181,46 @@ jobs:
         with:
           name: ${{env.LIB_NAME}}
           pattern: ${{env.LIB_NAME}}-*
-          delete-merged: true
+          # Fork: keep the per-platform artifacts too (the game downloads them one by one), and the test job uses one.
+          delete-merged: false
+          retention-days: 30
+
+  # Fork: runs the unit tests (tests/) with the Linux editor build, in a headless Godot.
+  # The tests crash the process (trap) on the first failed assertion, so a failure gives a non-zero exit code.
+  test:
+    if: ${{ inputs.with_tests == 'yes' }}
+    # Windows, like the local run in FORK.md: on Linux test_region_file cannot remove its test directory.
+    # (The console exe starts the GUI exe next to it, so both keep their release names.)
+    runs-on: windows-latest
+    needs: build
+    env:
+      GODOT_VERSION: 4.8-stable
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the Windows editor build
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{env.LIB_NAME}}-windows-x86_64-single-editor
+          path: project/addons/zylann.voxel/bin
+
+      - name: Get Godot
+        shell: bash
+        run: |
+          curl -sSLo godot.zip https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_win64.exe.zip
+          7z x -y godot.zip > /dev/null  # Git Bash on the Windows runner has no unzip
+          ls Godot_v${GODOT_VERSION}_win64*.exe
+
+      - name: Run tests
+        shell: bash
+        run: |
+          # voxel.gdextension is upstream's local dev setup (dev_build library names); use the release one.
+          cp project/addons/zylann.voxel/voxel.gdextension-release project/addons/zylann.voxel/voxel.gdextension
+          # Import once so Godot registers the extension, then run the test scene.
+          ./Godot_v${GODOT_VERSION}_win64_console.exe --headless --path project --import || true
+          # Excluded: see "Known failing tests" in FORK.md.
+          ./Godot_v${GODOT_VERSION}_win64_console.exe --headless --path project res://tests/runner.tscn --quit-after 60 -- \
+            --exclude=test_normalmap_render_gpu,test_voxel_buffer_metadata_gd,test_block_serializer_stream_peer \
+            2>&1 | tee tests.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Voxel tests end" tests.log

@@ -22,3 +22,7 @@ shaders/dev/.godot/
 # agent-flow: local files for agents, never committed (github.com/D-W-Software/agent-flow)
 /AGENT-FLOW.md
 /CLAUDE.local.md
+
+# Fork: godot-cpp sources for local extension builds (see FORK.md)
+/thirdparty/godot-cpp/
+/doc_data.gen.cpp
