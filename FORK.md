@@ -81,9 +81,10 @@ it is fixed.
 `VoxelGeneratorTobyCraft` (`generators/tobycraft/`) must generate exactly what the game's GDScript generator
 (`game/features/world/worldgen.gd`) does. `project/tests/tobycraft/worldgen_reference.gd` is a test fixture, never
 shipped: a copy of that script with the generator helpers it calls (`cave_gen.gd`, `hush_gen.gd`, `seabed.gd`,
-`canes.gd`, `flora.gd`, `structures.gd` and the generation part of `hamlets.gd`) as inner classes, with stubs for the
-structure generators not ported yet (its header says what changed and which game commit it copies; refresh it when
-the game changes that code). `project/tests/tobycraft/parity.gd`
+`canes.gd`, `flora.gd`, `structures.gd`, `site_gen.gd`, `deep_gen.gd`, `manor_gen.gd`, `pack_sites.gd` and the
+generation part of `hamlets.gd`) as inner classes (its header says what changed and which game commit it copies;
+`pack_sites.gd` and the matching `structures.gd` changes come from the next game commit, 2d9e3b4, as `pack_sites.gd`
+does not exist at 6475dbd; refresh it when the game changes that code). `project/tests/tobycraft/parity.gd`
 generates blocks with both and compares every voxel, then compares `height_at` and `biome_at`:
 
 ```sh
@@ -103,12 +104,19 @@ git checkout project/
   centred on the first 8 structures of the region scan over -40..40 (z then x) and on the first of each other built-in
   kind found later (ruin, watchtower, shrine, dungeon, mineshaft, witch hut), and, with the flags on, on the first 4
   hamlets: their well, field and every cottage, and just outside two corners of their tree-free land (the harness fails
-  if the scan finds fewer).
+  if the scan finds fewer). With the flags on, also 2 blocks (centre and a corner) on each of the first 2 sites of
+  every explorer site, deep hall, manor and pack kind found by a region scan over -60..60 (sand temple, jungle shrine,
+  proving halls, sunken keep, abandoned camp, snow hut, shipwreck, ocean ruin, fallen gate, Hushed Hall, Tidewatch
+  Temple, Old Manor and the test pack template); the harness fails if it finds fewer, except kinds a flat world cannot
+  have, in `flat`. The reference's structure caches are cleared after the scans so both generators start cold.
 - World types and features: `default` with every feature flag on and with all off, `large_biomes`, `tall_peaks`,
   `islands` and `flat` with every flag on (the flags: `new_biomes`, `more_biomes`, `rivers`, `deep_ocean`,
   `swamp_clay`, `cave_biomes`, `ravines`, `stone_palette`, `aquifers`, `more_flowers`, `cold_fruit`, `seabed`,
-  `glow_pods`, `hush`, `pale_hollows`, `reedwood`, `tall_flora`, and the structure families `mineshafts`, `hamlets`,
-  `witch_huts`; `flat` gets `flat_structures` with them). Structures are on in every configuration (ruins,
+  `glow_pods`, `hush`, `pale_hollows`, `reedwood`, `tall_flora`, the structure families `mineshafts`, `hamlets`,
+  `witch_huts`, and `explorer_sites`, `sifting`, `fallen_gates`, `tidewatch`, `burrow_mites`, `old_manors`; `flat`
+  gets `flat_structures` with them). Hushed Halls follow `hush`. One pack structure template (docs/PACKS.md's
+  `old_well` example in the game) is given as `pack_structures` in every configuration, as packs are not a feature
+  flag. Structures are on in every configuration (ruins,
   watchtowers, shrines and dungeons need no flag).
 - Columns: 4096 per seed and world type, x and z uniform in [-20000, 20000] from `RandomNumberGenerator` seeded with
   the world seed.
@@ -120,9 +128,6 @@ git checkout project/
   stand-in crop state counts.
 - The summary line of each configuration also gives the time per block of the blocks centred on structures.
 
-Deep halls, manors, explorer sites, pack structures and sifting blocks (`deep_gen.gd`, `manor_gen.gd`, `site_gen.gd`)
-are not ported yet: the fixture stubs them, so neither side generates them. They come in #26, which slots them into
-the dispatch points `stamp_into`, `_pick` and `blocks_tree` keep for them.
 The CI test job runs the harness after the unit tests.
 
 ### Viewer box changes
@@ -207,8 +212,9 @@ One line per patch: what, why, and whether it should go upstream.
   a native port of TobyCraft's terrain generator (heights, biomes, surface, caves, ravines, stone blobs, ores, Chime
   Geodes, cave biome and Hush decoration, plants, trees, reedwood, the seabed, Pale Hollows, tall flora, and
   structures: region picking, ruins, watchtowers, shrines, dungeons, mineshafts, witch huts and hamlets, with the
-  `mineshafts`, `hamlets`, `witch_huts` and `flat_structures` properties; deep halls, manors and explorer sites
-  follow in #26),
+  `mineshafts`, `hamlets`, `witch_huts` and `flat_structures` properties; explorer sites, Hushed Halls, Tidewatch
+  Temples, Old Manors, infested keep bricks, sifting blocks and pack structures, with the `explorer_sites`, `sifting`,
+  `fallen_gates`, `tidewatch`, `burrow_mites`, `old_manors` and `pack_structures` properties),
   registered with the basic generators, and its parity harness against the GDScript reference, run by the CI test
   job. Why: generating in GDScript costs several ms a block (audit row 5). Upstream: no (game-specific).
 - `terrain/fixed_lod/voxel_terrain.*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `util/godot/direct_mesh_instance.*`, `doc/classes/VoxelTerrain.xml`, `tests/voxel/test_voxel_terrain_visibility_range.*`: `VoxelTerrain.mesh_visibility_range` (mesh blocks, 0 = off): mesh blocks further from the camera than this are not drawn but stay loaded, with collisions, and reappear when the camera comes closer. Applied as the visibility range end of each block's mesh and shadow-occluder instances, so the renderer culls them with no per-frame work. Why: phones can stream and keep collisions wider than they draw (audit, cave culling and streaming). Upstream: maybe (small, optional).
