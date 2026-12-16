@@ -160,6 +160,10 @@
 			Values other than 16 and 32 are not supported.
 			Note: this setting also affects [VoxelInstancer] chunks.
 		</member>
+		<member name="mesh_visibility_range" type="int" setter="set_mesh_visibility_range" getter="get_mesh_visibility_range" default="0">
+			Mesh blocks further than this many mesh blocks ([member mesh_block_size] voxels each) from the camera are not drawn, so the terrain can load and mesh further than it draws (for example on phones). 0 draws every loaded block.
+			Blocks beyond the range are hidden by the renderer, not unloaded: they stay in memory, keep their collisions, and reappear as soon as the camera comes closer. The distance is measured from the camera to the center of the block, in the terrain's local units (the terrain's scale is not taken into account), and is applied with [member GeometryInstance3D.visibility_range_end] on each block's mesh instance, without fading.
+		</member>
 		<member name="use_gpu_generation" type="bool" setter="set_generator_use_gpu" getter="get_generator_use_gpu" default="false">
 			Enables GPU block generation, which can speed it up. This is only valid for generators that support it. Vulkan is required.
 		</member>
