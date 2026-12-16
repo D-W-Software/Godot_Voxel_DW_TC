@@ -201,6 +201,15 @@ public:
 	void set_tall_flora(bool enabled);
 	bool get_tall_flora() const;
 
+	void set_mineshafts(bool enabled);
+	bool get_mineshafts() const;
+
+	void set_hamlets(bool enabled);
+	bool get_hamlets() const;
+
+	void set_witch_huts(bool enabled);
+	bool get_witch_huts() const;
+
 	void set_ores(Array ores);
 	Array get_ores() const;
 
@@ -249,6 +258,9 @@ private:
 		bool pale_hollows = false;
 		bool reedwood = false;
 		bool tall_flora = false;
+		bool mineshafts = false;
+		bool hamlets = false;
+		bool witch_huts = false;
 		Dictionary block_ids;
 		Array ores;
 		Array stone_blobs;

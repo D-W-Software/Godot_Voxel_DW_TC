@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace zylann::voxel {
@@ -754,7 +756,7 @@ struct VoxelGeneratorTobyCraft::State {
 		}
 	}
 
-	// `_generate_flat`, without the plants, trees and structures (not ported yet).
+	// `_generate_flat`.
 	void generate_flat(VoxelBuffer &out, Vector3i origin, Vector3i size) const {
 		const std::array<int, B_COUNT> &B = ids;
 		const int oy = origin.y;
@@ -773,7 +775,7 @@ struct VoxelGeneratorTobyCraft::State {
 						layer[1], Vector3i(0, ly, 0), Vector3i(size.x, ly + 1, size.z), VoxelBuffer::CHANNEL_TYPE);
 			}
 		}
-		// Plants and trees on every flat world (structures, which the script stamps last, are not ported).
+		// Plants and trees on every flat world; structures only with flat_structures.
 		if (oy <= FLAT_TOP + 1 && oy + size.y > FLAT_TOP) {
 			std::vector<int> heights(size.x * size.z, FLAT_TOP);
 			std::vector<int> biomes(size.x * size.z);
@@ -787,6 +789,7 @@ struct VoxelGeneratorTobyCraft::State {
 		if (oy + size.y > FLAT_TOP && oy <= FLAT_TOP + 16) {
 			place_trees(out, origin, size);
 		}
+		stamp_structures(out, origin); // only surface ones, and only with flat_structures (see make_state)
 	}
 
 	// `_carve_caves`, with the cave biome and Hush floors and roofs it dresses (`caves.decorate`, `hush_gen.decorate`).
@@ -1458,7 +1461,9 @@ struct VoxelGeneratorTobyCraft::State {
 		if (bi == MOUNTAINS && h > 82 + peak_lift()) {
 			return false;
 		}
-		// The script asks structures here when hamlets are on (structures are not ported).
+		if (hamlets && blocks_tree(x, z)) {
+			return false; // hamlets are cleared land
+		}
 		const TreeKind kind = tree_kind(bi, hashf(cx, 13, cz, seed));
 		int height = static_cast<int>(4 + hash3(cx, 14, cz, seed) % 3);
 		if (kind == T_PINE) {
@@ -2422,7 +2427,1153 @@ struct VoxelGeneratorTobyCraft::State {
 		}
 	}
 
-	// `_generate_block` (structures, which the script stamps last, are not ported yet).
+	// ---------------------------------------------------------------- structures (structures.gd, hamlets.gd)
+
+	// `Structures` constants.
+	static constexpr int REGION = 96;
+	static constexpr int S_MARGIN = 14;
+	static constexpr double S_CHANCE = 0.6;
+	static constexpr int SHAFT_LEN = 20;
+	static constexpr double HUT_CHANCE = 0.8;
+	static constexpr int HUT_FLOOR = 2;
+	static constexpr int S_REACH = 32;
+	// `Hamlets` constants.
+	static constexpr int H_MARGIN = 32;
+	static constexpr double H_CHANCE = 0.5;
+	static constexpr int H_RADIUS = 30;
+	static constexpr int H_NONE = -99999;
+	static constexpr int ROLE_COUNT = 5; // HOUSE_ROLES: grower, smith, weaver, wayfinder, cook
+	static constexpr int STYLE_COUNT = 4; // oak, acacia, pine, maple
+	static constexpr int CROP_COUNT = 6; // wheat, carrot, potato, beet, buckwheat, cabbage
+
+	enum StructKind {
+		SK_NONE,
+		SK_RUIN,
+		SK_WATCHTOWER,
+		SK_SHRINE,
+		SK_DUNGEON,
+		SK_MINESHAFT,
+		SK_HAMLET,
+		SK_WITCH_HUT,
+		SK_COUNT
+	};
+
+	struct House {
+		int cx, cz; // "c"
+		int f;
+		int q;
+		int hw;
+		int role; // index into HOUSE_ROLES
+	};
+
+	struct Hamlet {
+		int style;
+		int axis;
+		int umax;
+		std::vector<House> houses;
+		bool has_field = false;
+		int field_lu, field_s, field_f;
+		int crops[2];
+		Vector3i bell;
+		int ylo, yhi;
+		int box[4];
+	};
+
+	// One region's structure (the script's Dictionary; only what generation reads).
+	struct Structure {
+		StructKind kind = SK_NONE;
+		int x = 0, y = 0, z = 0;
+		std::shared_ptr<const Hamlet> hamlet;
+	};
+
+	// A template entry: [dx, dy, dz, voxel or -1 (brick mix) or -2 (cobble mix), keep].
+	struct TplEntry {
+		int dx, dy, dz, v;
+		double keep;
+	};
+	struct HamletTplEntry {
+		int dx, dy, dz, v;
+	};
+
+	// Godot's RandomNumberGenerator (RandomPCG: pcg32 with the default stream), for `Hamlets.pick`.
+	struct Pcg32 {
+		uint64_t state = 0;
+		uint64_t inc = (1442695040888963407ull << 1u) | 1u;
+
+		explicit Pcg32(uint64_t p_seed) {
+			next();
+			state += p_seed;
+			next();
+		}
+		uint32_t next() {
+			const uint64_t old = state;
+			state = old * 6364136223846793005ull + (inc | 1);
+			const uint32_t xorshifted = static_cast<uint32_t>(((old >> 18u) ^ old) >> 27u);
+			const uint32_t rot = static_cast<uint32_t>(old >> 59u);
+			return (xorshifted >> rot) | (xorshifted << ((0u - rot) & 31));
+		}
+		uint32_t bounded(uint32_t bound) {
+			const uint32_t threshold = (0u - bound) % bound;
+			for (;;) {
+				const uint32_t r = next();
+				if (r >= threshold) {
+					return r % bound;
+				}
+			}
+		}
+		// `randi_range`
+		int range(int from, int to) {
+			if (from == to) {
+				return from;
+			}
+			return static_cast<int>(bounded(static_cast<uint32_t>(std::abs(from - to)) + 1u)) + math::min(from, to);
+		}
+	};
+
+	bool structures_enabled = true; // Structures.enabled
+	bool surface_only = false;
+	bool mineshafts = false;
+	bool hamlets = false;
+	bool witch_huts = false;
+
+	// `Structures._v`
+	struct {
+		int stone_bricks, mossy_stone_bricks, cracked_stone_bricks, cobblestone, mossy_cobblestone, chest, waystone,
+				monster_cage, oak_planks, torch, oak_fence, oak_log, cauldron, red_mushroom, brown_mushroom, rail_ns,
+				rail_ew;
+	} sv;
+	// `Hamlets._v` (-1 for a block the table does not have), `_style`, `_crop_states`.
+	struct {
+		int cobblestone, grass, footpath, glass_pane, chest, wall_torch, lantern, hay_bale, town_bell, farmland_wet,
+				barrel_up, bed;
+		int beds[ROLE_COUNT];
+		int decor[ROLE_COUNT];
+		int crops[CROP_COUNT];
+		int crop_states[CROP_COUNT];
+		struct {
+			int planks, log, stairs, slab, door, fence;
+		} style[STYLE_COUNT];
+	} hv;
+	std::array<std::vector<TplEntry>, SK_COUNT> templates;
+	std::vector<HamletTplEntry> hamlet_tpl[STYLE_COUNT][2][4]; // style, hw - 3, q
+
+	mutable std::unordered_map<int64_t, Structure> region_cache;
+	mutable std::mutex region_mutex;
+
+	static int id_or(const Dictionary &d, const String &name, int def) {
+		return d.get(name, def);
+	}
+
+	void load_structures(const Dictionary &d) {
+		sv.stone_bricks = id_in(d, "stone_bricks");
+		sv.mossy_stone_bricks = id_in(d, "mossy_stone_bricks");
+		sv.cracked_stone_bricks = id_in(d, "cracked_stone_bricks");
+		sv.cobblestone = id_in(d, "cobblestone");
+		sv.mossy_cobblestone = id_in(d, "mossy_cobblestone");
+		sv.chest = id_in(d, "chest");
+		sv.waystone = id_in(d, "waystone");
+		sv.monster_cage = id_in(d, "monster_cage");
+		sv.oak_planks = id_in(d, "oak_planks");
+		sv.torch = id_in(d, "torch");
+		sv.oak_fence = id_in(d, "oak_fence");
+		sv.oak_log = id_in(d, "oak_log");
+		sv.cauldron = id_in(d, "cauldron");
+		sv.red_mushroom = id_in(d, "red_mushroom");
+		sv.brown_mushroom = id_in(d, "brown_mushroom");
+		sv.rail_ns = id_in(d, "rail");
+		sv.rail_ew = id_or(d, "rail:1", sv.rail_ns);
+
+		hv.cobblestone = id_or(d, "cobblestone", -1);
+		hv.grass = id_or(d, "grass", -1);
+		hv.footpath = id_or(d, "footpath", -1);
+		hv.glass_pane = id_or(d, "glass_pane", -1);
+		hv.chest = id_or(d, "chest", -1);
+		hv.wall_torch = id_or(d, "wall_torch", -1);
+		hv.lantern = id_or(d, "lantern", -1);
+		hv.hay_bale = id_or(d, "hay_bale", -1);
+		hv.town_bell = id_or(d, "town_bell", -1);
+		hv.farmland_wet = id_or(d, "farmland:1", id_in(d, "farmland"));
+		hv.barrel_up = d.has("barrel") ? id_or(d, "barrel:2", id_in(d, "barrel")) : -1;
+		hv.bed = id_or(d, "bed", -1);
+		const char *const beds[ROLE_COUNT] = { "green_bed", "grey_bed", "purple_bed", "blue_bed", "bed" };
+		const char *const decor[ROLE_COUNT] = { "hay_bale", "furnace", "red_wool", "bookshelf", "barrel" };
+		for (int i = 0; i < ROLE_COUNT; ++i) {
+			hv.beds[i] = id_or(d, beds[i], -1);
+			hv.decor[i] = id_or(d, decor[i], -1);
+		}
+		const char *const crops[CROP_COUNT] = { "wheat_crop", "carrot_crop", "potato_crop", "beet_crop",
+			"buckwheat_crop", "cabbage_crop" };
+		const Dictionary states = d.get(String("crop_states"), Dictionary());
+		for (int i = 0; i < CROP_COUNT; ++i) {
+			hv.crops[i] = id_or(d, crops[i], -1);
+			hv.crop_states[i] = states.get(String(crops[i]), 1);
+		}
+		const char *const woods[STYLE_COUNT] = { "oak", "acacia", "pine", "maple" };
+		const char *const log_woods[STYLE_COUNT] = { "oak", "acacia", "pine", "birch" };
+		for (int i = 0; i < STYLE_COUNT; ++i) {
+			hv.style[i].planks = id_or(d, String(woods[i]) + "_planks", 0);
+			hv.style[i].log = id_or(d, String(log_woods[i]) + "_log", 0);
+			hv.style[i].stairs = id_or(d, String(woods[i]) + "_stairs", 0);
+			hv.style[i].slab = id_or(d, String(woods[i]) + "_slab", 0);
+			hv.style[i].door = id_or(d, String(woods[i]) + "_door", 0);
+			hv.style[i].fence = id_or(d, String(woods[i]) + "_fence", 0);
+		}
+		for (int k = SK_RUIN; k < SK_COUNT; ++k) {
+			if (k != SK_HAMLET) {
+				build_template(static_cast<StructKind>(k), templates[k]);
+			}
+		}
+		for (int st = 0; st < STYLE_COUNT; ++st) {
+			for (int hw = 3; hw <= 4; ++hw) {
+				for (int q = 0; q < 4; ++q) {
+					build_hamlet_template(st, hw, q, hamlet_tpl[st][hw - 3][q]);
+				}
+			}
+		}
+	}
+
+	// `Structures._build`
+	void build_template(StructKind kind, std::vector<TplEntry> &t) const {
+		auto add = [&t](int x, int y, int z, int v, double keep = 1.0) { t.push_back(TplEntry{ x, y, z, v, keep }); };
+		switch (kind) {
+			case SK_RUIN: {
+				const double keeps[4] = { 0.95, 0.75, 0.45, 0.2 };
+				for (int x = -5; x < 6; ++x) {
+					for (int z = -5; z < 6; ++z) {
+						add(x, -1, z, -1, 0.9);
+						for (int y = 0; y < 5; ++y) {
+							const bool edge = std::abs(x) == 5 || std::abs(z) == 5;
+							if (edge && y < 4) {
+								add(x, y, z, -1, keeps[y]);
+							} else if (!edge) {
+								add(x, y, z, AIR);
+							}
+						}
+					}
+				}
+				add(2, 0, -2, sv.chest);
+				add(-2, 0, 2, sv.cobblestone);
+				add(-2, 1, 2, sv.torch);
+			} break;
+			case SK_WATCHTOWER: {
+				struct P2 {
+					int x, z;
+				};
+				std::vector<P2> ring; // interior ring (radius 2) in walking order
+				for (int x = -2; x < 3; ++x) {
+					ring.push_back(P2{ x, -2 });
+				}
+				for (int z = -1; z < 3; ++z) {
+					ring.push_back(P2{ 2, z });
+				}
+				for (int x = 1; x > -3; --x) {
+					ring.push_back(P2{ x, 2 });
+				}
+				for (int z = 1; z > -2; --z) {
+					ring.push_back(P2{ -2, z });
+				}
+				for (int x = -3; x < 4; ++x) {
+					for (int z = -3; z < 4; ++z) {
+						add(x, -1, z, -2);
+						const bool edge = std::abs(x) == 3 || std::abs(z) == 3;
+						for (int y = 0; y < 10; ++y) {
+							add(x, y, z, edge ? -2 : AIR);
+						}
+						bool hole = false;
+						for (int k = 7; k <= 9; ++k) {
+							if (ring[k].x == x && ring[k].z == z) {
+								hole = true;
+							}
+						}
+						add(x, 10, z, hole ? AIR : sv.oak_planks);
+						for (int y = 11; y < 13; ++y) {
+							add(x, y, z, AIR);
+						}
+						if (edge && (x + z) % 2 == 0) {
+							add(x, 11, z, -2);
+						}
+					}
+				}
+				for (int y = 0; y < 10; ++y) {
+					const P2 c = ring[y % ring.size()];
+					add(c.x, y, c.z, sv.cobblestone);
+				}
+				add(0, 0, 3, AIR);
+				add(0, 1, 3, AIR);
+				add(0, 11, 0, sv.chest);
+			} break;
+			case SK_SHRINE: {
+				for (int x = -3; x < 4; ++x) {
+					for (int z = -3; z < 4; ++z) {
+						add(x, -1, z, -1);
+						for (int y = 0; y < 4; ++y) {
+							add(x, y, z, AIR);
+						}
+						if (std::abs(x) == 3 || std::abs(z) == 3) {
+							add(x, 4, z, -1, 0.85);
+						}
+					}
+				}
+				const int corners[4][2] = { { -3, -3 }, { 3, -3 }, { -3, 3 }, { 3, 3 } };
+				for (const auto &c : corners) {
+					for (int y = 0; y < 4; ++y) {
+						add(c[0], y, c[1], -1);
+					}
+				}
+				add(0, 0, 0, sv.waystone);
+			} break;
+			case SK_DUNGEON: {
+				for (int x = -4; x < 5; ++x) {
+					for (int z = -4; z < 5; ++z) {
+						for (int y = -1; y < 6; ++y) {
+							const bool shell = std::abs(x) == 4 || std::abs(z) == 4 || y == -1 || y == 5;
+							add(x, y, z, shell ? -2 : AIR);
+						}
+					}
+				}
+				add(0, 0, 0, sv.monster_cage);
+				add(3, 0, -3, sv.chest);
+				add(-3, 0, 3, sv.chest);
+			} break;
+			case SK_MINESHAFT: {
+				for (int x = -2; x < 3; ++x) {
+					for (int z = -2; z < 3; ++z) {
+						for (int y = 0; y < 4; ++y) {
+							add(x, y, z, AIR);
+						}
+						add(x, -1, z, sv.oak_planks, 0.8);
+					}
+				}
+				const int arms[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+				for (const auto &arm : arms) {
+					const int sx = arm[1]; // across the tunnel
+					const int sz = arm[0];
+					for (int i = 3; i < SHAFT_LEN + 1; ++i) {
+						for (int w = -1; w < 2; ++w) {
+							const int cx = arm[0] * i + sx * w;
+							const int cz = arm[1] * i + sz * w;
+							for (int y = 0; y < 3; ++y) {
+								add(cx, y, cz, AIR);
+							}
+							add(cx, -1, cz, sv.oak_planks, 0.55);
+						}
+						const int mx = arm[0] * i;
+						const int mz = arm[1] * i;
+						add(mx, -1, mz, sv.oak_planks);
+						add(mx, 0, mz, arm[0] != 0 ? sv.rail_ew : sv.rail_ns, 0.85);
+						if (i % 4 == 0 && i < SHAFT_LEN) {
+							for (int w = -1; w <= 1; w += 2) {
+								add(arm[0] * i + sx * w, 0, arm[1] * i + sz * w, sv.oak_fence);
+								add(arm[0] * i + sx * w, 1, arm[1] * i + sz * w, sv.oak_fence);
+							}
+							for (int w = -1; w < 2; ++w) {
+								add(arm[0] * i + sx * w, 2, arm[1] * i + sz * w, sv.oak_log);
+							}
+							if (i % 8 == 0) {
+								add(arm[0] * (i + 1) - sx, 0, arm[1] * (i + 1) - sz, sv.torch, 0.7);
+							}
+						}
+					}
+				}
+				add(SHAFT_LEN - 1, 0, 1, sv.chest);
+				add(-1, 0, -SHAFT_LEN + 1, sv.chest);
+			} break;
+			case SK_WITCH_HUT: {
+				for (int x = -3; x < 4; ++x) {
+					for (int z = -3; z < 4; ++z) {
+						add(x, 0, z, sv.oak_planks);
+						for (int y = 1; y < 5; ++y) {
+							add(x, y, z, AIR);
+						}
+					}
+				}
+				for (int x = -2; x < 3; ++x) {
+					for (int z = -2; z < 3; ++z) {
+						const bool edge = std::abs(x) == 2 || std::abs(z) == 2;
+						const bool corner = std::abs(x) == 2 && std::abs(z) == 2;
+						for (int y = 1; y < 4; ++y) {
+							if (corner) {
+								add(x, y, z, sv.oak_log);
+							} else if (edge) {
+								add(x, y, z, sv.oak_planks);
+							}
+						}
+						add(x, 4, z, edge ? -2 : sv.oak_planks);
+					}
+				}
+				add(0, 1, 2, AIR);
+				add(0, 2, 2, AIR);
+				add(2, 2, 0, AIR);
+				add(-2, 2, 0, AIR);
+				add(0, 2, -2, AIR);
+				add(1, 1, -1, sv.cauldron);
+				add(-1, 1, -1, sv.chest);
+				add(1, 1, 1, sv.red_mushroom, 0.7);
+				add(-1, 1, 1, sv.brown_mushroom, 0.7);
+			} break;
+			default:
+				break;
+		}
+	}
+
+	static inline int radius_of(StructKind kind) {
+		switch (kind) {
+			case SK_RUIN:
+				return 6;
+			case SK_MINESHAFT:
+				return SHAFT_LEN;
+			case SK_HAMLET:
+				return H_RADIUS;
+			case SK_DUNGEON:
+				return 4;
+			default:
+				return 3; // watchtower, shrine, witch hut
+		}
+	}
+
+	static inline bool is_surface_kind(StructKind kind) {
+		return kind == SK_RUIN || kind == SK_WATCHTOWER || kind == SK_SHRINE;
+	}
+
+	static inline int64_t region_of(double v) {
+		return floori(v / REGION);
+	}
+
+	// `Structures.in_region` (`_pick`: the deep, manor and site kinds of #26 go after `pick_base` here).
+	Structure in_region(int64_t rx, int64_t rz) const {
+		const int64_t key = static_cast<int64_t>((static_cast<uint64_t>(rx) << 32) ^ static_cast<uint32_t>(rz));
+		{
+			std::lock_guard<std::mutex> lock(region_mutex);
+			auto it = region_cache.find(key);
+			if (it != region_cache.end()) {
+				return it->second;
+			}
+		}
+		const Structure s = pick_base(rx, rz);
+		std::lock_guard<std::mutex> lock(region_mutex);
+		region_cache.emplace(key, s);
+		return s;
+	}
+
+	// `Structures.pick_base`
+	Structure pick_base(int64_t rx, int64_t rz) const {
+		Structure s;
+		if (!structures_enabled) {
+			return s;
+		}
+		const int64_t sd = seed;
+		if (hashf(rx, 501, rz, sd) > S_CHANCE) {
+			if (hamlets) {
+				const Structure hm = pick_hamlet(rx, rz);
+				if (hm.kind != SK_NONE) {
+					return hm;
+				}
+			}
+			Structure ms;
+			if (mineshafts && !surface_only) {
+				ms = pick_mineshaft(rx, rz);
+			}
+			if (ms.kind == SK_NONE && witch_huts) {
+				return pick_hut(rx, rz);
+			}
+			return ms;
+		}
+		const int64_t h = hash3(rx, 502, rz, sd);
+		const int64_t span = REGION - 2 * S_MARGIN;
+		const int64_t x = rx * REGION + S_MARGIN + h % span;
+		const int64_t z = rz * REGION + S_MARGIN + (h >> 8) % span;
+		const int top = height_at(x, z);
+		const double r = hashf(rx, 503, rz, sd);
+		StructKind kind = r < 0.3 ? SK_RUIN : (r < 0.5 ? SK_WATCHTOWER : (r < 0.7 ? SK_SHRINE : SK_DUNGEON));
+		const int bi = biome_at(x, z, top);
+		const bool dry = top > SEA_LEVEL + 1 && !is_ocean(bi) && top < 90;
+		if (is_surface_kind(kind) && !dry) {
+			kind = SK_DUNGEON;
+		}
+		int y = top + 1;
+		if (kind == SK_DUNGEON && surface_only) {
+			return s;
+		}
+		if (kind == SK_DUNGEON) {
+			y = math::clamp(top - 18, WORLD_BOTTOM + 8, 40);
+			if (top < SEA_LEVEL - 40) {
+				return s;
+			}
+		}
+		s.kind = kind;
+		s.x = static_cast<int>(x);
+		s.y = y;
+		s.z = static_cast<int>(z);
+		return s;
+	}
+
+	// `Structures._pick_mineshaft`
+	Structure pick_mineshaft(int64_t rx, int64_t rz) const {
+		Structure s;
+		const int64_t sd = seed;
+		if (hashf(rx, 504, rz, sd) > 0.45) {
+			return s;
+		}
+		const int64_t h = hash3(rx, 505, rz, sd);
+		const int64_t span = REGION - 2 * S_MARGIN;
+		const int64_t x = rx * REGION + S_MARGIN + h % span;
+		const int64_t z = rz * REGION + S_MARGIN + (h >> 8) % span;
+		const int top = height_at(x, z);
+		if (top < SEA_LEVEL - 30) {
+			return s;
+		}
+		s.kind = SK_MINESHAFT;
+		s.x = static_cast<int>(x);
+		s.y = math::clamp(top - 16, WORLD_BOTTOM + 8, 36);
+		s.z = static_cast<int>(z);
+		return s;
+	}
+
+	// `Structures._pick_hut`
+	Structure pick_hut(int64_t rx, int64_t rz) const {
+		Structure s;
+		const int64_t sd = seed;
+		if (hashf(rx, 506, rz, sd) > HUT_CHANCE) {
+			return s;
+		}
+		const int64_t span = REGION - 2 * S_MARGIN;
+		for (int k = 0; k < 6; ++k) {
+			const int64_t h = hash3(rx, 507 + k, rz, sd);
+			const int64_t x = rx * REGION + S_MARGIN + h % span;
+			const int64_t z = rz * REGION + S_MARGIN + (h >> 8) % span;
+			const int top = height_at(x, z);
+			if (biome_at(x, z, top) != SWAMP || top > SEA_LEVEL + 6) {
+				continue;
+			}
+			s.kind = SK_WITCH_HUT;
+			s.x = static_cast<int>(x);
+			s.y = math::max(top, SEA_LEVEL - 1) + HUT_FLOOR;
+			s.z = static_cast<int>(z);
+			return s;
+		}
+		return s;
+	}
+
+	// `Structures.blocks_tree` (with only the hamlet and witch hut kinds; #26 adds sites and manors).
+	bool blocks_tree(int64_t x, int64_t z) const {
+		if (!hamlets && !witch_huts) {
+			return false;
+		}
+		const int reach = 6;
+		const int64_t ax = region_of(static_cast<double>(x - reach));
+		const int64_t az = region_of(static_cast<double>(z - reach));
+		const int64_t bx = region_of(static_cast<double>(x + reach));
+		const int64_t bz = region_of(static_cast<double>(z + reach));
+		for (int64_t rz = az; rz <= bz; ++rz) {
+			for (int64_t rx = ax; rx <= bx; ++rx) {
+				const Structure s = in_region(rx, rz);
+				if (s.kind == SK_HAMLET && hamlet_covers(*s.hamlet, x, z)) {
+					return true;
+				}
+				if (s.kind == SK_WITCH_HUT && std::abs(x - s.x) <= 5 && std::abs(z - s.z) <= 5) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	// `Hamlets.covers`
+	static bool hamlet_covers(const Hamlet &hm, int64_t x, int64_t z, int pad = 5) {
+		return x >= hm.box[0] - pad && x <= hm.box[2] + pad && z >= hm.box[1] - pad && z <= hm.box[3] + pad;
+	}
+
+	struct V2 {
+		int x, z;
+	};
+
+	// `Hamlets.lane_xz`
+	static inline V2 lane_xz(int cx, int cz, int axis, int u, int v) {
+		return axis == 0 ? V2{ cx + u, cz + v } : V2{ cx + v, cz + u };
+	}
+
+	// `Hamlets.rot`
+	static inline V2 rot(int dx, int dz, int q) {
+		V2 r{ dx, dz };
+		for (int i = 0; i < posmod(q, 4); ++i) {
+			r = V2{ r.z, -r.x };
+		}
+		return r;
+	}
+
+	// `Hamlets.rot_face`
+	static inline int rot_face(int i, int q) {
+		return static_cast<int>(posmod(i - q, 4));
+	}
+
+	// `Hamlets._at`
+	static inline Vector3i hamlet_at(int cx, int cz, int f, int lx, int ly, int lz, int q) {
+		const V2 r = rot(lx, lz, q);
+		return Vector3i(cx + r.x, f + ly, cz + r.z);
+	}
+
+	// `Hamlets.style_for` (-1 for none).
+	static int style_for(int biome) {
+		switch (biome) {
+			case GRASSLAND:
+			case MEADOW:
+			case FLOWER_FIELD:
+				return 0;
+			case SAVANNA:
+				return 1;
+			case CONIFEROUS:
+			case OLD_PINEWOOD:
+			case SNOWY_PINEWOOD:
+				return 2;
+			case MAPLE_FOREST:
+				return 3;
+			default:
+				return -1;
+		}
+	}
+
+	static bool no_lot_biome(int b) {
+		switch (b) {
+			case OCEAN:
+			case BEACH:
+			case SWAMP:
+			case DESERT:
+			case MOUNTAINS:
+			case JUNGLE:
+			case MANGROVE_MIRE:
+			case REDROCK_MESA:
+			case FUNGAL_ISLE:
+			case FROST_SPIRES:
+			case SHADE_WOOD:
+			case RIVER:
+			case DEEP_OCEAN:
+			case STONY_SHORE:
+			case WINDSWEPT_HILLS:
+			case SPARSE_JUNGLE:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	// `Hamlets._lot_level`
+	int lot_level(int cx, int cz, int axis, int lu, int s, int k) const {
+		const V2 m = lane_xz(cx, cz, axis, lu, s * k);
+		const int f = height_at(m.x, m.z);
+		const int dus[3] = { -5, 0, 5 };
+		const int kvs[3] = { 2, 6, 10 };
+		for (int du : dus) {
+			for (int kv : kvs) {
+				const V2 p = lane_xz(cx, cz, axis, lu + du, s * kv);
+				const int hp = height_at(p.x, p.z);
+				if (std::abs(hp - f) > 3 || hp <= SEA_LEVEL + 1 || hp >= 70) {
+					return H_NONE;
+				}
+				if (no_lot_biome(biome_at(p.x, p.z, hp))) {
+					return H_NONE;
+				}
+			}
+		}
+		return f;
+	}
+
+	// `Hamlets.pick`
+	Structure pick_hamlet(int64_t rx, int64_t rz) const {
+		Structure res;
+		const int64_t sd = seed;
+		if (hashf(rx, 506, rz, sd) > H_CHANCE) {
+			return res;
+		}
+		const int64_t h = hash3(rx, 507, rz, sd);
+		const int64_t span = REGION - 2 * H_MARGIN;
+		const int cx = static_cast<int>(rx * REGION + H_MARGIN + h % span);
+		const int cz = static_cast<int>(rz * REGION + H_MARGIN + (h >> 8) % span);
+		const int w = height_at(cx, cz);
+		if (w <= SEA_LEVEL + 1 || w >= 70) {
+			return res;
+		}
+		const int style = style_for(biome_at(cx, cz, w));
+		if (style < 0) {
+			return res;
+		}
+		const int axis = static_cast<int>((h >> 16) & 1);
+		Pcg32 rng(static_cast<uint64_t>(hash3(rx, 508, rz, sd)));
+		int lots[8][2];
+		const int rings[2] = { 8, 22 };
+		for (int ri = 0; ri < 2; ++ri) {
+			const int ring = rings[ri];
+			int rl[4][2] = { { -ring, -1 }, { -ring, 1 }, { ring, -1 }, { ring, 1 } };
+			for (int i = 3; i > 0; --i) {
+				const int j = rng.range(0, i);
+				std::swap(rl[i][0], rl[j][0]);
+				std::swap(rl[i][1], rl[j][1]);
+			}
+			for (int i = 0; i < 4; ++i) {
+				lots[ri * 4 + i][0] = rl[i][0];
+				lots[ri * 4 + i][1] = rl[i][1];
+			}
+		}
+		const int want = 3 + rng.range(0, 3);
+		std::shared_ptr<Hamlet> hm = std::make_shared<Hamlet>();
+		std::vector<House> &houses = hm->houses;
+		int used_u = 0;
+		int lo = w;
+		int hi = w;
+		const int role_at = rng.range(0, ROLE_COUNT - 1);
+		for (const auto &lot : lots) {
+			if (static_cast<int>(houses.size()) >= want && hm->has_field) {
+				break;
+			}
+			const int lu = lot[0];
+			const int s = lot[1];
+			const bool make_field = !hm->has_field && houses.size() >= 1;
+			if (!make_field && static_cast<int>(houses.size()) >= want) {
+				continue;
+			}
+			const int f = lot_level(cx, cz, axis, lu, s, make_field ? 6 : 2);
+			if (f == H_NONE) {
+				continue;
+			}
+			lo = math::min(lo, f);
+			hi = math::max(hi, f);
+			used_u = math::max(used_u, std::abs(lu));
+			if (make_field) {
+				// pine: buckwheat, cabbage, potato; else wheat, carrot, potato, beet (those the table has)
+				const int cold[3] = { 4, 5, 2 };
+				const int warm[4] = { 0, 1, 2, 3 };
+				int crops[4];
+				int n = 0;
+				const int *list = style == 2 ? cold : warm;
+				const int count = style == 2 ? 3 : 4;
+				for (int i = 0; i < count; ++i) {
+					if (hv.crops[list[i]] >= 0) {
+						crops[n++] = list[i];
+					}
+				}
+				ERR_FAIL_COND_V(n == 0, Structure());
+				hm->crops[0] = crops[rng.range(0, n - 1)];
+				hm->crops[1] = crops[rng.range(0, n - 1)];
+				hm->has_field = true;
+				hm->field_lu = lu;
+				hm->field_s = s;
+				hm->field_f = f;
+				continue;
+			}
+			const int role = (role_at + static_cast<int>(houses.size())) % ROLE_COUNT;
+			const int hw = 3 + (rng.range(0, 2) >> 1);
+			const int q = axis + (s > 0 ? 2 : 0); // the door (local +z) faces the lane
+			const V2 c = lane_xz(cx, cz, axis, lu, s * 6);
+			houses.push_back(House{ c.x, c.z, f, q, hw, role });
+		}
+		if (houses.size() < 3) {
+			return res;
+		}
+		const int umax = used_u + 5;
+		const V2 a = lane_xz(cx, cz, axis, -umax - 1, -10);
+		const V2 b = lane_xz(cx, cz, axis, umax + 1, 10);
+		const V2 bp = lane_xz(cx, cz, axis, 0, ((h >> 17) & 1) == 1 ? 3 : -3);
+		hm->style = style;
+		hm->axis = axis;
+		hm->umax = umax;
+		hm->bell = Vector3i(bp.x, w + 1, bp.z);
+		hm->ylo = lo - 12;
+		hm->yhi = hi + 12;
+		hm->box[0] = math::min(a.x, b.x);
+		hm->box[1] = math::min(a.z, b.z);
+		hm->box[2] = math::max(a.x, b.x);
+		hm->box[3] = math::max(a.z, b.z);
+		res.kind = SK_HAMLET;
+		res.x = cx;
+		res.y = w + 1;
+		res.z = cz;
+		res.hamlet = hm;
+		return res;
+	}
+
+	// `Hamlets._template`
+	void build_hamlet_template(int style, int hw, int q, std::vector<HamletTplEntry> &t) const {
+		const auto &st = hv.style[style];
+		auto put = [&t, q](int x, int y, int z, int v) {
+			const V2 r = rot(x, z, q);
+			t.push_back(HamletTplEntry{ r.x, y, r.z, v });
+		};
+		for (int y = 1; y < 4; ++y) {
+			for (int dz = -3; dz < 4; ++dz) {
+				for (int dx = -hw; dx < hw + 1; ++dx) {
+					if (std::abs(dx) != hw && std::abs(dz) != 3) {
+						continue;
+					}
+					put(dx, y, dz, std::abs(dx) == hw && std::abs(dz) == 3 ? st.log : st.planks);
+				}
+			}
+		}
+		const int pane = hv.glass_pane;
+		const int along_x = q % 2 == 0 ? 10 : 5;
+		const int along_z = q % 2 == 0 ? 5 : 10;
+		if (pane >= 0) {
+			for (int dx = -2; dx <= 2; dx += 4) {
+				put(dx, 2, 3, pane + along_x);
+				put(dx, 2, -3, pane + along_x);
+			}
+			put(-hw, 2, 0, pane + along_z);
+			put(hw, 2, 0, pane + along_z);
+		}
+		put(0, 1, 3, st.door + rot_face(0, q));
+		put(0, 2, 3, st.door + (rot_face(0, q) | 8));
+		for (int dx = -hw; dx < hw + 1; ++dx) {
+			put(dx, 4, 3, st.planks);
+			put(dx, 4, -3, st.planks);
+		}
+		for (int k = 0; k < 4; ++k) {
+			for (int dz = -(3 - k); dz < 4 - k; ++dz) {
+				put(-hw, 4 + k, dz, st.planks);
+				put(hw, 4 + k, dz, st.planks);
+			}
+		}
+		for (int dx = -hw - 1; dx < hw + 2; ++dx) {
+			for (int k = 0; k < 4; ++k) {
+				put(dx, 4 + k, -(4 - k), st.stairs + rot_face(2, q));
+				put(dx, 4 + k, 4 - k, st.stairs + rot_face(0, q));
+			}
+			put(dx, 8, 0, st.slab);
+		}
+		if (hv.chest >= 0) {
+			put(hw - 1, 1, -2, hv.chest + rot_face(0, q));
+		}
+		put(0, 3, -2, hv.wall_torch + rot_face(0, q));
+		put(1, 2, 4, hv.wall_torch + rot_face(0, q));
+	}
+
+	// ---------------------------------------------------------------- stamping
+
+	// `Structures.stamp_into`
+	void stamp_structures(VoxelBuffer &out, Vector3i origin) const {
+		if (!structures_enabled) {
+			return; // every region is empty
+		}
+		const Vector3i size = out.get_size();
+		const int64_t ax = region_of(origin.x - S_REACH);
+		const int64_t az = region_of(origin.z - S_REACH);
+		const int64_t bx = region_of(origin.x + size.x + S_REACH);
+		const int64_t bz = region_of(origin.z + size.z + S_REACH);
+		for (int64_t rz = az; rz <= bz; ++rz) {
+			for (int64_t rx = ax; rx <= bx; ++rx) {
+				const Structure s = in_region(rx, rz);
+				if (s.kind == SK_NONE) {
+					continue;
+				}
+				const int rad = radius_of(s.kind);
+				if (s.x + rad < origin.x || s.x - rad >= origin.x + size.x || s.z + rad < origin.z ||
+						s.z - rad >= origin.z + size.z) {
+					continue;
+				}
+				// #26: deep halls, manors and explorer sites are stamped here, in that order.
+				if (s.kind == SK_HAMLET) {
+					stamp_hamlet(out, origin, s);
+					// #26: sifting gravel round the well.
+					continue;
+				}
+				if (s.y + 14 < origin.y || s.y - 10 >= origin.y + size.y) {
+					continue;
+				}
+				stamp_structure(out, origin, s);
+			}
+		}
+	}
+
+	static inline bool inside(const Vector3i &l, const Vector3i &size) {
+		return l.x >= 0 && l.y >= 0 && l.z >= 0 && l.x < size.x && l.y < size.y && l.z < size.z;
+	}
+
+	// `Structures._stamp`
+	void stamp_structure(VoxelBuffer &out, Vector3i origin, const Structure &s) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const Vector3i size = out.get_size();
+		const int64_t sd = seed;
+		if (s.kind == SK_WITCH_HUT) { // oak stilts at the corners, down into the water or ground
+			const int corners[4][2] = { { -2, -2 }, { 2, -2 }, { -2, 2 }, { 2, 2 } };
+			for (const auto &c : corners) {
+				const int wx = s.x + c[0];
+				const int wz = s.z + c[1];
+				for (int wy = height_at(wx, wz) + 1; wy < s.y; ++wy) {
+					const Vector3i l = Vector3i(wx, wy, wz) - origin;
+					if (inside(l, size)) {
+						out.set_voxel(sv.oak_log, l.x, l.y, l.z, ch);
+					}
+				}
+			}
+		}
+		if (is_surface_kind(s.kind)) { // foundations down to the ground
+			const int rad = radius_of(s.kind);
+			for (int dz = -rad; dz < rad + 1; ++dz) {
+				for (int dx = -rad; dx < rad + 1; ++dx) {
+					const int wx = s.x + dx;
+					const int wz = s.z + dz;
+					const int ground = height_at(wx, wz);
+					for (int wy = ground + 1; wy < s.y - 1; ++wy) {
+						const Vector3i l = Vector3i(wx, wy, wz) - origin;
+						if (inside(l, size)) {
+							out.set_voxel(sv.cobblestone, l.x, l.y, l.z, ch);
+						}
+					}
+				}
+			}
+		}
+		const int bedrock = ids[B_BEDROCK];
+		for (const TplEntry &e : templates[s.kind]) {
+			const Vector3i w(s.x + e.dx, s.y + e.dy, s.z + e.dz);
+			const Vector3i l = w - origin;
+			if (!inside(l, size)) {
+				continue;
+			}
+			if (e.keep < 1.0 && hashf(w.x, w.y, w.z, sd + 7) > e.keep) {
+				continue;
+			}
+			int v = e.v;
+			if (v == -1) {
+				const double r = hashf(w.x, w.y, w.z, sd + 9);
+				v = r < 0.5 ? sv.stone_bricks : (r < 0.78 ? sv.mossy_stone_bricks : sv.cracked_stone_bricks);
+			} else if (v == -2) {
+				v = hashf(w.x, w.y, w.z, sd + 11) < 0.4 ? sv.mossy_cobblestone : sv.cobblestone;
+			}
+			if (static_cast<int>(out.get_voxel(l.x, l.y, l.z, ch)) == bedrock) {
+				continue;
+			}
+			out.set_voxel(v, l.x, l.y, l.z, ch);
+		}
+		// #26: sifting blocks in ruins.
+	}
+
+	// `Hamlets._outside`
+	static inline bool h_outside(const Vector3i &origin, const Vector3i &size, int x, int z) {
+		return x < origin.x || z < origin.z || x >= origin.x + size.x || z >= origin.z + size.z;
+	}
+
+	// `Hamlets._put`
+	void h_put(VoxelBuffer &out, const Vector3i &origin, const Vector3i &w, int v) const {
+		if (v < 0) {
+			return;
+		}
+		const Vector3i l = w - origin;
+		if (!inside(l, out.get_size())) {
+			return;
+		}
+		if (static_cast<int>(out.get_voxel(l.x, l.y, l.z, VoxelBuffer::CHANNEL_TYPE)) == ids[B_BEDROCK]) {
+			return;
+		}
+		out.set_voxel(v, l.x, l.y, l.z, VoxelBuffer::CHANNEL_TYPE);
+	}
+
+	// `Hamlets._col`
+	void h_col(VoxelBuffer &out, const Vector3i &origin, int x, int z, int top, int top_v, int fill_v,
+			int clear_to) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const Vector3i size = out.get_size();
+		const int lx = x - origin.x;
+		const int lz = z - origin.z;
+		const int y0 = origin.y;
+		const int y1 = origin.y + size.y;
+		if (fill_v >= 0) {
+			const int ground = height_at(x, z);
+			for (int y = math::max(ground + 1, y0); y < math::min(top, y1); ++y) {
+				out.set_voxel(fill_v, lx, y - y0, lz, ch);
+			}
+		}
+		if (top_v >= 0 && top >= y0 && top < y1) {
+			out.set_voxel(top_v, lx, top - y0, lz, ch);
+		}
+		for (int y = math::max(top + 1, y0); y < math::min(clear_to + 1, y1); ++y) {
+			out.set_voxel(AIR, lx, y - y0, lz, ch);
+		}
+	}
+
+	// `Hamlets.stamp`
+	void stamp_hamlet(VoxelBuffer &out, Vector3i origin, const Structure &s) const {
+		const Vector3i size = out.get_size();
+		const Hamlet &hm = *s.hamlet;
+		if (hm.yhi + 4 < origin.y || hm.ylo >= origin.y + size.y) {
+			return;
+		}
+		const int cx = s.x;
+		const int cz = s.z;
+		const int axis = hm.axis;
+		const int umax = hm.umax;
+		const int w = s.y - 1;
+		const int path = hv.footpath >= 0 ? hv.footpath : ids[B_GRAVEL];
+		const int dirt = ids[B_DIRT];
+		for (int u = -umax; u < umax + 1; ++u) { // the lane, at the ground's own height
+			for (int v = -1; v < 2; ++v) {
+				if (std::abs(u) <= 2) {
+					continue;
+				}
+				const V2 p = lane_xz(cx, cz, axis, u, v);
+				if (h_outside(origin, size, p.x, p.z)) {
+					continue;
+				}
+				const int g = height_at(p.x, p.z);
+				h_col(out, origin, p.x, p.z, g, path, -1, g + 3);
+			}
+		}
+		for (int u = -2; u < 3; ++u) { // the square round the well, level with it
+			for (int v = -2; v < 3; ++v) {
+				if (std::abs(u) <= 1 && std::abs(v) <= 1) {
+					continue;
+				}
+				const V2 p = lane_xz(cx, cz, axis, u, v);
+				if (!h_outside(origin, size, p.x, p.z)) {
+					h_col(out, origin, p.x, p.z, w, path, dirt, w + 4);
+				}
+			}
+		}
+		if (hm.has_field) {
+			stamp_field(out, origin, s, hm);
+		}
+		for (const House &hs : hm.houses) {
+			stamp_house(out, origin, hm, hs, path);
+		}
+		stamp_well(out, origin, s, hm);
+		// `_stamp_bell`: the town bell on a little paved spot beside the well square.
+		if (hv.town_bell >= 0 && !h_outside(origin, size, hm.bell.x, hm.bell.z)) {
+			h_col(out, origin, hm.bell.x, hm.bell.z, hm.bell.y - 1, path, dirt, hm.bell.y + 3);
+			h_put(out, origin, hm.bell, hv.town_bell);
+		}
+		// Lamp posts at the lane ends (and between the lots on a long lane).
+		int lamps[4][2] = { { -umax - 1, 0 }, { umax + 1, 0 }, { -15, 2 }, { 15, -2 } };
+		const int nlamps = umax > 20 ? 4 : 2;
+		const int fence = hv.style[hm.style].fence;
+		for (int i = 0; i < nlamps; ++i) {
+			const V2 p = lane_xz(cx, cz, axis, lamps[i][0], lamps[i][1]);
+			if (h_outside(origin, size, p.x, p.z)) {
+				continue;
+			}
+			const int g = height_at(p.x, p.z);
+			h_col(out, origin, p.x, p.z, g, -1, -1, g + 4);
+			h_put(out, origin, Vector3i(p.x, g + 1, p.z), fence);
+			h_put(out, origin, Vector3i(p.x, g + 2, p.z), fence);
+			h_put(out, origin, Vector3i(p.x, g + 3, p.z), hv.lantern);
+		}
+	}
+
+	// `Hamlets._stamp_field`
+	void stamp_field(VoxelBuffer &out, const Vector3i &origin, const Structure &s, const Hamlet &hm) const {
+		const Vector3i size = out.get_size();
+		const int lu = hm.field_lu;
+		const int sv_ = hm.field_s;
+		const int f = hm.field_f;
+		const int64_t sd = seed;
+		const int dirt = ids[B_DIRT];
+		for (int du = -5; du < 6; ++du) {
+			for (int k = 2; k < 11; ++k) {
+				const V2 p = lane_xz(s.x, s.z, hm.axis, lu + du, sv_ * k);
+				if (h_outside(origin, size, p.x, p.z)) {
+					continue;
+				}
+				if (std::abs(du) == 5 || k == 2 || k == 10) {
+					h_col(out, origin, p.x, p.z, f, hv.grass, dirt, f + 5);
+					if (k == 10 && du >= 4) {
+						h_put(out, origin, Vector3i(p.x, f + 1, p.z), hv.hay_bale);
+					}
+				} else if (k == 6) {
+					h_col(out, origin, p.x, p.z, f, ids[B_WATER], dirt, f + 5);
+				} else {
+					h_col(out, origin, p.x, p.z, f, hv.farmland_wet, dirt, f + 5);
+					const int crop = hm.crops[k < 6 ? 0 : 1];
+					const int n = hv.crop_states[crop];
+					h_put(out, origin, Vector3i(p.x, f + 1, p.z),
+							hv.crops[crop] + static_cast<int>(hash3(p.x, f, p.z, sd + 31) % n));
+				}
+			}
+		}
+	}
+
+	// `Hamlets._stamp_house`
+	void stamp_house(VoxelBuffer &out, const Vector3i &origin, const Hamlet &hm, const House &hs, int path) const {
+		const Vector3i size = out.get_size();
+		const int f = hs.f;
+		const int q = hs.q;
+		const int hw = hs.hw;
+		if (hs.cx + 7 < origin.x || hs.cx - 7 >= origin.x + size.x || hs.cz + 7 < origin.z ||
+				hs.cz - 7 >= origin.z + size.z) {
+			return;
+		}
+		if (f + 10 < origin.y || f - 8 >= origin.y + size.y) {
+			return;
+		}
+		const auto &st = hv.style[hm.style];
+		const int dirt = ids[B_DIRT];
+		// The pad: floor inside, a stone footing under the walls, grass round about, the path to the door.
+		for (int dz = -4; dz < 5; ++dz) {
+			for (int dx = -hw - 1; dx < hw + 2; ++dx) {
+				const V2 r = rot(dx, dz, q);
+				const int px = hs.cx + r.x;
+				const int pz = hs.cz + r.z;
+				if (h_outside(origin, size, px, pz)) {
+					continue;
+				}
+				const bool in = std::abs(dx) <= hw && std::abs(dz) <= 3;
+				const bool perim = in && (std::abs(dx) == hw || std::abs(dz) == 3);
+				int top = hv.grass;
+				if (in) {
+					top = perim ? hv.cobblestone : st.planks;
+				} else if (dz == 4 && std::abs(dx) <= 1) {
+					top = path;
+				}
+				h_col(out, origin, px, pz, f, top, perim ? hv.cobblestone : dirt, f + 10);
+			}
+		}
+		for (const HamletTplEntry &e : hamlet_tpl[hm.style][hw - 3][q]) {
+			h_put(out, origin, Vector3i(hs.cx + e.dx, f + e.dy, hs.cz + e.dz), e.v);
+		}
+		h_put(out, origin, hamlet_at(hs.cx, hs.cz, f, -hw + 1, 1, -2, q), hv.beds[hs.role] + rot_face(2, q));
+		int dv = hv.decor[hs.role];
+		if (dv >= 0) {
+			const Vector3i dp = hamlet_at(hs.cx, hs.cz, f, hw - 1, 1, 0, q);
+			if (hs.role == 1) { // smith: furnace
+				dv += rot_face(1, q);
+			} else if (hs.role == 4) { // cook: barrel
+				dv = hv.barrel_up;
+			}
+			h_put(out, origin, dp, dv);
+		}
+	}
+
+	// `Hamlets._stamp_well`
+	void stamp_well(VoxelBuffer &out, const Vector3i &origin, const Structure &s, const Hamlet &hm) const {
+		const Vector3i size = out.get_size();
+		const int w = s.y - 1;
+		const int fence = hv.style[hm.style].fence;
+		const int slab = hv.style[hm.style].slab;
+		const int water = ids[B_WATER];
+		for (int u = -1; u < 2; ++u) {
+			for (int v = -1; v < 2; ++v) {
+				const V2 p = lane_xz(s.x, s.z, hm.axis, u, v);
+				if (h_outside(origin, size, p.x, p.z)) {
+					continue;
+				}
+				if (u == 0 && v == 0) {
+					h_put(out, origin, Vector3i(p.x, w - 3, p.z), hv.cobblestone);
+					for (int y = w - 2; y < w + 1; ++y) {
+						h_put(out, origin, Vector3i(p.x, y, p.z), water);
+					}
+					for (int y = w + 1; y < w + 4; ++y) {
+						h_put(out, origin, Vector3i(p.x, y, p.z), AIR);
+					}
+					h_put(out, origin, Vector3i(p.x, w + 5, p.z), hv.lantern);
+				} else {
+					for (int y = w - 3; y < w + 2; ++y) {
+						h_put(out, origin, Vector3i(p.x, y, p.z), hv.cobblestone);
+					}
+					const bool corner = std::abs(u) == 1 && std::abs(v) == 1;
+					for (int y = w + 2; y < w + 4; ++y) {
+						h_put(out, origin, Vector3i(p.x, y, p.z), corner ? fence : AIR);
+					}
+				}
+				h_put(out, origin, Vector3i(p.x, w + 4, p.z), slab);
+			}
+		}
+	}
+
+	// `_generate_block`.
 	void generate_block(VoxelBuffer &out, Vector3i origin) const {
 		const Vector3i size = out.get_size();
 		const int oy = origin.y;
@@ -2481,6 +3632,7 @@ struct VoxelGeneratorTobyCraft::State {
 		if (tall_flora && oy <= max_h + 1 && oy + size.y > SEA_LEVEL - 2) {
 			flora_decorate(out, origin, size, heights, biomes);
 		}
+		stamp_structures(out, origin);
 	}
 };
 
@@ -2520,10 +3672,17 @@ std::shared_ptr<const VoxelGeneratorTobyCraft::State> VoxelGeneratorTobyCraft::m
 	state->pale_hollows = settings.pale_hollows;
 	state->reedwood = settings.reedwood;
 	state->tall_flora = settings.tall_flora;
+	// `WorldGen._init`: flat worlds have only surface structures, and only when asked for.
+	state->structures_enabled = settings.world_type != WORLD_FLAT || settings.flat_structures;
+	state->surface_only = settings.world_type == WORLD_FLAT;
+	state->mineshafts = settings.mineshafts;
+	state->hamlets = settings.hamlets;
+	state->witch_huts = settings.witch_huts;
 	for (int i = 0; i < B_COUNT; ++i) {
 		state->ids[i] = settings.block_ids.get(String(BLOCK_KEYS[i]), 0);
 	}
 	state->load_decoration(settings.block_ids);
+	state->load_structures(settings.block_ids);
 	const PackedInt32Array bands = settings.block_ids.get(String("mesa_bands"), PackedInt32Array());
 	for (int i = 0; i < MESA_BAND_COUNT; ++i) {
 		state->mesa_bands[i] = i < bands.size() ? bands[i] : 0;
@@ -2625,6 +3784,9 @@ TOBYCRAFT_BOOL_SETTING(hush)
 TOBYCRAFT_BOOL_SETTING(pale_hollows)
 TOBYCRAFT_BOOL_SETTING(reedwood)
 TOBYCRAFT_BOOL_SETTING(tall_flora)
+TOBYCRAFT_BOOL_SETTING(mineshafts)
+TOBYCRAFT_BOOL_SETTING(hamlets)
+TOBYCRAFT_BOOL_SETTING(witch_huts)
 
 #undef TOBYCRAFT_BOOL_SETTING
 
@@ -2716,6 +3878,12 @@ void VoxelGeneratorTobyCraft::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_reedwood"), &Self::get_reedwood);
 	ClassDB::bind_method(D_METHOD("set_tall_flora", "enabled"), &Self::set_tall_flora);
 	ClassDB::bind_method(D_METHOD("get_tall_flora"), &Self::get_tall_flora);
+	ClassDB::bind_method(D_METHOD("set_mineshafts", "enabled"), &Self::set_mineshafts);
+	ClassDB::bind_method(D_METHOD("get_mineshafts"), &Self::get_mineshafts);
+	ClassDB::bind_method(D_METHOD("set_hamlets", "enabled"), &Self::set_hamlets);
+	ClassDB::bind_method(D_METHOD("get_hamlets"), &Self::get_hamlets);
+	ClassDB::bind_method(D_METHOD("set_witch_huts", "enabled"), &Self::set_witch_huts);
+	ClassDB::bind_method(D_METHOD("get_witch_huts"), &Self::get_witch_huts);
 	ClassDB::bind_method(D_METHOD("set_ores", "ores"), &Self::set_ores);
 	ClassDB::bind_method(D_METHOD("get_ores"), &Self::get_ores);
 	ClassDB::bind_method(D_METHOD("set_stone_blobs", "blobs"), &Self::set_stone_blobs);
@@ -2752,6 +3920,9 @@ void VoxelGeneratorTobyCraft::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "pale_hollows"), "set_pale_hollows", "get_pale_hollows");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "reedwood"), "set_reedwood", "get_reedwood");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "tall_flora"), "set_tall_flora", "get_tall_flora");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "mineshafts"), "set_mineshafts", "get_mineshafts");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "hamlets"), "set_hamlets", "get_hamlets");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "witch_huts"), "set_witch_huts", "get_witch_huts");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "ores"), "set_ores", "get_ores");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "stone_blobs"), "set_stone_blobs", "get_stone_blobs");
 	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "underrock_ores"), "set_underrock_ores", "get_underrock_ores");
