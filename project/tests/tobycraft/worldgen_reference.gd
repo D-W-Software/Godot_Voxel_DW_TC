@@ -6,11 +6,14 @@ extends VoxelGeneratorScript
 ## - `_init` takes the block-id table (`ids`, also what VoxelGeneratorTobyCraft.block_ids gets) and reads it through
 ##   `Reg`, a stand-in for the game's Registry; the ore, stone blob and Underrock ore lists, the mesa bands, wild berries and
 ##   fruit trees, which the game builds from its Registry's blocks and crops, come from the table as they are.
-## - Structures: `structures.gd` and the generation part of `hamlets.gd` (not its trade, folk and greeting statics) are
-##   inner classes too, reading the game's Registry through `Reg` (`Registry.voxel_id(id, state)` reads the table's
-##   "id:state" entry for a state other than 0; a crop's state count comes from the table's `crop_states`). The
-##   generators of #26 (`SiteGen`, `DeepGen`, `ManorGen`) are stubs that never place anything, `gen is SpaceGen` (the
-##   game's space generator, which this script never is) is `false`, and a hamlet's name (from `Exploration`) is left out, so those kinds stay off while every call to them stays in place.
+## - Structures: `structures.gd`, the generation part of `hamlets.gd` (not its trade, folk and greeting statics),
+##   `site_gen.gd`, `deep_gen.gd`, `manor_gen.gd` and `pack_sites.gd` are inner classes too, reading the game's Registry
+##   through `Reg` (`Registry.voxel_id(id, state)` reads the table's "id:state" entry for a state other than 0; a crop's
+##   state count comes from the table's `crop_states`). `pack_sites.gd` and the parts of `structures.gd` that call it
+##   come from game commit 2d9e3b4 (the next commit, whose only generation change is adding them); `Packs.structures`
+##   is a stand-in that reads the already checked templates from the table's "pack_structures" entry. `gen is SpaceGen`
+##   (the game's space generator, which this script never is) is `false`, and a hamlet's name (from `Exploration`) is
+##   left out.
 ## - In the helpers `R: Node` is `R: Reg`, Flora reads its ids and `is_replaceable` through `Reg` too, and the
 ##   runtime parts (random ticks, bone meal) are left out.
 ## `WorldGen` below is this script.
@@ -193,6 +196,8 @@ func _init(p_seed := 12345, ids: Dictionary = {}, p_type := "default", p_flat_st
 	Flora.Registry = R  # fixture: Flora reads the game's Registry autoload
 	Structures.Registry = R  # fixture: likewise Structures and Hamlets
 	Hamlets.Registry = R
+	SiteGen.Registry = R
+	PackSites.Registry = R
 	structures = Structures.new(self)
 	if world_type == "flat":  # M110: only surface structures, and only when asked for
 		structures.enabled = flat_structures
@@ -1993,6 +1998,7 @@ class Structures:
 
 	static var Registry: Reg  ## fixture: set by WorldGen._init
 	var gen: WorldGen
+	var pack_sites: PackSites  ## M161
 	var _v := {}             ## block id -> voxel
 	var _templates := {}     ## kind -> Array of [dx, dy, dz, voxel or -1 (brick mix) or -2 (cobble mix), keep]
 	var _radius := {"ruin": 6, "watchtower": 3, "shrine": 3, "dungeon": 4, "mineshaft": SHAFT_LEN, "hamlet": Hamlets.RADIUS,
@@ -2029,6 +2035,9 @@ class Structures:
 		_radius.merge(DeepGen.D_RADIUS)
 		manor_gen = ManorGen.new(self)  # M150
 		_radius.merge(ManorGen.M_RADIUS)
+		pack_sites = PackSites.new(self)  # M161 runtime packs' structures
+		for d: Dictionary in pack_sites.defs:
+			_radius["pack:" + str(d.id)] = PackSites.radius_of(d)
 
 
 	# ------------------------------------------------------------------ placement
@@ -2058,7 +2067,9 @@ class Structures:
 			if not mn.is_empty():
 				return mn
 		if s.is_empty() and sites and not (false) and enabled:
-			return site_gen.pick(rx, rz)  # M143
+			s = site_gen.pick(rx, rz)  # M143
+		if s.is_empty() and not pack_sites.defs.is_empty() and not (false) and enabled:
+			return pack_sites.pick(rx, rz)  # M161 a pack's structure where nothing else stands
 		return s
 
 
@@ -2195,7 +2206,7 @@ class Structures:
 			return str(s.loot[pos])
 		if not s.is_empty() and LOOT.has(s.kind) and not s.has("loot") and pos in s.chests:
 			return LOOT[s.kind]
-		if sites or deep_gen.hush or deep_gen.tidewatch or manor_gen.on:  # M143: big halls and keeps reach past their region's edge (M147 too)
+		if sites or deep_gen.hush or deep_gen.tidewatch or manor_gen.on or not pack_sites.defs.is_empty():  # M161 pack structures too; M143: big halls and keeps reach past their region's edge (M147 too)
 			for dz in range(-1, 2):
 				for dx in range(-1, 2):
 					var n := in_region(r.x + dx, r.y + dz)
@@ -2222,6 +2233,8 @@ class Structures:
 					return true  # M143 temples, shrines, camps, snow huts
 				if not s.is_empty() and manor_gen.handles(s.kind) and manor_gen.blocks_tree(s, x, z):
 					return true  # M150
+				if not s.is_empty() and pack_sites.handles(s.kind) and absi(x - int(s.x)) <= int(_radius[s.kind]) and absi(z - int(s.z)) <= int(_radius[s.kind]):
+					return true  # M161
 		return false
 
 
@@ -2240,6 +2253,9 @@ class Structures:
 					continue
 				if deep_gen.handles(s.kind):  # M147
 					deep_gen.stamp(out, origin, s)
+					continue
+				if pack_sites.handles(s.kind):  # M161
+					pack_sites.stamp(out, origin, s)
 					continue
 				if manor_gen.handles(s.kind):  # M150
 					manor_gen.stamp(out, origin, s)
@@ -2928,58 +2944,1179 @@ class Hamlets:
 			out.set_voxel(Registry.AIR, lx, y - y0, lz)
 
 
-# ------------------------------------------------------------------ fixture: stubs for the generators of #26
+# ------------------------------------------------------------------ fixture: site_gen.gd
 class SiteGen:
-	## Fixture stub for `site_gen.gd` (explorer sites, sifting; ported in #26): no kinds, never places anything.
-	const KINDS := []
-	const RADIUS := {}
-	func _init(_s) -> void:
-		pass
-	func pick(_rx: int, _rz: int) -> Dictionary:
+	## M143 structures in the region system (PARITY M6, and M4's shipwrecks and ocean ruins), only in worlds made with
+	## World.FEATURES "explorer_sites" (Structures.sites). They go in regions the older kinds left empty (after the
+	## hamlet, mineshaft and witch hut rolls), so no older structure moves:
+	##   sunken_keep     one per KEEP_CELL x KEEP_CELL regions (the first of a few seeded regions there that is empty),
+	##                   deep down: a hall with a monster cage, a library, a cell room and a gate room with a sealed
+	##                   Star Gate frame. Found with Seeker Eyes (Sites.throw_seeker)
+	##   proving_halls   underground copper halls: two Trial Cages, two Vaults, side rooms with chests (Sites.step)
+	##   sand_temple     desert: a sandstone hall with towers; a hidden room under it with four chests round a pressure
+	##                   plate over powder kegs (armed by Sites when a player first comes near)
+	##   jungle_shrine   jungle: a mossy shrine; a dart trap (pressure plate and a Flinger loaded with arrows) and a lever
+	##                   puzzle (three levers, carved hints) that opens a hidden door to the chest (Sites.step)
+	##   snow_hut        tundra and frost spires: a snow dome over a trapdoor under a carpet, a ladder down to a cellar
+	##   abandoned_camp  most other land: a cold campfire, a tent coloured for the land, a mat, log seats of the local
+	##                   wood, a chest; sifting blocks by the fire
+	##   shipwreck       ocean floor: a broken hull of the sea's wood, a supply chest and a treasure chest (Old Maps)
+	##   ocean_ruin      ocean floor: a broken stone room (sandstone in warm seas), a chest and sifting blocks
+	## Templates are lists of ops, built once per template key (kind plus variant): [0, x, y, z, v, keep] one block,
+	## [1, x0, y0, z0, x1, y1, z1, v, keep] a box (inclusive; whole boxes go in with fill_area), [2, x, dy, z, v, keep]
+	## one block at the ground's height + dy (camps). v < 0 is a per-block mix (MIX_*). Underwater kinds turn air
+	## into water at or below sea level. With "sifting" (Structures.sifting) ruins and hamlet wells get sifting blocks.
+
+	const KINDS := ["sand_temple", "jungle_shrine", "proving_halls", "sunken_keep", "abandoned_camp", "snow_hut", "shipwreck",
+		"ocean_ruin", "fallen_gate"]  ## M155 fallen_gate (World.FEATURES "fallen_gates", fallen_gates below)
+	const NAMES := {"sand_temple": "Sand Temple", "jungle_shrine": "Jungle Shrine", "proving_halls": "Proving Halls",
+		"sunken_keep": "Sunken Keep", "abandoned_camp": "Abandoned Camp", "snow_hut": "Snow Hut", "shipwreck": "Shipwreck",
+		"ocean_ruin": "Ocean Ruin", "fallen_gate": "Fallen Gate"}
+	const LETTERS := {"sand_temple": "T", "jungle_shrine": "J", "proving_halls": "P", "sunken_keep": "K",
+		"abandoned_camp": "C", "snow_hut": "I", "shipwreck": "W", "ocean_ruin": "O", "fallen_gate": "G"}
+	const RADIUS := {"sand_temple": 10, "jungle_shrine": 11, "proving_halls": 16, "sunken_keep": 20, "abandoned_camp": 6,
+		"snow_hut": 6, "shipwreck": 10, "ocean_ruin": 5, "fallen_gate": 5}
+	const SURFACE := {"sand_temple": true, "jungle_shrine": true, "abandoned_camp": true, "snow_hut": true, "fallen_gate": true}
+	const KEEP_CELL := 8      ## regions per side of the square that holds one sunken keep
+	const HALLS_CHANCE := 0.14
+	const MIX_BRICK := -1
+	const MIX_COBBLE := -2
+	const MIX_SAND := -3
+	const MIX_COPPER := -4
+	const MIX_MOSS := -5
+	## Camp variants by biome name: [wood, tent wool colour or "" for white].
+	const CAMP := {"grassland": ["oak", ""], "forest": ["oak", "green"], "birch_forest": ["birch", "brown"],
+		"coniferous": ["pine", "brown"], "jungle": ["jungle", "green"], "savanna": ["acacia", "orange"],
+		"desert": ["acacia", "yellow"], "maple_forest": ["maple", "red"], "blossom_grove": ["blossom", "pink"],
+		"shade_wood": ["dusk", "grey"], "dappled_forest": ["poplar", "green"], "redrock_mesa": ["acacia", "orange"],
+		"mountains": ["pine", "grey"]}
+
+	static var Registry: Reg  ## fixture: set by WorldGen._init (DeepGen and ManorGen read it too)
+	var st: Structures
+	var gen: WorldGen
+	var _v := {}
+	var _t := {}              ## template key -> Array of ops
+	var _meta := {}           ## template key -> {"chests": [[Vector3i, table]], "cage", "cages", "vaults", "signals", ...}
+	var _keep_cells := {}     ## Vector2i cell -> Vector2i region holding its keep (or Vector2i(INT_MAX) for none)
+	var _mutex := Mutex.new()
+	var fallen_gates := false  ## M155: set by World from the save's "features" (new worlds only)
+
+
+	func _init(p_st: Structures) -> void:
+		st = p_st
+		gen = p_st.gen
+		var R = Registry
+		_v.air = Registry.AIR
+		_v.water = R.voxel_id("water", 7)
+		_v.stone_bricks = R.voxel_id("stone_bricks"); _v.mossy_stone_bricks = R.voxel_id("mossy_stone_bricks")
+		_v.cracked_stone_bricks = R.voxel_id("cracked_stone_bricks"); _v.cobblestone = R.voxel_id("cobblestone")
+		_v.mossy_cobblestone = R.voxel_id("mossy_cobblestone"); _v.chiseled = R.voxel_id("chiseled_stone_bricks")
+		_v.sandstone = R.voxel_id("sandstone"); _v.cut_sandstone = R.voxel_id("cut_sandstone")
+		_v.chest = R.voxel_id("chest"); _v.torch = R.voxel_id("torch"); _v.lantern = R.voxel_id("lantern")
+		_v.plate = R.voxel_id("stone_pressure_plate"); _v.keg = R.voxel_id("powder_keg")
+		_v.flinger_w = R.voxel_id("flinger", 1)  # facing -X (World._DIRS6 index 1)
+		_v.lever = R.voxel_id("lever"); _v.ladder = R.voxel_id("ladder", 2)  # on the wall to -Z (FACING4[2])
+		_v.trapdoor_top = R.voxel_id("oak_trapdoor", 4)  # shut, in the top half (flush with the floor)
+		_v.snow = R.voxel_id("snow_block"); _v.white_carpet = R.voxel_id("white_carpet")
+		_v.furnace = R.voxel_id("furnace"); _v.workbench = R.voxel_id("workbench"); _v.cauldron = R.voxel_id("cauldron")
+		_v.iron_bars = R.voxel_id("iron_bars"); _v.campfire_cold = R.voxel_id("campfire_cold")
+		_v.bookshelf = R.voxel_id("bookshelf"); _v.lectern = R.voxel_id("lectern")
+		_v.monster_cage = R.voxel_id("monster_cage"); _v.trial_cage = R.voxel_id("trial_cage")
+		_v.vault = R.voxel_id("vault"); _v.star_gate = R.voxel_id("star_gate_frame")
+		_v.polished_stone = R.voxel_id("polished_stone"); _v.polished_underrock = R.voxel_id("polished_underrock")
+		_v.cut_copper = R.voxel_id("cut_copper"); _v.weathered_cut_copper = R.voxel_id("weathered_cut_copper")
+		_v.verdigris_cut_copper = R.voxel_id("verdigris_cut_copper")
+		_v.yellow_clay = R.voxel_id("yellow_fired_clay"); _v.orange_clay = R.voxel_id("orange_fired_clay")
+		_v.blue_clay = R.voxel_id("blue_fired_clay")
+		_v.sifting_sand = R.voxel_id("sifting_sand"); _v.sifting_gravel = R.voxel_id("sifting_gravel")
+		_v.oak_planks = R.voxel_id("oak_planks"); _v.oak_log = R.voxel_id("oak_log")
+		_v.worn_gate = R.voxel_id("star_gate_frame_worn"); _v.basalt = R.voxel_id("basalt")  # M155
+
+
+	func handles(kind: String) -> bool:
+		return RADIUS.has(kind)
+
+
+	# ------------------------------------------------------------------ placement
+	## A structure for region (rx, rz), which the older kinds left empty, or {}.
+	func pick(rx: int, rz: int) -> Dictionary:
+		var sd := gen.seed_value
+		if not st.surface_only and keep_region(Vector2i(floori(rx / float(KEEP_CELL)), floori(rz / float(KEEP_CELL)))) == Vector2i(rx, rz):
+			return _keep(rx, rz)
+		if not st.surface_only and WorldGen.hashf(rx, 520, rz, sd) < HALLS_CHANCE:
+			var hp := _spot(rx, rz, 530)
+			var htop := gen.height_at(hp.x, hp.y)
+			if htop >= WorldGen.SEA_LEVEL - 30:
+				return _make("proving_halls", hp.x, clampi(htop - 28, -36, -14), hp.y, rx, rz, "proving_halls", 0)
+		var roll := WorldGen.hashf(rx, 522, rz, sd)
+		for k in 4:
+			var p := _spot(rx, rz, 523 + k)
+			var top := gen.height_at(p.x, p.y)
+			var bi := gen.biome_at(p.x, p.y, top)
+			match bi:
+				WorldGen.Biome.OCEAN, WorldGen.Biome.DEEP_OCEAN:
+					if top < WorldGen.SEA_LEVEL - 6 and top > WorldGen.SEA_LEVEL - 45 and gen.world_type != "flat":
+						var warm := Seabed.kind_at(gen, p.x, p.y)
+						var wood: String = {"warm": "jungle", "temperate": "oak", "cold": "pine"}[warm]
+						var sift := "sand" if warm == "warm" else "gravel"
+						if roll < 0.55:
+							var rot := WorldGen.hash3(rx, 540, rz, sd) % 2
+							return _make("shipwreck", p.x, top, p.y, rx, rz, "shipwreck:%s:%s" % [wood, sift], rot)
+						return _make("ocean_ruin", p.x, top + 1, p.y, rx, rz, "ocean_ruin:%s" % warm, 0)
+					return {}
+				WorldGen.Biome.DESERT:
+					if roll < 0.75 and top < 80:
+						return _make("sand_temple", p.x, top + 1, p.y, rx, rz, "sand_temple", 0)
+				WorldGen.Biome.JUNGLE, WorldGen.Biome.SPARSE_JUNGLE:
+					if roll < 0.75 and top < 80:
+						return _make("jungle_shrine", p.x, top + 1, p.y, rx, rz, "jungle_shrine", 0)
+				WorldGen.Biome.TUNDRA, WorldGen.Biome.FROST_SPIRES, WorldGen.Biome.SNOWY_PINEWOOD:
+					if roll < 0.7:
+						return _make("snow_hut", p.x, top + 1, p.y, rx, rz, "snow_hut", 0)
+				WorldGen.Biome.BEACH, WorldGen.Biome.SWAMP, WorldGen.Biome.MANGROVE_MIRE, WorldGen.Biome.FUNGAL_ISLE, WorldGen.Biome.STONY_SHORE:
+					continue
+				_:
+					var bn := WorldGen.biome_name(bi)
+					var kin := bn if CAMP.has(bn) else WorldGen.biome_kin(bi)
+					if fallen_gates and roll >= 0.4 and roll < 0.5 and top > WorldGen.SEA_LEVEL + 1 and top < 110:  # M155
+						return _make("fallen_gate", p.x, top + 1, p.y, rx, rz, "fallen_gate", 0)
+					if roll < 0.4 and CAMP.has(kin) and top > WorldGen.SEA_LEVEL + 1:
+						var cv: Array = CAMP[kin]
+						var sand := bi == WorldGen.Biome.DESERT or bi == WorldGen.Biome.REDROCK_MESA
+						return _make("abandoned_camp", p.x, top + 1, p.y, rx, rz,
+							"abandoned_camp:%s:%s:%s" % [cv[0], cv[1], "sand" if sand else "gravel"], 0)
 		return {}
-	func handles(_kind: String) -> bool:
-		return false
-	func blocks_tree(_s: Dictionary, _x: int, _z: int) -> bool:
-		return false
-	func stamp(_out: VoxelBuffer, _origin: Vector3i, _s: Dictionary) -> void:
-		pass
-	func ruin_sifting(_out: VoxelBuffer, _origin: Vector3i, _s: Dictionary) -> void:
-		pass
-	func hamlet_sifting(_out: VoxelBuffer, _origin: Vector3i, _s: Dictionary) -> void:
-		pass
 
 
-class DeepGen:
-	## Fixture stub for `deep_gen.gd` (Hushed Halls, Tidewatch Temples, burrow mites; ported in #26): all off.
-	const DEEP_KINDS := []
-	const D_RADIUS := {}
-	var hush := false
-	var tidewatch := false
-	var mites := false
-	func _init(_s) -> void:
-		pass
-	func handles(_kind: String) -> bool:
-		return false
-	func pick_deep(_rx: int, _rz: int) -> Dictionary:
+	func _spot(rx: int, rz: int, salt: int) -> Vector2i:
+		var h := WorldGen.hash3(rx, salt, rz, gen.seed_value)
+		var span := Structures.REGION - 2 * Structures.MARGIN
+		return Vector2i(rx * Structures.REGION + Structures.MARGIN + h % span, rz * Structures.REGION + Structures.MARGIN + (h >> 8) % span)
+
+
+	## The region that holds the sunken keep of keep cell `c`: the first of four seeded regions in it that the older
+	## kinds left empty (Vector2i(2147483647, 0) when none was).
+	func keep_region(c: Vector2i) -> Vector2i:
+		_mutex.lock()
+		var hit = _keep_cells.get(c)
+		_mutex.unlock()
+		if hit != null:
+			return hit
+		var out := Vector2i(2147483647, 0)
+		for k in 4:
+			var h := WorldGen.hash3(c.x, 550 + k, c.y, gen.seed_value)
+			var r := Vector2i(c.x * KEEP_CELL + h % KEEP_CELL, c.y * KEEP_CELL + (h >> 5) % KEEP_CELL)
+			if st.pick_base(r.x, r.y).is_empty():
+				out = r
+				break
+		_mutex.lock()
+		_keep_cells[c] = out
+		_mutex.unlock()
+		return out
+
+
+	func _keep(rx: int, rz: int) -> Dictionary:
+		var p := _spot(rx, rz, 560)
+		var top := gen.height_at(p.x, p.y)
+		return _make("sunken_keep", p.x, mini(-40, top - 16), p.y, rx, rz, "sunken_keep", 0)
+
+
+	## The structure dictionary: world positions of its chests (with their loot tables), cages, vaults, levers and the
+	## rest, from the template's meta (turned by `rot`: 1 swaps x and z).
+	func _make(kind: String, x: int, y: int, z: int, rx: int, rz: int, tkey: String, rot: int) -> Dictionary:
+		var m := _template_meta(tkey)
+		var base := Vector3i(x, y, z)
+		var s := {"kind": kind, "x": x, "y": y, "z": z, "pos": base, "key": "%d,%d" % [rx, rz], "tkey": tkey, "rot": rot}
+		var chests := []
+		var loot := {}
+		for c: Array in m.chests:
+			var w: Vector3i = base + _turn(c[0], rot)
+			chests.append(w)
+			loot[w] = c[1]
+		for gc: Array in m.get("ground_chests", []):
+			var q0 := _turn(gc[0], rot)
+			var gw := Vector3i(x + q0.x, gen.height_at(x + q0.x, z + q0.z) + 1, z + q0.z)
+			chests.append(gw)
+			loot[gw] = gc[1]
+		s.chests = chests
+		s.loot = loot
+		for k: String in ["cages", "vaults", "signals", "levers", "door", "sifts"]:
+			var list := []
+			for q: Vector3i in m.get(k, []):
+				list.append(base + _turn(q, rot))
+			s[k] = list
+		if m.has("cage"):
+			s.cage = base + _turn(m.cage, rot)
+		s.ylo = y + int(m.ylo)
+		s.yhi = y + int(m.yhi)
+		s.wet = bool(m.get("wet", false))
+		if kind == "jungle_shrine":  # the lever answer and its carved hints (on: chiseled, off: cracked)
+			var bits := 1 + WorldGen.hash3(rx, 570, rz, gen.seed_value) % 7
+			var answer := []
+			var extra := []
+			for i in 3:
+				var on := (bits >> i) & 1 == 1
+				answer.append(on)
+				extra.append([s.levers[i] + Vector3i(0, 1, -3), int(_v.chiseled if on else _v.cracked_stone_bricks)])
+			s.answer = answer
+			s.extra = extra
+		return s
+
+
+	static func _turn(v: Vector3i, rot: int) -> Vector3i:
+		return Vector3i(v.z, v.y, v.x) if rot == 1 else v
+
+
+	## Whether a tree must not stand at (x, z): inside or right beside a surface structure of this region.
+	func blocks_tree(s: Dictionary, x: int, z: int) -> bool:
+		if not SURFACE.has(s.kind):
+			return false
+		var r: int = RADIUS[s.kind] + 2
+		return absi(x - int(s.x)) <= r and absi(z - int(s.z)) <= r
+
+
+	# ------------------------------------------------------------------ stamping
+	func stamp(out: VoxelBuffer, origin: Vector3i, s: Dictionary) -> void:
+		var size := out.get_size()
+		if int(s.yhi) < origin.y or int(s.ylo) >= origin.y + size.y:
+			return
+		var base: Vector3i = s.pos
+		var rot: int = s.rot
+		var wet: bool = s.wet
+		var sd := gen.seed_value
+		var m := _template_meta(str(s.tkey))
+		if m.has("found"):  # foundations: fill under the footprint down to the ground
+			var fr: int = m.frad
+			var fv: int = m.found
+			for dz in range(-fr, fr + 1):
+				for dx in range(-fr, fr + 1):
+					var wx := base.x + dx
+					var wz := base.z + dz
+					if wx < origin.x or wz < origin.z or wx >= origin.x + size.x or wz >= origin.z + size.z:
+						continue
+					var g := gen.height_at(wx, wz)
+					var lo := maxi(g + 1, origin.y)
+					var hi := mini(base.y + int(m.found_top), origin.y + size.y)
+					if hi > lo:
+						out.fill_area(fv, Vector3i(wx - origin.x, lo - origin.y, wz - origin.z), Vector3i(wx - origin.x + 1, hi - origin.y, wz - origin.z + 1))
+		for op: Array in _template(str(s.tkey)):
+			match int(op[0]):
+				0:
+					var w: Vector3i = base + _turn(Vector3i(op[1], op[2], op[3]), rot)
+					_put(out, origin, size, w, int(op[4]), float(op[5]), wet, sd)
+				2:
+					var q := _turn(Vector3i(op[1], 0, op[3]), rot)
+					var gx := base.x + q.x
+					var gz := base.z + q.z
+					if gx < origin.x or gz < origin.z or gx >= origin.x + size.x or gz >= origin.z + size.z:
+						continue
+					var w2 := Vector3i(gx, gen.height_at(gx, gz) + 1 + int(op[2]), gz)
+					_put(out, origin, size, w2, int(op[4]), float(op[5]), wet, sd)
+				1:
+					var a := _turn(Vector3i(op[1], op[2], op[3]), rot)
+					var b := _turn(Vector3i(op[4], op[5], op[6]), rot)
+					var lo3 := base + Vector3i(mini(a.x, b.x), mini(a.y, b.y), mini(a.z, b.z)) - origin
+					var hi3 := base + Vector3i(maxi(a.x, b.x), maxi(a.y, b.y), maxi(a.z, b.z)) - origin + Vector3i.ONE
+					lo3 = Vector3i(maxi(lo3.x, 0), maxi(lo3.y, 0), maxi(lo3.z, 0))
+					hi3 = Vector3i(mini(hi3.x, size.x), mini(hi3.y, size.y), mini(hi3.z, size.z))
+					if hi3.x <= lo3.x or hi3.y <= lo3.y or hi3.z <= lo3.z:
+						continue
+					var v: int = op[7]
+					var keep: float = op[8]
+					if v >= 0 and keep >= 1.0 and not (wet and v == int(_v.air)):
+						out.fill_area(v, lo3, hi3)
+						continue
+					for ly in range(lo3.y, hi3.y):
+						for lz in range(lo3.z, hi3.z):
+							for lx in range(lo3.x, hi3.x):
+								_put(out, origin, size, origin + Vector3i(lx, ly, lz), v, keep, wet, sd)
+		for e: Array in s.get("extra", []):
+			_put(out, origin, size, e[0], int(e[1]), 1.0, false, sd)
+
+
+	func _put(out: VoxelBuffer, origin: Vector3i, size: Vector3i, w: Vector3i, v: int, keep: float, wet: bool, sd: int) -> void:
+		var l := w - origin
+		if l.x < 0 or l.y < 0 or l.z < 0 or l.x >= size.x or l.y >= size.y or l.z >= size.z:
+			return
+		if keep < 1.0 and WorldGen.hashf(w.x, w.y, w.z, sd + 13) > keep:
+			return
+		if v < 0:
+			v = _mix(v, w, sd)
+		elif wet and v == int(_v.air) and w.y <= WorldGen.SEA_LEVEL:
+			v = _v.water
+		if out.get_voxel(l.x, l.y, l.z) == gen.BEDROCK:
+			return
+		out.set_voxel(v, l.x, l.y, l.z)
+
+
+	func _mix(v: int, w: Vector3i, sd: int) -> int:
+		var r := WorldGen.hashf(w.x, w.y, w.z, sd + 9)
+		match v:
+			MIX_BRICK:
+				return _v.stone_bricks if r < 0.5 else (_v.mossy_stone_bricks if r < 0.78 else _v.cracked_stone_bricks)
+			MIX_COBBLE:
+				return _v.mossy_cobblestone if r < 0.4 else _v.cobblestone
+			MIX_SAND:
+				return _v.sandstone if r < 0.8 else _v.cut_sandstone
+			MIX_COPPER:
+				return _v.cut_copper if r < 0.45 else (_v.weathered_cut_copper if r < 0.8 else _v.verdigris_cut_copper)
+			MIX_MOSS:
+				return _v.mossy_cobblestone if r < 0.45 else (_v.mossy_stone_bricks if r < 0.75 else _v.cobblestone)
+		return _v.air
+
+
+	## M143 "sifting": a ruin's floor hides a sifting block or two.
+	func ruin_sifting(out: VoxelBuffer, origin: Vector3i, s: Dictionary) -> void:
+		var size := out.get_size()
+		for q: Vector3i in [Vector3i(-3, -1, 3), Vector3i(3, -1, -4)]:
+			_put(out, origin, size, Vector3i(s.x, s.y, s.z) + q, _v.sifting_gravel, 0.75, false, gen.seed_value)
+
+
+	## M143 "sifting": buried round a hamlet's well, just off its paved square (the ground's own top block).
+	func hamlet_sifting(out: VoxelBuffer, origin: Vector3i, s: Dictionary) -> void:
+		var size := out.get_size()
+		for uv: Vector2i in [Vector2i(1, 3), Vector2i(-1, -3), Vector2i(3, 3)]:
+			var p := Hamlets.lane_xz(int(s.x), int(s.z), int(s.axis), uv.x, uv.y)
+			var w := Vector3i(p.x, gen.height_at(p.x, p.y), p.y)
+			var l := w - origin
+			if l.x < 0 or l.y < 0 or l.z < 0 or l.x >= size.x or l.y >= size.y or l.z >= size.z:
+				continue
+			var cur := out.get_voxel(l.x, l.y, l.z)
+			if cur == gen.GRASS or cur == gen.DIRT or cur == gen.SAND or cur == gen.GRAVEL or cur == gen.DESERT_SAND:
+				_put(out, origin, size, w, _v.sifting_gravel, 0.7, false, gen.seed_value)
+
+
+	## Where sifting blocks of a structure kind lie (for Archaeology's loot table); "" for none.
+	static func sift_table(kind: String) -> String:
+		match kind:
+			"sand_temple": return "sift_desert"
+			"shipwreck", "ocean_ruin": return "sift_sea"
+			"abandoned_camp", "snow_hut": return "sift_camp"
+			"hamlet": return "sift_hamlet"
+			"ruin", "jungle_shrine": return "sift_ruin"
+		return ""
+
+
+	# ------------------------------------------------------------------ templates
+	func _template(key: String) -> Array:
+		_mutex.lock()
+		var t = _t.get(key)
+		_mutex.unlock()
+		if t == null:
+			_build(key)
+			_mutex.lock()
+			t = _t[key]
+			_mutex.unlock()
+		return t
+
+
+	func _template_meta(key: String) -> Dictionary:
+		_template(key)
+		_mutex.lock()
+		var m: Dictionary = _meta[key]
+		_mutex.unlock()
+		return m
+
+
+	func _build(key: String) -> void:
+		var t: Array = []
+		var m := {"chests": [], "ylo": -1, "yhi": 10}
+		var put := func(x: int, y: int, z: int, v: int, keep := 1.0) -> void: t.append([0, x, y, z, v, keep])
+		var box := func(x0: int, y0: int, z0: int, x1: int, y1: int, z1: int, v: int, keep := 1.0) -> void:
+			t.append([1, x0, y0, z0, x1, y1, z1, v, keep])
+		var gput := func(x: int, dy: int, z: int, v: int, keep := 1.0) -> void: t.append([2, x, dy, z, v, keep])
+		var chest := func(x: int, y: int, z: int, table: String) -> void:
+			t.append([0, x, y, z, int(_v.chest), 1.0])
+			m.chests.append([Vector3i(x, y, z), table])
+		var parts := key.split(":")
+		var air: int = _v.air
+		match parts[0]:
+			"sand_temple":
+				m.found = _v.sandstone; m.frad = 9; m.found_top = -10
+				m.ylo = -11; m.yhi = 10
+				box.call(-9, -10, -9, 9, -1, 9, _v.sandstone)          # the base, deep enough for the hidden room
+				box.call(-9, 0, -9, 9, 5, 9, MIX_SAND)                 # walls
+				box.call(-8, 0, -8, 8, 5, 8, air)                      # the hall
+				box.call(-9, 6, -9, 9, 6, 9, _v.sandstone)             # roof and steps
+				box.call(-7, 7, -7, 7, 7, 7, _v.sandstone)
+				box.call(-4, 8, -4, 4, 8, 4, _v.cut_sandstone)
+				box.call(-1, 0, 9, 1, 3, 9, air)                       # the door (south, +Z)
+				for tx: int in [-7, 7]:                                # two towers by the door
+					box.call(tx - 2, 6, 5, tx + 2, 11, 9, MIX_SAND)
+					box.call(tx - 1, 6, 6, tx + 1, 10, 8, air)
+					put.call(tx, 8, 9, air)
+					put.call(tx, 9, 9, air)
+					box.call(tx - 1, 7, 6, tx + 1, 7, 8, _v.sandstone)  # a floor up in each tower
+				for c: Vector2i in [Vector2i(-4, -4), Vector2i(4, -4), Vector2i(-4, 4), Vector2i(4, 4)]:
+					box.call(c.x, 0, c.y, c.x, 5, c.y, _v.cut_sandstone)
+				box.call(-2, -1, -2, 2, -1, 2, _v.yellow_clay)         # the floor pattern over the hidden room
+				box.call(-1, -1, -1, 1, -1, 1, _v.orange_clay)
+				put.call(0, -1, 0, _v.blue_clay)
+				box.call(-2, -7, -2, 2, -3, 2, air)                    # the hidden room
+				for c2: Vector3i in [Vector3i(0, -7, 2), Vector3i(0, -7, -2), Vector3i(2, -7, 0), Vector3i(-2, -7, 0)]:
+					chest.call(c2.x, c2.y, c2.z, "sand_temple")
+				put.call(0, -7, 0, _v.plate)
+				box.call(-1, -9, -1, 1, -9, 1, _v.keg)                 # kegs under the plate (Sites arms them)
+				m.signals = []
+				for kx in range(-1, 2):
+					for kz in range(-1, 2):
+						m.signals.append(Vector3i(kx, -9, kz))
+				m.sifts = [Vector3i(-6, -1, -6), Vector3i(6, -1, -6), Vector3i(-6, -1, 5), Vector3i(2, -8, 2), Vector3i(-2, -8, -2)]
+				for q: Vector3i in m.sifts:
+					put.call(q.x, q.y, q.z, _v.sifting_sand, 0.75 if q.y == -1 else 1.0)
+				put.call(-8, 0, -8, _v.torch)
+				put.call(8, 0, -8, _v.torch)
+			"jungle_shrine":
+				m.found = _v.mossy_cobblestone; m.frad = 7; m.found_top = -1
+				m.ylo = -2; m.yhi = 10
+				box.call(-6, -1, -7, 6, 7, 7, MIX_MOSS)                # the shrine
+				box.call(-5, 0, -6, 5, 5, 1, air)                      # the main room
+				box.call(-4, 8, -5, 4, 8, 5, MIX_MOSS)                 # a stepped top
+				box.call(-2, 9, -3, 2, 9, 3, MIX_MOSS)
+				box.call(0, 0, 2, 0, 2, 7, air)                        # the narrow way in (from +Z)
+				put.call(0, 0, 4, _v.plate)                            # dart trap: a plate, a flinger beside it
+				put.call(1, 0, 4, _v.flinger_w)
+				m.chests.append([Vector3i(1, 0, 4), "dart_trap"])
+				m.signals = [Vector3i(1, 0, 4)]
+				put.call(-4, 0, 0, _v.torch)
+				put.call(4, 0, 0, _v.torch)
+				m.levers = [Vector3i(-2, 0, -4), Vector3i(0, 0, -4), Vector3i(2, 0, -4)]
+				for lv: Vector3i in m.levers:
+					put.call(lv.x, lv.y, lv.z, _v.lever)
+				# the hidden room behind the west wall, and its door (two blocks of the wall: Sites opens them)
+				box.call(-11, -1, -5, -6, 4, -1, MIX_MOSS)
+				box.call(-10, 0, -4, -7, 2, -2, air)
+				m.door = [Vector3i(-6, 0, -3), Vector3i(-6, 1, -3)]
+				for d: Vector3i in m.door:
+					put.call(d.x, d.y, d.z, _v.mossy_stone_bricks)
+				chest.call(-10, 0, -3, "jungle_shrine")
+				chest.call(-10, 0, -4, "jungle_shrine")
+				put.call(-8, 0, -2, _v.torch)
+				m.sifts = [Vector3i(4, -1, -5)]
+				put.call(4, -1, -5, _v.sifting_gravel)
+			"proving_halls":
+				m.ylo = -2; m.yhi = 8
+				box.call(-8, -1, -8, 8, 7, 8, MIX_COPPER)              # the great hall
+				box.call(-7, 0, -7, 7, 6, 7, air)
+				box.call(-7, -1, -7, 7, -1, 7, _v.polished_stone)
+				box.call(-2, -1, -2, 2, -1, 2, _v.cut_copper)
+				for c: Vector2i in [Vector2i(-4, -4), Vector2i(4, -4), Vector2i(-4, 4), Vector2i(4, 4)]:
+					box.call(c.x, 0, c.y, c.x, 6, c.y, _v.cut_copper)
+				for lp: Vector2i in [Vector2i(-6, 0), Vector2i(6, 0), Vector2i(0, -6), Vector2i(0, 6), Vector2i(-6, -6), Vector2i(6, 6)]:
+					put.call(lp.x, 0, lp.y, _v.lantern)
+				m.cages = [Vector3i(-3, 0, 0), Vector3i(3, 0, 0)]
+				for cg: Vector3i in m.cages:
+					put.call(cg.x, cg.y, cg.z, _v.trial_cage)
+				m.vaults = [Vector3i(-1, 0, -7), Vector3i(1, 0, -7)]
+				for vt: Vector3i in m.vaults:
+					put.call(vt.x, vt.y, vt.z, _v.vault)
+				for sx: int in [1, -1]:                                # side rooms east and west
+					box.call(sx * 9, -1, -4, sx * 15, 5, 4, MIX_COPPER)
+					box.call(sx * 10, 0, -3, sx * 14, 4, 3, air)
+					box.call(sx * 10, -1, -3, sx * 14, -1, 3, _v.polished_stone)
+					box.call(sx * 8, 0, -1, sx * 9, 2, 1, air)
+					chest.call(sx * 14, 0, -3, "proving_halls")
+					chest.call(sx * 14, 0, 3, "proving_halls")
+					put.call(sx * 12, 0, 0, _v.lantern)
+			"sunken_keep":
+				m.ylo = -2; m.yhi = 9
+				box.call(-6, -1, -6, 6, 6, 6, MIX_BRICK)               # the cage hall
+				box.call(-5, 0, -5, 5, 5, 5, air)
+				put.call(0, 0, 0, _v.monster_cage)
+				m.cage = Vector3i(0, 0, 0)
+				for tc: Vector2i in [Vector2i(-4, -4), Vector2i(4, -4), Vector2i(-4, 4), Vector2i(4, 4)]:
+					put.call(tc.x, 0, tc.y, _v.torch)
+				box.call(8, -1, -6, 20, 7, 6, MIX_BRICK)               # the library (east)
+				box.call(9, 0, -5, 19, 6, 5, air)
+				box.call(9, 0, -5, 19, 3, -5, _v.bookshelf)
+				box.call(9, 0, 5, 19, 3, 5, _v.bookshelf)
+				box.call(19, 0, -4, 19, 3, 4, _v.bookshelf)
+				box.call(12, 0, -2, 12, 2, 2, _v.bookshelf)
+				box.call(16, 0, -2, 16, 2, 2, _v.bookshelf)
+				chest.call(10, 0, -4, "keep_library")
+				chest.call(18, 0, 4, "keep_library")
+				put.call(14, 0, 0, _v.lectern)
+				put.call(10, 0, 4, _v.torch)
+				put.call(18, 0, -4, _v.torch)
+				box.call(6, 0, -1, 8, 2, 1, air)                       # hall <-> library
+				box.call(-20, -1, -7, -8, 8, 7, MIX_BRICK)             # the gate room (west)
+				box.call(-19, 0, -6, -9, 7, 6, air)
+				box.call(-17, 0, -3, -11, 0, 3, _v.stone_bricks)       # the dais
+				for gx in range(-16, -11):
+					for gz in range(-2, 3):
+						var ring := gx == -16 or gx == -12 or gz == -2 or gz == 2
+						var corner := (gx == -16 or gx == -12) and (gz == -2 or gz == 2)
+						if ring and not corner:
+							put.call(gx, 1, gz, _v.star_gate)
+						elif not ring:
+							put.call(gx, 1, gz, _v.polished_underrock)  # the seal
+				put.call(-18, 0, -5, _v.torch)
+				put.call(-18, 0, 5, _v.torch)
+				box.call(-8, 0, -1, -6, 2, 1, air)                     # hall <-> gate room
+				box.call(-4, -1, 7, 4, 5, 14, MIX_BRICK)               # the cells (north)
+				box.call(-3, 0, 8, 3, 4, 13, air)
+				box.call(-1, 0, 6, 1, 2, 7, air)
+				box.call(-3, 0, 10, 3, 3, 10, _v.iron_bars)
+				box.call(0, 0, 10, 0, 1, 10, air)
+				chest.call(2, 0, 12, "sunken_keep")
+				chest.call(-2, 0, 12, "sunken_keep")
+			"shipwreck":
+				var wood := parts[1]
+				var planks: int = Registry.voxel_id("%s_planks" % wood)
+				var log: int = Registry.voxel_id("%s_log" % wood)
+				var sift: int = _v.sifting_sand if parts[2] == "sand" else _v.sifting_gravel
+				m.wet = true
+				m.ylo = -1; m.yhi = 11
+				box.call(-6, 0, -1, 6, 0, 1, planks)                   # keel and bottom (sunk into the floor)
+				box.call(-7, 1, -2, 7, 3, -2, planks, 0.85)            # sides, stove in here and there
+				box.call(-7, 1, 2, 7, 3, 2, planks, 0.85)
+				box.call(-7, 1, -1, -7, 3, 1, planks)
+				box.call(7, 1, -1, 7, 3, 1, planks)
+				box.call(-6, 1, -1, 6, 3, 1, air)                      # the hold
+				box.call(-6, 4, -2, 6, 4, 2, planks, 0.6)              # the deck, half gone
+				box.call(0, 5, 0, 0, 10, 0, log, 0.75)                 # the broken mast
+				box.call(4, 5, -2, 7, 7, 2, planks, 0.8)               # the stern cabin
+				box.call(5, 5, -1, 6, 6, 1, air)
+				chest.call(-5, 1, 0, "wreck_supply")
+				chest.call(6, 5, 0, "wreck_treasure")
+				gput.call(3, -1, 5, sift, 0.8)
+				gput.call(-4, -1, -5, sift, 0.8)
+				m.sifts = []
+			"ocean_ruin":
+				var mat := MIX_SAND if parts[1] == "warm" else MIX_BRICK
+				var sift2: int = _v.sifting_sand if parts[1] == "warm" else _v.sifting_gravel
+				m.wet = true
+				m.found = _v.sandstone if parts[1] == "warm" else _v.stone_bricks; m.frad = 4; m.found_top = -1
+				m.ylo = -2; m.yhi = 6
+				box.call(-4, -1, -4, 4, -1, 4, mat)
+				box.call(-4, 0, -4, 4, 0, 4, mat)                      # walls, crumbling higher up
+				box.call(-4, 1, -4, 4, 1, 4, mat, 0.8)
+				box.call(-4, 2, -4, 4, 2, 4, mat, 0.55)
+				box.call(-4, 3, -4, 4, 3, 4, mat, 0.3)
+				box.call(-3, 0, -3, 3, 4, 3, air)
+				box.call(-1, 0, 4, 1, 2, 4, air)                       # a doorway
+				box.call(0, 0, 0, 0, 3, 0, mat, 0.7)                   # a pillar stump
+				chest.call(2, 0, 2, "ocean_ruin")
+				m.sifts = [Vector3i(-2, -1, -2), Vector3i(1, -1, -3), Vector3i(-3, -1, 2)]
+				for q2: Vector3i in m.sifts:
+					put.call(q2.x, q2.y, q2.z, sift2, 0.8)
+			"abandoned_camp":
+				var cwood := parts[1]
+				var wool := "wool" if parts[2] == "" else "%s_wool" % parts[2]
+				var carpet := "white_carpet" if parts[2] == "" else "%s_carpet" % parts[2]
+				var wv: int = Registry.voxel_id(wool)
+				var cv2: int = Registry.voxel_id(carpet)
+				var lv2: int = Registry.voxel_id("%s_log" % cwood)
+				var sift3: int = _v.sifting_sand if parts[3] == "sand" else _v.sifting_gravel
+				m.ylo = -10; m.yhi = 12
+				gput.call(0, 0, 0, _v.campfire_cold)
+				for r: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					gput.call(r.x, -1, r.y, _v.cobblestone)         # a ring of stones round the fire
+				gput.call(3, 0, -1, lv2)
+				gput.call(3, 0, 0, lv2, 0.7)
+				gput.call(-3, 0, 1, lv2)
+				for z in range(-5, -2):                              # the tent: two low walls and a ridge
+					gput.call(-1, 0, z, wv)
+					gput.call(1, 0, z, wv)
+					gput.call(0, 1, z, wv)
+					gput.call(0, 0, z, air)
+				gput.call(0, 0, -4, cv2)                             # the bedroll mat
+				gput.call(0, 0, -3, cv2, 0.6)
+				gput.call(0, 0, -6, _v.chest)                        # the chest stands on the ground too
+				m.ground_chests = [[Vector3i(0, 0, -6), "abandoned_camp"]]
+				gput.call(2, -1, 2, sift3, 0.7)
+				gput.call(-2, -1, -1, sift3, 0.7)
+			"fallen_gate":  # M155 a broken ring of worn gate stones on a cracked floor, basalt strewn round, a chest
+				m.found = _v.cracked_stone_bricks; m.frad = 4; m.found_top = -1
+				m.ylo = -6; m.yhi = 6
+				box.call(-4, -1, -4, 4, -1, 4, MIX_COBBLE, 0.85)
+				box.call(-4, 0, -4, 4, 5, 4, air)
+				for z in range(-2, 3):
+					for x in range(-2, 3):
+						var edge := absi(x) == 2 or absi(z) == 2
+						if edge and not (absi(x) == 2 and absi(z) == 2):
+							put.call(x, 0, z, _v.worn_gate, 0.6)  # some stones have fallen
+				for q3: Vector3i in [Vector3i(-3, -1, 1), Vector3i(3, -1, -2), Vector3i(1, -1, 3), Vector3i(-1, -1, -3),
+						Vector3i(-4, -1, -2), Vector3i(4, -1, 3)]:
+					put.call(q3.x, q3.y, q3.z, _v.basalt, 0.8)
+				put.call(3, 0, 3, _v.basalt, 0.7)
+				put.call(-3, 0, -3, _v.cracked_stone_bricks, 0.7)
+				put.call(-3, 1, -3, _v.cracked_stone_bricks, 0.4)
+				chest.call(3, 0, -3, "fallen_gate")
+			"snow_hut":
+				m.found = _v.snow; m.frad = 4; m.found_top = -1
+				m.ylo = -14; m.yhi = 6
+				for x in range(-4, 5):
+					for z in range(-4, 5):
+						for y in range(0, 5):
+							var e := pow(x / 4.6, 2) + pow(z / 4.6, 2) + pow(y / 4.4, 2)
+							if e <= 1.0:
+								put.call(x, y, z, _v.snow if e > 0.55 else air)
+				box.call(-3, -1, -3, 3, -1, 3, _v.snow)                # the floor
+				box.call(-1, 0, 4, 1, 2, 6, _v.snow)                   # the way in
+				box.call(0, 0, 3, 0, 1, 6, air)
+				put.call(-2, 0, -2, _v.furnace)
+				put.call(2, 0, -2, _v.workbench)
+				put.call(2, 0, 1, _v.lantern)
+				box.call(-1, -9, -1, 1, -2, 1, _v.stone_bricks)        # the shaft
+				put.call(0, -1, 0, _v.trapdoor_top)                    # a trapdoor under the carpet
+				put.call(0, 0, 0, _v.white_carpet)
+				box.call(-4, -13, -3, 4, -8, 3, _v.stone_bricks)       # the cellar
+				box.call(-3, -12, -2, 3, -9, 2, air)
+				box.call(0, -12, -1, 0, -9, -1, _v.stone_bricks)       # a pillar for the ladder's lower end
+				box.call(0, -12, 0, 0, -2, 0, _v.ladder)
+				chest.call(2, -12, -2, "snow_cellar")
+				put.call(-2, -12, -2, _v.cauldron)
+				box.call(-3, -12, 1, -1, -10, 1, _v.iron_bars)
+				put.call(2, -12, 2, _v.torch)
+		_mutex.lock()
+		_t[key] = t
+		_meta[key] = m
+		_mutex.unlock()
+
+
+# ------------------------------------------------------------------ fixture: deep_gen.gd
+class DeepGen extends SiteGen:
+	## M147 structures in the region system, each only in worlds made with its World.FEATURES entry (flags set by World):
+	##   hushed_hall       ("the_hush") one per HALL_CELL x HALL_CELL regions: the first of a few seeded regions there
+	##                     that no older kind took, whose spot lies in the Hush (HushGen.is_hush_col): a great ruined hall
+	##                     of Underrock at HALL_Y with pillars, a frame at its head, Hushmoss, Listeners, wild Wailers,
+	##                     candles and four chests (loot "hushed_hall": Hushstep Rune Scrolls among it)
+	##   tidewatch_temple  ("tidewatch") one per TIDE_CELL x TIDE_CELL regions, in deep ocean: a two-tier stepped temple of
+	##                     tidestone on the sea floor, Tide Lamps, a Sop Block room, a gold core, two chests; Sentinel Fish
+	##                     guard it (Hush.populate)
+	##   burrow mites      ("burrow_mites") some stone bricks of every Sunken Keep are infested (infest(), after the
+	##                     keep's own stamp)
+	## Both kinds come before SiteGen's kinds in an empty region (Structures._pick), never take a Sunken Keep's region and
+	## never move an older kind. Built with SiteGen's op templates and stamp().
+
+	const DEEP_KINDS := ["hushed_hall", "tidewatch_temple"]
+	const DEEP_NAMES := {"hushed_hall": "Hushed Hall", "tidewatch_temple": "Tidewatch Temple"}
+	const D_RADIUS := {"hushed_hall": 22, "tidewatch_temple": 14}
+	const HALL_CELL := 5
+	const TIDE_CELL := 6
+	const HALL_Y := -46         ## the hall's floor level (its floor blocks are one below)
+	const TIDE_MIN_DEPTH := 18  ## the sea floor at least this far under the surface
+	const MIX_UNDER := -20
+	const MIX_TIDE := -21
+	const INFEST := 0.12        ## share of a keep's stone bricks that hide a mite
+
+	var hush := false           ## "the_hush"
+	var tidewatch := false      ## "tidewatch"
+	var mites := false          ## "burrow_mites"
+	var _cells := {}            ## Vector3i(cell x, cell z, 0 hall / 1 temple) -> Vector2i region (or INT_MAX for none)
+
+
+	func _init(p_st: Structures) -> void:
+		super(p_st)
+		var R = Registry
+		_v.underrock_bricks = R.voxel_id("underrock_bricks"); _v.cobbled_underrock = R.voxel_id("cobbled_underrock")
+		_v.hushmoss = R.voxel_id("hushmoss"); _v.listener = R.voxel_id("listener"); _v.wailer = R.voxel_id("wailer", 1)
+		_v.hush_heart = R.voxel_id("hush_heart"); _v.candle = R.voxel_id("candle")
+		_v.tidestone = R.voxel_id("tidestone"); _v.tidestone_bricks = R.voxel_id("tidestone_bricks")
+		_v.dark_tidestone = R.voxel_id("dark_tidestone"); _v.tide_lamp = R.voxel_id("tide_lamp")
+		_v.sop_block = R.voxel_id("sop_block"); _v.gold_block = R.voxel_id("gold_block")
+		_v.inf_bricks = R.voxel_id("infested_stone_bricks"); _v.inf_mossy = R.voxel_id("infested_mossy_stone_bricks")
+		_v.inf_cracked = R.voxel_id("infested_cracked_stone_bricks")
+
+
+	func handles(kind: String) -> bool:
+		return D_RADIUS.has(kind)
+
+
+	# ------------------------------------------------------------------ placement
+	## A Hushed Hall or Tidewatch Temple for region (rx, rz), which the older kinds left empty, or {}.
+	func pick_deep(rx: int, rz: int) -> Dictionary:
+		if hush and not st.surface_only:
+			var hc := Vector2i(floori(rx / float(HALL_CELL)), floori(rz / float(HALL_CELL)))
+			if _region_of(hc, 0) == Vector2i(rx, rz):
+				var p := _spot(rx, rz, 580)
+				return _make("hushed_hall", p.x, HALL_Y, p.y, rx, rz, "hushed_hall", WorldGen.hash3(rx, 581, rz, gen.seed_value) % 2)
+		if tidewatch and gen.world_type != "flat":
+			var tc := Vector2i(floori(rx / float(TIDE_CELL)), floori(rz / float(TIDE_CELL)))
+			if _region_of(tc, 1) == Vector2i(rx, rz):
+				var q := _spot(rx, rz, 590)
+				return _make("tidewatch_temple", q.x, gen.height_at(q.x, q.y) + 1, q.y, rx, rz, "tidewatch_temple", 0)
 		return {}
-	func stamp(_out: VoxelBuffer, _origin: Vector3i, _s: Dictionary) -> void:
-		pass
-	func infest(_out: VoxelBuffer, _origin: Vector3i, _s: Dictionary) -> void:
-		pass
 
 
-class ManorGen:
-	## Fixture stub for `manor_gen.gd` (Old Manors; ported in #26): off.
-	const MANOR_KINDS := []
-	const M_RADIUS := {}
-	var on := false
-	func _init(_s) -> void:
-		pass
-	func handles(_kind: String) -> bool:
-		return false
-	func pick_manor(_rx: int, _rz: int) -> Dictionary:
+	## The region of cell `c` holding its hall (kind 0) or temple (kind 1): the first of six seeded regions there that
+	## the older kinds left empty, is not a Sunken Keep's, and whose spot suits it.
+	func _region_of(c: Vector2i, kind: int) -> Vector2i:
+		var key := Vector3i(c.x, c.y, kind)
+		_mutex.lock()
+		var hit = _cells.get(key)
+		_mutex.unlock()
+		if hit != null:
+			return hit
+		var out := Vector2i(2147483647, 0)
+		var cell := HALL_CELL if kind == 0 else TIDE_CELL
+		for k in 6:
+			var h := WorldGen.hash3(c.x, 600 + k + kind * 10, c.y, gen.seed_value)
+			var r := Vector2i(c.x * cell + h % cell, c.y * cell + (h >> 5) % cell)
+			if not st.pick_base(r.x, r.y).is_empty():
+				continue
+			if st.sites and keep_region(Vector2i(floori(r.x / float(KEEP_CELL)), floori(r.y / float(KEEP_CELL)))) == r:
+				continue
+			if kind == 0:
+				var p := _spot(r.x, r.y, 580)
+				if gen.hush_gen.is_hush_col(p.x, p.y) and gen.height_at(p.x, p.y) > HALL_Y + 30:
+					out = r
+					break
+			else:
+				var q := _spot(r.x, r.y, 590)
+				var top := gen.height_at(q.x, q.y)
+				if top < WorldGen.SEA_LEVEL - TIDE_MIN_DEPTH and top > WorldGen.WORLD_BOTTOM + 12 \
+						and WorldGen.is_ocean(gen.biome_at(q.x, q.y, top)):
+					out = r
+					break
+		_mutex.lock()
+		_cells[key] = out
+		_mutex.unlock()
+		return out
+
+
+	# ------------------------------------------------------------------ the Sunken Keep's infested bricks
+	## Turns some of a keep's stone bricks (in this block) into infested ones. Called after SiteGen stamped the keep.
+	func infest(out: VoxelBuffer, origin: Vector3i, s: Dictionary) -> void:
+		var size := out.get_size()
+		var base: Vector3i = s.pos
+		var lo := (base + Vector3i(-20, -1, -7) - origin).clamp(Vector3i.ZERO, size)
+		var hi := (base + Vector3i(21, 9, 15) - origin).clamp(Vector3i.ZERO, size)
+		if lo.x >= hi.x or lo.y >= hi.y or lo.z >= hi.z:
+			return
+		var sd := gen.seed_value + 147
+		for ly in range(lo.y, hi.y):
+			for lz in range(lo.z, hi.z):
+				for lx in range(lo.x, hi.x):
+					var v := out.get_voxel(lx, ly, lz)
+					var nv := -1
+					if v == int(_v.stone_bricks):
+						nv = _v.inf_bricks
+					elif v == int(_v.mossy_stone_bricks):
+						nv = _v.inf_mossy
+					elif v == int(_v.cracked_stone_bricks):
+						nv = _v.inf_cracked
+					if nv < 0:
+						continue
+					var w := origin + Vector3i(lx, ly, lz)
+					if WorldGen.hashf(w.x, w.y, w.z, sd) < INFEST:
+						out.set_voxel(nv, lx, ly, lz)
+
+
+	# ------------------------------------------------------------------ templates
+	func _mix(v: int, w: Vector3i, sd: int) -> int:
+		var r := WorldGen.hashf(w.x, w.y, w.z, sd + 9)
+		match v:
+			MIX_UNDER:
+				return _v.underrock_bricks if r < 0.55 else (_v.polished_underrock if r < 0.8 else _v.cobbled_underrock)
+			MIX_TIDE:
+				return _v.tidestone_bricks if r < 0.5 else (_v.tidestone if r < 0.85 else _v.dark_tidestone)
+		return super._mix(v, w, sd)
+
+
+	func _build(key: String) -> void:
+		if key != "hushed_hall" and key != "tidewatch_temple":
+			super._build(key)
+			return
+		var t: Array = []
+		var m := {"chests": [], "ylo": -1, "yhi": 10}
+		var put := func(x: int, y: int, z: int, v: int, keep := 1.0) -> void: t.append([0, x, y, z, v, keep])
+		var box := func(x0: int, y0: int, z0: int, x1: int, y1: int, z1: int, v: int, keep := 1.0) -> void:
+			t.append([1, x0, y0, z0, x1, y1, z1, v, keep])
+		var chest := func(x: int, y: int, z: int, table: String) -> void:
+			t.append([0, x, y, z, int(_v.chest), 1.0])
+			m.chests.append([Vector3i(x, y, z), table])
+		var air: int = _v.air
+		if key == "hushed_hall":
+			m.ylo = -3; m.yhi = 12
+			box.call(-20, -2, -14, 20, 11, 14, MIX_UNDER)               # the shell
+			box.call(-19, 0, -13, 19, 10, 13, air)                      # the hall
+			box.call(-19, -1, -13, 19, -1, 13, _v.polished_underrock)   # the floor
+			box.call(-19, -1, -13, 19, -1, 13, _v.hushmoss, 0.3)        # hushmoss creeping over it
+			box.call(-2, -1, -13, 2, -1, 13, _v.underrock_bricks)       # the aisle
+			box.call(-19, 10, -13, 19, 10, 13, _v.hushmoss, 0.25)       # and over the roof
+			box.call(-19, 0, -13, 19, 0, 13, air)
+			for px: int in [-15, -9, 9, 15]:                            # pillars, two rows
+				for pz: int in [-8, 0, 8]:
+					box.call(px, 0, pz, px, 9, pz, _v.underrock_bricks)
+					put.call(px, 10, pz, _v.polished_underrock)
+			box.call(-7, 0, -13, 7, 9, -11, _v.underrock_bricks)        # the frame at the head of the hall
+			box.call(-5, 0, -13, 5, 7, -11, _v.polished_underrock)
+			box.call(-4, 0, -12, 4, 6, -11, air)
+			box.call(-3, 0, -12, 3, 0, -12, _v.hushmoss)
+			put.call(0, -1, -12, _v.hush_heart)
+			for lp: Vector3i in [Vector3i(-6, 0, -9), Vector3i(6, 0, -9), Vector3i(-12, 0, -4), Vector3i(12, 0, 4),
+					Vector3i(-6, 0, 6), Vector3i(6, 0, -2), Vector3i(-17, 0, 0), Vector3i(17, 0, 0), Vector3i(0, 0, 10),
+					Vector3i(-11, 0, 11), Vector3i(11, 0, -11)]:
+				put.call(lp.x, lp.y, lp.z, _v.listener)
+			for wp: Vector3i in [Vector3i(-3, 0, -10), Vector3i(3, 0, -10), Vector3i(-12, 0, 6), Vector3i(12, 0, -6)]:
+				put.call(wp.x, wp.y, wp.z, _v.wailer)
+			for cp: Vector3i in [Vector3i(-18, 0, -12), Vector3i(18, 0, 12), Vector3i(-18, 0, 12), Vector3i(18, 0, -12)]:
+				chest.call(cp.x, cp.y, cp.z, "hushed_hall")
+				put.call(cp.x + (1 if cp.x < 0 else -1), cp.y, cp.z, _v.candle)
+			for ex: int in [-20, 20]:                                   # ways in at both ends (caves may meet them)
+				box.call(ex, 0, -1, ex, 3, 1, air)
+			box.call(-1, 0, 14, 1, 3, 14, air)
+		else:
+			m.wet = true
+			m.found = _v.tidestone; m.frad = 12; m.found_top = -1
+			m.ylo = -2; m.yhi = 16
+			box.call(-12, -1, -12, 12, -1, 12, _v.tidestone_bricks)     # the base
+			box.call(-12, 0, -12, 12, 6, 12, MIX_TIDE)                  # the lower tier
+			box.call(-11, 0, -11, 11, 5, 11, air)
+			box.call(-11, 6, -11, 11, 6, 11, _v.tidestone_bricks)
+			box.call(-3, 6, -3, 3, 6, 3, air)                           # a well up to the upper tier
+			box.call(-8, 7, -8, 8, 11, 8, MIX_TIDE)                     # the upper tier
+			box.call(-7, 7, -7, 7, 10, 7, air)
+			box.call(-8, 12, -8, 8, 12, 8, _v.dark_tidestone)
+			box.call(-4, 13, -4, 4, 14, 4, _v.tidestone_bricks)
+			box.call(-2, 0, 12, 2, 4, 12, air)                          # the doorway (+Z)
+			box.call(-1, 7, 8, 1, 9, 8, air)                            # an upper window
+			for c: Vector2i in [Vector2i(-7, -7), Vector2i(7, -7), Vector2i(-7, 7), Vector2i(7, 7)]:
+				box.call(c.x, 0, c.y, c.x, 4, c.y, _v.dark_tidestone)   # pillars, a lamp on each
+				put.call(c.x, 5, c.y, _v.tide_lamp)
+			for lp2: Vector3i in [Vector3i(0, 13, 0), Vector3i(-12, 3, 0), Vector3i(12, 3, 0), Vector3i(0, 3, -12)]:
+				put.call(lp2.x, lp2.y, lp2.z, _v.tide_lamp)
+			box.call(-11, 0, -4, -9, 2, 4, _v.dark_tidestone)          # the sop room (west)
+			box.call(-11, 0, -3, -10, 1, 3, _v.sop_block, 0.7)
+			box.call(-1, 0, -1, 1, 1, 1, _v.gold_block)                 # the gold core
+			box.call(-1, 0, -1, 1, 1, 1, _v.dark_tidestone, 0.3)
+			chest.call(-6, 7, -6, "tidewatch_temple")
+			chest.call(6, 7, 6, "tidewatch_temple")
+		_mutex.lock()
+		_t[key] = t
+		_meta[key] = m
+		_mutex.unlock()
+
+
+# ------------------------------------------------------------------ fixture: manor_gen.gd
+class ManorGen extends SiteGen:
+	## M150 the Old Manor (woodland mansion role; data tools/data_manor.py), only in worlds made with World.FEATURES
+	## "old_manors" (flag `on`, set by World). One per CELL x CELL regions at most: the first of six seeded regions in the
+	## cell that every older kind left empty (base kinds, the Sunken Keep's region, M147's deep kinds), whose spot is in
+	## the Shade Wood (a plain forest in a world made without the new biomes), on dry, fairly level land. In the region
+	## chain it comes after DeepGen and before SiteGen's kinds, so with the feature off nothing moves.
+	## A two-storey duskwood house on a cobblestone footing: a hall with a ladder up, a library and a dining room below,
+	## a gallery and two bedrooms above, four chests (loot "old_manor"), few lights. Its residents (Manor Stewards,
+	## Hexcallers) come out when a player first comes near (Manor.populate; meta "manors_manned").
+
+	const MANOR_KINDS := ["old_manor"]
+	const M_RADIUS := {"old_manor": 17}
+	const CELL := 6            ## regions per side of the square that may hold one manor
+	const HALF_X := 15         ## the house's half width (x) and depth (z)
+	const HALF_Z := 11
+	const MAX_SLOPE := 6       ## the corners may lie at most this far above or below the middle
+	## Where residents stand (relative to the house's floor middle): Manor Stewards and Hexcallers.
+	const STEWARD_SPOTS := [Vector3i(-10, 0, -5), Vector3i(10, 0, 5), Vector3i(0, 0, 6), Vector3i(-8, 6, 4), Vector3i(8, 6, -4)]
+	const CALLER_SPOTS := [Vector3i(-10, 6, -6), Vector3i(10, 6, 6)]
+
+	var on := false             ## "old_manors"
+	var _cells := {}            ## Vector2i cell -> Vector2i region (or INT_MAX for none)
+
+
+	func _init(p_st: Structures) -> void:
+		super(p_st)
+		var R = Registry
+		_v.dusk_planks = R.voxel_id("dusk_planks"); _v.dusk_log = R.voxel_id("dusk_log")
+		_v.glass = R.voxel_id("glass"); _v.red_carpet = R.voxel_id("red_carpet"); _v.candle = R.voxel_id("candle")
+		_v.ladder_n = R.voxel_id("ladder", 2)  # on the wall to -Z
+
+
+	func handles(kind: String) -> bool:
+		return M_RADIUS.has(kind)
+
+
+	# ------------------------------------------------------------------ placement
+	## An Old Manor for region (rx, rz), which the older kinds left empty, or {}.
+	func pick_manor(rx: int, rz: int) -> Dictionary:
+		if not on or gen.world_type == "flat":
+			return {}
+		var c := Vector2i(floori(rx / float(CELL)), floori(rz / float(CELL)))
+		if region_of_cell(c) != Vector2i(rx, rz):
+			return {}
+		var p := _spot(rx, rz, 610)
+		return _make("old_manor", p.x, gen.height_at(p.x, p.y) + 1, p.y, rx, rz, "old_manor", 0)
+
+
+	## The region of manor cell `c` holding its manor (Vector2i(INT_MAX, 0) for none).
+	func region_of_cell(c: Vector2i) -> Vector2i:
+		_mutex.lock()
+		var hit = _cells.get(c)
+		_mutex.unlock()
+		if hit != null:
+			return hit
+		var out := Vector2i(2147483647, 0)
+		for k in 6:
+			var h := WorldGen.hash3(c.x, 611 + k, c.y, gen.seed_value)
+			var r := Vector2i(c.x * CELL + h % CELL, c.y * CELL + (h >> 5) % CELL)
+			if not st.pick_base(r.x, r.y).is_empty():
+				continue
+			if st.sites and keep_region(Vector2i(floori(r.x / float(KEEP_CELL)), floori(r.y / float(KEEP_CELL)))) == r:
+				continue
+			if (st.deep_gen.hush or st.deep_gen.tidewatch) and not st.deep_gen.pick_deep(r.x, r.y).is_empty():
+				continue
+			if _suits(_spot(r.x, r.y, 610)):
+				out = r
+				break
+		_mutex.lock()
+		_cells[c] = out
+		_mutex.unlock()
+		return out
+
+
+	## Shade Wood (or a forest in a world without the new biomes), dry and fairly level under the whole house.
+	func _suits(p: Vector2i) -> bool:
+		var top := gen.height_at(p.x, p.y)
+		if top <= WorldGen.SEA_LEVEL + 2 or top > 100:
+			return false
+		var bi := gen.biome_at(p.x, p.y, top)
+		if bi != WorldGen.Biome.SHADE_WOOD and not (not gen.new_biomes and bi == WorldGen.Biome.FOREST):
+			return false
+		for q: Vector2i in [Vector2i(-HALF_X, -HALF_Z), Vector2i(HALF_X, -HALF_Z), Vector2i(-HALF_X, HALF_Z), Vector2i(HALF_X, HALF_Z)]:
+			var h := gen.height_at(p.x + q.x, p.y + q.y)
+			if absi(h - top) > MAX_SLOPE or h <= WorldGen.SEA_LEVEL:
+				return false
+		return true
+
+
+	## No tree grows in or right beside the house.
+	func blocks_tree(s: Dictionary, x: int, z: int) -> bool:
+		return absi(x - int(s.x)) <= HALF_X + 3 and absi(z - int(s.z)) <= HALF_Z + 3
+
+
+	# ------------------------------------------------------------------ stamping
+	## A cobblestone footing under the walls down to the ground, then the template.
+	func stamp(out: VoxelBuffer, origin: Vector3i, s: Dictionary) -> void:
+		var size := out.get_size()
+		if int(s.yhi) < origin.y or int(s.ylo) - 16 >= origin.y + size.y:
+			return
+		var base: Vector3i = s.pos
+		var cob: int = _v.cobblestone
+		for dz in range(-HALF_Z, HALF_Z + 1):
+			for dx in range(-HALF_X, HALF_X + 1):
+				var wx := base.x + dx
+				var wz := base.z + dz
+				if wx < origin.x or wz < origin.z or wx >= origin.x + size.x or wz >= origin.z + size.z:
+					continue
+				var lo := maxi(gen.height_at(wx, wz) + 1, origin.y)
+				var hi := mini(base.y - 1, origin.y + size.y)
+				if hi > lo:
+					out.fill_area(cob, Vector3i(wx - origin.x, lo - origin.y, wz - origin.z), Vector3i(wx - origin.x + 1, hi - origin.y, wz - origin.z + 1))
+		super.stamp(out, origin, s)
+
+
+	func _build(key: String) -> void:
+		if key != "old_manor":
+			super._build(key)
+			return
+		var t: Array = []
+		var m := {"chests": [], "ylo": -1, "yhi": 16}
+		var put := func(x: int, y: int, z: int, v: int, keep := 1.0) -> void: t.append([0, x, y, z, v, keep])
+		var box := func(x0: int, y0: int, z0: int, x1: int, y1: int, z1: int, v: int, keep := 1.0) -> void:
+			t.append([1, x0, y0, z0, x1, y1, z1, v, keep])
+		var chest := func(x: int, y: int, z: int, table: String) -> void:
+			t.append([0, x, y, z, int(_v.chest), 1.0])
+			m.chests.append([Vector3i(x, y, z), table])
+		var air: int = _v.air
+		var hx := HALF_X
+		var hz := HALF_Z
+		var planks: int = _v.dusk_planks
+		var log: int = _v.dusk_log
+		box.call(-hx - 2, 0, -hz - 2, hx + 2, 16, hz + 2, air)          # clear the ground, trees and hills
+		box.call(-hx, -1, -hz, hx, -1, hz, _v.cobblestone)              # the footing's top
+		box.call(-hx, 0, -hz, hx, 10, hz, planks)                        # the shell
+		box.call(-hx + 1, 0, -hz + 1, hx - 1, 4, hz - 1, air)            # the ground floor
+		box.call(-hx + 1, 6, -hz + 1, hx - 1, 10, hz - 1, air)           # the upper floor (floor at y 5)
+		box.call(-hx, 5, -hz, hx, 5, hz, _v.cobblestone)                # a band of stone between the storeys
+		box.call(-hx + 1, 5, -hz + 1, hx - 1, 5, hz - 1, planks)
+		for px: int in [-hx, -hx + 6, -3, 3, hx - 6, hx]:                # posts along the long walls and at the corners
+			for pz: int in [-hz, hz]:
+				box.call(px, 0, pz, px, 10, pz, log)
+		for pz2: int in [-hz, -hz + 6, hz - 6, hz]:
+			for px2: int in [-hx, hx]:
+				box.call(px2, 0, pz2, px2, 10, pz2, log)
+		for wx: int in [-12, -8, 8, 12]:                                  # windows, two rows
+			for wy: int in [2, 7]:
+				box.call(wx, wy, -hz, wx + 1, wy + 1, -hz, _v.glass)
+				box.call(wx, wy, hz, wx + 1, wy + 1, hz, _v.glass)
+		for wz: int in [-3, 1]:
+			for wy2: int in [2, 7]:
+				box.call(-hx, wy2, wz, -hx, wy2 + 1, wz + 1, _v.glass)
+				box.call(hx, wy2, wz, hx, wy2 + 1, wz + 1, _v.glass)
+		box.call(-1, 0, hz, 1, 2, hz, air)                              # the front door (+Z)
+		box.call(-1, -1, hz + 1, 1, -1, hz + 2, _v.cobblestone)          # its step
+		# ground floor: a hall in the middle, a library to the west, a dining room to the east
+		box.call(-5, 0, -hz + 1, -5, 4, hz - 1, planks)
+		box.call(5, 0, -hz + 1, 5, 4, hz - 1, planks)
+		box.call(-5, 0, -1, -5, 2, 1, air)
+		box.call(5, 0, -1, 5, 2, 1, air)
+		box.call(-1, 0, -hz + 2, 1, 0, hz - 2, _v.red_carpet)
+		box.call(-hx + 1, 0, -hz + 1, -hx + 1, 3, hz - 1, _v.bookshelf)   # the library's shelves
+		box.call(-13, 0, -hz + 1, -6, 3, -hz + 1, _v.bookshelf)
+		box.call(-11, 0, -4, -11, 2, 4, _v.bookshelf)
+		put.call(-8, 0, 0, _v.lectern)
+		chest.call(-13, 0, hz - 2, "old_manor")
+		box.call(8, 0, -2, 12, 0, 2, _v.dusk_planks)                    # the dining table
+		box.call(9, 0, -1, 11, 0, 1, _v.red_carpet)
+		put.call(10, 1, 0, _v.candle)
+		chest.call(13, 0, -hz + 2, "old_manor")
+		put.call(0, 3, 0, _v.lantern)
+		box.call(2, 0, -hz + 1, 2, 6, -hz + 1, _v.ladder_n)              # the ladder up (on the north wall, through the floor)
+		# upper floor: a gallery in the middle, two bedrooms
+		box.call(-6, 6, -hz + 1, -6, 10, hz - 1, planks)
+		box.call(6, 6, -hz + 1, 6, 10, hz - 1, planks)
+		box.call(-6, 6, -1, -6, 8, 1, air)
+		box.call(6, 6, -1, 6, 8, 1, air)
+		box.call(-hx + 1, 6, -hz + 1, -7, 6, -hz + 3, _v.red_carpet)
+		box.call(7, 6, hz - 3, hx - 1, 6, hz - 1, _v.red_carpet)
+		chest.call(-hx + 1, 6, hz - 1, "old_manor")
+		chest.call(hx - 1, 6, -hz + 1, "old_manor")
+		put.call(-4, 8, 0, _v.lantern)
+		put.call(4, 8, 0, _v.lantern)
+		for cx: int in [-4, 4]:
+			box.call(cx, 6, -6, cx, 7, -6, _v.bookshelf)
+		# the roof: stepped duskwood with a cobble ridge
+		box.call(-hx - 1, 11, -hz - 1, hx + 1, 11, hz + 1, planks)
+		box.call(-hx + 1, 12, -hz + 1, hx - 1, 12, hz - 1, planks)
+		box.call(-hx + 3, 13, -hz + 3, hx - 3, 13, hz - 3, planks)
+		box.call(-hx + 5, 14, -hz + 5, hx - 5, 14, hz - 5, _v.cobblestone)
+		_mutex.lock()
+		_t[key] = t
+		_meta[key] = m
+		_mutex.unlock()
+
+
+# ------------------------------------------------------------------ fixture: pack_sites.gd (game commit 2d9e3b4)
+class PackSites:
+	## M161 structures from runtime packs (data/structures.json, docs/PACKS.md): small block templates a pack places on
+	## the ground in the biomes it names, in regions no built-in structure took. Each is read and checked once
+	## (Packs.structures); here they are picked per region (seeded, so every chunk agrees) and stamped, clipped to the
+	## block being made, with chests that name their loot table (Structures.loot_at).
+
+	static var Registry: Reg  ## fixture: set by WorldGen._init
+	var st: Structures
+	var gen: WorldGen
+	var defs: Array = []   ## the checked templates: {id, name, biomes, chance, w, d, layers (bottom up), palette, loot, foundation}
+	var _vox := {}         ## per def index: char -> voxel id
+
+
+	func _init(p_st: Structures) -> void:
+		st = p_st
+		gen = p_st.gen
+		defs = _structures(Registry)  # fixture: Packs.structures
+		for i in defs.size():
+			var pal := {}
+			for ch: String in defs[i].palette:
+				pal[ch] = Registry.voxel_id(str(defs[i].palette[ch])) if str(defs[i].palette[ch]) != "air" else Registry.AIR
+			pal["."] = Registry.AIR
+			_vox[i] = pal
+
+
+	## Fixture stand-in for `Packs.structures` (game commit 2d9e3b4): the table's "pack_structures" entry instead of
+	## the packs' data/structures.json (already checked), with `w`, `d`, `biomes` and `loot` filled in as it does.
+	static func _structures(R: Reg) -> Array:
+		var out := []
+		for e: Dictionary in R.ids.get("pack_structures", []):
+			var t: Dictionary = e.duplicate(true)
+			var w := 0
+			var dd := 0
+			for layer: Array in t.layers:
+				dd = maxi(dd, layer.size())
+				for row: String in layer:
+					w = maxi(w, row.length())
+			t["w"] = w
+			t["d"] = dd
+			t["biomes"] = t.get("biomes", [])
+			t["loot"] = t.get("loot", {})
+			out.append(t)
+		return out
+
+
+	func handles(kind: String) -> bool:
+		return kind.begins_with("pack:")
+
+
+	static func radius_of(def: Dictionary) -> int:
+		return maxi(int(def.w), int(def.d)) / 2 + 2
+
+
+	## The pack structure for region (rx, rz) or {} (only called for regions nothing else took).
+	func pick(rx: int, rz: int) -> Dictionary:
+		for i in defs.size():
+			var def: Dictionary = defs[i]
+			if WorldGen.hashf(rx, 9100 + i, rz, gen.seed_value) >= float(def.chance):
+				continue
+			var h := WorldGen.hash3(rx, 9200 + i, rz, gen.seed_value)
+			var span := Structures.REGION - 2 * Structures.MARGIN
+			var x := rx * Structures.REGION + Structures.MARGIN + h % span
+			var z := rz * Structures.REGION + Structures.MARGIN + (h >> 8) % span
+			var top := gen.height_at(x, z)
+			if top <= WorldGen.SEA_LEVEL:
+				continue
+			var bi := WorldGen.biome_name(gen.biome_at(x, z, top))
+			if not (def.biomes as Array).is_empty() and not (bi in def.biomes) and not (WorldGen.biome_kin(gen.biome_at(x, z, top)) in def.biomes):
+				continue
+			var s := {"kind": "pack:" + str(def.id), "x": x, "y": top + 1, "z": z, "pos": Vector3i(x, top + 1, z),
+				"key": "%d,%d" % [rx, rz], "def": i, "chests": [], "loot": {}}
+			var x0 := x - int(def.w) / 2
+			var z0 := z - int(def.d) / 2
+			for ly in (def.layers as Array).size():
+				var rows: Array = def.layers[ly]
+				for j in rows.size():
+					var row: String = rows[j]
+					for k in row.length():
+						var ch := row[k]
+						if (def.loot as Dictionary).has(ch):
+							var c := Vector3i(x0 + k, top + 1 + ly, z0 + j)
+							s.chests.append(c)
+							s.loot[c] = str(def.loot[ch])
+			return s
 		return {}
-	func blocks_tree(_s: Dictionary, _x: int, _z: int) -> bool:
-		return false
-	func stamp(_out: VoxelBuffer, _origin: Vector3i, _s: Dictionary) -> void:
-		pass
+
+
+	func stamp(out: VoxelBuffer, origin: Vector3i, s: Dictionary) -> void:
+		var def: Dictionary = defs[int(s.def)]
+		var pal: Dictionary = _vox[int(s.def)]
+		var size := out.get_size()
+		var x0: int = int(s.x) - int(def.w) / 2
+		var z0: int = int(s.z) - int(def.d) / 2
+		var y0: int = s.y
+		if y0 + (def.layers as Array).size() < origin.y - 8 or y0 - 9 >= origin.y + size.y:
+			return
+		var found := str(def.get("foundation", ""))
+		var fv := Registry.voxel_id(found) if found != "" else 0
+		var bottom: Array = def.layers[0]
+		for j in bottom.size():
+			var row: String = bottom[j]
+			for k in row.length():
+				var wx := x0 + k
+				var wz := z0 + j
+				if wx < origin.x or wz < origin.z or wx >= origin.x + size.x or wz >= origin.z + size.z:
+					continue
+				if fv > 0 and row[k] != " ":  # fill down to the ground under the bottom layer
+					var ground := gen.height_at(wx, wz)
+					for y in range(maxi(ground + 1, y0 - 8), y0):
+						var ly := y - origin.y
+						if ly >= 0 and ly < size.y:
+							out.set_voxel(fv, wx - origin.x, ly, wz - origin.z)
+		for li in (def.layers as Array).size():
+			var y := y0 + li
+			var ly := y - origin.y
+			if ly < 0 or ly >= size.y:
+				continue
+			var rows: Array = def.layers[li]
+			for j in rows.size():
+				var wz := z0 + j
+				if wz < origin.z or wz >= origin.z + size.z:
+					continue
+				var row: String = rows[j]
+				for k in row.length():
+					var wx := x0 + k
+					if wx < origin.x or wx >= origin.x + size.x:
+						continue
+					var ch := row[k]
+					if ch == " ":
+						continue
+					if pal.has(ch):
+						out.set_voxel(int(pal[ch]), wx - origin.x, ly, wz - origin.z)

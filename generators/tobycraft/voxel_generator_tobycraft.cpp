@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -2455,7 +2456,24 @@ struct VoxelGeneratorTobyCraft::State {
 		SK_MINESHAFT,
 		SK_HAMLET,
 		SK_WITCH_HUT,
-		SK_COUNT
+		SK_COUNT, // the kinds `Structures._build` makes templates for end here
+		// `SiteGen.KINDS`
+		SK_SAND_TEMPLE,
+		SK_JUNGLE_SHRINE,
+		SK_PROVING_HALLS,
+		SK_SUNKEN_KEEP,
+		SK_ABANDONED_CAMP,
+		SK_SNOW_HUT,
+		SK_SHIPWRECK,
+		SK_OCEAN_RUIN,
+		SK_FALLEN_GATE,
+		// `DeepGen.DEEP_KINDS`
+		SK_HUSHED_HALL,
+		SK_TIDEWATCH_TEMPLE,
+		// `ManorGen.MANOR_KINDS`
+		SK_OLD_MANOR,
+		// `PackSites` ("pack:<id>"; `Structure::pack` says which)
+		SK_PACK
 	};
 
 	struct House {
@@ -2484,6 +2502,16 @@ struct VoxelGeneratorTobyCraft::State {
 		StructKind kind = SK_NONE;
 		int x = 0, y = 0, z = 0;
 		std::shared_ptr<const Hamlet> hamlet;
+		// `SiteGen._make` (site, deep and manor kinds): the template, its turn and height span, and the jungle
+		// shrine's carved hints ("extra").
+		int tpl = -1;
+		int rot = 0;
+		int ylo = 0, yhi = 0;
+		bool wet = false;
+		int extra_n = 0;
+		Vector3i extra_pos[3];
+		int extra_v[3] = { 0, 0, 0 };
+		int pack = -1; // index into `pack_defs`
 	};
 
 	// A template entry: [dx, dy, dz, voxel or -1 (brick mix) or -2 (cobble mix), keep].
@@ -2535,6 +2563,12 @@ struct VoxelGeneratorTobyCraft::State {
 	bool mineshafts = false;
 	bool hamlets = false;
 	bool witch_huts = false;
+	bool sites = false; // Structures.sites ("explorer_sites")
+	bool sifting = false; // Structures.sifting
+	bool fallen_gates = false; // SiteGen.fallen_gates
+	bool tidewatch = false; // DeepGen.tidewatch (DeepGen.hush is `hush`: the game's "the_hush" sets both)
+	bool burrow_mites = false; // DeepGen.mites
+	bool old_manors = false; // ManorGen.on
 
 	// `Structures._v`
 	struct {
@@ -2630,6 +2664,7 @@ struct VoxelGeneratorTobyCraft::State {
 				}
 			}
 		}
+		load_sites(d);
 	}
 
 	// `Structures._build`
@@ -2816,8 +2851,33 @@ struct VoxelGeneratorTobyCraft::State {
 		}
 	}
 
-	static inline int radius_of(StructKind kind) {
-		switch (kind) {
+	// `Structures._radius` (with `SiteGen.RADIUS`, `DeepGen.D_RADIUS`, `ManorGen.M_RADIUS` and `PackSites.radius_of`).
+	int radius_of(const Structure &s) const {
+		switch (s.kind) {
+			case SK_SAND_TEMPLE:
+				return 10;
+			case SK_JUNGLE_SHRINE:
+				return 11;
+			case SK_PROVING_HALLS:
+				return 16;
+			case SK_SUNKEN_KEEP:
+				return 20;
+			case SK_ABANDONED_CAMP:
+			case SK_SNOW_HUT:
+				return 6;
+			case SK_SHIPWRECK:
+				return 10;
+			case SK_OCEAN_RUIN:
+			case SK_FALLEN_GATE:
+				return 5;
+			case SK_HUSHED_HALL:
+				return 22;
+			case SK_TIDEWATCH_TEMPLE:
+				return 14;
+			case SK_OLD_MANOR:
+				return 17;
+			case SK_PACK:
+				return pack_defs[s.pack].radius;
 			case SK_RUIN:
 				return 6;
 			case SK_MINESHAFT:
@@ -2839,7 +2899,7 @@ struct VoxelGeneratorTobyCraft::State {
 		return floori(v / REGION);
 	}
 
-	// `Structures.in_region` (`_pick`: the deep, manor and site kinds of #26 go after `pick_base` here).
+	// `Structures.in_region`
 	Structure in_region(int64_t rx, int64_t rz) const {
 		const int64_t key = static_cast<int64_t>((static_cast<uint64_t>(rx) << 32) ^ static_cast<uint32_t>(rz));
 		{
@@ -2849,9 +2909,33 @@ struct VoxelGeneratorTobyCraft::State {
 				return it->second;
 			}
 		}
-		const Structure s = pick_base(rx, rz);
+		const Structure s = pick(rx, rz);
 		std::lock_guard<std::mutex> lock(region_mutex);
 		region_cache.emplace(key, s);
+		return s;
+	}
+
+	// `Structures._pick`
+	Structure pick(int64_t rx, int64_t rz) const {
+		Structure s = pick_base(rx, rz);
+		if (s.kind == SK_NONE && (hush || tidewatch) && structures_enabled) {
+			const Structure d = pick_deep(rx, rz);
+			if (d.kind != SK_NONE) {
+				return d;
+			}
+		}
+		if (s.kind == SK_NONE && old_manors && structures_enabled) {
+			const Structure mn = pick_manor(rx, rz);
+			if (mn.kind != SK_NONE) {
+				return mn;
+			}
+		}
+		if (s.kind == SK_NONE && sites && structures_enabled) {
+			s = pick_site(rx, rz);
+		}
+		if (s.kind == SK_NONE && !pack_defs.empty() && structures_enabled) {
+			return pick_pack(rx, rz);
+		}
 		return s;
 	}
 
@@ -2954,12 +3038,12 @@ struct VoxelGeneratorTobyCraft::State {
 		return s;
 	}
 
-	// `Structures.blocks_tree` (with only the hamlet and witch hut kinds; #26 adds sites and manors).
+	// `Structures.blocks_tree`
 	bool blocks_tree(int64_t x, int64_t z) const {
-		if (!hamlets && !witch_huts) {
+		if (!hamlets && !witch_huts && !sites && !old_manors) {
 			return false;
 		}
-		const int reach = 6;
+		const int reach = old_manors ? 20 : (sites ? 14 : 6);
 		const int64_t ax = region_of(static_cast<double>(x - reach));
 		const int64_t az = region_of(static_cast<double>(z - reach));
 		const int64_t bx = region_of(static_cast<double>(x + reach));
@@ -2971,6 +3055,15 @@ struct VoxelGeneratorTobyCraft::State {
 					return true;
 				}
 				if (s.kind == SK_WITCH_HUT && std::abs(x - s.x) <= 5 && std::abs(z - s.z) <= 5) {
+					return true;
+				}
+				if (is_site_kind(s.kind) && site_blocks_tree(s, x, z)) {
+					return true;
+				}
+				if (s.kind == SK_OLD_MANOR && std::abs(x - s.x) <= M_HALF_X + 3 && std::abs(z - s.z) <= M_HALF_Z + 3) {
+					return true;
+				}
+				if (s.kind == SK_PACK && std::abs(x - s.x) <= radius_of(s) && std::abs(z - s.z) <= radius_of(s)) {
 					return true;
 				}
 			}
@@ -3262,15 +3355,35 @@ struct VoxelGeneratorTobyCraft::State {
 				if (s.kind == SK_NONE) {
 					continue;
 				}
-				const int rad = radius_of(s.kind);
+				const int rad = radius_of(s);
 				if (s.x + rad < origin.x || s.x - rad >= origin.x + size.x || s.z + rad < origin.z ||
 						s.z - rad >= origin.z + size.z) {
 					continue;
 				}
-				// #26: deep halls, manors and explorer sites are stamped here, in that order.
+				if (s.kind == SK_HUSHED_HALL || s.kind == SK_TIDEWATCH_TEMPLE) {
+					site_stamp(out, origin, s);
+					continue;
+				}
+				if (s.kind == SK_PACK) {
+					pack_stamp(out, origin, s);
+					continue;
+				}
+				if (s.kind == SK_OLD_MANOR) {
+					manor_stamp(out, origin, s);
+					continue;
+				}
+				if (is_site_kind(s.kind)) {
+					site_stamp(out, origin, s);
+					if (burrow_mites && s.kind == SK_SUNKEN_KEEP) { // burrow mites in some of its bricks
+						infest(out, origin, s);
+					}
+					continue;
+				}
 				if (s.kind == SK_HAMLET) {
 					stamp_hamlet(out, origin, s);
-					// #26: sifting gravel round the well.
+					if (sifting) { // sifting gravel round the well
+						hamlet_sifting(out, origin, s);
+					}
 					continue;
 				}
 				if (s.y + 14 < origin.y || s.y - 10 >= origin.y + size.y) {
@@ -3304,7 +3417,7 @@ struct VoxelGeneratorTobyCraft::State {
 			}
 		}
 		if (is_surface_kind(s.kind)) { // foundations down to the ground
-			const int rad = radius_of(s.kind);
+			const int rad = radius_of(s);
 			for (int dz = -rad; dz < rad + 1; ++dz) {
 				for (int dx = -rad; dx < rad + 1; ++dx) {
 					const int wx = s.x + dx;
@@ -3341,7 +3454,9 @@ struct VoxelGeneratorTobyCraft::State {
 			}
 			out.set_voxel(v, l.x, l.y, l.z, ch);
 		}
-		// #26: sifting blocks in ruins.
+		if (sifting && s.kind == SK_RUIN) {
+			ruin_sifting(out, origin, s);
+		}
 	}
 
 	// `Hamlets._outside`
@@ -3573,6 +3688,1351 @@ struct VoxelGeneratorTobyCraft::State {
 		}
 	}
 
+	// ---------------------------------------------------------------- sites (site_gen.gd, deep_gen.gd, manor_gen.gd,
+	// pack_sites.gd)
+
+	// `SiteGen` constants.
+	static constexpr int KEEP_CELL = 8;
+	static constexpr double HALLS_CHANCE = 0.14;
+	static constexpr int MIX_BRICK = -1;
+	static constexpr int MIX_COBBLE = -2;
+	static constexpr int MIX_SAND = -3;
+	static constexpr int MIX_COPPER = -4;
+	static constexpr int MIX_MOSS = -5;
+	// `DeepGen` constants.
+	static constexpr int HALL_CELL = 5;
+	static constexpr int TIDE_CELL = 6;
+	static constexpr int HALL_Y = -46;
+	static constexpr int TIDE_MIN_DEPTH = 18;
+	static constexpr int MIX_UNDER = -20;
+	static constexpr int MIX_TIDE = -21;
+	static constexpr double INFEST = 0.12;
+	// `ManorGen` constants.
+	static constexpr int M_CELL = 6;
+	static constexpr int M_HALF_X = 15;
+	static constexpr int M_HALF_Z = 11;
+	static constexpr int M_MAX_SLOPE = 6;
+	static constexpr int NO_REGION = 2147483647; // `Vector2i(2147483647, 0)`: a cell with none
+
+	// `SiteGen.CAMP`: biome name -> [wood, tent wool colour or "" for white].
+	static constexpr int CAMP_COUNT = 13;
+	static const char *const *camp_entry(int i) {
+		static const char *const camp[CAMP_COUNT][3] = {
+			{ "grassland", "oak", "" },
+			{ "forest", "oak", "green" },
+			{ "birch_forest", "birch", "brown" },
+			{ "coniferous", "pine", "brown" },
+			{ "jungle", "jungle", "green" },
+			{ "savanna", "acacia", "orange" },
+			{ "desert", "acacia", "yellow" },
+			{ "maple_forest", "maple", "red" },
+			{ "blossom_grove", "blossom", "pink" },
+			{ "shade_wood", "dusk", "grey" },
+			{ "dappled_forest", "poplar", "green" },
+			{ "redrock_mesa", "acacia", "orange" },
+			{ "mountains", "pine", "grey" },
+		};
+		return camp[i];
+	}
+
+	// `WorldGen.BIOME_NAMES`
+	static const char *biome_name(int b) {
+		static const char *const names[BIOME_COUNT] = { "ocean", "beach", "grassland", "forest", "birch_forest",
+			"coniferous", "jungle", "savanna", "desert", "tundra", "swamp", "mountains", "maple_forest",
+			"blossom_grove", "mangrove_mire", "shade_wood", "redrock_mesa", "fungal_isle", "frost_spires",
+			"dappled_forest", "river", "deep_ocean", "meadow", "flower_field", "windswept_hills", "old_pinewood",
+			"snowy_pinewood", "stony_shore", "sparse_jungle" };
+		return names[b];
+	}
+
+	// `WorldGen.biome_kin`: a new biome's parent (`BIOME_PARENT`), else the biome itself.
+	static int biome_kin(int b) {
+		switch (b) {
+			case BLOSSOM_GROVE:
+				return BIRCH_FOREST;
+			case MANGROVE_MIRE:
+				return SWAMP;
+			case SHADE_WOOD:
+			case DAPPLED_FOREST:
+				return FOREST;
+			case REDROCK_MESA:
+				return DESERT;
+			case FUNGAL_ISLE:
+			case MEADOW:
+			case FLOWER_FIELD:
+				return GRASSLAND;
+			case FROST_SPIRES:
+				return TUNDRA;
+			case RIVER:
+			case STONY_SHORE:
+				return BEACH;
+			case DEEP_OCEAN:
+				return OCEAN;
+			case WINDSWEPT_HILLS:
+				return MOUNTAINS;
+			case OLD_PINEWOOD:
+			case SNOWY_PINEWOOD:
+				return CONIFEROUS;
+			case SPARSE_JUNGLE:
+				return JUNGLE;
+			default:
+				return b;
+		}
+	}
+
+	// A template op: [0, x, y, z, v, keep] one block, [1, x0, y0, z0, x1, y1, z1, v, keep] a box, [2, x, dy, z, v,
+	// keep] one block at the ground's height + dy.
+	struct SiteOp {
+		int type;
+		int a[6];
+		int v;
+		double keep;
+	};
+
+	// A template of `SiteGen._t` with the parts of its `_meta` generation reads.
+	struct SiteTpl {
+		std::vector<SiteOp> ops;
+		bool has_found = false;
+		int found = 0, frad = 0, found_top = 0;
+		int ylo = -1, yhi = 10;
+		bool wet = false;
+		std::vector<Vector3i> levers;
+	};
+
+	// `SiteGen._v`, `DeepGen._v` and `ManorGen._v` (the blocks `Structures._v` does not have).
+	struct {
+		int water, chiseled, sandstone, cut_sandstone, lantern, plate, keg, flinger_w, lever, ladder, trapdoor_top,
+				snow, white_carpet, furnace, workbench, cauldron, iron_bars, campfire_cold, bookshelf, lectern,
+				trial_cage, vault, star_gate, polished_stone, polished_underrock, cut_copper, weathered_cut_copper,
+				verdigris_cut_copper, yellow_clay, orange_clay, blue_clay, sifting_sand, sifting_gravel, worn_gate,
+				basalt;
+		int underrock_bricks, cobbled_underrock, hushmoss, listener, wailer, hush_heart, candle, tidestone,
+				tidestone_bricks, dark_tidestone, tide_lamp, sop_block, gold_block, inf_bricks, inf_mossy, inf_cracked;
+		int dusk_planks, dusk_log, glass, red_carpet;
+	} xv;
+
+	// Every template `SiteGen._build` (and DeepGen's, ManorGen's) can make, built up front.
+	std::vector<SiteTpl> site_tpls;
+	int tpl_sand_temple, tpl_jungle_shrine, tpl_proving_halls, tpl_sunken_keep, tpl_fallen_gate, tpl_snow_hut,
+			tpl_hushed_hall, tpl_tidewatch, tpl_manor;
+	int tpl_shipwreck[3]; // by `Seabed.kind_at`: warm, temperate, cold
+	int tpl_ocean_ruin[2]; // not warm, warm
+	int tpl_camp[CAMP_COUNT][2]; // gravel, sand
+
+	// A pack's structure template (`Packs.structures`), as `PackSites` reads it.
+	struct PackDef {
+		double chance = 0.0;
+		int w = 0, d = 0;
+		int radius = 2;
+		std::vector<std::vector<String>> layers; // bottom up, rows of characters
+		std::unordered_map<char32_t, int> palette; // character -> voxel ("." is air)
+		int foundation = 0;
+		bool biome_ok[BIOME_COUNT];
+	};
+	std::vector<PackDef> pack_defs;
+
+	mutable std::unordered_map<int64_t, Vector2i> keep_cells; // SiteGen._keep_cells
+	mutable std::unordered_map<int64_t, Vector2i> deep_cells; // DeepGen._cells (kind in the key's low bit)
+	mutable std::unordered_map<int64_t, Vector2i> manor_cells; // ManorGen._cells
+	mutable std::mutex cell_mutex;
+
+	static inline int64_t cell_key(int64_t cx, int64_t cz) {
+		return static_cast<int64_t>((static_cast<uint64_t>(cx) << 32) ^ static_cast<uint32_t>(cz));
+	}
+
+	// `Registry.voxel_id(id, state)` over the block id table.
+	static int vid(const Dictionary &d, const String &name, int state = 0) {
+		if (state != 0) {
+			const String key = name + ":" + String::num_int64(state);
+			if (d.has(key)) {
+				return d.get(key, 0);
+			}
+		}
+		return d.get(name, 0);
+	}
+
+	static inline bool is_site_kind(StructKind k) {
+		return k >= SK_SAND_TEMPLE && k <= SK_FALLEN_GATE;
+	}
+
+	void load_sites(const Dictionary &d) {
+		xv.water = vid(d, "water", 7);
+		xv.chiseled = vid(d, "chiseled_stone_bricks");
+		xv.sandstone = vid(d, "sandstone");
+		xv.cut_sandstone = vid(d, "cut_sandstone");
+		xv.lantern = vid(d, "lantern");
+		xv.plate = vid(d, "stone_pressure_plate");
+		xv.keg = vid(d, "powder_keg");
+		xv.flinger_w = vid(d, "flinger", 1);
+		xv.lever = vid(d, "lever");
+		xv.ladder = vid(d, "ladder", 2);
+		xv.trapdoor_top = vid(d, "oak_trapdoor", 4);
+		xv.snow = vid(d, "snow_block");
+		xv.white_carpet = vid(d, "white_carpet");
+		xv.furnace = vid(d, "furnace");
+		xv.workbench = vid(d, "workbench");
+		xv.cauldron = vid(d, "cauldron");
+		xv.iron_bars = vid(d, "iron_bars");
+		xv.campfire_cold = vid(d, "campfire_cold");
+		xv.bookshelf = vid(d, "bookshelf");
+		xv.lectern = vid(d, "lectern");
+		xv.trial_cage = vid(d, "trial_cage");
+		xv.vault = vid(d, "vault");
+		xv.star_gate = vid(d, "star_gate_frame");
+		xv.polished_stone = vid(d, "polished_stone");
+		xv.polished_underrock = vid(d, "polished_underrock");
+		xv.cut_copper = vid(d, "cut_copper");
+		xv.weathered_cut_copper = vid(d, "weathered_cut_copper");
+		xv.verdigris_cut_copper = vid(d, "verdigris_cut_copper");
+		xv.yellow_clay = vid(d, "yellow_fired_clay");
+		xv.orange_clay = vid(d, "orange_fired_clay");
+		xv.blue_clay = vid(d, "blue_fired_clay");
+		xv.sifting_sand = vid(d, "sifting_sand");
+		xv.sifting_gravel = vid(d, "sifting_gravel");
+		xv.worn_gate = vid(d, "star_gate_frame_worn");
+		xv.basalt = vid(d, "basalt");
+		xv.underrock_bricks = vid(d, "underrock_bricks");
+		xv.cobbled_underrock = vid(d, "cobbled_underrock");
+		xv.hushmoss = vid(d, "hushmoss");
+		xv.listener = vid(d, "listener");
+		xv.wailer = vid(d, "wailer", 1);
+		xv.hush_heart = vid(d, "hush_heart");
+		xv.candle = vid(d, "candle");
+		xv.tidestone = vid(d, "tidestone");
+		xv.tidestone_bricks = vid(d, "tidestone_bricks");
+		xv.dark_tidestone = vid(d, "dark_tidestone");
+		xv.tide_lamp = vid(d, "tide_lamp");
+		xv.sop_block = vid(d, "sop_block");
+		xv.gold_block = vid(d, "gold_block");
+		xv.inf_bricks = vid(d, "infested_stone_bricks");
+		xv.inf_mossy = vid(d, "infested_mossy_stone_bricks");
+		xv.inf_cracked = vid(d, "infested_cracked_stone_bricks");
+		xv.dusk_planks = vid(d, "dusk_planks");
+		xv.dusk_log = vid(d, "dusk_log");
+		xv.glass = vid(d, "glass");
+		xv.red_carpet = vid(d, "red_carpet");
+
+		site_tpls.clear();
+		tpl_sand_temple = build_site(d, SK_SAND_TEMPLE, "", "", false);
+		tpl_jungle_shrine = build_site(d, SK_JUNGLE_SHRINE, "", "", false);
+		tpl_proving_halls = build_site(d, SK_PROVING_HALLS, "", "", false);
+		tpl_sunken_keep = build_site(d, SK_SUNKEN_KEEP, "", "", false);
+		tpl_fallen_gate = build_site(d, SK_FALLEN_GATE, "", "", false);
+		tpl_snow_hut = build_site(d, SK_SNOW_HUT, "", "", false);
+		tpl_hushed_hall = build_site(d, SK_HUSHED_HALL, "", "", false);
+		tpl_tidewatch = build_site(d, SK_TIDEWATCH_TEMPLE, "", "", false);
+		tpl_manor = build_site(d, SK_OLD_MANOR, "", "", false);
+		tpl_shipwreck[0] = build_site(d, SK_SHIPWRECK, "jungle", "", true);
+		tpl_shipwreck[1] = build_site(d, SK_SHIPWRECK, "oak", "", false);
+		tpl_shipwreck[2] = build_site(d, SK_SHIPWRECK, "pine", "", false);
+		tpl_ocean_ruin[0] = build_site(d, SK_OCEAN_RUIN, "", "", false);
+		tpl_ocean_ruin[1] = build_site(d, SK_OCEAN_RUIN, "", "", true);
+		for (int i = 0; i < CAMP_COUNT; ++i) {
+			const char *const *c = camp_entry(i);
+			tpl_camp[i][0] = build_site(d, SK_ABANDONED_CAMP, c[1], c[2], false);
+			tpl_camp[i][1] = build_site(d, SK_ABANDONED_CAMP, c[1], c[2], true);
+		}
+	}
+
+	// `SiteGen._build`, `DeepGen._build`, `ManorGen._build`: the template of `kind`; `wood` and `colour` are the
+	// shipwreck's and camp's key parts, `sand` the sifting block (shipwreck, camp) or warm sea (ocean ruin).
+	int build_site(const Dictionary &d, StructKind kind, const String &wood, const String &colour, bool sand) {
+		SiteTpl t;
+		auto put = [&t](int x, int y, int z, int v, double keep = 1.0) {
+			t.ops.push_back(SiteOp{ 0, { x, y, z, 0, 0, 0 }, v, keep });
+		};
+		auto box = [&t](int x0, int y0, int z0, int x1, int y1, int z1, int v, double keep = 1.0) {
+			t.ops.push_back(SiteOp{ 1, { x0, y0, z0, x1, y1, z1 }, v, keep });
+		};
+		auto gput = [&t](int x, int dy, int z, int v, double keep = 1.0) {
+			t.ops.push_back(SiteOp{ 2, { x, dy, z, 0, 0, 0 }, v, keep });
+		};
+		const int chest = sv.chest;
+		auto found = [&t](int v, int frad, int top) {
+			t.has_found = true;
+			t.found = v;
+			t.frad = frad;
+			t.found_top = top;
+		};
+		switch (kind) {
+			case SK_SAND_TEMPLE: {
+				found(xv.sandstone, 9, -10);
+				t.ylo = -11;
+				t.yhi = 10;
+				box(-9, -10, -9, 9, -1, 9, xv.sandstone);
+				box(-9, 0, -9, 9, 5, 9, MIX_SAND);
+				box(-8, 0, -8, 8, 5, 8, AIR);
+				box(-9, 6, -9, 9, 6, 9, xv.sandstone);
+				box(-7, 7, -7, 7, 7, 7, xv.sandstone);
+				box(-4, 8, -4, 4, 8, 4, xv.cut_sandstone);
+				box(-1, 0, 9, 1, 3, 9, AIR);
+				for (const int tx : { -7, 7 }) {
+					box(tx - 2, 6, 5, tx + 2, 11, 9, MIX_SAND);
+					box(tx - 1, 6, 6, tx + 1, 10, 8, AIR);
+					put(tx, 8, 9, AIR);
+					put(tx, 9, 9, AIR);
+					box(tx - 1, 7, 6, tx + 1, 7, 8, xv.sandstone);
+				}
+				const int corners[4][2] = { { -4, -4 }, { 4, -4 }, { -4, 4 }, { 4, 4 } };
+				for (const auto &c : corners) {
+					box(c[0], 0, c[1], c[0], 5, c[1], xv.cut_sandstone);
+				}
+				box(-2, -1, -2, 2, -1, 2, xv.yellow_clay);
+				box(-1, -1, -1, 1, -1, 1, xv.orange_clay);
+				put(0, -1, 0, xv.blue_clay);
+				box(-2, -7, -2, 2, -3, 2, AIR);
+				const int chests[4][3] = { { 0, -7, 2 }, { 0, -7, -2 }, { 2, -7, 0 }, { -2, -7, 0 } };
+				for (const auto &c : chests) {
+					put(c[0], c[1], c[2], chest);
+				}
+				put(0, -7, 0, xv.plate);
+				box(-1, -9, -1, 1, -9, 1, xv.keg);
+				const int sifts[5][3] = { { -6, -1, -6 }, { 6, -1, -6 }, { -6, -1, 5 }, { 2, -8, 2 }, { -2, -8, -2 } };
+				for (const auto &q : sifts) {
+					put(q[0], q[1], q[2], xv.sifting_sand, q[1] == -1 ? 0.75 : 1.0);
+				}
+				put(-8, 0, -8, sv.torch);
+				put(8, 0, -8, sv.torch);
+			} break;
+			case SK_JUNGLE_SHRINE: {
+				found(sv.mossy_cobblestone, 7, -1);
+				t.ylo = -2;
+				t.yhi = 10;
+				box(-6, -1, -7, 6, 7, 7, MIX_MOSS);
+				box(-5, 0, -6, 5, 5, 1, AIR);
+				box(-4, 8, -5, 4, 8, 5, MIX_MOSS);
+				box(-2, 9, -3, 2, 9, 3, MIX_MOSS);
+				box(0, 0, 2, 0, 2, 7, AIR);
+				put(0, 0, 4, xv.plate);
+				put(1, 0, 4, xv.flinger_w);
+				put(-4, 0, 0, sv.torch);
+				put(4, 0, 0, sv.torch);
+				t.levers = { Vector3i(-2, 0, -4), Vector3i(0, 0, -4), Vector3i(2, 0, -4) };
+				for (const Vector3i &lv : t.levers) {
+					put(lv.x, lv.y, lv.z, xv.lever);
+				}
+				box(-11, -1, -5, -6, 4, -1, MIX_MOSS);
+				box(-10, 0, -4, -7, 2, -2, AIR);
+				put(-6, 0, -3, sv.mossy_stone_bricks);
+				put(-6, 1, -3, sv.mossy_stone_bricks);
+				put(-10, 0, -3, chest);
+				put(-10, 0, -4, chest);
+				put(-8, 0, -2, sv.torch);
+				put(4, -1, -5, xv.sifting_gravel);
+			} break;
+			case SK_PROVING_HALLS: {
+				t.ylo = -2;
+				t.yhi = 8;
+				box(-8, -1, -8, 8, 7, 8, MIX_COPPER);
+				box(-7, 0, -7, 7, 6, 7, AIR);
+				box(-7, -1, -7, 7, -1, 7, xv.polished_stone);
+				box(-2, -1, -2, 2, -1, 2, xv.cut_copper);
+				const int corners[4][2] = { { -4, -4 }, { 4, -4 }, { -4, 4 }, { 4, 4 } };
+				for (const auto &c : corners) {
+					box(c[0], 0, c[1], c[0], 6, c[1], xv.cut_copper);
+				}
+				const int lamps[6][2] = { { -6, 0 }, { 6, 0 }, { 0, -6 }, { 0, 6 }, { -6, -6 }, { 6, 6 } };
+				for (const auto &lp : lamps) {
+					put(lp[0], 0, lp[1], xv.lantern);
+				}
+				put(-3, 0, 0, xv.trial_cage);
+				put(3, 0, 0, xv.trial_cage);
+				put(-1, 0, -7, xv.vault);
+				put(1, 0, -7, xv.vault);
+				for (const int sx : { 1, -1 }) {
+					box(sx * 9, -1, -4, sx * 15, 5, 4, MIX_COPPER);
+					box(sx * 10, 0, -3, sx * 14, 4, 3, AIR);
+					box(sx * 10, -1, -3, sx * 14, -1, 3, xv.polished_stone);
+					box(sx * 8, 0, -1, sx * 9, 2, 1, AIR);
+					put(sx * 14, 0, -3, chest);
+					put(sx * 14, 0, 3, chest);
+					put(sx * 12, 0, 0, xv.lantern);
+				}
+			} break;
+			case SK_SUNKEN_KEEP: {
+				t.ylo = -2;
+				t.yhi = 9;
+				box(-6, -1, -6, 6, 6, 6, MIX_BRICK);
+				box(-5, 0, -5, 5, 5, 5, AIR);
+				put(0, 0, 0, sv.monster_cage);
+				const int tcs[4][2] = { { -4, -4 }, { 4, -4 }, { -4, 4 }, { 4, 4 } };
+				for (const auto &tc : tcs) {
+					put(tc[0], 0, tc[1], sv.torch);
+				}
+				box(8, -1, -6, 20, 7, 6, MIX_BRICK);
+				box(9, 0, -5, 19, 6, 5, AIR);
+				box(9, 0, -5, 19, 3, -5, xv.bookshelf);
+				box(9, 0, 5, 19, 3, 5, xv.bookshelf);
+				box(19, 0, -4, 19, 3, 4, xv.bookshelf);
+				box(12, 0, -2, 12, 2, 2, xv.bookshelf);
+				box(16, 0, -2, 16, 2, 2, xv.bookshelf);
+				put(10, 0, -4, chest);
+				put(18, 0, 4, chest);
+				put(14, 0, 0, xv.lectern);
+				put(10, 0, 4, sv.torch);
+				put(18, 0, -4, sv.torch);
+				box(6, 0, -1, 8, 2, 1, AIR);
+				box(-20, -1, -7, -8, 8, 7, MIX_BRICK);
+				box(-19, 0, -6, -9, 7, 6, AIR);
+				box(-17, 0, -3, -11, 0, 3, sv.stone_bricks);
+				for (int gx = -16; gx < -11; ++gx) {
+					for (int gz = -2; gz < 3; ++gz) {
+						const bool ring = gx == -16 || gx == -12 || gz == -2 || gz == 2;
+						const bool corner = (gx == -16 || gx == -12) && (gz == -2 || gz == 2);
+						if (ring && !corner) {
+							put(gx, 1, gz, xv.star_gate);
+						} else if (!ring) {
+							put(gx, 1, gz, xv.polished_underrock);
+						}
+					}
+				}
+				put(-18, 0, -5, sv.torch);
+				put(-18, 0, 5, sv.torch);
+				box(-8, 0, -1, -6, 2, 1, AIR);
+				box(-4, -1, 7, 4, 5, 14, MIX_BRICK);
+				box(-3, 0, 8, 3, 4, 13, AIR);
+				box(-1, 0, 6, 1, 2, 7, AIR);
+				box(-3, 0, 10, 3, 3, 10, xv.iron_bars);
+				box(0, 0, 10, 0, 1, 10, AIR);
+				put(2, 0, 12, chest);
+				put(-2, 0, 12, chest);
+			} break;
+			case SK_SHIPWRECK: {
+				const int planks = vid(d, wood + "_planks");
+				const int log = vid(d, wood + "_log");
+				const int sift = sand ? xv.sifting_sand : xv.sifting_gravel;
+				t.wet = true;
+				t.ylo = -1;
+				t.yhi = 11;
+				box(-6, 0, -1, 6, 0, 1, planks);
+				box(-7, 1, -2, 7, 3, -2, planks, 0.85);
+				box(-7, 1, 2, 7, 3, 2, planks, 0.85);
+				box(-7, 1, -1, -7, 3, 1, planks);
+				box(7, 1, -1, 7, 3, 1, planks);
+				box(-6, 1, -1, 6, 3, 1, AIR);
+				box(-6, 4, -2, 6, 4, 2, planks, 0.6);
+				box(0, 5, 0, 0, 10, 0, log, 0.75);
+				box(4, 5, -2, 7, 7, 2, planks, 0.8);
+				box(5, 5, -1, 6, 6, 1, AIR);
+				put(-5, 1, 0, chest);
+				put(6, 5, 0, chest);
+				gput(3, -1, 5, sift, 0.8);
+				gput(-4, -1, -5, sift, 0.8);
+			} break;
+			case SK_OCEAN_RUIN: {
+				const int mat = sand ? MIX_SAND : MIX_BRICK;
+				const int sift2 = sand ? xv.sifting_sand : xv.sifting_gravel;
+				t.wet = true;
+				found(sand ? xv.sandstone : sv.stone_bricks, 4, -1);
+				t.ylo = -2;
+				t.yhi = 6;
+				box(-4, -1, -4, 4, -1, 4, mat);
+				box(-4, 0, -4, 4, 0, 4, mat);
+				box(-4, 1, -4, 4, 1, 4, mat, 0.8);
+				box(-4, 2, -4, 4, 2, 4, mat, 0.55);
+				box(-4, 3, -4, 4, 3, 4, mat, 0.3);
+				box(-3, 0, -3, 3, 4, 3, AIR);
+				box(-1, 0, 4, 1, 2, 4, AIR);
+				box(0, 0, 0, 0, 3, 0, mat, 0.7);
+				put(2, 0, 2, chest);
+				const int sifts[3][3] = { { -2, -1, -2 }, { 1, -1, -3 }, { -3, -1, 2 } };
+				for (const auto &q : sifts) {
+					put(q[0], q[1], q[2], sift2, 0.8);
+				}
+			} break;
+			case SK_ABANDONED_CAMP: {
+				const int wv = vid(d, colour.is_empty() ? String("wool") : colour + "_wool");
+				const int cv2 = vid(d, colour.is_empty() ? String("white_carpet") : colour + "_carpet");
+				const int lv2 = vid(d, wood + "_log");
+				const int sift3 = sand ? xv.sifting_sand : xv.sifting_gravel;
+				t.ylo = -10;
+				t.yhi = 12;
+				gput(0, 0, 0, xv.campfire_cold);
+				const int ring[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+				for (const auto &r : ring) {
+					gput(r[0], -1, r[1], sv.cobblestone);
+				}
+				gput(3, 0, -1, lv2);
+				gput(3, 0, 0, lv2, 0.7);
+				gput(-3, 0, 1, lv2);
+				for (int z = -5; z < -2; ++z) {
+					gput(-1, 0, z, wv);
+					gput(1, 0, z, wv);
+					gput(0, 1, z, wv);
+					gput(0, 0, z, AIR);
+				}
+				gput(0, 0, -4, cv2);
+				gput(0, 0, -3, cv2, 0.6);
+				gput(0, 0, -6, chest);
+				gput(2, -1, 2, sift3, 0.7);
+				gput(-2, -1, -1, sift3, 0.7);
+			} break;
+			case SK_FALLEN_GATE: {
+				found(sv.cracked_stone_bricks, 4, -1);
+				t.ylo = -6;
+				t.yhi = 6;
+				box(-4, -1, -4, 4, -1, 4, MIX_COBBLE, 0.85);
+				box(-4, 0, -4, 4, 5, 4, AIR);
+				for (int z = -2; z < 3; ++z) {
+					for (int x = -2; x < 3; ++x) {
+						const bool edge = std::abs(x) == 2 || std::abs(z) == 2;
+						if (edge && !(std::abs(x) == 2 && std::abs(z) == 2)) {
+							put(x, 0, z, xv.worn_gate, 0.6);
+						}
+					}
+				}
+				const int basalt[6][3] = { { -3, -1, 1 }, { 3, -1, -2 }, { 1, -1, 3 }, { -1, -1, -3 }, { -4, -1, -2 },
+					{ 4, -1, 3 } };
+				for (const auto &q : basalt) {
+					put(q[0], q[1], q[2], xv.basalt, 0.8);
+				}
+				put(3, 0, 3, xv.basalt, 0.7);
+				put(-3, 0, -3, sv.cracked_stone_bricks, 0.7);
+				put(-3, 1, -3, sv.cracked_stone_bricks, 0.4);
+				put(3, 0, -3, chest);
+			} break;
+			case SK_SNOW_HUT: {
+				found(xv.snow, 4, -1);
+				t.ylo = -14;
+				t.yhi = 6;
+				for (int x = -4; x < 5; ++x) {
+					for (int z = -4; z < 5; ++z) {
+						for (int y = 0; y < 5; ++y) {
+							const double e = std::pow(x / 4.6, 2) + std::pow(z / 4.6, 2) + std::pow(y / 4.4, 2);
+							if (e <= 1.0) {
+								put(x, y, z, e > 0.55 ? xv.snow : AIR);
+							}
+						}
+					}
+				}
+				box(-3, -1, -3, 3, -1, 3, xv.snow);
+				box(-1, 0, 4, 1, 2, 6, xv.snow);
+				box(0, 0, 3, 0, 1, 6, AIR);
+				put(-2, 0, -2, xv.furnace);
+				put(2, 0, -2, xv.workbench);
+				put(2, 0, 1, xv.lantern);
+				box(-1, -9, -1, 1, -2, 1, sv.stone_bricks);
+				put(0, -1, 0, xv.trapdoor_top);
+				put(0, 0, 0, xv.white_carpet);
+				box(-4, -13, -3, 4, -8, 3, sv.stone_bricks);
+				box(-3, -12, -2, 3, -9, 2, AIR);
+				box(0, -12, -1, 0, -9, -1, sv.stone_bricks);
+				box(0, -12, 0, 0, -2, 0, xv.ladder);
+				put(2, -12, -2, chest);
+				put(-2, -12, -2, xv.cauldron);
+				box(-3, -12, 1, -1, -10, 1, xv.iron_bars);
+				put(2, -12, 2, sv.torch);
+			} break;
+			case SK_HUSHED_HALL: {
+				t.ylo = -3;
+				t.yhi = 12;
+				box(-20, -2, -14, 20, 11, 14, MIX_UNDER);
+				box(-19, 0, -13, 19, 10, 13, AIR);
+				box(-19, -1, -13, 19, -1, 13, xv.polished_underrock);
+				box(-19, -1, -13, 19, -1, 13, xv.hushmoss, 0.3);
+				box(-2, -1, -13, 2, -1, 13, xv.underrock_bricks);
+				box(-19, 10, -13, 19, 10, 13, xv.hushmoss, 0.25);
+				box(-19, 0, -13, 19, 0, 13, AIR);
+				for (const int px : { -15, -9, 9, 15 }) {
+					for (const int pz : { -8, 0, 8 }) {
+						box(px, 0, pz, px, 9, pz, xv.underrock_bricks);
+						put(px, 10, pz, xv.polished_underrock);
+					}
+				}
+				box(-7, 0, -13, 7, 9, -11, xv.underrock_bricks);
+				box(-5, 0, -13, 5, 7, -11, xv.polished_underrock);
+				box(-4, 0, -12, 4, 6, -11, AIR);
+				box(-3, 0, -12, 3, 0, -12, xv.hushmoss);
+				put(0, -1, -12, xv.hush_heart);
+				const int listeners[11][3] = { { -6, 0, -9 }, { 6, 0, -9 }, { -12, 0, -4 }, { 12, 0, 4 }, { -6, 0, 6 },
+					{ 6, 0, -2 }, { -17, 0, 0 }, { 17, 0, 0 }, { 0, 0, 10 }, { -11, 0, 11 }, { 11, 0, -11 } };
+				for (const auto &lp : listeners) {
+					put(lp[0], lp[1], lp[2], xv.listener);
+				}
+				const int wailers[4][3] = { { -3, 0, -10 }, { 3, 0, -10 }, { -12, 0, 6 }, { 12, 0, -6 } };
+				for (const auto &wp : wailers) {
+					put(wp[0], wp[1], wp[2], xv.wailer);
+				}
+				const int chests[4][3] = { { -18, 0, -12 }, { 18, 0, 12 }, { -18, 0, 12 }, { 18, 0, -12 } };
+				for (const auto &cp : chests) {
+					put(cp[0], cp[1], cp[2], chest);
+					put(cp[0] + (cp[0] < 0 ? 1 : -1), cp[1], cp[2], xv.candle);
+				}
+				for (const int ex : { -20, 20 }) {
+					box(ex, 0, -1, ex, 3, 1, AIR);
+				}
+				box(-1, 0, 14, 1, 3, 14, AIR);
+			} break;
+			case SK_TIDEWATCH_TEMPLE: {
+				t.wet = true;
+				found(xv.tidestone, 12, -1);
+				t.ylo = -2;
+				t.yhi = 16;
+				box(-12, -1, -12, 12, -1, 12, xv.tidestone_bricks);
+				box(-12, 0, -12, 12, 6, 12, MIX_TIDE);
+				box(-11, 0, -11, 11, 5, 11, AIR);
+				box(-11, 6, -11, 11, 6, 11, xv.tidestone_bricks);
+				box(-3, 6, -3, 3, 6, 3, AIR);
+				box(-8, 7, -8, 8, 11, 8, MIX_TIDE);
+				box(-7, 7, -7, 7, 10, 7, AIR);
+				box(-8, 12, -8, 8, 12, 8, xv.dark_tidestone);
+				box(-4, 13, -4, 4, 14, 4, xv.tidestone_bricks);
+				box(-2, 0, 12, 2, 4, 12, AIR);
+				box(-1, 7, 8, 1, 9, 8, AIR);
+				const int pillars[4][2] = { { -7, -7 }, { 7, -7 }, { -7, 7 }, { 7, 7 } };
+				for (const auto &c : pillars) {
+					box(c[0], 0, c[1], c[0], 4, c[1], xv.dark_tidestone);
+					put(c[0], 5, c[1], xv.tide_lamp);
+				}
+				const int lamps[4][3] = { { 0, 13, 0 }, { -12, 3, 0 }, { 12, 3, 0 }, { 0, 3, -12 } };
+				for (const auto &lp : lamps) {
+					put(lp[0], lp[1], lp[2], xv.tide_lamp);
+				}
+				box(-11, 0, -4, -9, 2, 4, xv.dark_tidestone);
+				box(-11, 0, -3, -10, 1, 3, xv.sop_block, 0.7);
+				box(-1, 0, -1, 1, 1, 1, xv.gold_block);
+				box(-1, 0, -1, 1, 1, 1, xv.dark_tidestone, 0.3);
+				put(-6, 7, -6, chest);
+				put(6, 7, 6, chest);
+			} break;
+			case SK_OLD_MANOR: {
+				t.ylo = -1;
+				t.yhi = 16;
+				const int hx = M_HALF_X;
+				const int hz = M_HALF_Z;
+				const int planks = xv.dusk_planks;
+				const int log = xv.dusk_log;
+				const int cob = sv.cobblestone;
+				box(-hx - 2, 0, -hz - 2, hx + 2, 16, hz + 2, AIR);
+				box(-hx, -1, -hz, hx, -1, hz, cob);
+				box(-hx, 0, -hz, hx, 10, hz, planks);
+				box(-hx + 1, 0, -hz + 1, hx - 1, 4, hz - 1, AIR);
+				box(-hx + 1, 6, -hz + 1, hx - 1, 10, hz - 1, AIR);
+				box(-hx, 5, -hz, hx, 5, hz, cob);
+				box(-hx + 1, 5, -hz + 1, hx - 1, 5, hz - 1, planks);
+				for (const int px : { -hx, -hx + 6, -3, 3, hx - 6, hx }) {
+					for (const int pz : { -hz, hz }) {
+						box(px, 0, pz, px, 10, pz, log);
+					}
+				}
+				for (const int pz2 : { -hz, -hz + 6, hz - 6, hz }) {
+					for (const int px2 : { -hx, hx }) {
+						box(px2, 0, pz2, px2, 10, pz2, log);
+					}
+				}
+				for (const int wx : { -12, -8, 8, 12 }) {
+					for (const int wy : { 2, 7 }) {
+						box(wx, wy, -hz, wx + 1, wy + 1, -hz, xv.glass);
+						box(wx, wy, hz, wx + 1, wy + 1, hz, xv.glass);
+					}
+				}
+				for (const int wz : { -3, 1 }) {
+					for (const int wy2 : { 2, 7 }) {
+						box(-hx, wy2, wz, -hx, wy2 + 1, wz + 1, xv.glass);
+						box(hx, wy2, wz, hx, wy2 + 1, wz + 1, xv.glass);
+					}
+				}
+				box(-1, 0, hz, 1, 2, hz, AIR);
+				box(-1, -1, hz + 1, 1, -1, hz + 2, cob);
+				box(-5, 0, -hz + 1, -5, 4, hz - 1, planks);
+				box(5, 0, -hz + 1, 5, 4, hz - 1, planks);
+				box(-5, 0, -1, -5, 2, 1, AIR);
+				box(5, 0, -1, 5, 2, 1, AIR);
+				box(-1, 0, -hz + 2, 1, 0, hz - 2, xv.red_carpet);
+				box(-hx + 1, 0, -hz + 1, -hx + 1, 3, hz - 1, xv.bookshelf);
+				box(-13, 0, -hz + 1, -6, 3, -hz + 1, xv.bookshelf);
+				box(-11, 0, -4, -11, 2, 4, xv.bookshelf);
+				put(-8, 0, 0, xv.lectern);
+				put(-13, 0, hz - 2, chest);
+				box(8, 0, -2, 12, 0, 2, xv.dusk_planks);
+				box(9, 0, -1, 11, 0, 1, xv.red_carpet);
+				put(10, 1, 0, xv.candle);
+				put(13, 0, -hz + 2, chest);
+				put(0, 3, 0, xv.lantern);
+				box(2, 0, -hz + 1, 2, 6, -hz + 1, xv.ladder);
+				box(-6, 6, -hz + 1, -6, 10, hz - 1, planks);
+				box(6, 6, -hz + 1, 6, 10, hz - 1, planks);
+				box(-6, 6, -1, -6, 8, 1, AIR);
+				box(6, 6, -1, 6, 8, 1, AIR);
+				box(-hx + 1, 6, -hz + 1, -7, 6, -hz + 3, xv.red_carpet);
+				box(7, 6, hz - 3, hx - 1, 6, hz - 1, xv.red_carpet);
+				put(-hx + 1, 6, hz - 1, chest);
+				put(hx - 1, 6, -hz + 1, chest);
+				put(-4, 8, 0, xv.lantern);
+				put(4, 8, 0, xv.lantern);
+				for (const int cx : { -4, 4 }) {
+					box(cx, 6, -6, cx, 7, -6, xv.bookshelf);
+				}
+				box(-hx - 1, 11, -hz - 1, hx + 1, 11, hz + 1, planks);
+				box(-hx + 1, 12, -hz + 1, hx - 1, 12, hz - 1, planks);
+				box(-hx + 3, 13, -hz + 3, hx - 3, 13, hz - 3, planks);
+				box(-hx + 5, 14, -hz + 5, hx - 5, 14, hz - 5, cob);
+			} break;
+			default:
+				break;
+		}
+		site_tpls.push_back(std::move(t));
+		return static_cast<int>(site_tpls.size()) - 1;
+	}
+
+	// `PackSites._init` over `Packs.structures` (whose checked templates the game passes as `pack_structures`).
+	void load_packs(const Array &defs, const Dictionary &d) {
+		pack_defs.clear();
+		for (int i = 0; i < defs.size(); ++i) {
+			const Dictionary t = defs[i];
+			PackDef p;
+			p.chance = t.get("chance", 0.0);
+			const Array layers = t.get("layers", Array());
+			for (int li = 0; li < layers.size(); ++li) {
+				const Array rows = layers[li];
+				std::vector<String> layer;
+				for (int j = 0; j < rows.size(); ++j) {
+					const String row = rows[j];
+					layer.push_back(row);
+					p.w = math::max(p.w, static_cast<int>(row.length()));
+				}
+				p.d = math::max(p.d, static_cast<int>(rows.size()));
+				p.layers.push_back(std::move(layer));
+			}
+			ERR_CONTINUE_MSG(p.layers.empty(), "pack structure without layers");
+			p.radius = math::max(p.w, p.d) / 2 + 2;
+			const Dictionary pal = t.get("palette", Dictionary());
+			const Array keys = pal.keys();
+			for (int k = 0; k < keys.size(); ++k) {
+				const String ch = keys[k];
+				const String block = pal[keys[k]];
+				if (ch.length() > 0) {
+					p.palette[ch[0]] = block != "air" ? vid(d, block) : AIR;
+				}
+			}
+			p.palette[U'.'] = AIR;
+			const String found = t.get("foundation", String());
+			p.foundation = found != "" ? vid(d, found) : 0;
+			const Array biomes = t.get("biomes", Array());
+			for (int b = 0; b < BIOME_COUNT; ++b) {
+				p.biome_ok[b] = biomes.is_empty() || biomes.has(String(biome_name(b))) ||
+						biomes.has(String(biome_name(biome_kin(b))));
+			}
+			pack_defs.push_back(std::move(p));
+		}
+	}
+
+	// ---- placement
+
+	// `SiteGen._spot`
+	V2 site_spot(int64_t rx, int64_t rz, int salt) const {
+		const int64_t h = hash3(rx, salt, rz, seed);
+		const int64_t span = REGION - 2 * S_MARGIN;
+		return V2{ static_cast<int>(rx * REGION + S_MARGIN + h % span),
+			static_cast<int>(rz * REGION + S_MARGIN + (h >> 8) % span) };
+	}
+
+	static inline Vector3i turn(const Vector3i &v, int rot) {
+		return rot == 1 ? Vector3i(v.z, v.y, v.x) : v;
+	}
+
+	// `SiteGen._make` (only what generation reads).
+	Structure site_make(StructKind kind, int x, int y, int z, int64_t rx, int64_t rz, int tpl, int rot) const {
+		const SiteTpl &m = site_tpls[tpl];
+		Structure s;
+		s.kind = kind;
+		s.x = x;
+		s.y = y;
+		s.z = z;
+		s.tpl = tpl;
+		s.rot = rot;
+		s.ylo = y + m.ylo;
+		s.yhi = y + m.yhi;
+		s.wet = m.wet;
+		if (kind == SK_JUNGLE_SHRINE) { // the carved hints of the lever answer (on: chiseled, off: cracked)
+			const int64_t bits = 1 + hash3(rx, 570, rz, seed) % 7;
+			s.extra_n = 3;
+			for (int i = 0; i < 3; ++i) {
+				const bool on = ((bits >> i) & 1) == 1;
+				s.extra_pos[i] = Vector3i(x, y, z) + turn(m.levers[i], rot) + Vector3i(0, 1, -3);
+				s.extra_v[i] = on ? xv.chiseled : sv.cracked_stone_bricks;
+			}
+		}
+		return s;
+	}
+
+	// `SiteGen.keep_region`
+	Vector2i keep_region(int64_t cx, int64_t cz) const {
+		const int64_t key = cell_key(cx, cz);
+		{
+			std::lock_guard<std::mutex> lock(cell_mutex);
+			auto it = keep_cells.find(key);
+			if (it != keep_cells.end()) {
+				return it->second;
+			}
+		}
+		Vector2i out(NO_REGION, 0);
+		for (int k = 0; k < 4; ++k) {
+			const int64_t h = hash3(cx, 550 + k, cz, seed);
+			const Vector2i r(static_cast<int>(cx * KEEP_CELL + h % KEEP_CELL),
+					static_cast<int>(cz * KEEP_CELL + (h >> 5) % KEEP_CELL));
+			if (pick_base(r.x, r.y).kind == SK_NONE) {
+				out = r;
+				break;
+			}
+		}
+		std::lock_guard<std::mutex> lock(cell_mutex);
+		keep_cells.emplace(key, out);
+		return out;
+	}
+
+	inline bool is_keep_region(int64_t rx, int64_t rz) const {
+		const Vector2i k = keep_region(floori(rx / double(KEEP_CELL)), floori(rz / double(KEEP_CELL)));
+		return k.x == rx && k.y == rz;
+	}
+
+	// `SiteGen.pick`
+	Structure pick_site(int64_t rx, int64_t rz) const {
+		const int64_t sd = seed;
+		if (!surface_only && is_keep_region(rx, rz)) { // `_keep`
+			const V2 p = site_spot(rx, rz, 560);
+			const int top = height_at(p.x, p.z);
+			return site_make(SK_SUNKEN_KEEP, p.x, math::min(-40, top - 16), p.z, rx, rz, tpl_sunken_keep, 0);
+		}
+		if (!surface_only && hashf(rx, 520, rz, sd) < HALLS_CHANCE) {
+			const V2 hp = site_spot(rx, rz, 530);
+			const int htop = height_at(hp.x, hp.z);
+			if (htop >= SEA_LEVEL - 30) {
+				return site_make(SK_PROVING_HALLS, hp.x, math::clamp(htop - 28, -36, -14), hp.z, rx, rz,
+						tpl_proving_halls, 0);
+			}
+		}
+		const double roll = hashf(rx, 522, rz, sd);
+		for (int k = 0; k < 4; ++k) {
+			const V2 p = site_spot(rx, rz, 523 + k);
+			const int top = height_at(p.x, p.z);
+			const int bi = biome_at(p.x, p.z, top);
+			switch (bi) {
+				case OCEAN:
+				case DEEP_OCEAN: {
+					if (top < SEA_LEVEL - 6 && top > SEA_LEVEL - 45 && world_type != WORLD_FLAT) {
+						// `Seabed.kind_at`: 0 warm, 1 temperate, 2 cold
+						const double t = climate(std::floor(p.x / 16.0) * 16.0 + 8.0, std::floor(p.z / 16.0) * 16.0 + 8.0)
+												 .x;
+						const int warm = t > 0.3 ? 0 : (t < -0.3 ? 2 : 1);
+						if (roll < 0.55) {
+							const int rot = static_cast<int>(hash3(rx, 540, rz, sd) % 2);
+							return site_make(SK_SHIPWRECK, p.x, top, p.z, rx, rz, tpl_shipwreck[warm], rot);
+						}
+						return site_make(SK_OCEAN_RUIN, p.x, top + 1, p.z, rx, rz, tpl_ocean_ruin[warm == 0 ? 1 : 0], 0);
+					}
+					return Structure();
+				}
+				case DESERT:
+					if (roll < 0.75 && top < 80) {
+						return site_make(SK_SAND_TEMPLE, p.x, top + 1, p.z, rx, rz, tpl_sand_temple, 0);
+					}
+					break;
+				case JUNGLE:
+				case SPARSE_JUNGLE:
+					if (roll < 0.75 && top < 80) {
+						return site_make(SK_JUNGLE_SHRINE, p.x, top + 1, p.z, rx, rz, tpl_jungle_shrine, 0);
+					}
+					break;
+				case TUNDRA:
+				case FROST_SPIRES:
+				case SNOWY_PINEWOOD:
+					if (roll < 0.7) {
+						return site_make(SK_SNOW_HUT, p.x, top + 1, p.z, rx, rz, tpl_snow_hut, 0);
+					}
+					break;
+				case BEACH:
+				case SWAMP:
+				case MANGROVE_MIRE:
+				case FUNGAL_ISLE:
+				case STONY_SHORE:
+					break;
+				default: {
+					if (fallen_gates && roll >= 0.4 && roll < 0.5 && top > SEA_LEVEL + 1 && top < 110) {
+						return site_make(SK_FALLEN_GATE, p.x, top + 1, p.z, rx, rz, tpl_fallen_gate, 0);
+					}
+					// kin: the biome's own name if CAMP has it, else its parent's
+					const char *bn = biome_name(bi);
+					int camp = -1;
+					for (int c = 0; c < CAMP_COUNT && camp < 0; ++c) {
+						if (std::strcmp(camp_entry(c)[0], bn) == 0) {
+							camp = c;
+						}
+					}
+					if (camp < 0) {
+						const char *kn = biome_name(biome_kin(bi));
+						for (int c = 0; c < CAMP_COUNT && camp < 0; ++c) {
+							if (std::strcmp(camp_entry(c)[0], kn) == 0) {
+								camp = c;
+							}
+						}
+					}
+					if (roll < 0.4 && camp >= 0 && top > SEA_LEVEL + 1) {
+						const bool sand = bi == DESERT || bi == REDROCK_MESA;
+						return site_make(SK_ABANDONED_CAMP, p.x, top + 1, p.z, rx, rz, tpl_camp[camp][sand ? 1 : 0], 0);
+					}
+				} break;
+			}
+		}
+		return Structure();
+	}
+
+	// `SiteGen.blocks_tree`
+	static bool site_blocks_tree(const Structure &s, int64_t x, int64_t z) {
+		int r;
+		switch (s.kind) {
+			case SK_SAND_TEMPLE:
+				r = 10;
+				break;
+			case SK_JUNGLE_SHRINE:
+				r = 11;
+				break;
+			case SK_ABANDONED_CAMP:
+			case SK_SNOW_HUT:
+				r = 6;
+				break;
+			case SK_FALLEN_GATE:
+				r = 5;
+				break;
+			default:
+				return false; // not a surface kind
+		}
+		r += 2;
+		return std::abs(x - s.x) <= r && std::abs(z - s.z) <= r;
+	}
+
+	// `DeepGen.pick_deep`
+	Structure pick_deep(int64_t rx, int64_t rz) const {
+		if (hush && !surface_only) {
+			const Vector2i r = deep_region(floori(rx / double(HALL_CELL)), floori(rz / double(HALL_CELL)), 0);
+			if (r.x == rx && r.y == rz) {
+				const V2 p = site_spot(rx, rz, 580);
+				return site_make(SK_HUSHED_HALL, p.x, HALL_Y, p.z, rx, rz, tpl_hushed_hall,
+						static_cast<int>(hash3(rx, 581, rz, seed) % 2));
+			}
+		}
+		if (tidewatch && world_type != WORLD_FLAT) {
+			const Vector2i r = deep_region(floori(rx / double(TIDE_CELL)), floori(rz / double(TIDE_CELL)), 1);
+			if (r.x == rx && r.y == rz) {
+				const V2 q = site_spot(rx, rz, 590);
+				return site_make(SK_TIDEWATCH_TEMPLE, q.x, height_at(q.x, q.z) + 1, q.z, rx, rz, tpl_tidewatch, 0);
+			}
+		}
+		return Structure();
+	}
+
+	// `DeepGen._region_of`
+	Vector2i deep_region(int64_t cx, int64_t cz, int kind) const {
+		const int64_t key = cell_key(cx * 2 + kind, cz);
+		{
+			std::lock_guard<std::mutex> lock(cell_mutex);
+			auto it = deep_cells.find(key);
+			if (it != deep_cells.end()) {
+				return it->second;
+			}
+		}
+		Vector2i out(NO_REGION, 0);
+		const int cell = kind == 0 ? HALL_CELL : TIDE_CELL;
+		for (int k = 0; k < 6; ++k) {
+			const int64_t h = hash3(cx, 600 + k + kind * 10, cz, seed);
+			const Vector2i r(static_cast<int>(cx * cell + h % cell), static_cast<int>(cz * cell + (h >> 5) % cell));
+			if (pick_base(r.x, r.y).kind != SK_NONE) {
+				continue;
+			}
+			if (sites && is_keep_region(r.x, r.y)) {
+				continue;
+			}
+			if (kind == 0) {
+				const V2 p = site_spot(r.x, r.y, 580);
+				if (is_hush_col(p.x, p.z) && height_at(p.x, p.z) > HALL_Y + 30) {
+					out = r;
+					break;
+				}
+			} else {
+				const V2 q = site_spot(r.x, r.y, 590);
+				const int top = height_at(q.x, q.z);
+				if (top < SEA_LEVEL - TIDE_MIN_DEPTH && top > WORLD_BOTTOM + 12 && is_ocean(biome_at(q.x, q.z, top))) {
+					out = r;
+					break;
+				}
+			}
+		}
+		std::lock_guard<std::mutex> lock(cell_mutex);
+		deep_cells.emplace(key, out);
+		return out;
+	}
+
+	// `ManorGen.pick_manor`
+	Structure pick_manor(int64_t rx, int64_t rz) const {
+		if (!old_manors || world_type == WORLD_FLAT) {
+			return Structure();
+		}
+		const Vector2i r = manor_region(floori(rx / double(M_CELL)), floori(rz / double(M_CELL)));
+		if (r.x != rx || r.y != rz) {
+			return Structure();
+		}
+		const V2 p = site_spot(rx, rz, 610);
+		return site_make(SK_OLD_MANOR, p.x, height_at(p.x, p.z) + 1, p.z, rx, rz, tpl_manor, 0);
+	}
+
+	// `ManorGen.region_of_cell`
+	Vector2i manor_region(int64_t cx, int64_t cz) const {
+		const int64_t key = cell_key(cx, cz);
+		{
+			std::lock_guard<std::mutex> lock(cell_mutex);
+			auto it = manor_cells.find(key);
+			if (it != manor_cells.end()) {
+				return it->second;
+			}
+		}
+		Vector2i out(NO_REGION, 0);
+		for (int k = 0; k < 6; ++k) {
+			const int64_t h = hash3(cx, 611 + k, cz, seed);
+			const Vector2i r(static_cast<int>(cx * M_CELL + h % M_CELL), static_cast<int>(cz * M_CELL + (h >> 5) % M_CELL));
+			if (pick_base(r.x, r.y).kind != SK_NONE) {
+				continue;
+			}
+			if (sites && is_keep_region(r.x, r.y)) {
+				continue;
+			}
+			if ((hush || tidewatch) && pick_deep(r.x, r.y).kind != SK_NONE) {
+				continue;
+			}
+			if (manor_suits(site_spot(r.x, r.y, 610))) {
+				out = r;
+				break;
+			}
+		}
+		std::lock_guard<std::mutex> lock(cell_mutex);
+		manor_cells.emplace(key, out);
+		return out;
+	}
+
+	// `ManorGen._suits`
+	bool manor_suits(V2 p) const {
+		const int top = height_at(p.x, p.z);
+		if (top <= SEA_LEVEL + 2 || top > 100) {
+			return false;
+		}
+		const int bi = biome_at(p.x, p.z, top);
+		if (bi != SHADE_WOOD && !(!new_biomes && bi == FOREST)) {
+			return false;
+		}
+		const int corners[4][2] = { { -M_HALF_X, -M_HALF_Z }, { M_HALF_X, -M_HALF_Z }, { -M_HALF_X, M_HALF_Z },
+			{ M_HALF_X, M_HALF_Z } };
+		for (const auto &q : corners) {
+			const int h = height_at(p.x + q[0], p.z + q[1]);
+			if (std::abs(h - top) > M_MAX_SLOPE || h <= SEA_LEVEL) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// `PackSites.pick`
+	Structure pick_pack(int64_t rx, int64_t rz) const {
+		for (int i = 0; i < static_cast<int>(pack_defs.size()); ++i) {
+			const PackDef &def = pack_defs[i];
+			if (hashf(rx, 9100 + i, rz, seed) >= def.chance) {
+				continue;
+			}
+			const int64_t h = hash3(rx, 9200 + i, rz, seed);
+			const int64_t span = REGION - 2 * S_MARGIN;
+			const int x = static_cast<int>(rx * REGION + S_MARGIN + h % span);
+			const int z = static_cast<int>(rz * REGION + S_MARGIN + (h >> 8) % span);
+			const int top = height_at(x, z);
+			if (top <= SEA_LEVEL) {
+				continue;
+			}
+			if (!def.biome_ok[biome_at(x, z, top)]) {
+				continue;
+			}
+			Structure s;
+			s.kind = SK_PACK;
+			s.x = x;
+			s.y = top + 1;
+			s.z = z;
+			s.pack = i;
+			return s;
+		}
+		return Structure();
+	}
+
+	// ---- stamping
+
+	// `SiteGen._mix` (with `DeepGen._mix`)
+	int site_mix(int v, const Vector3i &w, int64_t sd) const {
+		const double r = hashf(w.x, w.y, w.z, sd + 9);
+		switch (v) {
+			case MIX_BRICK:
+				return r < 0.5 ? sv.stone_bricks : (r < 0.78 ? sv.mossy_stone_bricks : sv.cracked_stone_bricks);
+			case MIX_COBBLE:
+				return r < 0.4 ? sv.mossy_cobblestone : sv.cobblestone;
+			case MIX_SAND:
+				return r < 0.8 ? xv.sandstone : xv.cut_sandstone;
+			case MIX_COPPER:
+				return r < 0.45 ? xv.cut_copper : (r < 0.8 ? xv.weathered_cut_copper : xv.verdigris_cut_copper);
+			case MIX_MOSS:
+				return r < 0.45 ? sv.mossy_cobblestone : (r < 0.75 ? sv.mossy_stone_bricks : sv.cobblestone);
+			case MIX_UNDER:
+				return r < 0.55 ? xv.underrock_bricks : (r < 0.8 ? xv.polished_underrock : xv.cobbled_underrock);
+			case MIX_TIDE:
+				return r < 0.5 ? xv.tidestone_bricks : (r < 0.85 ? xv.tidestone : xv.dark_tidestone);
+			default:
+				return AIR;
+		}
+	}
+
+	// `SiteGen._put`
+	void site_put(VoxelBuffer &out, const Vector3i &origin, const Vector3i &size, const Vector3i &w, int v,
+			double keep, bool wet, int64_t sd) const {
+		const Vector3i l = w - origin;
+		if (!inside(l, size)) {
+			return;
+		}
+		if (keep < 1.0 && hashf(w.x, w.y, w.z, sd + 13) > keep) {
+			return;
+		}
+		if (v < 0) {
+			v = site_mix(v, w, sd);
+		} else if (wet && v == AIR && w.y <= SEA_LEVEL) {
+			v = xv.water;
+		}
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		if (static_cast<int>(out.get_voxel(l.x, l.y, l.z, ch)) == ids[B_BEDROCK]) {
+			return;
+		}
+		out.set_voxel(v, l.x, l.y, l.z, ch);
+	}
+
+	// `SiteGen.stamp`
+	void site_stamp(VoxelBuffer &out, Vector3i origin, const Structure &s) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const Vector3i size = out.get_size();
+		if (s.yhi < origin.y || s.ylo >= origin.y + size.y) {
+			return;
+		}
+		const Vector3i base(s.x, s.y, s.z);
+		const int rot = s.rot;
+		const bool wet = s.wet;
+		const int64_t sd = seed;
+		const SiteTpl &m = site_tpls[s.tpl];
+		if (m.has_found) { // foundations: fill under the footprint down to the ground
+			const int fr = m.frad;
+			for (int dz = -fr; dz < fr + 1; ++dz) {
+				for (int dx = -fr; dx < fr + 1; ++dx) {
+					const int wx = base.x + dx;
+					const int wz = base.z + dz;
+					if (wx < origin.x || wz < origin.z || wx >= origin.x + size.x || wz >= origin.z + size.z) {
+						continue;
+					}
+					const int g = height_at(wx, wz);
+					const int lo = math::max(g + 1, origin.y);
+					const int hi = math::min(base.y + m.found_top, origin.y + size.y);
+					if (hi > lo) {
+						out.fill_area(m.found, Vector3i(wx - origin.x, lo - origin.y, wz - origin.z),
+								Vector3i(wx - origin.x + 1, hi - origin.y, wz - origin.z + 1), ch);
+					}
+				}
+			}
+		}
+		for (const SiteOp &op : m.ops) {
+			switch (op.type) {
+				case 0:
+					site_put(out, origin, size, base + turn(Vector3i(op.a[0], op.a[1], op.a[2]), rot), op.v, op.keep,
+							wet, sd);
+					break;
+				case 2: {
+					const Vector3i q = turn(Vector3i(op.a[0], 0, op.a[2]), rot);
+					const int gx = base.x + q.x;
+					const int gz = base.z + q.z;
+					if (gx < origin.x || gz < origin.z || gx >= origin.x + size.x || gz >= origin.z + size.z) {
+						break;
+					}
+					const Vector3i w2(gx, height_at(gx, gz) + 1 + op.a[1], gz);
+					site_put(out, origin, size, w2, op.v, op.keep, wet, sd);
+				} break;
+				case 1: {
+					const Vector3i a = turn(Vector3i(op.a[0], op.a[1], op.a[2]), rot);
+					const Vector3i b = turn(Vector3i(op.a[3], op.a[4], op.a[5]), rot);
+					Vector3i lo3 = base + Vector3i(math::min(a.x, b.x), math::min(a.y, b.y), math::min(a.z, b.z)) - origin;
+					Vector3i hi3 = base + Vector3i(math::max(a.x, b.x), math::max(a.y, b.y), math::max(a.z, b.z)) - origin +
+							Vector3i(1, 1, 1);
+					lo3 = Vector3i(math::max(lo3.x, 0), math::max(lo3.y, 0), math::max(lo3.z, 0));
+					hi3 = Vector3i(math::min(hi3.x, size.x), math::min(hi3.y, size.y), math::min(hi3.z, size.z));
+					if (hi3.x <= lo3.x || hi3.y <= lo3.y || hi3.z <= lo3.z) {
+						break;
+					}
+					if (op.v >= 0 && op.keep >= 1.0 && !(wet && op.v == AIR)) {
+						out.fill_area(op.v, lo3, hi3, ch);
+						break;
+					}
+					for (int ly = lo3.y; ly < hi3.y; ++ly) {
+						for (int lz = lo3.z; lz < hi3.z; ++lz) {
+							for (int lx = lo3.x; lx < hi3.x; ++lx) {
+								site_put(out, origin, size, origin + Vector3i(lx, ly, lz), op.v, op.keep, wet, sd);
+							}
+						}
+					}
+				} break;
+			}
+		}
+		for (int i = 0; i < s.extra_n; ++i) {
+			site_put(out, origin, size, s.extra_pos[i], s.extra_v[i], 1.0, false, sd);
+		}
+	}
+
+	// `ManorGen.stamp`: a cobblestone footing under the walls down to the ground, then the template.
+	void manor_stamp(VoxelBuffer &out, Vector3i origin, const Structure &s) const {
+		const Vector3i size = out.get_size();
+		if (s.yhi < origin.y || s.ylo - 16 >= origin.y + size.y) {
+			return;
+		}
+		for (int dz = -M_HALF_Z; dz < M_HALF_Z + 1; ++dz) {
+			for (int dx = -M_HALF_X; dx < M_HALF_X + 1; ++dx) {
+				const int wx = s.x + dx;
+				const int wz = s.z + dz;
+				if (wx < origin.x || wz < origin.z || wx >= origin.x + size.x || wz >= origin.z + size.z) {
+					continue;
+				}
+				const int lo = math::max(height_at(wx, wz) + 1, origin.y);
+				const int hi = math::min(s.y - 1, origin.y + size.y);
+				if (hi > lo) {
+					out.fill_area(sv.cobblestone, Vector3i(wx - origin.x, lo - origin.y, wz - origin.z),
+							Vector3i(wx - origin.x + 1, hi - origin.y, wz - origin.z + 1), VoxelBuffer::CHANNEL_TYPE);
+				}
+			}
+		}
+		site_stamp(out, origin, s);
+	}
+
+	// `DeepGen.infest`: some of a Sunken Keep's stone bricks in this block hide a mite.
+	void infest(VoxelBuffer &out, Vector3i origin, const Structure &s) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const Vector3i size = out.get_size();
+		const Vector3i base(s.x, s.y, s.z);
+		const Vector3i lo = (base + Vector3i(-20, -1, -7) - origin).clamp(Vector3i(), size);
+		const Vector3i hi = (base + Vector3i(21, 9, 15) - origin).clamp(Vector3i(), size);
+		if (lo.x >= hi.x || lo.y >= hi.y || lo.z >= hi.z) {
+			return;
+		}
+		const int64_t sd = seed + 147;
+		for (int ly = lo.y; ly < hi.y; ++ly) {
+			for (int lz = lo.z; lz < hi.z; ++lz) {
+				for (int lx = lo.x; lx < hi.x; ++lx) {
+					const int v = out.get_voxel(lx, ly, lz, ch);
+					int nv = -1;
+					if (v == sv.stone_bricks) {
+						nv = xv.inf_bricks;
+					} else if (v == sv.mossy_stone_bricks) {
+						nv = xv.inf_mossy;
+					} else if (v == sv.cracked_stone_bricks) {
+						nv = xv.inf_cracked;
+					}
+					if (nv < 0) {
+						continue;
+					}
+					const Vector3i w = origin + Vector3i(lx, ly, lz);
+					if (hashf(w.x, w.y, w.z, sd) < INFEST) {
+						out.set_voxel(nv, lx, ly, lz, ch);
+					}
+				}
+			}
+		}
+	}
+
+	// `SiteGen.ruin_sifting`: a ruin's floor hides a sifting block or two.
+	void ruin_sifting(VoxelBuffer &out, Vector3i origin, const Structure &s) const {
+		const Vector3i size = out.get_size();
+		const Vector3i qs[2] = { Vector3i(-3, -1, 3), Vector3i(3, -1, -4) };
+		for (const Vector3i &q : qs) {
+			site_put(out, origin, size, Vector3i(s.x, s.y, s.z) + q, xv.sifting_gravel, 0.75, false, seed);
+		}
+	}
+
+	// `SiteGen.hamlet_sifting`: buried round a hamlet's well, just off its paved square.
+	void hamlet_sifting(VoxelBuffer &out, Vector3i origin, const Structure &s) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const Vector3i size = out.get_size();
+		const int uvs[3][2] = { { 1, 3 }, { -1, -3 }, { 3, 3 } };
+		for (const auto &uv : uvs) {
+			const V2 p = lane_xz(s.x, s.z, s.hamlet->axis, uv[0], uv[1]);
+			const Vector3i w(p.x, height_at(p.x, p.z), p.z);
+			const Vector3i l = w - origin;
+			if (!inside(l, size)) {
+				continue;
+			}
+			const int cur = out.get_voxel(l.x, l.y, l.z, ch);
+			if (cur == ids[B_GRASS] || cur == ids[B_DIRT] || cur == ids[B_SAND] || cur == ids[B_GRAVEL] ||
+					cur == ids[B_DESERT_SAND]) {
+				site_put(out, origin, size, w, xv.sifting_gravel, 0.7, false, seed);
+			}
+		}
+	}
+
+	// `PackSites.stamp`
+	void pack_stamp(VoxelBuffer &out, Vector3i origin, const Structure &s) const {
+		const unsigned int ch = VoxelBuffer::CHANNEL_TYPE;
+		const PackDef &def = pack_defs[s.pack];
+		const Vector3i size = out.get_size();
+		const int x0 = s.x - def.w / 2;
+		const int z0 = s.z - def.d / 2;
+		const int y0 = s.y;
+		const int nl = static_cast<int>(def.layers.size());
+		if (y0 + nl < origin.y - 8 || y0 - 9 >= origin.y + size.y) {
+			return;
+		}
+		const int fv = def.foundation;
+		const std::vector<String> &bottom = def.layers[0];
+		for (int j = 0; j < static_cast<int>(bottom.size()); ++j) {
+			const String &row = bottom[j];
+			for (int k = 0; k < row.length(); ++k) {
+				const int wx = x0 + k;
+				const int wz = z0 + j;
+				if (wx < origin.x || wz < origin.z || wx >= origin.x + size.x || wz >= origin.z + size.z) {
+					continue;
+				}
+				if (fv > 0 && row[k] != U' ') { // fill down to the ground under the bottom layer
+					const int ground = height_at(wx, wz);
+					for (int y = math::max(ground + 1, y0 - 8); y < y0; ++y) {
+						const int ly = y - origin.y;
+						if (ly >= 0 && ly < size.y) {
+							out.set_voxel(fv, wx - origin.x, ly, wz - origin.z, ch);
+						}
+					}
+				}
+			}
+		}
+		for (int li = 0; li < nl; ++li) {
+			const int ly = y0 + li - origin.y;
+			if (ly < 0 || ly >= size.y) {
+				continue;
+			}
+			const std::vector<String> &rows = def.layers[li];
+			for (int j = 0; j < static_cast<int>(rows.size()); ++j) {
+				const int wz = z0 + j;
+				if (wz < origin.z || wz >= origin.z + size.z) {
+					continue;
+				}
+				const String &row = rows[j];
+				for (int k = 0; k < row.length(); ++k) {
+					const int wx = x0 + k;
+					if (wx < origin.x || wx >= origin.x + size.x) {
+						continue;
+					}
+					const char32_t c = row[k];
+					if (c == U' ') {
+						continue;
+					}
+					auto it = def.palette.find(c);
+					if (it != def.palette.end()) {
+						out.set_voxel(it->second, wx - origin.x, ly, wz - origin.z, ch);
+					}
+				}
+			}
+		}
+	}
+
 	// `_generate_block`.
 	void generate_block(VoxelBuffer &out, Vector3i origin) const {
 		const Vector3i size = out.get_size();
@@ -3678,11 +5138,18 @@ std::shared_ptr<const VoxelGeneratorTobyCraft::State> VoxelGeneratorTobyCraft::m
 	state->mineshafts = settings.mineshafts;
 	state->hamlets = settings.hamlets;
 	state->witch_huts = settings.witch_huts;
+	state->sites = settings.explorer_sites;
+	state->sifting = settings.sifting;
+	state->fallen_gates = settings.fallen_gates;
+	state->tidewatch = settings.tidewatch;
+	state->burrow_mites = settings.burrow_mites;
+	state->old_manors = settings.old_manors;
 	for (int i = 0; i < B_COUNT; ++i) {
 		state->ids[i] = settings.block_ids.get(String(BLOCK_KEYS[i]), 0);
 	}
 	state->load_decoration(settings.block_ids);
 	state->load_structures(settings.block_ids);
+	state->load_packs(settings.pack_structures, settings.block_ids);
 	const PackedInt32Array bands = settings.block_ids.get(String("mesa_bands"), PackedInt32Array());
 	for (int i = 0; i < MESA_BAND_COUNT; ++i) {
 		state->mesa_bands[i] = i < bands.size() ? bands[i] : 0;
@@ -3787,8 +5254,23 @@ TOBYCRAFT_BOOL_SETTING(tall_flora)
 TOBYCRAFT_BOOL_SETTING(mineshafts)
 TOBYCRAFT_BOOL_SETTING(hamlets)
 TOBYCRAFT_BOOL_SETTING(witch_huts)
+TOBYCRAFT_BOOL_SETTING(explorer_sites)
+TOBYCRAFT_BOOL_SETTING(sifting)
+TOBYCRAFT_BOOL_SETTING(fallen_gates)
+TOBYCRAFT_BOOL_SETTING(tidewatch)
+TOBYCRAFT_BOOL_SETTING(burrow_mites)
+TOBYCRAFT_BOOL_SETTING(old_manors)
 
 #undef TOBYCRAFT_BOOL_SETTING
+
+void VoxelGeneratorTobyCraft::set_pack_structures(Array templates) {
+	update_settings([templates](Settings &s) { s.pack_structures = templates.duplicate(true); });
+}
+
+Array VoxelGeneratorTobyCraft::get_pack_structures() const {
+	RWLockRead rlock(_lock);
+	return _settings.pack_structures.duplicate(true);
+}
 
 void VoxelGeneratorTobyCraft::set_ores(Array ores) {
 	update_settings([ores](Settings &s) { s.ores = ores.duplicate(true); });
@@ -3884,6 +5366,20 @@ void VoxelGeneratorTobyCraft::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_hamlets"), &Self::get_hamlets);
 	ClassDB::bind_method(D_METHOD("set_witch_huts", "enabled"), &Self::set_witch_huts);
 	ClassDB::bind_method(D_METHOD("get_witch_huts"), &Self::get_witch_huts);
+	ClassDB::bind_method(D_METHOD("set_explorer_sites", "enabled"), &Self::set_explorer_sites);
+	ClassDB::bind_method(D_METHOD("get_explorer_sites"), &Self::get_explorer_sites);
+	ClassDB::bind_method(D_METHOD("set_sifting", "enabled"), &Self::set_sifting);
+	ClassDB::bind_method(D_METHOD("get_sifting"), &Self::get_sifting);
+	ClassDB::bind_method(D_METHOD("set_fallen_gates", "enabled"), &Self::set_fallen_gates);
+	ClassDB::bind_method(D_METHOD("get_fallen_gates"), &Self::get_fallen_gates);
+	ClassDB::bind_method(D_METHOD("set_tidewatch", "enabled"), &Self::set_tidewatch);
+	ClassDB::bind_method(D_METHOD("get_tidewatch"), &Self::get_tidewatch);
+	ClassDB::bind_method(D_METHOD("set_burrow_mites", "enabled"), &Self::set_burrow_mites);
+	ClassDB::bind_method(D_METHOD("get_burrow_mites"), &Self::get_burrow_mites);
+	ClassDB::bind_method(D_METHOD("set_old_manors", "enabled"), &Self::set_old_manors);
+	ClassDB::bind_method(D_METHOD("get_old_manors"), &Self::get_old_manors);
+	ClassDB::bind_method(D_METHOD("set_pack_structures", "templates"), &Self::set_pack_structures);
+	ClassDB::bind_method(D_METHOD("get_pack_structures"), &Self::get_pack_structures);
 	ClassDB::bind_method(D_METHOD("set_ores", "ores"), &Self::set_ores);
 	ClassDB::bind_method(D_METHOD("get_ores"), &Self::get_ores);
 	ClassDB::bind_method(D_METHOD("set_stone_blobs", "blobs"), &Self::set_stone_blobs);
@@ -3923,6 +5419,13 @@ void VoxelGeneratorTobyCraft::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "mineshafts"), "set_mineshafts", "get_mineshafts");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "hamlets"), "set_hamlets", "get_hamlets");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "witch_huts"), "set_witch_huts", "get_witch_huts");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "explorer_sites"), "set_explorer_sites", "get_explorer_sites");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sifting"), "set_sifting", "get_sifting");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "fallen_gates"), "set_fallen_gates", "get_fallen_gates");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "tidewatch"), "set_tidewatch", "get_tidewatch");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "burrow_mites"), "set_burrow_mites", "get_burrow_mites");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "old_manors"), "set_old_manors", "get_old_manors");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "pack_structures"), "set_pack_structures", "get_pack_structures");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "ores"), "set_ores", "get_ores");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "stone_blobs"), "set_stone_blobs", "get_stone_blobs");
 	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "underrock_ores"), "set_underrock_ores", "get_underrock_ores");
