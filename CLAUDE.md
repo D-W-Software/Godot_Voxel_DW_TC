@@ -148,5 +148,22 @@ paper over module/extension signature differences.
   `python text2cpp.py` from inside `shaders/`. Template shaders use `<PLACEHOLDER>` sections filled by C++ code
   generation, and snippets use `<SNIPPET>` sections.
 
+## Workflow: agent-flow
+
+Precedence: agent-flow's rules (`AGENT-FLOW.md`, `agent-flow rules`) decide **how** work happens: workflow, branches,
+GitHub writes. This file and the project rules in `.agent-flow.json` decide **what** the code must look like. The
+TobyCraft separation applies in every mode, including `/flow-direct`.
+
+- **Merges into `dev` (and release branches):** right after `agent-flow supervisor merge` succeeds, the supervisor runs
+  `bash misc/graph.sh refresh`. In `/flow-direct` the agent that merged does it; under `/flow-manage`, every
+  supervisor subagent refreshes after its own merge.
+- **Squash merges** keep one commit per pull request, which is why a formatting-only change needs its own sub-issue
+  and pull request.
+- **TobyCraft separation by role:** planners (`/flow-plan`) write versions, features and sub-issues as generic tool
+  features. Workers check the diff, commits and pull request text before `agent-flow worker pr`. Supervisors request
+  changes on any leak.
+- **Graph first:** workers and supervisors navigate with `bash misc/graph.sh query|explain|path` before reading
+  files. It keeps context small, so handoffs (`handoff_tokens`) come later.
+
 <!-- agent-flow -->
 This repository uses agent-flow: read and follow @AGENT-FLOW.md
