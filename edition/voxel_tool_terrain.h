@@ -26,6 +26,7 @@ public:
 
 	void set_voxel_metadata(const Vector3i pos, const Variant &meta) override;
 	Variant get_voxel_metadata(const Vector3i pos) const override;
+	Vector2i get_voxel_light(const Vector3i pos) const override; // Fork patch
 
 	void copy(
 			const Vector3i pos,

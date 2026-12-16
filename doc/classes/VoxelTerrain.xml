@@ -165,6 +165,12 @@
 		</member>
 	</members>
 	<signals>
+		<signal name="block_light_changed">
+			<param index="0" name="position" type="Vector3i" />
+			<description>
+				Emitted when the light of a data block was computed or changed, once per block each time a lighting pass finishes, if [member light_enabled] is on. [param position] is in data block coordinates (multiply by [method get_data_block_size] to get voxel coordinates). It is emitted after a block is loaded and lit for the first time, and for every block whose light changed after an edit, including blocks around and below it. Read the light with [method VoxelTool.get_voxel_light].
+			</description>
+		</signal>
 		<signal name="block_loaded">
 			<param index="0" name="position" type="Vector3i" />
 			<description>
