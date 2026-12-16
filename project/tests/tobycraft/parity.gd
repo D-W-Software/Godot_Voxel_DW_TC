@@ -73,12 +73,48 @@ const STRUCT_NAMED := ["stone_bricks", "mossy_stone_bricks", "cracked_stone_bric
 	"oak_planks", "oak_stairs", "oak_slab", "oak_door", "oak_fence",
 	"acacia_planks", "acacia_stairs", "acacia_slab", "acacia_door", "acacia_fence",
 	"pine_planks", "pine_stairs", "pine_slab", "pine_door", "pine_fence",
-	"maple_planks", "maple_stairs", "maple_slab", "maple_door", "maple_fence"]
+	"maple_planks", "maple_stairs", "maple_slab", "maple_door", "maple_fence",
+	# explorer sites, deep halls and manors (site_gen.gd, deep_gen.gd, manor_gen.gd); "flinger:1", "ladder:2" and
+	# "oak_trapdoor:4" are the states they place by name ("wailer" is already the wild state, 1, as for the Hush)
+	"chiseled_stone_bricks", "cut_sandstone", "stone_pressure_plate", "powder_keg", "flinger", "flinger:1", "lever",
+	"ladder", "ladder:2", "oak_trapdoor", "oak_trapdoor:4", "white_carpet", "workbench", "iron_bars", "campfire_cold",
+	"lectern", "trial_cage", "vault", "star_gate_frame", "polished_stone", "polished_underrock", "cut_copper",
+	"weathered_cut_copper", "verdigris_cut_copper", "yellow_fired_clay", "orange_fired_clay", "blue_fired_clay",
+	"sifting_sand", "sifting_gravel", "star_gate_frame_worn", "basalt", "underrock_bricks", "cobbled_underrock",
+	"candle", "tidestone", "tidestone_bricks", "dark_tidestone", "tide_lamp", "sop_block", "gold_block",
+	"infested_stone_bricks", "infested_mossy_stone_bricks", "infested_cracked_stone_bricks", "dusk_planks", "glass",
+	"red_carpet", "jungle_planks", "wool", "green_wool", "brown_wool", "orange_wool", "yellow_wool", "pink_wool",
+	"grey_wool", "green_carpet", "brown_carpet", "orange_carpet", "yellow_carpet", "pink_carpet", "grey_carpet"]
 ## Crop state counts (the game's Registry "state_count"; stand-ins).
 const CROP_STATES := {"wheat_crop": 8, "carrot_crop": 4, "potato_crop": 4, "beet_crop": 4, "buckwheat_crop": 4,
 	"cabbage_crop": 4}
 ## Structure families the world turns on by feature (World sets them from the save's "features").
 const STRUCT_FLAGS := ["mineshafts", "hamlets", "witch_huts"]
+## The others, as [native property, path of the reference's flag under `structures`] (Hushed Halls follow `hush`).
+const SITE_FLAGS := [["explorer_sites", "sites"], ["sifting", "sifting"], ["fallen_gates", "site_gen:fallen_gates"],
+	["hush", "deep_gen:hush"], ["tidewatch", "deep_gen:tidewatch"], ["burrow_mites", "deep_gen:mites"],
+	["old_manors", "manor_gen:on"]]
+## One small pack structure template (docs/PACKS.md's example, as the game's Packs.structures passes it on), given to
+## both generators in every configuration.
+const PACK_STRUCTURES := [{"id": "old_well", "name": "Old Well", "biomes": ["grassland", "meadow"], "chance": 0.3,
+	"foundation": "cobblestone",
+	"palette": {"C": "cobblestone", "W": "water", "P": "oak_planks", "c": "chest"},
+	"loot": {"c": "ruin"},
+	"layers": [
+		["CCCCC", "CCCCC", "CCWCC", "CCCCC", "CCCCc"],
+		["C...C", ".....", "..W..", ".....", "C...C"],
+		["P...P", ".....", ".....", ".....", "P...P"],
+		["PPPPP", "PPPPP", "PPPPP", "PPPPP", "PPPPP"]]}]
+## The kinds of explorer sites, deep halls, manors and pack structures; with the flags on, each gets 2 blocks
+## centred on it and on a corner of it for its first SITE_COUNT sites per seed (region scan over -SCAN..SCAN). The
+## harness fails if it finds fewer than SITE_COUNT of a kind over all seeds of a world type (a seed may have fewer: Old
+## Manors are rare on islands), except the kinds a flat world cannot have (FLAT_NONE) in flat worlds.
+const SITE_KINDS := ["sand_temple", "jungle_shrine", "proving_halls", "sunken_keep", "abandoned_camp", "snow_hut",
+	"shipwreck", "ocean_ruin", "fallen_gate", "hushed_hall", "tidewatch_temple", "old_manor", "pack:old_well"]
+const FLAT_NONE := ["proving_halls", "sunken_keep", "shipwreck", "ocean_ruin", "hushed_hall", "tidewatch_temple",
+	"old_manor"]
+const SITE_COUNT := 2
+const SCAN := 300
 ## Extra blocks per seed centred on the first STRUCTURE_BLOCKS structures (and the first of each kind, if later) and
 ## on the first HAMLET_BLOCKS hamlets (region scan over -40..40, z then x): a hamlet gets one on its well, its field,
 ## each cottage and just outside two corners of the land kept free of trees.
@@ -157,6 +193,7 @@ func _add_decoration_ids() -> void:
 	for i in STRUCT_NAMED.size():
 		ids[STRUCT_NAMED[i]] = 400 + i * 16
 	ids["crop_states"] = CROP_STATES
+	ids["pack_structures"] = PACK_STRUCTURES
 	ids["replaceable"] = PackedInt32Array([ids.water, ids.lava, ids.tall_grass, ids.fern, ids.dead_bush,
 		ids.leaf_litter, ids.blossom_petals, ids.seagrass])
 
@@ -195,23 +232,42 @@ func _feature_origins(ref) -> Array:
 	return res
 
 
-## Structures and hamlets _structure_origins found for the last seed.
+## Structures and hamlets _structure_origins found for the last seed, and sites by kind.
 var _found_structures := 0
 var _found_hamlets := 0
+var _found_sites := {}
 
 
 ## Origins of blocks centred on structures and hamlets (see STRUCTURE_BLOCKS).
-func _structure_origins(ref) -> Array:
+func _structure_origins(ref, sites: bool, flat: bool) -> Array:
 	var res := []
 	var kinds := STRUCT_KINDS.duplicate()
 	var n := 0
 	var nh := 0
-	for rz in range(-40, 41):
-		for rx in range(-40, 41):
-			if n >= STRUCTURE_BLOCKS and kinds.is_empty() and nh == HAMLET_BLOCKS:
+	_found_sites = {}
+	for k: String in SITE_KINDS:
+		_found_sites[k] = 0
+	var sites_left := (SITE_KINDS.size() - (FLAT_NONE.size() if flat else 0)) * SITE_COUNT if sites else 0
+	for rz in range(-SCAN, SCAN + 1):
+		for rx in range(-SCAN, SCAN + 1):
+			if n >= STRUCTURE_BLOCKS and kinds.is_empty() and nh == HAMLET_BLOCKS and sites_left == 0:
 				break
+			if absi(rx) > 40 or absi(rz) > 40:  # the wider scan only looks for sites
+				if sites_left == 0:
+					continue
 			var s: Dictionary = ref.structures.in_region(rx, rz)
 			if s.is_empty():
+				continue
+			if _found_sites.has(s.kind):
+				if not sites or _found_sites[s.kind] == SITE_COUNT:
+					continue
+				_found_sites[s.kind] += 1
+				sites_left -= 1
+				var rad: int = ref.structures._radius[s.kind]
+				res.append(Vector3i(s.x - 8, s.y - 8, s.z - 8))
+				res.append(Vector3i(s.x + rad - 12, s.y - 4, s.z - rad - 4))
+				continue
+			if absi(rx) > 40 or absi(rz) > 40:
 				continue
 			if s.kind == "hamlet":
 				if nh == HAMLET_BLOCKS:
@@ -254,6 +310,7 @@ func _initialize() -> void:
 		var svox := 0  # voxels of structure blocks in the reference
 		var ts_gd := 0  # time on the blocks centred on structures
 		var ts_cpp := 0
+		var nsites := {}  # sites found by kind (flags on)
 		for s: int in SEEDS:
 			var ref = Reference.new(s, ids, cfg[0], cfg[1])
 			var gen := VoxelGeneratorTobyCraft.new()
@@ -272,6 +329,14 @@ func _initialize() -> void:
 				ref.structures.set(f, cfg[1])
 				gen.set(f, cfg[1])
 			gen.glow_pods = cfg[1]
+			for f: Array in SITE_FLAGS:
+				var path: PackedStringArray = str(f[1]).split(":")
+				if path.size() == 1:
+					ref.structures.set(path[0], cfg[1])
+				else:
+					ref.structures.get(path[0]).set(path[1], cfg[1])
+				gen.set(f[0], cfg[1])
+			gen.pack_structures = PACK_STRUCTURES
 			var origins := []
 			for by in BLOCK_YS:
 				for i in 16:
@@ -281,10 +346,19 @@ func _initialize() -> void:
 			origins.append_array(_ravine_origins(ref))
 			if cfg[1]:
 				origins.append_array(_feature_origins(ref))
-			var so := _structure_origins(ref)
+			var so := _structure_origins(ref, cfg[1], cfg[0] == "flat")
 			if _found_structures < STRUCTURE_BLOCKS or (cfg[1] and _found_hamlets < HAMLET_BLOCKS):
 				print("  TOO FEW seed %d %s: %d structures, %d hamlets" % [s, cfg[0], _found_structures, _found_hamlets])
 				failed = true
+			if cfg[1]:
+				for k: String in SITE_KINDS:
+					nsites[k] = int(nsites.get(k, 0)) + _found_sites[k]
+			# Both generators start the blocks below with the same caches: drop what the scan put in the reference's.
+			ref.structures._cache.clear()
+			for g in [ref.structures.site_gen, ref.structures.deep_gen, ref.structures.manor_gen]:
+				g._keep_cells.clear()
+			ref.structures.deep_gen._cells.clear()
+			ref.structures.manor_gen._cells.clear()
 			nstruct += so.size()
 			var first_struct := origins.size()
 			origins.append_array(so)
@@ -340,6 +414,15 @@ func _initialize() -> void:
 			cfg[0], str(cfg[1]), nblocks, nstruct, nonempty, special, deco, svox, total_diff, col_diff,
 			SEEDS.size() * COLUMN_SAMPLES, t_gd / 1000.0 / blocks, t_cpp / 1000.0 / blocks,
 			ts_gd / 1000.0 / maxi(nstruct, 1), ts_cpp / 1000.0 / maxi(nstruct, 1)])
+		if cfg[1]:
+			var parts := []
+			for k: String in SITE_KINDS:
+				parts.append("%s %d" % [k, nsites[k]])
+			print("             sites: " + ", ".join(parts))
+			for k: String in SITE_KINDS:
+				if nsites[k] < SITE_COUNT and not (cfg[0] == "flat" and k in FLAT_NONE):
+					print("  TOO FEW %s: %d %s" % [cfg[0], nsites[k], k])
+					failed = true
 		if total_diff > 0 or col_diff > 0:
 			failed = true
 	print("PARITY FAILED" if failed else "PARITY OK")

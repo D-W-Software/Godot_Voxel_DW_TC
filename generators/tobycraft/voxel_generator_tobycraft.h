@@ -209,6 +209,20 @@ public:
 
 	void set_witch_huts(bool enabled);
 	bool get_witch_huts() const;
+	void set_explorer_sites(bool enabled);
+	bool get_explorer_sites() const;
+	void set_sifting(bool enabled);
+	bool get_sifting() const;
+	void set_fallen_gates(bool enabled);
+	bool get_fallen_gates() const;
+	void set_tidewatch(bool enabled);
+	bool get_tidewatch() const;
+	void set_burrow_mites(bool enabled);
+	bool get_burrow_mites() const;
+	void set_old_manors(bool enabled);
+	bool get_old_manors() const;
+	void set_pack_structures(Array templates);
+	Array get_pack_structures() const;
 
 	void set_ores(Array ores);
 	Array get_ores() const;
@@ -261,6 +275,13 @@ private:
 		bool mineshafts = false;
 		bool hamlets = false;
 		bool witch_huts = false;
+		bool explorer_sites = false;
+		bool sifting = false;
+		bool fallen_gates = false;
+		bool tidewatch = false;
+		bool burrow_mites = false;
+		bool old_manors = false;
+		Array pack_structures;
 		Dictionary block_ids;
 		Array ores;
 		Array stone_blobs;
