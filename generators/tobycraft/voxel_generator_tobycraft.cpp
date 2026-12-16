@@ -3843,7 +3843,7 @@ struct VoxelGeneratorTobyCraft::State {
 	// `Registry.voxel_id(id, state)` over the block id table.
 	static int vid(const Dictionary &d, const String &name, int state = 0) {
 		if (state != 0) {
-			const String key = name + ":" + String::num_int64(state);
+			const String key = name + String(":") + String::num_int64(state);
 			if (d.has(key)) {
 				return d.get(key, 0);
 			}
@@ -4098,8 +4098,8 @@ struct VoxelGeneratorTobyCraft::State {
 				put(-2, 0, 12, chest);
 			} break;
 			case SK_SHIPWRECK: {
-				const int planks = vid(d, wood + "_planks");
-				const int log = vid(d, wood + "_log");
+				const int planks = vid(d, wood + String("_planks"));
+				const int log = vid(d, wood + String("_log"));
 				const int sift = sand ? xv.sifting_sand : xv.sifting_gravel;
 				t.wet = true;
 				t.ylo = -1;
@@ -4141,9 +4141,9 @@ struct VoxelGeneratorTobyCraft::State {
 				}
 			} break;
 			case SK_ABANDONED_CAMP: {
-				const int wv = vid(d, colour.is_empty() ? String("wool") : colour + "_wool");
-				const int cv2 = vid(d, colour.is_empty() ? String("white_carpet") : colour + "_carpet");
-				const int lv2 = vid(d, wood + "_log");
+				const int wv = vid(d, colour.is_empty() ? String("wool") : colour + String("_wool"));
+				const int cv2 = vid(d, colour.is_empty() ? String("white_carpet") : colour + String("_carpet"));
+				const int lv2 = vid(d, wood + String("_log"));
 				const int sift3 = sand ? xv.sifting_sand : xv.sifting_gravel;
 				t.ylo = -10;
 				t.yhi = 12;
