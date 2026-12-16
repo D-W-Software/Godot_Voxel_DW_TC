@@ -8,7 +8,8 @@ on:
 
 jobs:
   build_binaries:
-    uses: Zylann/godot_voxel/.github/workflows/extension_builds.yml@master
+    # Fork: build this repository's own workflow (and so its own code), not upstream's.
+    uses: ./.github/workflows/extension_builds.yml
     with:
       # "stable" version tags exist, but they actually seem to mark the first commit that supported a given Godot
       # version. So if fixes were pushed after that, it wouldn't have them. So we have to target the branch instead.
@@ -18,7 +19,8 @@ jobs:
       # Unfortunately 4.5 has an issue with GDCLASS triggering compiler warnings, and hasn't been cherry-picked:
       # https://github.com/godotengine/godot-cpp/pull/1906
       #
-      godot-cpp-branch: master
+      # Fork: same godot-cpp commit as extension_ci.yml (master fails to compile, see the TODO there).
+      godot-cpp-branch: b4ce22a76b56bb5f734a5161d6105eb4b8d1021d
 
   dist:
     runs-on: ubuntu-22.04

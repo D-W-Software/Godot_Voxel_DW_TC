@@ -1,0 +1,89 @@
+# D-W-Software fork of godot_voxel
+
+This is D-W-Software's fork of [Zylann/godot_voxel](https://github.com/Zylann/godot_voxel), built as a GDExtension
+for the game TobyCraft (`D-W-Software/TobyCraft-Godot`, which loads it as `addons/zylann.voxel`). It is upstream plus
+a small set of patches, listed at the end of this file. Keep it that way: no reformatting or unrelated refactors, so
+merging upstream stays cheap.
+
+- **Upstream base:** `5c13111d4589f0a2b0ea7fb07837776ab714230b` (Zylann/godot_voxel `master`, 2026-12-11).
+- **Branches:** work goes into `dev` through pull requests; `master` gets `dev` through the release pull request.
+- **Why the fork exists:** `docs/voxel_engine_audit.md` in the game repository.
+
+## Building locally (Windows)
+
+Needs Visual Studio 2026 with the "Desktop development with C++" workload, Python (`py`), Git and SCons
+(`py -m pip install scons`).
+
+The build needs the godot-cpp sources. `SConstruct` finds them through the `GODOT_CPP_PATH` environment variable;
+the fork keeps them in `thirdparty/godot-cpp` (ignored by git), at the commit CI uses
+(`godot-cpp-branch` in `.github/workflows/extension_ci.yml`):
+
+```sh
+git clone https://github.com/godotengine/godot-cpp thirdparty/godot-cpp
+git -C thirdparty/godot-cpp checkout b4ce22a76b56bb5f734a5161d6105eb4b8d1021d
+```
+
+Then, from the repository root (Git Bash; in PowerShell set `$env:GODOT_CPP_PATH = "thirdparty/godot-cpp"` first):
+
+```sh
+GODOT_CPP_PATH=thirdparty/godot-cpp scons platform=windows target=editor -j8
+```
+
+(`py -m SCons` works too if `scons` is not on `PATH`.) A first build takes about 20 minutes; it writes
+`project/addons/zylann.voxel/bin/libvoxel.windows.editor.x86_64.dll`. Use `target=template_release` for the release
+library. To try it in the game, copy the `.dll` into the game's `game/addons/zylann.voxel/bin/`.
+
+## Unit tests
+
+The tests in `tests/` are compiled in with `voxel_tests=yes` and run inside Godot, by the test scene
+`project/tests/runner.tscn` (it calls `VoxelEngine.run_tests()`). A failed assertion crashes Godot, so a non-zero
+exit code means a failure; a passing run prints `------------ Voxel tests end -------------`.
+
+```sh
+GODOT_CPP_PATH=thirdparty/godot-cpp scons platform=windows target=editor voxel_tests=yes -j8
+"<godot.exe>" --headless --path project --import
+"<godot.exe>" --headless --path project res://tests/runner.tscn --quit-after 60
+```
+
+In CI the `test` job of `extension_builds.yml` does the same with the Linux editor build and Godot 4.8-stable.
+
+## CI and artifacts
+
+`.github/workflows/extension_ci.yml` runs on every push and pull request to `dev` and `master` (and by hand). It calls
+this repository's own `extension_builds.yml` (upstream's calls `Zylann/godot_voxel`'s), which builds `editor` and
+`template_release` for Windows x86_64, Linux x86_64 and arm64, Android arm64 and x86_64, macOS universal and iOS arm64,
+with the unit tests compiled in, then runs the tests.
+
+Artifacts are kept 30 days: one per platform and target (`libvoxel-<platform>-<arch>-single-<target>`) and `libvoxel`
+with all of them. Download them by run id:
+
+```sh
+gh run list -R D-W-Software/Godot_Voxel_DW_TC --workflow extension_ci.yml --branch dev
+gh run download <run-id> -R D-W-Software/Godot_Voxel_DW_TC -n libvoxel
+```
+
+`extension_release.yml` (by hand) builds without tests and packages the addon as `GodotVoxelExtension`.
+
+The module workflows (`linux.yml`, `windows.yml`, `macos.yml`, `mono.yml`, `fuzzer.yml`) build a whole Godot with
+the voxel module, which the game does not use; they only run by hand (`workflow_dispatch`).
+
+## Merging an upstream release
+
+```sh
+git remote add upstream https://github.com/Zylann/godot_voxel   # once
+git fetch upstream --tags
+git switch -c feat/<issue>-merge-upstream-<tag> origin/dev
+git merge <tag>          # or upstream/master
+```
+
+Resolve conflicts keeping each fork patch below (drop a patch upstream has taken, and its line here), update
+"Upstream base" above, check that `godot-cpp-branch` still builds, build and run the tests as above, and open the
+pull request into `dev`. Never rebase `dev` or `master`.
+
+## Fork patches
+
+One line per patch: what, why, and whether it should go upstream.
+
+- CI builds the fork's own code on `dev`/`master`, keeps per-platform artifacts 30 days and runs the unit tests;
+  module workflows are manual only; `thirdparty/godot-cpp` ignored (`.github/workflows/*`, `.gitignore`). Why: the
+  game needs every platform's library from fork changes. Upstream: no (fork-specific).

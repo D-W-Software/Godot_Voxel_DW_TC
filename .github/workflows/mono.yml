@@ -1,9 +1,7 @@
 name: 🐒 Mono Builds
+# Fork: module builds (a full Godot with the module) are not needed for the extension; run them by hand only.
 on:
-  push:
-    branches: [ master ]
-  pull_request:
-    branches: [ master ]
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

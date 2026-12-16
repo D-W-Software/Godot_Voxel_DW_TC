@@ -167,6 +167,8 @@ jobs:
           name: ${{env.LIB_NAME}}-${{ matrix.target.platform }}-${{ matrix.target.arch }}-${{ matrix.float-precision }}-${{ matrix.target-type }}
           path: |
             ${{ github.workspace }}/project/addons/zylann.voxel/bin/**
+          # Fork: the game downloads these by run id (`gh run download`), keep them a while.
+          retention-days: 30
 
   # Merges all the build artifacts together into a single godot-cpp-template artifact.
   # If you comment out this step, all the builds will be uploaded individually.
@@ -179,4 +181,40 @@ jobs:
         with:
           name: ${{env.LIB_NAME}}
           pattern: ${{env.LIB_NAME}}-*
-          delete-merged: true
+          # Fork: keep the per-platform artifacts too (the game downloads them one by one), and the test job uses one.
+          delete-merged: false
+          retention-days: 30
+
+  # Fork: runs the unit tests (tests/) with the Linux editor build, in a headless Godot.
+  # The tests crash the process (trap) on the first failed assertion, so a failure gives a non-zero exit code.
+  test:
+    if: ${{ inputs.with_tests == 'yes' }}
+    runs-on: ubuntu-22.04
+    needs: build
+    env:
+      GODOT_VERSION: 4.8-stable
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the Linux editor build
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{env.LIB_NAME}}-linux-x86_64-single-editor
+          path: project/addons/zylann.voxel/bin
+
+      - name: Get Godot
+        shell: bash
+        run: |
+          wget -q https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip
+          unzip -q Godot_v${GODOT_VERSION}_linux.x86_64.zip
+          mv Godot_v${GODOT_VERSION}_linux.x86_64 godot
+          chmod +x godot
+
+      - name: Run tests
+        shell: bash
+        run: |
+          # Import once so Godot registers the extension, then run the test scene.
+          ./godot --headless --path project --import || true
+          ./godot --headless --path project res://tests/runner.tscn --quit-after 60 2>&1 | tee tests.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Voxel tests end" tests.log
