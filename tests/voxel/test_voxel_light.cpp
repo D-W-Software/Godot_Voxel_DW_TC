@@ -1,4 +1,8 @@
 #include "test_voxel_light.h"
+#include "../../meshers/blocky/voxel_blocky_fluid.h"
+#include "../../meshers/blocky/voxel_blocky_library.h"
+#include "../../meshers/blocky/voxel_blocky_model_fluid.h"
+#include "../../meshers/blocky/voxel_blocky_model_mesh.h"
 #include "../../storage/voxel_data.h"
 #include "../../storage/voxel_light.h"
 #include "../../util/io/log.h"
@@ -367,6 +371,43 @@ void test_voxel_light_across_block_borders() {
 	ZN_TEST_ASSERT(world.sky(Vector3i(bs + 8, 8, 8)) == 0);
 	ZN_TEST_ASSERT(world.sky(Vector3i(bs + 8, bs - 1, 8)) == 0);
 	world.check_against_reference();
+}
+
+void test_voxel_light_baked_model_properties() {
+	// Light properties must survive baking for every kind of model, including fluids, which bake separately
+	Ref<VoxelBlockyLibrary> library;
+	library.instantiate();
+	{
+		Ref<VoxelBlockyModelMesh> air;
+		air.instantiate();
+		library->add_model(air);
+	}
+	Ref<VoxelBlockyFluid> fluid;
+	fluid.instantiate();
+	int water_id = -1;
+	{
+		Ref<VoxelBlockyModelFluid> water;
+		water.instantiate();
+		water->set_fluid(fluid);
+		water->set_light_opacity(2);
+		water->set_light_emission(3);
+		water_id = library->add_model(water);
+	}
+	int torch_id = -1;
+	{
+		Ref<VoxelBlockyModel> torch;
+		torch.instantiate();
+		torch->set_light_emission(14);
+		torch->set_light_opacity(1);
+		torch_id = library->add_model(torch);
+	}
+	library->bake();
+
+	const blocky::BakedLibrary &baked = library->get_baked_data();
+	ZN_TEST_ASSERT(baked.models[water_id].light_opacity == 2);
+	ZN_TEST_ASSERT(baked.models[water_id].light_emission == 3);
+	ZN_TEST_ASSERT(baked.models[torch_id].light_opacity == 1);
+	ZN_TEST_ASSERT(baked.models[torch_id].light_emission == 14);
 }
 
 } // namespace zylann::voxel::tests

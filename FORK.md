@@ -50,7 +50,7 @@ git checkout project/   # undo the copy and the import files Godot rewrote; dele
 ```
 
 After `--`, `--include=a,b` runs only those tests and `--exclude=a,b` skips them (fork addition to
-`project/tests/runner.gd`). The other 98 tests pass on Windows with Godot 4.8-stable.
+`project/tests/runner.gd`). The other 99 tests pass on Windows with Godot 4.8-stable.
 
 In CI the `test` job of `extension_builds.yml` does the same on `windows-latest`, with the Windows editor build
 (`libvoxel-windows-x86_64-single-editor`) and the Godot 4.8-stable win64 console executable.

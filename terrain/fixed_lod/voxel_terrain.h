@@ -29,10 +29,10 @@ class VoxelTool;
 class VoxelSaveCompletionTracker;
 class VoxelTerrainMultiplayerSynchronizer;
 class BufferedTaskScheduler;
+struct VoxelTerrainLightTaskOutput;
 
 #ifdef VOXEL_ENABLE_INSTANCER
 class VoxelInstancer;
-struct VoxelTerrainLightTaskOutput;
 #endif
 
 // Infinite paged terrain made of voxel blocks all with the same level of detail.
