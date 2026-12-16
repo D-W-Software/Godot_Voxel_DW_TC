@@ -14,11 +14,54 @@ const GRID_STEP := 848
 const BLOCK_YS := [-64, -16, 0, "surface"]
 const COLUMN_SAMPLES := 4096
 
-## Every feature flag the native generator reads.
+## Every feature flag the native generator reads ("glow_pods" is `seabed_gen.pods` in the reference).
 const FLAGS := ["new_biomes", "more_biomes", "rivers", "deep_ocean", "swamp_clay", "cave_biomes", "ravines",
-	"stone_palette", "aquifers"]
-## Extra blocks per seed through the middle of a ravine (ravines are too rare for the grid to be sure to meet one).
+	"stone_palette", "aquifers", "more_flowers", "cold_fruit", "seabed", "hush", "pale_hollows", "reedwood", "tall_flora"]
+## Extra blocks per seed through the middle of a ravine (ravines are too rare for the grid to be sure to meet one),
+## and likewise through Chime Geodes, round Pale Hollow trees and on the first tree of each kind in TREE_KINDS.
 const RAVINE_BLOCKS := 8
+const GEODE_BLOCKS := 8
+const PALE_BLOCKS := 8
+const TREE_KINDS := ["mangrove", "ice_spike", "acacia", "red_cap", "brown_cap", "poplar", "blossom", "jungle"]
+## Blocks the generator places, given stand-in voxel ids from 100 up in this order (the game passes its Registry's).
+const NAMED := ["tall_grass", "fern", "dead_bush", "cactus", "reeds", "reedwood_cane",
+	"dandelion", "poppy", "cornflower", "daisy", "tulip", "lavender", "brown_mushroom", "red_mushroom",
+	"marsh_orchid", "globe_thistle", "starlet", "bellflower", "rose_tulip", "duskbloom",
+	"oak_log", "birch_log", "pine_log", "jungle_log", "acacia_log", "maple_log", "poplar_log", "blossom_log",
+	"mangrove_log", "dusk_log", "ember_log", "gloom_log",
+	"oak_leaves", "birch_leaves", "pine_leaves", "jungle_leaves", "acacia_leaves", "maple_leaves", "poplar_leaves",
+	"blossom_leaves", "mangrove_leaves", "dusk_leaves", "ember_leaves", "gloom_leaves",
+	"garden_temperate", "garden_warm", "garden_arid", "garden_cold", "garden_wet",
+	"mangrove_roots", "packed_ice", "blue_ice", "blossom_petals", "leaf_litter", "mushroom_stem",
+	"brown_mushroom_cap", "red_mushroom_cap", "ember_turf", "gloom_turf",
+	"moss_block", "moss_carpet", "glow_vine", "glow_vine_berries", "spire_stone", "spire", "hanging_spire",
+	"sulfur_rock", "cinnabar", "sulfur_spike", "geode_crust", "geode_rind", "chime_crystal", "budding_chime",
+	"chime_bud", "chime_cluster",
+	"hushmoss", "listener", "wailer", "hush_heart", "pale_moss", "stillwood_heart",
+	"kelpweed", "seagrass", "glow_pod", "dead_reef_coral", "rose_reef_coral", "amber_reef_coral",
+	"violet_reef_coral", "rose_coral_fan", "amber_coral_fan", "violet_coral_fan",
+	"violet_plume", "briar_rose", "cloudbloom", "sunturner"]
+## The game's berry and fruit crops at the fixture's commit (data/crops.json): [id, climate, wood or "" for a berry].
+const CROPS := [["blackberry", "temperate", ""], ["blueberry", "cold", ""], ["raspberry", "temperate", ""],
+	["elderberry", "temperate", ""], ["huckleberry", "cold", ""], ["juniper_berry", "cold", ""],
+	["mulberry", "warm", ""], ["gooseberry", "cold", ""], ["cloudberry", "cold", ""], ["lingonberry", "cold", ""],
+	["cranberry", "wet", ""],
+	["apple", "temperate", "oak"], ["cherry", "temperate", "oak"], ["pear", "temperate", "oak"],
+	["plum", "temperate", "oak"], ["peach", "temperate", "oak"], ["apricot", "temperate", "oak"],
+	["quince", "temperate", "oak"], ["persimmon", "temperate", "oak"], ["pawpaw", "temperate", "oak"],
+	["walnut", "temperate", "oak"], ["chestnut", "temperate", "oak"], ["hazelnut", "temperate", "birch"],
+	["candlenut", "wet", "oak"], ["banana", "warm", "jungle"], ["coconut", "warm", "jungle"],
+	["mango", "warm", "jungle"], ["papaya", "warm", "jungle"], ["lychee", "warm", "jungle"],
+	["starfruit", "warm", "jungle"], ["durian", "warm", "jungle"], ["jackfruit", "warm", "jungle"],
+	["breadfruit", "warm", "jungle"], ["rambutan", "warm", "jungle"], ["guava", "warm", "jungle"],
+	["passionfruit", "warm", "jungle"], ["dragonfruit", "warm", "jungle"], ["avocado", "warm", "jungle"],
+	["cacao", "warm", "jungle"], ["cinnamon", "warm", "jungle"], ["nutmeg", "warm", "jungle"],
+	["cashew", "warm", "jungle"], ["peppercorn", "warm", "jungle"], ["almond", "arid", "acacia"],
+	["date", "arid", "acacia"], ["fig", "arid", "acacia"], ["pomegranate", "arid", "acacia"],
+	["olive", "arid", "acacia"], ["pistachio", "arid", "acacia"], ["lemon", "arid", "acacia"],
+	["lime", "arid", "acacia"], ["orange", "arid", "acacia"], ["grapefruit", "arid", "acacia"],
+	["tamarind", "arid", "acacia"], ["pine_nut", "cold", "pine"], ["sea_buckthorn", "cold", "birch"],
+	["maple_sap", "cold", "maple"]]
 ## [world type, feature flags on]
 const CONFIGS := [
 	["default", true],
@@ -65,7 +108,69 @@ func _surface_block_y(ref, origin: Vector3i) -> int:
 	return 16 if y in [-64, -16, 0] else y
 
 
+## Adds the decoration blocks, crops and replaceable blocks to `ids`.
+func _add_decoration_ids() -> void:
+	for i in NAMED.size():
+		ids[NAMED[i]] = 100 + i
+	var berries := {}
+	var trees := {}
+	var pods := {}
+	for i in CROPS.size():
+		var c: Array = CROPS[i]
+		if c[2] == "":  # a berry bush: its mature state (3), as WorldGen places it
+			if not berries.has(c[1]):
+				berries[c[1]] = []
+			berries[c[1]].append(300 + i * 4 + 3)
+		else:  # a fruit tree crop: the stage-0 pod (the next two ids are the riper stages)
+			var key: String = c[2] + "|" + c[1]
+			if not trees.has(key):
+				trees[key] = []
+			trees[key].append(c[0])
+			pods[c[0]] = 300 + i * 4
+	ids["wild_berries"] = berries
+	ids["fruit_trees"] = trees
+	ids["fruit_pods"] = pods
+	# Registry.is_replaceable: the fluids and the blocks marked "replaceable" (a stand-in set)
+	ids["replaceable"] = PackedInt32Array([ids.water, ids.lava, ids.tall_grass, ids.fern, ids.dead_bush,
+		ids.leaf_litter, ids.blossom_petals, ids.seagrass])
+
+
+## Origins of blocks through the first GEODE_BLOCKS Chime Geodes, round the first PALE_BLOCKS Pale Hollow trees and at
+## the foot of the first tree of each kind in TREE_KINDS (every 7th tree cell in -1000..1000, z then x).
+func _feature_origins(ref) -> Array:
+	var res := []
+	var n := 0
+	for cz in range(-10, 11):
+		for cx in range(-10, 11):
+			var g: Dictionary = ref.caves.geode_in_cell(cx, cz)
+			if g.is_empty() or n == GEODE_BLOCKS:
+				continue
+			var c: Vector3i = g.c
+			res.append(Vector3i(floori(c.x / 16.0) * 16, floori(c.y / 16.0) * 16, floori(c.z / 16.0) * 16))
+			n += 1
+	n = 0
+	for cz in range(-25, 26):
+		for cx in range(-25, 26):
+			var hp: Vector3i = ref.hush_gen.pale_heart_in_cell(ref, cx, cz)
+			if hp == Vector3i.MIN or n == PALE_BLOCKS:
+				continue
+			res.append(Vector3i(floori(hp.x / 16.0) * 16, floori(hp.y / 16.0) * 16, floori(hp.z / 16.0) * 16))
+			n += 1
+	var kinds := TREE_KINDS.duplicate()
+	for cz in range(-1000, 1001, 7):
+		for cx in range(-1000, 1001, 7):
+			if kinds.is_empty():
+				return res
+			var t = ref.tree_in_cell(cx, cz)
+			if t == null or not t.kind in kinds:
+				continue
+			kinds.erase(t.kind)
+			res.append(Vector3i(floori(t.x / 16.0) * 16, floori((t.y - 4) / 16.0) * 16, floori(t.z / 16.0) * 16))
+	return res
+
+
 func _initialize() -> void:
+	_add_decoration_ids()
 	var failed := false
 	for cfg: Array in CONFIGS:
 		var total_diff := 0
@@ -74,6 +179,7 @@ func _initialize() -> void:
 		var t_cpp := 0
 		var nonempty := 0
 		var special := 0  # voxels of lava, ores and stone blobs in the reference
+		var deco := 0  # voxels of decoration blocks (plants, trees, cave and sea floor blocks) in the reference
 		var nblocks := 0
 		for s: int in SEEDS:
 			var ref = Reference.new(s, ids, cfg[0], false)
@@ -87,6 +193,8 @@ func _initialize() -> void:
 			for f: String in FLAGS:
 				ref.set(f, cfg[1])
 				gen.set(f, cfg[1])
+			ref.seabed_gen.pods = cfg[1]
+			gen.glow_pods = cfg[1]
 			var origins := []
 			for by in BLOCK_YS:
 				for i in 16:
@@ -94,6 +202,8 @@ func _initialize() -> void:
 					origin.y = _surface_block_y(ref, origin) if by is String else by
 					origins.append(origin)
 			origins.append_array(_ravine_origins(ref))
+			if cfg[1]:
+				origins.append_array(_feature_origins(ref))
 			for origin: Vector3i in origins:
 				nblocks += 1
 				var a := VoxelBuffer.new()
@@ -117,8 +227,10 @@ func _initialize() -> void:
 								d += 1
 							if va != 0:
 								solid = true
-							if va == 19 or va >= 30:
+							if va == 19 or (va >= 30 and va < 100):
 								special += 1
+							elif va >= 100:
+								deco += 1
 				if solid:
 					nonempty += 1
 				if d > 0:
@@ -134,8 +246,8 @@ func _initialize() -> void:
 				if h != gen.height_at(x, z) or ref.biome_at(x, z, h) != gen.biome_at(x, z, h):
 					col_diff += 1
 		var blocks := nblocks
-		print("%-12s flags %-5s: %d blocks (%d not empty, %d lava/ore/blob voxels): %d differing voxels, %d differing columns of %d; per block GDScript %.3f ms, C++ %.3f ms" % [
-			cfg[0], str(cfg[1]), nblocks, nonempty, special, total_diff, col_diff,
+		print("%-12s flags %-5s: %d blocks (%d not empty, %d lava/ore/blob voxels, %d decoration voxels): %d differing voxels, %d differing columns of %d; per block GDScript %.3f ms, C++ %.3f ms" % [
+			cfg[0], str(cfg[1]), nblocks, nonempty, special, deco, total_diff, col_diff,
 			SEEDS.size() * COLUMN_SAMPLES, t_gd / 1000.0 / blocks, t_cpp / 1000.0 / blocks])
 		if total_diff > 0 or col_diff > 0:
 			failed = true

@@ -1,19 +1,34 @@
 extends VoxelGeneratorScript
 ## TEST FIXTURE, not shipped: the parity reference for VoxelGeneratorTobyCraft (see parity.gd and FORK.md).
-## A copy of TobyCraft's `game/features/world/worldgen.gd` (D-W-Software/TobyCraft-Godot, commit 6475dbd), reduced
-## to the part the native generator ports (l.120-869): noise setup, climate, heights, biomes, surface blocks, the
-## column fill, caves, ravines, stone blobs and ores. Copied verbatim except: `_init` takes the block-id table, the
-## ore and stone blob lists and the Underrock ore map the native generator takes instead of the game's Registry;
-## `_carve_caves` leaves out the cave biome floors and roofs it collects for decoration; `_generate_block` leaves out
-## Chime Geodes and stops before decoration, trees and structures, `_generate_flat` before plants, trees and
-## structures (none of which is ported yet); fields only those use are left out.
+## A copy of TobyCraft's `game/features/world/worldgen.gd` (D-W-Software/TobyCraft-Godot, commit 6475dbd), with the
+## generator helpers it calls copied in as inner classes at the end (`cave_gen.gd`, `hush_gen.gd`, `seabed.gd`,
+## `canes.gd`, `flora.gd`: their generation parts). Copied verbatim except:
+## - `_init` takes the block-id table (`ids`, also what VoxelGeneratorTobyCraft.block_ids gets) and reads it through
+##   `Reg`, a stand-in for the game's Registry; the ore, stone blob and Underrock ore lists, the mesa bands, wild berries and
+##   fruit trees, which the game builds from its Registry's blocks and crops, come from the table as they are.
+## - Structures (`structures.gd` and the generators it uses) are left out: not ported to the native generator yet.
+##   `structures` stays null, so `tree_in_cell` never asks it and `_generate_block` stamps none.
+## - In the helpers `R: Node` is `R: Reg`, Flora reads its ids and `is_replaceable` through `Reg` too, and the
+##   runtime parts (random ticks, bone meal) are left out.
+## `WorldGen` below is this script.
+const WorldGen = preload("res://tests/tobycraft/worldgen_reference.gd")
 
 const SEA_LEVEL := 0
 const WORLD_BOTTOM := -64
 const WORLD_TOP := 192
 const TREE_CELL := 6
+
 ## M110 world types, chosen when a world is made (World meta "world_type"; old worlds = default).
 const TYPES := ["default", "flat", "large_biomes", "tall_peaks", "islands"]
+const TYPE_NAMES := {"default": "Default", "flat": "Flat", "large_biomes": "Large Biomes",
+	"tall_peaks": "Tall Peaks", "islands": "Islands"}
+const TYPE_INFO := {
+	"default": "Rolling land, seas, forests and mountains.",
+	"flat": "Level grass over dirt, stone and bedrock, with trees. No caves or ores: a world for building, best in Creative (metals and machines need ores).",
+	"large_biomes": "Like Default, but every biome is four times as wide.",
+	"tall_peaks": "Land climbs twice as high, with sheer peaks near the sky.",
+	"islands": "Open sea dotted with islands of every size.",
+}
 const FLAT_TOP := 4          ## flat worlds: the grass layer
 const TALL_CAP := 170.0      ## tall peaks: heights ease towards this (trees still fit under WORLD_TOP)
 const TALL_GAIN := 2.2
@@ -21,6 +36,17 @@ const TALL_GAIN := 2.2
 enum Biome { OCEAN, BEACH, GRASSLAND, FOREST, BIRCH_FOREST, CONIFEROUS, JUNGLE, SAVANNA, DESERT, TUNDRA, SWAMP, MOUNTAINS, MAPLE_FOREST,
 	BLOSSOM_GROVE, MANGROVE_MIRE, SHADE_WOOD, REDROCK_MESA, FUNGAL_ISLE, FROST_SPIRES, DAPPLED_FOREST, RIVER, DEEP_OCEAN,
 	MEADOW, FLOWER_FIELD, WINDSWEPT_HILLS, OLD_PINEWOOD, SNOWY_PINEWOOD, STONY_SHORE, SPARSE_JUNGLE }  ## M156 RIVER, M157 DEEP_OCEAN, M159 the rest
+const BIOME_NAMES := ["ocean", "beach", "grassland", "forest", "birch_forest", "coniferous", "jungle", "savanna",
+	"desert", "tundra", "swamp", "mountains", "maple_forest",
+	"blossom_grove", "mangrove_mire", "shade_wood", "redrock_mesa", "fungal_isle", "frost_spires", "dappled_forest", "river", "deep_ocean",
+	"meadow", "flower_field", "windswept_hills", "old_pinewood", "snowy_pinewood", "stony_shore", "sparse_jungle"]
+## M141: the new surface biomes (only in worlds made with World.FEATURES "new_biomes") carve their land out of an
+## older biome's; creatures, fish and the like follow that older one.
+const BIOME_PARENT := {"blossom_grove": "birch_forest", "mangrove_mire": "swamp", "shade_wood": "forest",
+	"redrock_mesa": "desert", "fungal_isle": "grassland", "frost_spires": "tundra", "dappled_forest": "forest",
+	"river": "beach", "deep_ocean": "ocean",
+	"meadow": "grassland", "flower_field": "grassland", "windswept_hills": "mountains", "old_pinewood": "coniferous",
+	"snowy_pinewood": "coniferous", "stony_shore": "beach", "sparse_jungle": "jungle"}  ## M159  ## M156 rivers spawn as shores; M157 deep ocean as ocean
 ## M141 variant noise thresholds (WorldGen._n_var, one 2D sample a column).
 const FUNGAL_V := 0.62     ## fungal isles rise from deep sea where the variant noise is above this
 const MESA_V := 0.3        ## desert climate above this: redrock mesa (terraced hills)
@@ -44,6 +70,11 @@ var AIR := 0
 var STONE: int; var DIRT: int; var GRASS: int; var SNOWY_GRASS: int; var SAND: int; var DESERT_SAND: int
 var GRAVEL: int; var CLAY: int; var SANDSTONE: int; var DESERT_STONE: int; var BEDROCK: int; var ICE: int
 var WATER: int; var LAVA: int; var SNOW_BLOCK: int
+var TALL_GRASS: int; var FERN: int; var DEAD_BUSH: int; var CACTUS: int; var REEDS: int
+var FLOWERS: PackedInt32Array; var MUSHROOMS: PackedInt32Array
+var FLOWERS_MORE: PackedInt32Array  ## M154: the meadow mix with the six newer small flowers
+var more_flowers := false            ## M154 (World.FEATURES "more_flowers")
+var LOG := {}; var LEAVES := {}
 var ORES: Array = []  # [voxel, clusters per 16^3, cluster size, y_min, y_max]
 var STONE_BLOBS: Array = []  ## M153 [voxel, chance in 100 per 16^3 cell, y_min, y_max] (block def "stone_blob")
 var rivers := false   ## M156: winding river channels cut through the land (World.FEATURES "rivers")
@@ -53,14 +84,30 @@ const RIVER_W := 0.045   ## M156 river noise below this (absolute) is the channe
 const RAVINE_CELL := 96
 const RAVINE_CHANCE := 0.3
 var stone_palette := false   ## M153: big blobs of granite, marble, slate, tuff, basalt (World.FEATURES "stone_palette")
+var GARDENS := {}        # climate -> voxel
+var WILD_BERRIES := {}   # climate -> Array of mature berry voxels
+var FRUIT_TREES := {}    # "wood|climate" -> Array of fruit ids
+var FRUIT_POD := {}      # fruit id -> stage-0 pod voxel
+## M125: maple forests also grow the cold-climate fruit of their woods (maple sap on maples, sea buckthorn on
+## birches). Set by World from the save's "features" ("cold_fruit"), so older worlds keep their trees as they were.
+var cold_fruit := false
+## M128: clay under swamp ground, and clay and gravel in patches on shallow lake and river beds. Set by World from the save's
+## "features" ("swamp_clay"), so older worlds' unexplored ground matches what they were made with.
+var swamp_clay := false
 ## M141: World.FEATURES "new_biomes" (Blossom Grove, Mangrove Mire, Shade Wood, Redrock Mesa, Fungal Isle, Frost Spires,
 ## Dappled Forest) and "cave_biomes" (Underrock below y -8 with its ores, Chime Geodes, Mossdeep / Spire / Sulfur caves).
 ## Both false for worlds made before them, so their unexplored land generates exactly as it always did.
 var new_biomes := false
 var cave_biomes := false
-## M128: clay under swamp ground, and clay and gravel in patches on shallow lake and river beds. Set by World from the save's
-## "features" ("swamp_clay"), so older worlds' unexplored ground matches what they were made with.
-var swamp_clay := false
+var seabed := false         ## M143: ocean variants, kelpweed, seagrass and reef coral (World.FEATURES "seabed")
+var seabed_gen: Seabed      ## M143 (features/world/seabed.gd)
+var hush := false           ## M147: the Hush below the Underrock (World.FEATURES "the_hush", features/world/hush_gen.gd)
+var pale_hollows := false   ## M147: Pale Hollows with Stillwood Hearts in Shade Wood ("pale_hollows")
+var reedwood := false       ## M151: Reedwood thickets in jungles (World.FEATURES "reedwood", features/world/canes.gd)
+var tall_flora := false     ## M149: tall flowers and swamp huge mushrooms (World.FEATURES "tall_flora", world/flora.gd)
+var REEDWOOD_CANE := 0
+var hush_gen: HushGen       ## M147
+var caves: CaveGen          ## M141 cave biome and geode helper (reads this generator's ids and noise)
 var _n_var := FastNoiseLite.new()     ## M141 surface variant noise (new biomes)
 var _n_cbio := FastNoiseLite.new()    ## M141 cave biome noise
 var _n_aqui := FastNoiseLite.new()    ## M157 aquifer noise (flooded cave pockets)
@@ -71,26 +118,76 @@ var aquifers := false    ## M157: caves under some land fill with water below a 
 const DEEP_OCEAN_H := -24
 const AQUI_N := 0.3       ## aquifer noise above this: a flooded region
 var UNDERROCK: int; var MUD: int; var MANGROVE_ROOTS: int; var FUNGAL_TURF: int; var RED_SAND: int
+var PACKED_ICE: int; var BLUE_ICE: int; var BLOSSOM_PETALS: int; var LEAF_LITTER: int
+var MUSHROOM_STEM: int; var BROWN_CAP: int; var RED_CAP: int
 var MESA_BANDS: PackedInt32Array
 var UNDER_ORE := {}      ## M141 ore voxel -> its Underrock twin
+var _ground_ok: Dictionary = {}
+var structures = null   ## fixture: structures are not ported (see the header)
+var _is_log: Dictionary = {}
 
 
 func _init(p_seed := 12345, ids: Dictionary = {}, p_type := "default", p_flat_structures := false) -> void:
 	seed_value = p_seed
 	world_type = p_type if p_type in TYPES else "default"
 	flat_structures = p_flat_structures
+	var R := Reg.new(ids)
 	_setup_noise()
-	STONE = ids.stone; DIRT = ids.dirt; GRASS = ids.grass
-	SNOWY_GRASS = ids.snowy_grass; SAND = ids.sand; DESERT_SAND = ids.desert_sand
-	GRAVEL = ids.gravel; CLAY = ids.clay; SANDSTONE = ids.sandstone
-	DESERT_STONE = ids.desert_stone; BEDROCK = ids.bedrock; ICE = ids.ice
-	WATER = ids.water; SNOW_BLOCK = ids.snow_block
-	UNDERROCK = ids.underrock; MUD = ids.mud; FUNGAL_TURF = ids.fungal_turf; RED_SAND = ids.red_sand
-	MESA_BANDS = PackedInt32Array(ids.mesa_bands)
-	LAVA = ids.lava
-	ORES = ids.ores
+	STONE = R.voxel_id("stone"); DIRT = R.voxel_id("dirt"); GRASS = R.voxel_id("grass")
+	SNOWY_GRASS = R.voxel_id("snowy_grass"); SAND = R.voxel_id("sand"); DESERT_SAND = R.voxel_id("desert_sand")
+	GRAVEL = R.voxel_id("gravel"); CLAY = R.voxel_id("clay"); SANDSTONE = R.voxel_id("sandstone")
+	DESERT_STONE = R.voxel_id("desert_stone"); BEDROCK = R.voxel_id("bedrock"); ICE = R.voxel_id("ice")
+	WATER = R.voxel_id("water", 7); LAVA = R.voxel_id("lava", 7); SNOW_BLOCK = R.voxel_id("snow_block")
+	TALL_GRASS = R.voxel_id("tall_grass"); FERN = R.voxel_id("fern"); DEAD_BUSH = R.voxel_id("dead_bush")
+	CACTUS = R.voxel_id("cactus"); REEDS = R.voxel_id("reeds")
+	if R.block_by_id.has("reedwood_cane"):  # M151
+		REEDWOOD_CANE = R.voxel_id("reedwood_cane")
+	FLOWERS = PackedInt32Array([R.voxel_id("dandelion"), R.voxel_id("poppy"), R.voxel_id("cornflower"),
+		R.voxel_id("daisy"), R.voxel_id("tulip"), R.voxel_id("lavender")])
+	MUSHROOMS = PackedInt32Array([R.voxel_id("brown_mushroom"), R.voxel_id("red_mushroom")])
+	FLOWERS_MORE = FLOWERS.duplicate()
+	for v in [R.voxel_id("marsh_orchid"), R.voxel_id("globe_thistle"), R.voxel_id("starlet"), R.voxel_id("bellflower"),
+			R.voxel_id("rose_tulip"), R.voxel_id("duskbloom")]:
+		if v > 0:
+			FLOWERS_MORE.append(v)
+	for w in ["oak", "birch", "pine", "jungle", "acacia", "maple"]:
+		LOG[w] = R.voxel_id(w + "_log")
+		LEAVES[w] = R.voxel_id(w + "_leaves")
+	ORES = ids.ores  # fixture: the game builds these lists from its Registry's blocks
 	STONE_BLOBS = ids.stone_blobs
-	UNDER_ORE = ids.underrock_ores
+	for v in [GRASS, DIRT, SNOWY_GRASS]:
+		_ground_ok[v] = true
+	# M2: wild gardens, berry bushes and fruit trees by climate.
+	WILD_BERRIES = ids.wild_berries  # fixture: the game builds these from its Registry's crops
+	FRUIT_TREES = ids.fruit_trees
+	FRUIT_POD = ids.fruit_pods
+	for cl in ["temperate", "warm", "arid", "cold", "wet"]:
+		GARDENS[cl] = R.voxel_id("garden_" + cl)
+	# M141 woods and blocks of the new biomes (literal ids, so tools/check_obtainable.py sees them generate)
+	LOG["poplar"] = R.voxel_id("poplar_log"); LEAVES["poplar"] = R.voxel_id("poplar_leaves")
+	LOG["blossom"] = R.voxel_id("blossom_log"); LEAVES["blossom"] = R.voxel_id("blossom_leaves")
+	LOG["mangrove"] = R.voxel_id("mangrove_log"); LEAVES["mangrove"] = R.voxel_id("mangrove_leaves")
+	LOG["dusk"] = R.voxel_id("dusk_log"); LEAVES["dusk"] = R.voxel_id("dusk_leaves")
+	LOG["ember"] = R.voxel_id("ember_log"); LEAVES["ember"] = R.voxel_id("ember_leaves")  # M158 Cinder fungi
+	LOG["gloom"] = R.voxel_id("gloom_log"); LEAVES["gloom"] = R.voxel_id("gloom_leaves")
+	UNDERROCK = R.voxel_id("underrock"); MUD = R.voxel_id("mud"); MANGROVE_ROOTS = R.voxel_id("mangrove_roots")
+	FUNGAL_TURF = R.voxel_id("fungal_turf"); RED_SAND = R.voxel_id("red_sand")
+	PACKED_ICE = R.voxel_id("packed_ice"); BLUE_ICE = R.voxel_id("blue_ice")
+	BLOSSOM_PETALS = R.voxel_id("blossom_petals"); LEAF_LITTER = R.voxel_id("leaf_litter")
+	MUSHROOM_STEM = R.voxel_id("mushroom_stem"); BROWN_CAP = R.voxel_id("brown_mushroom_cap")
+	RED_CAP = R.voxel_id("red_mushroom_cap")
+	MESA_BANDS = PackedInt32Array(ids.mesa_bands)  # fixture: the twelve fired clays, as the table holds them
+	UNDER_ORE = ids.underrock_ores  # fixture: from the Registry's blocks in the game
+	for v in [MUD, FUNGAL_TURF, SNOW_BLOCK, R.voxel_id("ember_turf"), R.voxel_id("gloom_turf")]:  # M158 turfs
+		_ground_ok[v] = true
+	for v in LOG.values():
+		_is_log[v] = true
+	_is_log[MANGROVE_ROOTS] = true
+	_is_log[MUSHROOM_STEM] = true
+	caves = CaveGen.new(self, R)
+	hush_gen = HushGen.new(self, R)  # M147
+	seabed_gen = Seabed.new(R)
+	Flora.Registry = R  # fixture: Flora reads the game's Registry autoload
 
 
 func _setup_noise() -> void:
@@ -324,9 +421,30 @@ func _split(b: int, x: float, z: float, h: int) -> int:
 	return b
 
 
+static func biome_name(b: int) -> String:
+	return BIOME_NAMES[b]
+
+
+## M141: the name creatures, fish and other per-biome lists go by (a new biome's parent, else its own name).
+static func biome_kin(b: int) -> String:
+	var n: String = BIOME_NAMES[b]
+	return str(BIOME_PARENT.get(n, n))
+
+
 ## M157: the open sea, shallow or deep.
 static func is_ocean(b: int) -> bool:
 	return b == Biome.OCEAN or b == Biome.DEEP_OCEAN
+
+
+## Farming climate of a biome (wild gardens, berries, fruit trees).
+static func biome_climate(b: int) -> String:
+	match b:
+		Biome.JUNGLE: return "warm"
+		Biome.DESERT, Biome.SAVANNA, Biome.REDROCK_MESA: return "arid"
+		Biome.TUNDRA, Biome.CONIFEROUS, Biome.MOUNTAINS, Biome.FROST_SPIRES, Biome.WINDSWEPT_HILLS, Biome.OLD_PINEWOOD, Biome.SNOWY_PINEWOOD: return "cold"
+		Biome.SPARSE_JUNGLE: return "warm"  # M159
+		Biome.SWAMP, Biome.BEACH, Biome.OCEAN, Biome.DEEP_OCEAN, Biome.MANGROVE_MIRE, Biome.FUNGAL_ISLE, Biome.RIVER: return "wet"
+		_: return "temperate"
 
 
 func surface_blocks(biome: int, h: int) -> PackedInt32Array:
@@ -356,6 +474,10 @@ static func hash3(x: int, y: int, z: int, s: int) -> int:
 	var h := (x * 73856093) ^ (y * 19349663) ^ (z * 83492791) ^ (s * 2654435761)
 	h = (h ^ (h >> 13)) * 1274126177
 	return (h ^ (h >> 16)) & 0x7fffffff
+
+
+static func hashf(x: int, y: int, z: int, s: int) -> float:
+	return float(hash3(x, y, z, s) % 100000) / 100000.0
 
 
 # ------------------------------------------------------------------ generation
@@ -391,13 +513,27 @@ func _generate_block(out: VoxelBuffer, origin: Vector3i, lod: int) -> void:
 		_carve_caves(out, origin, size, heights)
 		if ravines:
 			_carve_ravines(out, origin, size, heights)  # M156
-		# (parity fixture: Chime Geodes, caves.geodes, are left out)
+		if cave_biomes and oy < CaveGen.GEODE_TOP:
+			caves.geodes(self, out, origin, size)  # M141 Chime Geodes (after the caves, so none cuts through one)
 		if stone_palette:
 			_place_stone_blobs(out, origin, size)  # M153 (before the ores, which go only into plain stone)
 		_place_ores(out, origin, size)
-	# (parity fixture: decoration, trees and structures end here)
+	if oy <= max_h + 1 and oy + size.y > SEA_LEVEL - 2:
+		_decorate(out, origin, size, heights, biomes)
+		if reedwood and REEDWOOD_CANE != 0:  # M151 Reedwood thickets in jungles
+			Canes.decorate(self, out, origin, size, heights, biomes, REEDWOOD_CANE)
+	if seabed and min_h < SEA_LEVEL - 3 and oy <= SEA_LEVEL and oy + size.y > min_h:  # M143 the sea floor
+		seabed_gen.decorate(self, out, origin, size, heights, biomes)
+	if oy + size.y > SEA_LEVEL - 4 and oy <= max_h + 16:
+		_place_trees(out, origin, size)
+		if pale_hollows and new_biomes:  # M147 pale trees with Stillwood Hearts, pale moss round them
+			hush_gen.pale(self, out, origin, size)
+	if tall_flora and oy <= max_h + 1 and oy + size.y > SEA_LEVEL - 2:  # M149 tall flowers, swamp huge mushrooms (after
+		Flora.decorate(self, out, origin, size, heights, biomes)  # the trees, so no canopy hangs into a flower's top)
 
 
+## M110 flat worlds: bedrock, stone, three dirt and grass, plants and trees; with structures, also surface
+## structures (stamped on the level ground).
 func _generate_flat(out: VoxelBuffer, origin: Vector3i, size: Vector3i) -> void:
 	var oy := origin.y
 	for layer: Array in [[FLAT_TOP - 5, BEDROCK], [FLAT_TOP - 4, STONE], [FLAT_TOP - 3, DIRT], [FLAT_TOP - 2, DIRT],
@@ -405,7 +541,20 @@ func _generate_flat(out: VoxelBuffer, origin: Vector3i, size: Vector3i) -> void:
 		var ly: int = int(layer[0]) - oy
 		if ly >= 0 and ly < size.y:
 			out.fill_area(int(layer[1]), Vector3i(0, ly, 0), Vector3i(size.x, ly + 1, size.z))
-	# (parity fixture: plants, trees and structures end here)
+	# Plants and trees on every flat world (a survival start needs wood); structures only when asked for
+	# (structures.enabled follows flat_structures).
+	if oy <= FLAT_TOP + 1 and oy + size.y > FLAT_TOP:
+		var heights := PackedInt32Array()
+		heights.resize(size.x * size.z)
+		heights.fill(FLAT_TOP)
+		var biomes := PackedInt32Array()
+		biomes.resize(size.x * size.z)
+		for lz in size.z:
+			for lx in size.x:
+				biomes[lz * size.x + lx] = biome_at(origin.x + lx, origin.z + lz, FLAT_TOP)
+		_decorate(out, origin, size, heights, biomes)
+	if oy + size.y > FLAT_TOP and oy <= FLAT_TOP + 16:
+		_place_trees(out, origin, size)
 
 
 func _fill_column(out: VoxelBuffer, origin: Vector3i, lx: int, lz: int, h: int, bi: int, sy: int) -> void:
@@ -490,7 +639,16 @@ func _carve_caves(out: VoxelBuffer, origin: Vector3i, size: Vector3i, heights: P
 				va[i] = _n_cave_a.get_noise_3d(wx, wy, wz)
 				vb[i] = _n_cave_b.get_noise_3d(wx, wy, wz)
 	var lava_y := WORLD_BOTTOM + 10
-	# (parity fixture: the cave biome floors and roofs collected here for decoration are left out)
+	# M141 cave biomes: the floors and roofs these caves leave, in columns where a cave biome may be (cave_biomes only)
+	var floors := PackedInt32Array()
+	var roofs := PackedInt32Array()
+	var col_s := PackedFloat32Array()
+	var hush_cols := PackedByteArray()  # M147: columns of this block that hold the Hush
+	var in_hush := hush and cave_biomes and origin.y + size.y <= HushGen.HUSH_TOP
+	if cave_biomes:
+		col_s.resize(size.x * size.z)
+	if in_hush:
+		hush_cols.resize(size.x * size.z)
 	for lz in size.z:
 		var fz := float(lz) / S
 		var iz0 := lz / S
@@ -501,11 +659,20 @@ func _carve_caves(out: VoxelBuffer, origin: Vector3i, size: Vector3i, heights: P
 			var tx := fx - ix0
 			var col_top := heights[lz * size.x + lx] - origin.y - 3
 			var ymax := mini(size.y, col_top)
+			var deco := false
+			var last := -10
 			var table := -100000  # M157: cave air at or below this y fills with water
 			if aquifers:
 				var an := _n_aqui.get_noise_2d(origin.x + lx, origin.z + lz)
 				if an > AQUI_N:
 					table = -10 - int((an - AQUI_N) * 70.0)
+			if cave_biomes:
+				var cs := _n_cbio.get_noise_2d(origin.x + lx, origin.z + lz)
+				if in_hush and hush_gen.is_hush_col(origin.x + lx, origin.z + lz):  # M147: the Hush instead
+					cs = HushGen.NEUTRAL
+					hush_cols[lz * size.x + lx] = 1
+				col_s[lz * size.x + lx] = cs
+				deco = CaveGen.column_has_biome(cs) or (in_hush and hush_cols[lz * size.x + lx] == 1)
 			for ly in ymax:
 				var wy := origin.y + ly
 				if wy <= WORLD_BOTTOM + 3:
@@ -525,7 +692,19 @@ func _carve_caves(out: VoxelBuffer, origin: Vector3i, size: Vector3i, heights: P
 					out.set_voxel(WATER, lx, ly, lz)  # M157 a flooded pocket
 					continue
 				out.set_voxel(LAVA if wy <= lava_y else AIR, lx, ly, lz)
-	# (parity fixture: cave biome and Hush decoration of the floors and roofs end here)
+				if deco and wy > lava_y + 1:
+					var key := lx | (lz << 8)
+					if ly >= 1 and last != ly - 1:
+						floors.append(key | ((ly - 1) << 4))
+					if last >= 0 and last != ly - 1:
+						roofs.append(key | ((last + 1) << 4))
+					last = ly
+			if deco and last >= 0 and last + 1 < size.y:
+				roofs.append(lx | (lz << 8) | ((last + 1) << 4))
+	if not floors.is_empty() or not roofs.is_empty():
+		caves.decorate(out, origin, floors, roofs, col_s)
+		if in_hush:
+			hush_gen.decorate(out, origin, floors, roofs, hush_cols)  # M147
 
 
 func _tri(v: PackedFloat32Array, nx: int, ny: int, x: int, y: int, z: int, tx: float, ty: float, tz: float) -> float:
@@ -666,3 +845,1094 @@ func _place_ores(out: VoxelBuffer, origin: Vector3i, size: Vector3i) -> void:
 					out.set_voxel(o[0], px, py, pz)
 				elif cur == UNDERROCK and UNDER_ORE.has(o[0]):  # M141 (only cave_biomes worlds have Underrock)
 					out.set_voxel(UNDER_ORE[o[0]], px, py, pz)
+
+
+func _decorate(out: VoxelBuffer, origin: Vector3i, size: Vector3i, heights: PackedInt32Array, biomes: PackedInt32Array) -> void:
+	for lz in size.z:
+		for lx in size.x:
+			var h := heights[lz * size.x + lx]
+			var ly := h + 1 - origin.y
+			if ly < 0 or ly >= size.y or h < SEA_LEVEL:
+				continue
+			var ground := out.get_voxel(lx, ly - 1, lz) if ly >= 1 else -1
+			var wx := origin.x + lx
+			var wz := origin.z + lz
+			var r := hashf(wx, 7, wz, seed_value)
+			var bi := biomes[lz * size.x + lx]
+			var v := AIR
+			match bi:
+				Biome.DESERT:
+					if ground == DESERT_SAND:
+						if r < 0.004 and ly + 3 < size.y:
+							var tall := 1 + hash3(wx, 1, wz, seed_value) % 3
+							out.fill_area(CACTUS, Vector3i(lx, ly, lz), Vector3i(lx + 1, ly + tall, lz + 1))
+						elif r < 0.012:
+							v = DEAD_BUSH
+				Biome.BEACH, Biome.OCEAN, Biome.DEEP_OCEAN:
+					if r < 0.02 and ground == SAND and _near_water(out, lx, ly - 1, lz) and ly + 3 < size.y:
+						out.fill_area(REEDS, Vector3i(lx, ly, lz), Vector3i(lx + 1, ly + 1 + hash3(wx, 2, wz, seed_value) % 3, lz + 1))
+				Biome.SWAMP:
+					if ground == GRASS:
+						if r < 0.25: v = TALL_GRASS
+						elif r < 0.28: v = MUSHROOMS[hash3(wx, 3, wz, seed_value) % 2]
+				Biome.TUNDRA, Biome.MOUNTAINS:
+					if ground == GRASS and r < 0.1: v = TALL_GRASS
+				# M141 new biomes (only in worlds with "new_biomes")
+				Biome.BLOSSOM_GROVE, Biome.DAPPLED_FOREST:
+					if ground == GRASS:
+						var litter := BLOSSOM_PETALS if bi == Biome.BLOSSOM_GROVE else LEAF_LITTER
+						if r < 0.18: v = TALL_GRASS
+						elif r < 0.32: v = litter
+						elif r < 0.37: v = FLOWERS[hash3(wx >> 3, 4, wz >> 3, seed_value) % FLOWERS.size()]
+				Biome.SHADE_WOOD:
+					if ground == GRASS:
+						if r < 0.12: v = FERN
+						elif r < 0.17: v = MUSHROOMS[hash3(wx, 6, wz, seed_value) % 2]
+				Biome.FUNGAL_ISLE:
+					if ground == FUNGAL_TURF and r < 0.08: v = MUSHROOMS[hash3(wx, 6, wz, seed_value) % 2]
+				Biome.REDROCK_MESA:
+					if ground == RED_SAND:
+						if r < 0.003 and ly + 3 < size.y:
+							out.fill_area(CACTUS, Vector3i(lx, ly, lz), Vector3i(lx + 1, ly + 1 + hash3(wx, 1, wz, seed_value) % 2, lz + 1))
+						elif r < 0.012:
+							v = DEAD_BUSH
+				Biome.MANGROVE_MIRE, Biome.FROST_SPIRES, Biome.STONY_SHORE:
+					pass
+				Biome.MEADOW, Biome.FLOWER_FIELD:  # M159 grass thick with flowers
+					if ground == GRASS:
+						var fl_p := 0.16 if bi == Biome.MEADOW else 0.4
+						var fls := FLOWERS_MORE if more_flowers else FLOWERS
+						if r < fl_p:
+							v = fls[hash3(wx >> 2, 4, wz >> 2, seed_value) % fls.size()] if r < fl_p * 0.7 else fls[hash3(wx, 5, wz, seed_value) % fls.size()]
+						elif r < fl_p + 0.3:
+							v = TALL_GRASS
+				_:
+					if ground == GRASS:
+						var grass_p := 0.35 if bi == Biome.GRASSLAND or bi == Biome.SAVANNA else 0.18
+						if bi == Biome.JUNGLE: grass_p = 0.45
+						if r < grass_p:
+							v = FERN if (bi == Biome.CONIFEROUS or bi == Biome.JUNGLE or bi == Biome.OLD_PINEWOOD or bi == Biome.SPARSE_JUNGLE) and r < grass_p * 0.4 else TALL_GRASS
+						elif r < grass_p + 0.03:
+							var fls := FLOWERS_MORE if more_flowers else FLOWERS  # M154
+							var fl := hash3(wx, 4, wz, seed_value) % fls.size()
+							# flower patches: favour one colour per area
+							var patch := hash3(wx >> 4, 5, wz >> 4, seed_value) % fls.size()
+							v = fls[patch if fl % 3 != 0 else fl]
+						elif r < grass_p + 0.035 and bi in [Biome.FOREST, Biome.CONIFEROUS, Biome.MAPLE_FOREST]:
+							v = MUSHROOMS[hash3(wx, 6, wz, seed_value) % 2]
+			if v == AIR and r > 0.997 and (ground == GRASS or ground == SNOWY_GRASS or ground == DESERT_SAND):
+				var cl := biome_climate(bi)
+				var pick := hash3(wx, 8, wz, seed_value)
+				if r > 0.9988 or not WILD_BERRIES.has(cl) or ground == DESERT_SAND:
+					v = GARDENS[cl]
+				else:
+					var list: Array = WILD_BERRIES[cl]
+					v = list[pick % list.size()]
+			if v != AIR and out.get_voxel(lx, ly, lz) == AIR:
+				out.set_voxel(v, lx, ly, lz)
+
+
+func _near_water(out: VoxelBuffer, x: int, y: int, z: int) -> bool:
+	for d in [Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1)]:
+		var p: Vector3i = Vector3i(x, y, z) + d
+		if p.x >= 0 and p.x < 16 and p.z >= 0 and p.z < 16 and out.get_voxel(p.x, p.y, p.z) == WATER:
+			return true
+	return false
+
+
+# ------------------------------------------------------------------ trees
+func tree_density(bi: int) -> float:
+	match bi:
+		Biome.FOREST, Biome.BIRCH_FOREST, Biome.MAPLE_FOREST: return 0.55
+		Biome.CONIFEROUS: return 0.6
+		Biome.JUNGLE: return 0.85
+		Biome.SWAMP: return 0.2
+		Biome.SAVANNA: return 0.06
+		Biome.GRASSLAND: return 0.04
+		Biome.TUNDRA: return 0.05
+		Biome.MOUNTAINS: return 0.08
+		Biome.BLOSSOM_GROVE: return 0.3   # M141
+		Biome.DAPPLED_FOREST: return 0.38
+		Biome.SHADE_WOOD: return 0.9
+		Biome.MANGROVE_MIRE: return 0.45
+		Biome.FUNGAL_ISLE: return 0.1
+		Biome.FROST_SPIRES: return 0.16
+		Biome.MEADOW: return 0.015  # M159
+		Biome.FLOWER_FIELD: return 0.03
+		Biome.WINDSWEPT_HILLS: return 0.1
+		Biome.OLD_PINEWOOD: return 0.75
+		Biome.SNOWY_PINEWOOD: return 0.45
+		Biome.SPARSE_JUNGLE: return 0.25
+		_: return 0.0
+
+
+func tree_kind(bi: int, r: float) -> String:
+	match bi:
+		Biome.BIRCH_FOREST: return "birch" if r < 0.8 else "oak"
+		Biome.CONIFEROUS, Biome.TUNDRA, Biome.MOUNTAINS, Biome.OLD_PINEWOOD, Biome.SNOWY_PINEWOOD: return "pine"
+		Biome.WINDSWEPT_HILLS: return "pine" if r < 0.6 else "oak"  # M159
+		Biome.SPARSE_JUNGLE: return "jungle" if r < 0.6 else "oak"
+		Biome.MEADOW, Biome.FLOWER_FIELD: return "birch" if r < 0.4 else "oak"
+		Biome.JUNGLE: return "jungle"
+		Biome.SAVANNA: return "acacia"
+		Biome.MAPLE_FOREST: return "maple" if r < 0.7 else "birch"
+		Biome.FOREST: return "oak" if r < 0.75 else "birch"
+		Biome.BLOSSOM_GROVE: return "blossom" if r < 0.85 else "birch"  # M141
+		Biome.DAPPLED_FOREST: return "poplar" if r < 0.6 else ("birch" if r < 0.8 else "oak")
+		Biome.SHADE_WOOD: return "dusk" if r < 0.8 else ("brown_cap" if r < 0.9 else "red_cap")
+		Biome.MANGROVE_MIRE: return "mangrove"
+		Biome.FUNGAL_ISLE: return "brown_cap" if r < 0.55 else "red_cap"
+		Biome.FROST_SPIRES: return "ice_spike"
+		_: return "oak"
+
+
+## Returns tree descriptor or null for the tree cell (cx, cz).
+func tree_in_cell(cx: int, cz: int):
+	var hsh := hash3(cx, 11, cz, seed_value)
+	var x := cx * TREE_CELL + hsh % TREE_CELL
+	var z := cz * TREE_CELL + (hsh >> 5) % TREE_CELL
+	var h := height_at(x, z)
+	if h < SEA_LEVEL + 1 and not (new_biomes and h >= SEA_LEVEL - 3):
+		return null
+	var bi := biome_at(x, z, h)
+	if h < SEA_LEVEL + 1 and bi != Biome.MANGROVE_MIRE:
+		return null  # M141: only mangroves stand in shallow water
+	if hashf(cx, 12, cz, seed_value) >= tree_density(bi):
+		return null
+	if bi == Biome.MOUNTAINS and h > 82 + _peak_lift():
+		return null
+	if structures != null and structures.hamlets and structures.blocks_tree(x, z):
+		return null  # M106: hamlets are cleared land
+	var kind := tree_kind(bi, hashf(cx, 13, cz, seed_value))
+	var height := 4 + hash3(cx, 14, cz, seed_value) % 3
+	if kind == "pine": height += 2
+	if kind == "jungle": height += 4 + hash3(cx, 15, cz, seed_value) % 5
+	if bi == Biome.OLD_PINEWOOD and kind == "pine": height += 5 + hash3(cx, 18, cz, seed_value) % 4  # M159 old giants
+	height += kind_extra_height(kind, hash3(cx, 15, cz, seed_value))
+	var t := {"x": x, "y": h + 1, "z": z, "kind": kind, "height": height}
+	if kind == "ice_spike" or kind.ends_with("_cap"):
+		return t  # no fruit on spikes or mushrooms
+	var fruits: Array = FRUIT_TREES.get(kind + "|" + biome_climate(bi), [])
+	if cold_fruit and bi == Biome.MAPLE_FOREST:
+		fruits = fruits + FRUIT_TREES.get(kind + "|cold", [])
+	if not fruits.is_empty() and hashf(cx, 16, cz, seed_value) < 0.12:
+		t["fruit"] = fruits[hash3(cx, 17, cz, seed_value) % fruits.size()]
+		t["height"] = height + 2  # room to walk under the fruit
+	return t
+
+
+func _place_trees(out: VoxelBuffer, origin: Vector3i, size: Vector3i) -> void:
+	var c0x := floori(float(origin.x - 4) / TREE_CELL)
+	var c1x := floori(float(origin.x + size.x + 4) / TREE_CELL)
+	var c0z := floori(float(origin.z - 4) / TREE_CELL)
+	var c1z := floori(float(origin.z + size.z + 4) / TREE_CELL)
+	for cz in range(c0z, c1z + 1):
+		for cx in range(c0x, c1x + 1):
+			var t = tree_in_cell(cx, cz)
+			if t == null:
+				continue
+			stamp_tree(out, origin, t, true)
+
+
+## M141: extra trunk height of the new kinds (tree_in_cell and World.grow_tree both use it).
+static func kind_extra_height(kind: String, r: int) -> int:
+	match kind:
+		"poplar": return 4 + r % 3          # tall and narrow
+		"dusk": return 1 + r % 2
+		"ember", "gloom": return r % 4    # M158 giant fungi
+		"mangrove": return 2 + r % 2        # the trunk starts high on its stilt roots
+		"ice_spike": return 3 + r % 6 + (10 if r % 7 == 0 else 0)
+		"brown_cap", "red_cap": return r % 2
+	return 0
+
+
+## Writes a tree into `out` (whose world origin is `origin`). With from_gen, only replaces
+## air/plants and requires valid ground at the base when the base is inside this buffer.
+func stamp_tree(out: VoxelBuffer, origin: Vector3i, t: Dictionary, from_gen: bool) -> void:
+	var size := out.get_size()
+	var bx: int = t.x - origin.x
+	var by: int = t.y - origin.y
+	var bz: int = t.z - origin.z
+	if by - 1 >= 0 and by - 1 < size.y and bx >= 0 and bx < size.x and bz >= 0 and bz < size.z:
+		if not _ground_ok.has(out.get_voxel(bx, by - 1, bz)):
+			return
+	var kind: String = t.kind
+	var hgt: int = t.height
+	if not LOG.has(kind):  # M141 spikes and giant mushrooms
+		_stamp_other(out, bx, by, bz, kind, hgt, hash3(t.x, t.y, t.z, seed_value))
+		return
+	var logv: int = LOG[kind]
+	var leafv: int = LEAVES[kind]
+	var seedh := hash3(t.x, t.y, t.z, seed_value)
+	if kind in ["poplar", "blossom", "mangrove", "dusk"]:
+		_stamp_new_tree(out, bx, by, bz, kind, hgt, logv, leafv, seedh, int(t.y))
+		return
+	if kind == "ember" or kind == "gloom":
+		_stamp_fungus(out, bx, by, bz, hgt, logv, leafv, seedh)  # M158
+		return
+	# leaves
+	match kind:
+		"pine":
+			for ly in range(2, hgt + 2):
+				var rad := maxi(0, (hgt + 1 - ly) / 2)
+				if ly == hgt + 1: rad = 0
+				if ly % 2 == 1 and rad > 1: rad -= 1
+				_leaf_disc(out, bx, by + ly, bz, rad, leafv, seedh, false)
+		"acacia":
+			_leaf_disc(out, bx + 1, by + hgt, bz + 1, 3, leafv, seedh, true)
+			_leaf_disc(out, bx + 1, by + hgt + 1, bz + 1, 2, leafv, seedh, true)
+		"jungle":
+			for ly in range(hgt - 3, hgt + 1):
+				var rad := 3 if ly < hgt - 1 else 2
+				_leaf_disc(out, bx, by + ly, bz, rad, leafv, seedh, true)
+			_leaf_disc(out, bx, by + hgt + 1, bz, 1, leafv, seedh, false)
+		_:
+			for ly in range(hgt - 3, hgt + 1):
+				var rad := 2 if ly < hgt - 1 else 1
+				_leaf_disc(out, bx, by + ly, bz, rad, leafv, seedh, true)
+			_leaf_disc(out, bx, by + hgt + 1, bz, 1, leafv, seedh, false)
+	# trunk (overrides leaves)
+	for ly in range(0, hgt + (1 if kind == "pine" else 0)):
+		var tx := bx
+		var tz := bz
+		if kind == "acacia" and ly >= hgt - 2:
+			tx += 1; tz += 1
+		_set_if(out, tx, by + ly, tz, logv, true)
+	if t.has("fruit") and FRUIT_POD.has(t.fruit):
+		_hang_fruit(out, bx, by, bz, hgt, leafv, FRUIT_POD[t.fruit], seedh, from_gen)
+
+
+## M141: the new trees. Poplar: a tall narrow spire of leaves. Blossom: a short trunk that forks under a wide, flat
+## pink crown. Mangrove: the trunk stands on four arching roots (they reach down through shallow water). Duskwood: a
+## thick 2x2 trunk under a broad, heavy crown.
+func _stamp_new_tree(out: VoxelBuffer, bx: int, by: int, bz: int, kind: String, hgt: int, logv: int, leafv: int, seedh: int, wy: int) -> void:
+	match kind:
+		"poplar":
+			for ly in range(2, hgt + 1):
+				var rad := 1 if ly < hgt - 1 else 0
+				_leaf_disc(out, bx, by + ly, bz, rad, leafv, seedh, false)
+				if ly > 3 and ly < hgt - 2 and (seedh >> (ly & 15)) & 1:
+					_leaf_disc(out, bx, by + ly, bz, 2, leafv, seedh, true)
+			_leaf_disc(out, bx, by + hgt + 1, bz, 0, leafv, seedh, false)
+			for ly in hgt:
+				_set_if(out, bx, by + ly, bz, logv, true)
+		"blossom":
+			var dx := 1 if seedh & 1 else -1
+			var dz := 1 if seedh & 2 else -1
+			for ly in range(hgt - 2, hgt):
+				_leaf_disc(out, bx, by + ly, bz, 3, leafv, seedh, true)
+			_leaf_disc(out, bx, by + hgt, bz, 2, leafv, seedh, true)
+			for ly in hgt - 1:
+				_set_if(out, bx, by + ly, bz, logv, true)
+			_set_if(out, bx + dx, by + hgt - 2, bz, logv, true)   # forks
+			_set_if(out, bx, by + hgt - 2, bz + dz, logv, true)
+		"mangrove":
+			var lift := clampi(SEA_LEVEL + 2 - wy, 3, hgt - 3)  # the trunk starts above the water
+			for ly in range(hgt - 2, hgt + 1):
+				_leaf_disc(out, bx, by + ly, bz, 2 if ly < hgt else 1, leafv, seedh, true)
+			_leaf_disc(out, bx, by + hgt + 1, bz, 1, leafv, seedh, false)
+			for ly in range(lift - 1, hgt):
+				_set_if(out, bx, by + ly, bz, logv, true)
+			for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				# an arch: out one and down to two out, then on down to the bed
+				_root(out, bx + d.x, by + lift - 1, bz + d.y)
+				_root(out, bx + d.x, by + lift - 2, bz + d.y)
+				for y in range(lift - 2, -5, -1):
+					if not _root(out, bx + d.x * 2, by + y, bz + d.y * 2):
+						break
+		"dusk":
+			for ly in range(hgt - 3, hgt + 1):
+				var rad := 3 if ly < hgt - 1 else 2
+				_leaf_disc(out, bx, by + ly, bz, rad, leafv, seedh, true)
+				_leaf_disc(out, bx + 1, by + ly, bz + 1, rad, leafv, seedh, true)
+			_leaf_disc(out, bx, by + hgt + 1, bz, 1, leafv, seedh, false)
+			for ly in hgt:
+				for o: Vector2i in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1)]:
+					_set_if(out, bx + o.x, by + ly, bz + o.y, logv, true)
+
+
+## A mangrove root voxel (it may stand in water); false once it meets solid ground.
+func _root(out: VoxelBuffer, x: int, y: int, z: int) -> bool:
+	var s := out.get_size()
+	if x < 0 or y < 0 or z < 0 or x >= s.x or y >= s.y or z >= s.z:
+		return y >= s.y  # above this buffer: keep going down
+	var cur := out.get_voxel(x, y, z)
+	if cur == AIR or cur == WATER or cur == TALL_GRASS or cur == LEAVES["mangrove"]:
+		out.set_voxel(MANGROVE_ROOTS, x, y, z)
+		return true
+	return false
+
+
+## M141 ice spikes and giant mushrooms (tree cells with no wood).
+func _stamp_other(out: VoxelBuffer, bx: int, by: int, bz: int, kind: String, hgt: int, seedh: int) -> void:
+	match kind:
+		"ice_spike":
+			var base_r := 2 if hgt > 9 else 1
+			for ly in range(-1, hgt):
+				var rad := base_r if ly < hgt / 3 else (1 if ly < hgt * 2 / 3 else 0)
+				var v := BLUE_ICE if hgt > 12 and ly < hgt / 2 and rad == 0 else PACKED_ICE
+				for dz in range(-rad, rad + 1):
+					for dx in range(-rad, rad + 1):
+						if absi(dx) + absi(dz) <= rad:
+							_set_if(out, bx + dx, by + ly, bz + dz, v, ly < 1 or absi(dx) + absi(dz) == 0)
+		"brown_cap":
+			for ly in hgt:
+				_set_if(out, bx, by + ly, bz, MUSHROOM_STEM, true)
+			_leaf_disc(out, bx, by + hgt, bz, 3, BROWN_CAP, seedh, true)
+		"red_cap":
+			for ly in hgt:
+				_set_if(out, bx, by + ly, bz, MUSHROOM_STEM, true)
+			for ly in range(hgt - 2, hgt):
+				for dz in range(-2, 3):
+					for dx in range(-2, 3):
+						if absi(dx) == 2 or absi(dz) == 2:
+							if not (absi(dx) == 2 and absi(dz) == 2):
+								_set_if(out, bx + dx, by + ly, bz + dz, RED_CAP, false)
+			_leaf_disc(out, bx, by + hgt, bz, 1, RED_CAP, seedh, false)
+			_leaf_disc(out, bx, by + hgt, bz, 2, RED_CAP, seedh, true)
+
+
+## Hangs fruit pods under the lowest leaves of some canopy columns.
+func _hang_fruit(out: VoxelBuffer, bx: int, by: int, bz: int, hgt: int, leafv: int, pod: int, seedh: int, ripe_mix: bool) -> void:
+	var s := out.get_size()
+	for dz in range(-3, 4):
+		for dx in range(-3, 4):
+			if dx == 0 and dz == 0:
+				continue
+			var hh := (seedh * 31 + (dx + 4) * 7 + (dz + 4) * 131) & 0xFFFF
+			if hh % 100 >= 35:
+				continue
+			var x := bx + dx
+			var z := bz + dz
+			if x < 0 or z < 0 or x >= s.x or z >= s.z:
+				continue
+			for ly in range(3, hgt + 3):
+				var y := by + ly
+				if y < 1 or y >= s.y:
+					continue
+				if out.get_voxel(x, y, z) == leafv:
+					if out.get_voxel(x, y - 1, z) == AIR:
+						out.set_voxel(pod + (hh % 3 if ripe_mix else 0), x, y - 1, z)
+					break
+
+
+func _leaf_disc(out: VoxelBuffer, cx: int, y: int, cz: int, rad: int, v: int, seedh: int, round_corners: bool) -> void:
+	if y < 0 or y >= out.get_size().y:
+		return
+	for dz in range(-rad, rad + 1):
+		for dx in range(-rad, rad + 1):
+			if round_corners and rad > 1 and absi(dx) == rad and absi(dz) == rad:
+				if (seedh >> ((dx + dz + 8) & 15)) & 1:
+					continue
+			_set_if(out, cx + dx, y, cz + dz, v, false)
+
+
+## M158: a giant Cinder fungus: a straight stem, a wide flat cap with a hanging rim and a domed top.
+func _stamp_fungus(out: VoxelBuffer, bx: int, by: int, bz: int, hgt: int, logv: int, leafv: int, seedh: int) -> void:
+	for ly in hgt:
+		_set_if(out, bx, by + ly, bz, logv, true)
+	for dz in range(-2, 3):
+		for dx in range(-2, 3):
+			var d := dx * dx + dz * dz
+			if d > 5:
+				continue
+			_set_if(out, bx + dx, by + hgt, bz + dz, leafv, false)
+			if d >= 4 and (seedh >> ((dx + 2) * 5 + dz + 2)) & 1 == 1:
+				_set_if(out, bx + dx, by + hgt - 1, bz + dz, leafv, false)  # the rim hangs down here and there
+			if d <= 2:
+				_set_if(out, bx + dx, by + hgt + 1, bz + dz, leafv, false)
+
+
+func _set_if(out: VoxelBuffer, x: int, y: int, z: int, v: int, force: bool) -> void:
+	var s := out.get_size()
+	if x < 0 or y < 0 or z < 0 or x >= s.x or y >= s.y or z >= s.z:
+		return
+	var cur := out.get_voxel(x, y, z)
+	if cur == AIR or (force and cur != BEDROCK and cur != WATER and not _is_log.has(cur)) or cur == TALL_GRASS or cur == FERN:
+		out.set_voxel(v, x, y, z)
+
+
+## Finds a dry spawn column near (0,0).
+func find_spawn() -> Vector3:
+	for r in range(0, 2400 if world_type == "islands" else 400, 8):
+		for a in 8:
+			var ang := a * TAU / 8.0
+			var x := int(cos(ang) * r)
+			var z := int(sin(ang) * r)
+			var h := height_at(x, z)
+			var bi := biome_at(x, z, h)
+			if h > SEA_LEVEL + 2 and not is_ocean(bi) and bi != Biome.MOUNTAINS:
+				return Vector3(x + 0.5, h + 1.05, z + 0.5)
+	return Vector3(0.5, 80, 0.5)
+
+
+# ------------------------------------------------------------------ fixture: the game's Registry, reduced
+class Reg:
+	var ids: Dictionary
+	var block_by_id: Dictionary
+
+	func _init(p_ids: Dictionary) -> void:
+		ids = p_ids
+		block_by_id = p_ids
+
+	## The voxel the generator places for block `id` (the table holds that state's voxel already).
+	func voxel_id(id: String, _state := 0) -> int:
+		return int(ids.get(id, 0))
+
+	func is_replaceable(voxel: int) -> bool:
+		return voxel in ids.replaceable
+
+
+# ------------------------------------------------------------------ fixture: cave_gen.gd
+class CaveGen:
+	## M141 generator helper for worlds made with World.FEATURES "cave_biomes" (WorldGen.cave_biomes): the Mossdeep,
+	## Spire and Sulfur cave biomes and Chime Geodes. Runs on godot_voxel worker threads like WorldGen, so it only reads
+	## the voxel ids copied in _init (it keeps no reference to the generator; WorldGen passes itself in).
+	##
+	## Cave biomes follow one cheap 2D noise (WorldGen._n_cbio, one sample a column of a block that has caves) and depth:
+	## no per-voxel noise. WorldGen._carve_caves notes the floors and roofs its caves leave in columns that may hold a cave
+	## biome, and decorate() dresses only those voxels.
+
+	enum Kind { NONE, MOSSDEEP, SPIRE, SULFUR }
+	const KIND_NAMES := ["", "mossdeep", "spire_caves", "sulfur_caves"]
+	const MOSS_S := 0.38        ## noise above this: Mossdeep (y above -40); below minus this: Spire caves (above -56)
+	const SULFUR_S := 0.07      ## noise within this of 0 (winding ribbons): Sulfur caves, only below y -20 (in Underrock)
+	const MOSS_FLOOR := -40
+	const SPIRE_FLOOR := -56
+	const SULFUR_TOP := -20
+
+	const GEODE_TOP := 0        ## blocks starting at or above this y never hold geode voxels
+	const GEODE_CELL := 48      ## one roll per 48x48 column cell
+	const GEODE_CHANCE := 0.4
+	const GEODE_Y_MIN := -52
+	const GEODE_Y_MAX := -14
+
+	var seed_value: int
+	var AIR := 0
+	var STONE: int; var UNDERROCK: int; var DIRT: int; var GRAVEL: int; var WATER: int; var CLAY: int; var BEDROCK: int
+	var LAVA: int; var TALL_GRASS: int
+	var MOSS: int; var MOSS_CARPET: int; var GLOW_VINE: int; var GLOW_VINE_BERRIES: int
+	var SPIRE_STONE: int; var SPIRE: int; var HANGING_SPIRE: int
+	var SULFUR_ROCK: int; var CINNABAR: int; var SULFUR_SPIKE: int
+	var CRUST: int; var RIND: int; var CRYSTAL: int; var BUDDING: int; var BUD: int; var CLUSTER: int
+
+
+	func _init(gen: WorldGen, R: Reg) -> void:
+		seed_value = gen.seed_value
+		STONE = gen.STONE; UNDERROCK = gen.UNDERROCK; DIRT = gen.DIRT; GRAVEL = gen.GRAVEL; WATER = gen.WATER
+		CLAY = gen.CLAY; BEDROCK = gen.BEDROCK; LAVA = gen.LAVA; TALL_GRASS = gen.TALL_GRASS
+		MOSS = R.voxel_id("moss_block"); MOSS_CARPET = R.voxel_id("moss_carpet")
+		GLOW_VINE = R.voxel_id("glow_vine"); GLOW_VINE_BERRIES = R.voxel_id("glow_vine_berries")
+		SPIRE_STONE = R.voxel_id("spire_stone"); SPIRE = R.voxel_id("spire"); HANGING_SPIRE = R.voxel_id("hanging_spire")
+		SULFUR_ROCK = R.voxel_id("sulfur_rock"); CINNABAR = R.voxel_id("cinnabar"); SULFUR_SPIKE = R.voxel_id("sulfur_spike")
+		CRUST = R.voxel_id("geode_crust"); RIND = R.voxel_id("geode_rind"); CRYSTAL = R.voxel_id("chime_crystal")
+		BUDDING = R.voxel_id("budding_chime"); BUD = R.voxel_id("chime_bud"); CLUSTER = R.voxel_id("chime_cluster")
+
+
+	## Whether a column with cave-biome noise `s` may hold any cave biome at some depth.
+	static func column_has_biome(s: float) -> bool:
+		return absf(s) > MOSS_S or absf(s) < SULFUR_S
+
+
+	## The cave biome at noise `s` and height `wy`.
+	static func kind_at(s: float, wy: int) -> int:
+		if s > MOSS_S and wy > MOSS_FLOOR:
+			return Kind.MOSSDEEP
+		if s < -MOSS_S and wy > SPIRE_FLOOR:
+			return Kind.SPIRE
+		if absf(s) < SULFUR_S and wy < SULFUR_TOP:
+			return Kind.SULFUR
+		return Kind.NONE
+
+
+	## The cave biome at a world position of `gen` (NONE in worlds without cave biomes; caves or not).
+	static func kind_at_pos(gen: WorldGen, x: int, y: int, z: int) -> int:
+		if gen == null or not gen.cave_biomes:
+			return Kind.NONE
+		return kind_at(gen._n_cbio.get_noise_2d(x, z), y)
+
+
+	func _rock(v: int) -> bool:
+		return v == STONE or v == UNDERROCK or v == DIRT or v == GRAVEL
+
+
+	## Dresses the cave floors and roofs of one block. Keys: lx | ly << 4 | lz << 8 (16^3 blocks).
+	func decorate(out: VoxelBuffer, origin: Vector3i, floors: PackedInt32Array, roofs: PackedInt32Array, col_s: PackedFloat32Array) -> void:
+		var sy := out.get_size().y
+		for key: int in floors:
+			var lx := key & 15
+			var ly := (key >> 4) & 15
+			var lz := key >> 8
+			var wy := origin.y + ly
+			var kind := kind_at(col_s[lz * 16 + lx], wy)
+			if kind == Kind.NONE or not _rock(out.get_voxel(lx, ly, lz)):
+				continue
+			var wx := origin.x + lx
+			var wz := origin.z + lz
+			var r := WorldGen.hashf(wx, wy, wz, seed_value + 41)
+			var up_ok := ly + 1 < sy and out.get_voxel(lx, ly + 1, lz) == AIR
+			match kind:
+				Kind.MOSSDEEP:
+					# clay pools in patches about 5 blocks across, moss everywhere else
+					if ly >= 1 and WorldGen.hash3(floori(wx / 5.0), wy, floori(wz / 5.0), seed_value + 43) % 5 == 0 \
+							and _rock(out.get_voxel(lx, ly - 1, lz)):
+						out.set_voxel(WATER, lx, ly, lz)
+						out.set_voxel(CLAY, lx, ly - 1, lz)
+					else:
+						out.set_voxel(MOSS, lx, ly, lz)
+						if up_ok and r < 0.22:
+							out.set_voxel(MOSS_CARPET if r < 0.08 else TALL_GRASS, lx, ly + 1, lz)
+				Kind.SPIRE:
+					out.set_voxel(SPIRE_STONE, lx, ly, lz)
+					if up_ok and r < 0.14:
+						out.set_voxel(SPIRE, lx, ly + 1, lz)
+				Kind.SULFUR:
+					var cin := WorldGen.hash3(wx >> 2, wy >> 2, wz >> 2, seed_value + 47) % 3 == 0
+					out.set_voxel(CINNABAR if cin else SULFUR_ROCK, lx, ly, lz)
+					if up_ok and r < 0.1:
+						out.set_voxel(SULFUR_SPIKE, lx, ly + 1, lz)
+		for key: int in roofs:
+			var lx := key & 15
+			var ly := (key >> 4) & 15
+			var lz := key >> 8
+			var wy := origin.y + ly
+			var kind := kind_at(col_s[lz * 16 + lx], wy)
+			if kind == Kind.NONE or not _rock(out.get_voxel(lx, ly, lz)):
+				continue
+			var wx := origin.x + lx
+			var wz := origin.z + lz
+			var hh := WorldGen.hash3(wx, wy, wz, seed_value + 53)
+			var r := float(hh % 1000) / 1000.0
+			match kind:
+				Kind.MOSSDEEP:
+					out.set_voxel(MOSS, lx, ly, lz)
+					if r < 0.2:  # glow vines 1-4 long, some with berries at the tip
+						var n := 1 + (hh >> 10) % 4
+						for i in range(1, n + 1):
+							if ly - i < 0 or out.get_voxel(lx, ly - i, lz) != AIR:
+								break
+							var tip := i == n or ly - i - 1 < 0 or out.get_voxel(lx, ly - i - 1, lz) != AIR
+							out.set_voxel(GLOW_VINE_BERRIES if tip and (hh >> 14) & 1 else GLOW_VINE, lx, ly - i, lz)
+				Kind.SPIRE:
+					out.set_voxel(SPIRE_STONE, lx, ly, lz)
+					if r < 0.18:
+						for i in range(1, 2 + (hh >> 10) % 2):
+							if ly - i < 0 or out.get_voxel(lx, ly - i, lz) != AIR:
+								break
+							out.set_voxel(HANGING_SPIRE, lx, ly - i, lz)
+				Kind.SULFUR:
+					out.set_voxel(SULFUR_ROCK, lx, ly, lz)
+
+
+	## The geode of column cell (cx, cz), or {} (center "c" Vector3i, radius "r").
+	func geode_in_cell(cx: int, cz: int) -> Dictionary:
+		if WorldGen.hashf(cx, 77, cz, seed_value) >= GEODE_CHANCE:
+			return {}
+		var h := WorldGen.hash3(cx, 78, cz, seed_value)
+		var c := Vector3i(cx * GEODE_CELL + 8 + h % (GEODE_CELL - 16), GEODE_Y_MIN + (h >> 6) % (GEODE_Y_MAX - GEODE_Y_MIN),
+			cz * GEODE_CELL + 8 + (h >> 13) % (GEODE_CELL - 16))
+		return {"c": c, "r": 4.5 + float((h >> 20) % 3) * 0.5}
+
+
+	## Writes the parts of Chime Geodes that fall in this block: a dark crust, a pale rind, a lining of chime crystal with
+	## budding chime here and there (a cluster or bud on its inner face), hollow inside.
+	func geodes(gen: WorldGen, out: VoxelBuffer, origin: Vector3i, size: Vector3i) -> void:
+		if origin.y + size.y <= GEODE_Y_MIN - 7 or origin.y > GEODE_Y_MAX + 7:
+			return
+		var c0x := floori(float(origin.x - 8) / GEODE_CELL)
+		var c1x := floori(float(origin.x + size.x + 8) / GEODE_CELL)
+		var c0z := floori(float(origin.z - 8) / GEODE_CELL)
+		var c1z := floori(float(origin.z + size.z + 8) / GEODE_CELL)
+		for cz in range(c0z, c1z + 1):
+			for cx in range(c0x, c1x + 1):
+				var g := geode_in_cell(cx, cz)
+				if g.is_empty():
+					continue
+				var c: Vector3i = g.c
+				var rad: float = g.r
+				var ri := ceili(rad + 0.5)
+				var lo := (c - Vector3i(ri, ri, ri) - origin).clamp(Vector3i.ZERO, size)
+				var hi := (c + Vector3i(ri + 1, ri + 1, ri + 1) - origin).clamp(Vector3i.ZERO, size)
+				if lo.x >= hi.x or lo.y >= hi.y or lo.z >= hi.z:
+					continue
+				if gen.height_at(c.x, c.z) < c.y + ri + 5:
+					continue  # too near the surface or the sea floor
+				_shell(out, origin, c, rad, lo, hi)
+
+
+	func _shell(out: VoxelBuffer, origin: Vector3i, c: Vector3i, rad: float, lo: Vector3i, hi: Vector3i) -> void:
+		var r_air := (rad - 2.2) * (rad - 2.2)
+		var r_lin := (rad - 1.2) * (rad - 1.2)
+		var r_rind := (rad - 0.4) * (rad - 0.4)
+		var r_out := (rad + 0.5) * (rad + 0.5)
+		var buds: Array[Vector3i] = []
+		for ly in range(lo.y, hi.y):
+			for lz in range(lo.z, hi.z):
+				for lx in range(lo.x, hi.x):
+					var d := Vector3i(lx, ly, lz) + origin - c
+					var d2 := float(d.x * d.x + d.y * d.y + d.z * d.z)
+					if d2 > r_out:
+						continue
+					if out.get_voxel(lx, ly, lz) == BEDROCK:
+						continue
+					var v := CRUST
+					if d2 < r_air:
+						v = AIR
+					elif d2 < r_lin:
+						var w := origin + Vector3i(lx, ly, lz)
+						if WorldGen.hash3(w.x, w.y, w.z, seed_value + 91) % 8 == 0:
+							v = BUDDING
+							buds.append(Vector3i(lx, ly, lz))
+						else:
+							v = CRYSTAL
+					elif d2 < r_rind:
+						v = RIND
+					out.set_voxel(v, lx, ly, lz)
+		# A bud or a cluster on the inner face of each budding block (towards the middle), where that is in this block.
+		var s := out.get_size()
+		for b: Vector3i in buds:
+			var d := c - (b + origin)
+			var step := Vector3i(signi(d.x), 0, 0)
+			if absi(d.y) >= absi(d.x) and absi(d.y) >= absi(d.z):
+				step = Vector3i(0, signi(d.y), 0)
+			elif absi(d.z) >= absi(d.x):
+				step = Vector3i(0, 0, signi(d.z))
+			var p := b + step
+			if p.x < 0 or p.y < 0 or p.z < 0 or p.x >= s.x or p.y >= s.y or p.z >= s.z or out.get_voxel(p.x, p.y, p.z) != AIR:
+				continue
+			var w := origin + b
+			out.set_voxel(CLUSTER if WorldGen.hash3(w.x, w.y, w.z, seed_value + 93) % 3 else BUD, p.x, p.y, p.z)
+
+
+# ------------------------------------------------------------------ fixture: hush_gen.gd
+class HushGen:
+	## M147 generator helper (runs on godot_voxel worker threads like WorldGen: it only reads ids copied in _init and its
+	## own noise). Two features, each only in worlds made with it:
+	##   "the_hush"      (WorldGen.hush) the Hush: in columns where one 2D noise is above HUSH_S, the caves of 16-block
+	##                   blocks lying wholly below HUSH_TOP get Hushmoss floors and roofs, with Listeners, wild Wailers
+	##                   (state 1) and Hush Hearts standing on the floors. WorldGen._carve_caves records those floors and
+	##                   roofs (the column's cave-biome noise is set to NEUTRAL there, so no other cave biome dresses it)
+	##   "pale_hollows"  (WorldGen.pale_hollows, new_biomes only) one roll per PALE_CELL square: in Shade Wood, a pale
+	##                   tree (duskwood trunk with a Stillwood Heart in it, a duskwood crown) with Pale Moss on the
+	##                   ground round it. Hush.populate wakes a Stillwood by each heart at night (pale_heart_in_cell).
+
+	const HUSH_TOP := -32       ## only blocks wholly below this hold the Hush (16-block blocks: y -48..-33 and down)
+	const HUSH_S := 0.38        ## hush noise above this: a Hush column
+	const NEUTRAL := 0.2        ## a cave-biome noise value that CaveGen.kind_at reads as no cave biome
+	const PALE_CELL := 40
+	const PALE_CHANCE := 0.5
+	const PALE_R := 9           ## pale moss this far round the heart tree
+	const LISTENER_CHANCE := 0.035
+	const WAILER_CHANCE := 0.006
+	const HEART_CHANCE := 0.003
+
+	var seed_value: int
+	var _n := FastNoiseLite.new()
+	var AIR := 0
+	var WATER: int; var LAVA: int; var BEDROCK: int; var GRASS: int; var DIRT: int
+	var HUSHMOSS: int; var LISTENER: int; var WAILER_WILD: int; var HEART: int
+	var PALE_MOSS: int; var STILL_HEART: int; var DUSK_LOG: int; var DUSK_LEAVES: int; var LITTER: int
+
+
+	func _init(gen: WorldGen, R: Reg) -> void:
+		seed_value = gen.seed_value
+		_n.seed = seed_value + 147 * 7919
+		_n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		_n.fractal_octaves = 1
+		_n.frequency = 0.005
+		WATER = gen.WATER; LAVA = gen.LAVA; BEDROCK = gen.BEDROCK; GRASS = gen.GRASS; DIRT = gen.DIRT
+		HUSHMOSS = R.voxel_id("hushmoss"); LISTENER = R.voxel_id("listener"); WAILER_WILD = R.voxel_id("wailer", 1)
+		HEART = R.voxel_id("hush_heart")
+		PALE_MOSS = R.voxel_id("pale_moss"); STILL_HEART = R.voxel_id("stillwood_heart")
+		DUSK_LOG = R.voxel_id("dusk_log"); DUSK_LEAVES = R.voxel_id("dusk_leaves"); LITTER = R.voxel_id("leaf_litter")
+
+
+	## Whether column (x, z) is a Hush column (the Hush is there below HUSH_TOP).
+	func is_hush_col(x: int, z: int) -> bool:
+		return _n.get_noise_2d(x, z) > HUSH_S
+
+
+	## Whether world position `p` of `gen` lies in the Hush (false in worlds made without it).
+	static func at(gen: WorldGen, p: Vector3i) -> bool:
+		return gen != null and gen.hush and gen.cave_biomes and gen.hush_gen != null and p.y < HUSH_TOP \
+			and gen.hush_gen.is_hush_col(p.x, p.z)
+
+
+	func _ground(v: int) -> bool:
+		return v != AIR and v != WATER and v != LAVA and v != BEDROCK
+
+
+	## Dresses the Hush floors and roofs of one block (keys as CaveGen.decorate: lx | ly << 4 | lz << 8), only in columns
+	## marked in `cols` (size.x * size.z bytes).
+	func decorate(out: VoxelBuffer, origin: Vector3i, floors: PackedInt32Array, roofs: PackedInt32Array, cols: PackedByteArray) -> void:
+		var sy := out.get_size().y
+		var sx := out.get_size().x
+		for key: int in floors:
+			var lx := key & 15
+			var ly := (key >> 4) & 15
+			var lz := key >> 8
+			if cols[lz * sx + lx] == 0 or origin.y + ly >= HUSH_TOP or not _ground(out.get_voxel(lx, ly, lz)):
+				continue
+			var w := origin + Vector3i(lx, ly, lz)
+			var r := WorldGen.hashf(w.x, w.y, w.z, seed_value + 147)
+			var up_ok := ly + 1 < sy and out.get_voxel(lx, ly + 1, lz) == AIR
+			if up_ok and r < HEART_CHANCE:
+				out.set_voxel(HEART, lx, ly, lz)
+				continue
+			out.set_voxel(HUSHMOSS, lx, ly, lz)
+			if not up_ok:
+				continue
+			if r < HEART_CHANCE + WAILER_CHANCE:
+				out.set_voxel(WAILER_WILD, lx, ly + 1, lz)
+			elif r < HEART_CHANCE + WAILER_CHANCE + LISTENER_CHANCE:
+				out.set_voxel(LISTENER, lx, ly + 1, lz)
+		for key: int in roofs:
+			var lx := key & 15
+			var ly := (key >> 4) & 15
+			var lz := key >> 8
+			if cols[lz * sx + lx] == 0 or origin.y + ly >= HUSH_TOP or not _ground(out.get_voxel(lx, ly, lz)):
+				continue
+			out.set_voxel(HUSHMOSS, lx, ly, lz)
+
+
+	# ------------------------------------------------------------------ Pale Hollows
+	## The Stillwood Heart of pale cell (cx, cz) (its world position), or Vector3i.MIN when the cell has none.
+	func pale_heart_in_cell(gen: WorldGen, cx: int, cz: int) -> Vector3i:
+		if WorldGen.hashf(cx, 147, cz, seed_value) >= PALE_CHANCE:
+			return Vector3i.MIN
+		var h := WorldGen.hash3(cx, 148, cz, seed_value)
+		var x := cx * PALE_CELL + 8 + h % (PALE_CELL - 16)
+		var z := cz * PALE_CELL + 8 + (h >> 8) % (PALE_CELL - 16)
+		var g := gen.height_at(x, z)
+		if g <= WorldGen.SEA_LEVEL + 1 or gen.biome_at(x, z, g) != WorldGen.Biome.SHADE_WOOD:
+			return Vector3i.MIN
+		return Vector3i(x, g + 3, z)
+
+
+	## Stamps the pale trees and pale moss of the cells reaching into this block.
+	func pale(gen: WorldGen, out: VoxelBuffer, origin: Vector3i, size: Vector3i) -> void:
+		var reach := PALE_R + 1
+		var c0x := floori(float(origin.x - reach) / PALE_CELL)
+		var c1x := floori(float(origin.x + size.x + reach) / PALE_CELL)
+		var c0z := floori(float(origin.z - reach) / PALE_CELL)
+		var c1z := floori(float(origin.z + size.z + reach) / PALE_CELL)
+		for cz in range(c0z, c1z + 1):
+			for cx in range(c0x, c1x + 1):
+				var hp := pale_heart_in_cell(gen, cx, cz)
+				if hp == Vector3i.MIN:
+					continue
+				_pale_ground(gen, out, origin, size, hp)
+				_pale_tree(out, origin, size, hp)
+
+
+	func _pale_ground(gen: WorldGen, out: VoxelBuffer, origin: Vector3i, size: Vector3i, hp: Vector3i) -> void:
+		for dz in range(-PALE_R, PALE_R + 1):
+			for dx in range(-PALE_R, PALE_R + 1):
+				if dx * dx + dz * dz > PALE_R * PALE_R:
+					continue
+				var x := hp.x + dx
+				var z := hp.z + dz
+				if x < origin.x or z < origin.z or x >= origin.x + size.x or z >= origin.z + size.z:
+					continue
+				var y := gen.height_at(x, z) - origin.y
+				if y < 0 or y >= size.y:
+					continue
+				var v := out.get_voxel(x - origin.x, y, z - origin.z)
+				if v == GRASS or v == DIRT or v == LITTER:
+					out.set_voxel(PALE_MOSS, x - origin.x, y, z - origin.z)
+					if y + 1 < size.y and out.get_voxel(x - origin.x, y + 1, z - origin.z) == LITTER:
+						out.set_voxel(AIR, x - origin.x, y + 1, z - origin.z)
+
+
+	func _put(out: VoxelBuffer, origin: Vector3i, size: Vector3i, w: Vector3i, v: int, only_air := false) -> void:
+		var l := w - origin
+		if l.x < 0 or l.y < 0 or l.z < 0 or l.x >= size.x or l.y >= size.y or l.z >= size.z:
+			return
+		if only_air and out.get_voxel(l.x, l.y, l.z) != AIR:
+			return
+		out.set_voxel(v, l.x, l.y, l.z)
+
+
+	## A duskwood trunk from the ground up seven blocks with the heart three up (hp), and a round crown.
+	func _pale_tree(out: VoxelBuffer, origin: Vector3i, size: Vector3i, hp: Vector3i) -> void:
+		var ground := hp.y - 3
+		for y in range(ground + 1, ground + 8):
+			_put(out, origin, size, Vector3i(hp.x, y, hp.z), STILL_HEART if y == hp.y else DUSK_LOG)
+		for dy in range(5, 10):
+			var r := 3 if dy < 8 else 2
+			for dz in range(-r, r + 1):
+				for dx in range(-r, r + 1):
+					if absi(dx) + absi(dz) > r + 1 or (dx == 0 and dz == 0 and dy < 8):
+						continue
+					_put(out, origin, size, Vector3i(hp.x + dx, ground + dy, hp.z + dz), DUSK_LEAVES, true)
+
+
+# ------------------------------------------------------------------ fixture: seabed.gd
+class Seabed:
+	## M143 the seabed (PARITY M4, seabed part), only in worlds made with World.FEATURES "seabed" (WorldGen.seabed):
+	## ocean columns get a variant by temperature (climate at the 16-block column's centre, so a chunk is one kind):
+	##   warm       sand floors, reef patches of Reef Coral blocks with coral fans, plenty of seagrass
+	##   temperate  kelpweed forests in patches, seagrass, the floor as before (sand, gravel when deep)
+	##   cold       gravel floors, scattered kelpweed and a little seagrass (the surface may freeze, as before)
+	## Plants only replace water, so caves, ruins and anything else keep their blocks. Random ticks (World): kelpweed
+	## grows a block at a time up to KELP_MAX while water stays above it; coral blocks and fans with no water beside
+	## them die ("dies_to"); underwater plants with no water round them break.
+
+	const WARM_T := 0.3       ## climate temperature above this: a warm sea
+	const COLD_T := -0.3      ## below this: a cold sea
+	const KELP_MAX := 16      ## the tallest a kelpweed column grows
+	const GROW_CHANCE := 0.14
+
+	var KELP: int; var SEAGRASS: int; var DEAD_CORAL: int
+	var GLOW_POD: int
+	var pods := false  ## M152: Glow Pods on warm reefs (World.FEATURES "glow_pods")
+	var CORALS: PackedInt32Array
+	var FANS: PackedInt32Array
+
+
+	func _init(R: Reg) -> void:
+		KELP = R.voxel_id("kelpweed")
+		SEAGRASS = R.voxel_id("seagrass")
+		GLOW_POD = R.voxel_id("glow_pod")
+		DEAD_CORAL = R.voxel_id("dead_reef_coral")
+		CORALS = PackedInt32Array([R.voxel_id("rose_reef_coral"), R.voxel_id("amber_reef_coral"), R.voxel_id("violet_reef_coral")])
+		FANS = PackedInt32Array([R.voxel_id("rose_coral_fan"), R.voxel_id("amber_coral_fan"), R.voxel_id("violet_coral_fan")])
+
+
+	## "warm", "temperate" or "cold" for the sea at (x, z) (by the 16-block column it lies in).
+	static func kind_at(g: WorldGen, x: float, z: float) -> String:
+		var t := g.climate(floorf(x / 16.0) * 16.0 + 8.0, floorf(z / 16.0) * 16.0 + 8.0).x
+		return "warm" if t > WARM_T else ("cold" if t < COLD_T else "temperate")
+
+
+	## Dresses the ocean columns of one generated block (after the terrain and caves, before trees and structures).
+	func decorate(g: WorldGen, out: VoxelBuffer, origin: Vector3i, size: Vector3i, heights: PackedInt32Array,
+			biomes: PackedInt32Array) -> void:
+		var oy := origin.y
+		var kind := kind_at(g, origin.x, origin.z)
+		var sd := g.seed_value
+		var water := g.WATER
+		for lz in size.z:
+			for lx in size.x:
+				var i := lz * size.x + lx
+				var h := heights[i]
+				if not WorldGen.is_ocean(biomes[i]) or h >= WorldGen.SEA_LEVEL - 3:
+					continue
+				var top := h - oy
+				if top < -1 or top >= size.y:
+					continue  # neither the floor nor the water just above it is in this block
+				var wx := origin.x + lx
+				var wz := origin.z + lz
+				if top >= 0:  # the floor: warm seas sandy, cold ones gravelly
+					var fv := out.get_voxel(lx, top, lz)
+					if kind == "warm" and fv == g.GRAVEL:
+						out.set_voxel(g.SAND, lx, top, lz)
+					elif kind == "cold" and fv == g.SAND:
+						out.set_voxel(g.GRAVEL, lx, top, lz)
+				var depth := WorldGen.SEA_LEVEL - h
+				var r := WorldGen.hashf(wx, 70, wz, sd)
+				match kind:
+					"warm":
+						var reef := WorldGen.hash3(wx >> 3, 71, wz >> 3, sd) % 3 == 0
+						if reef and depth >= 4 and r < 0.55:
+							var c := CORALS[WorldGen.hash3(wx >> 2, 73, wz >> 2, sd) % 3]
+							var tall := 1 + (1 if r < 0.2 else 0)
+							for k in tall:
+								_put(out, lx, top + 1 + k, lz, c, water)
+							if WorldGen.hashf(wx, 74, wz, sd) < 0.5:
+								_put(out, lx, top + 1 + tall, lz, FANS[WorldGen.hash3(wx, 75, wz, sd) % 3], water)
+						elif reef and r < 0.65:
+							_put(out, lx, top + 1, lz, FANS[WorldGen.hash3(wx, 75, wz, sd) % 3], water)
+						elif pods and reef and r < 0.7 and GLOW_POD > 0:
+							_put(out, lx, top + 1, lz, GLOW_POD, water)  # M152
+						elif r < 0.85 and r > (0.55 if reef else 0.5):
+							_put(out, lx, top + 1, lz, SEAGRASS, water)
+					"temperate":
+						var forest := WorldGen.hash3(wx >> 4, 72, wz >> 4, sd) % 2 == 0
+						if forest and r < 0.2 and depth >= 5:
+							var n := mini(2 + WorldGen.hash3(wx, 76, wz, sd) % (depth - 3), KELP_MAX)
+							for k in n:
+								_put(out, lx, top + 1 + k, lz, KELP, water)
+						elif r > 0.62:
+							_put(out, lx, top + 1, lz, SEAGRASS, water)
+					"cold":
+						var bed := WorldGen.hash3(wx >> 4, 72, wz >> 4, sd) % 3 == 0
+						if bed and r < 0.1 and depth >= 5:
+							var n2 := mini(2 + WorldGen.hash3(wx, 76, wz, sd) % (depth - 3), KELP_MAX)
+							for k in n2:
+								_put(out, lx, top + 1 + k, lz, KELP, water)
+						elif r > 0.92:
+							_put(out, lx, top + 1, lz, SEAGRASS, water)
+
+
+	static func _put(out: VoxelBuffer, x: int, y: int, z: int, v: int, water: int) -> void:
+		if y >= 0 and y < out.get_size().y and out.get_voxel(x, y, z) == water:
+			out.set_voxel(v, x, y, z)
+
+
+# ------------------------------------------------------------------ fixture: canes.gd
+class Canes:
+	## M151 Reedwood (tools/data_canes.py): thickets of tall canes in jungles, and how a cane grows.
+	## Generation is gated on World.FEATURES "reedwood" (WorldGen.reedwood), so older worlds' unexplored land stays as it
+	## was. A thicket is a 2D patch (PATCH-block cells, one in PATCH_ODDS) inside jungle; each grass column in it holds
+	## a cane at DENSITY, as tall as its column's height (height_at) allows inside the generated block. Canes then grow
+	## on random ticks (block key "cane_tick", from World._on_random_tick) a block at a time up to the same height.
+
+	const PATCH := 6           ## thicket cells are PATCH x PATCH columns
+	const PATCH_ODDS := 3      ## one cell in this many holds a thicket
+	const DENSITY := 0.45      ## share of a thicket's grass columns with a cane
+	const MIN_H := 6
+	const MAX_H := 14
+	const GROW_CHANCE := 0.35  ## per random tick on the top cane (reeds: 0.1), so canes shoot up fast
+	const STANDS_ON := ["grass", "dirt", "sand", "desert_sand", "red_sand", "mud", "podzol", "moss_block", "coarse_dirt",
+		"farmland", "reedwood_cane"]
+
+
+
+	## How tall the canes of column x, z grow (MIN_H..MAX_H; the same for generation and growing).
+	static func height_at(x: int, z: int, s: int) -> int:
+		return MIN_H + WorldGen.hash3(x, 151, z, s) % (MAX_H - MIN_H + 1)
+
+
+	## Whether column x, z lies in a thicket (worlds with "reedwood"; the biome is checked by the caller).
+	static func in_thicket(x: int, z: int, s: int) -> bool:
+		return WorldGen.hash3(floori(x / float(PATCH)), 152, floori(z / float(PATCH)), s) % PATCH_ODDS == 0
+
+
+	## Generator pass (WorldGen._generate_block, after the plants): canes on jungle grass in thickets.
+	static func decorate(gen: WorldGen, out: VoxelBuffer, origin: Vector3i, size: Vector3i, heights: PackedInt32Array,
+			biomes: PackedInt32Array, cane: int) -> void:
+		for lz in size.z:
+			for lx in size.x:
+				if biomes[lz * size.x + lx] != WorldGen.Biome.JUNGLE:
+					continue
+				var wx := origin.x + lx
+				var wz := origin.z + lz
+				if not in_thicket(wx, wz, gen.seed_value) or WorldGen.hashf(wx, 153, wz, gen.seed_value) >= DENSITY:
+					continue
+				var h := heights[lz * size.x + lx]
+				var ly := h + 1 - origin.y
+				if ly < 1 or ly >= size.y or h < WorldGen.SEA_LEVEL:
+					continue
+				if out.get_voxel(lx, ly - 1, lz) != gen.GRASS:
+					continue
+				var top := mini(ly + height_at(wx, wz, gen.seed_value), size.y)
+				for y in range(ly, top):
+					var cur := out.get_voxel(lx, y, lz)
+					if cur != gen.AIR and cur != gen.TALL_GRASS and cur != gen.FERN:
+						break
+					out.set_voxel(cane, lx, y, lz)
+
+
+# ------------------------------------------------------------------ fixture: flora.gd
+class Flora:
+	## M149 (PARITY L23): tall flowers and huge mushrooms.
+	## - Generation (worlds with World.FEATURES "tall_flora", WorldGen.tall_flora): after WorldGen._decorate, tall flowers
+	##   (model "tall_cross": one voxel drawn two blocks high, so the cell above is kept clear) in patches on grass in
+	##   grassland, forests, groves and savanna, and now and then a huge mushroom in a swamp. A mushroom is only stamped
+	##   when all of it fits in the buffer being generated, so the result never depends on neighbour chunks.
+	## - Bone meal (Farming.fertilise -> fertilise): a small mushroom on soil grows into a huge one when there is room
+	##   (host only, like saplings); a tall flower drops a copy of itself.
+
+	const TALL := ["violet_plume", "briar_rose", "cloudbloom", "sunturner"]
+	const SWAMP_MUSHROOM := 0.0025   ## chance per swamp grass column (before the fit test)
+	const MUSHROOM_CHANCE := 0.4     ## bone meal: chance a mushroom grows (as saplings, M20)
+
+	## Per biome: [chance per grass column, tall flower indices that grow there]
+	const RATES := {
+		WorldGen.Biome.GRASSLAND: [0.006, [3, 2, 0]],
+		WorldGen.Biome.FOREST: [0.004, [1, 0, 2]],
+		WorldGen.Biome.BIRCH_FOREST: [0.004, [0, 2]],
+		WorldGen.Biome.MAPLE_FOREST: [0.004, [1, 0]],
+		WorldGen.Biome.SAVANNA: [0.003, [3]],
+		WorldGen.Biome.BLOSSOM_GROVE: [0.008, [2, 0]],
+		WorldGen.Biome.DAPPLED_FOREST: [0.006, [1, 2, 0]],
+		WorldGen.Biome.MEADOW: [0.012, [3, 2, 0, 1]],  # M159
+		WorldGen.Biome.FLOWER_FIELD: [0.02, [3, 2, 0, 1]],
+	}
+
+	static var Registry: Reg  ## fixture: set by WorldGen._init
+	static var _ids := PackedInt32Array()
+	static var _stem := 0
+	static var _brown := 0
+	static var _red := 0
+
+
+	static func _ensure() -> void:
+		if not _ids.is_empty():
+			return
+		_ids = PackedInt32Array([Registry.voxel_id("violet_plume"), Registry.voxel_id("briar_rose"),
+			Registry.voxel_id("cloudbloom"), Registry.voxel_id("sunturner")])
+		_stem = Registry.voxel_id("mushroom_stem")
+		_brown = Registry.voxel_id("brown_mushroom_cap")
+		_red = Registry.voxel_id("red_mushroom_cap")
+
+
+	## The cells of a huge mushroom whose stem foot is at (0, 0, 0): [offset, voxel, replaces leaves/plants too].
+	static func mushroom_cells(red: bool, hgt: int) -> Array:
+		_ensure()
+		var out: Array = []
+		for ly in hgt:
+			out.append([Vector3i(0, ly, 0), _stem, true])
+		if not red:  # a flat brown cap, seven across with the corners cut
+			for dz in range(-3, 4):
+				for dx in range(-3, 4):
+					if absi(dx) == 3 and absi(dz) == 3:
+						continue
+					out.append([Vector3i(dx, hgt, dz), _brown, true])
+			return out
+		for ly in range(hgt - 2, hgt):  # a red dome: walls round the stem's top, a roof over it
+			for dz in range(-2, 3):
+				for dx in range(-2, 3):
+					if (absi(dx) == 2 or absi(dz) == 2) and not (absi(dx) == 2 and absi(dz) == 2):
+						out.append([Vector3i(dx, ly, dz), _red, false])
+		for dz in range(-1, 2):
+			for dx in range(-1, 2):
+				out.append([Vector3i(dx, hgt, dz), _red, true])
+		return out
+
+
+	## Generator pass (WorldGen.generate, after _decorate when WorldGen.tall_flora is on).
+	static func decorate(gen: WorldGen, out: VoxelBuffer, origin: Vector3i, size: Vector3i, heights: PackedInt32Array,
+			biomes: PackedInt32Array) -> void:
+		_ensure()
+		for lz in size.z:
+			for lx in size.x:
+				var h := heights[lz * size.x + lx]
+				var ly := h + 1 - origin.y
+				if ly < 1 or ly + 1 >= size.y or h < WorldGen.SEA_LEVEL:
+					continue
+				if out.get_voxel(lx, ly - 1, lz) != gen.GRASS:
+					continue
+				var wx := origin.x + lx
+				var wz := origin.z + lz
+				var bi := biomes[lz * size.x + lx]
+				var r := WorldGen.hashf(wx, 149, wz, gen.seed_value)
+				if bi == WorldGen.Biome.SWAMP:
+					if r < SWAMP_MUSHROOM:
+						var red := WorldGen.hash3(wx, 150, wz, gen.seed_value) % 2 == 0
+						var hgt := 5 + WorldGen.hash3(wx, 151, wz, gen.seed_value) % 3
+						_stamp_buffer(gen, out, Vector3i(lx, ly, lz), red, hgt)
+					continue
+				if not RATES.has(bi):
+					continue
+				var rate: Array = RATES[bi]
+				if r >= float(rate[0]):
+					continue
+				var cur := out.get_voxel(lx, ly, lz)
+				if (cur != gen.AIR and cur != gen.TALL_GRASS) or out.get_voxel(lx, ly + 1, lz) != gen.AIR:
+					continue
+				var kinds: Array = rate[1]
+				var patch := WorldGen.hash3(wx >> 4, 152, wz >> 4, gen.seed_value) % kinds.size()
+				out.set_voxel(_ids[int(kinds[patch])], lx, ly, lz)
+
+
+	static func _stamp_buffer(gen: WorldGen, out: VoxelBuffer, foot: Vector3i, red: bool, hgt: int) -> void:
+		var s := out.get_size()
+		if foot.x < 3 or foot.z < 3 or foot.x > s.x - 4 or foot.z > s.z - 4 or foot.y + hgt + 1 >= s.y:
+			return  # not wholly inside this buffer: skipped, so neighbours never matter
+		for c: Array in mushroom_cells(red, hgt):
+			var p: Vector3i = foot + c[0]
+			var cur := out.get_voxel(p.x, p.y, p.z)
+			if cur == gen.AIR or cur == gen.TALL_GRASS or cur == gen.FERN or (bool(c[2]) and Registry.is_replaceable(cur)):
+				out.set_voxel(int(c[1]), p.x, p.y, p.z)
