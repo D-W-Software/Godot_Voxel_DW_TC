@@ -208,7 +208,7 @@ jobs:
         shell: bash
         run: |
           curl -sSLo godot.zip https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_win64.exe.zip
-          unzip -q godot.zip
+          7z x -y godot.zip > /dev/null  # Git Bash on the Windows runner has no unzip
           ls Godot_v${GODOT_VERSION}_win64*.exe
 
       - name: Run tests
