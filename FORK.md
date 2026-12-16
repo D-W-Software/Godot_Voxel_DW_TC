@@ -104,11 +104,11 @@ git checkout project/
   centred on the first 8 structures of the region scan over -40..40 (z then x) and on the first of each other built-in
   kind found later (ruin, watchtower, shrine, dungeon, mineshaft, witch hut), and, with the flags on, on the first 4
   hamlets: their well, field and every cottage, and just outside two corners of their tree-free land (the harness fails
-  if the scan finds fewer). With the flags on, also 2 blocks (centre and a corner) on each of the first 2 sites of
-  every explorer site, deep hall, manor and pack kind found by a region scan over -60..60 (sand temple, jungle shrine,
-  proving halls, sunken keep, abandoned camp, snow hut, shipwreck, ocean ruin, fallen gate, Hushed Hall, Tidewatch
-  Temple, Old Manor and the test pack template); the harness fails if it finds fewer, except kinds a flat world cannot
-  have, in `flat`. The reference's structure caches are cleared after the scans so both generators start cold.
+  if the scan finds fewer). With the flags on, also 2 blocks (centre and a corner) on each of the first 2 sites per
+  seed of every explorer site, deep hall, manor and pack kind found by a region scan over -300..300 (sand temple,
+  jungle shrine, proving halls, sunken keep, abandoned camp, snow hut, shipwreck, ocean ruin, fallen gate, Hushed Hall,
+  Tidewatch Temple, Old Manor and the test pack template); the harness fails if it finds fewer than 2 of a kind over the
+  three seeds of a world type (Old Manors are rare on islands), except kinds a flat world cannot have, in `flat`. The reference's structure caches are cleared after the scans so both generators start cold.
 - World types and features: `default` with every feature flag on and with all off, `large_biomes`, `tall_peaks`,
   `islands` and `flat` with every flag on (the flags: `new_biomes`, `more_biomes`, `rivers`, `deep_ocean`,
   `swamp_clay`, `cave_biomes`, `ravines`, `stone_palette`, `aquifers`, `more_flowers`, `cold_fruit`, `seabed`,
