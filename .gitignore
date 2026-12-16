@@ -25,3 +25,4 @@ shaders/dev/.godot/
 
 # Fork: godot-cpp sources for local extension builds (see FORK.md)
 /thirdparty/godot-cpp/
+/doc_data.gen.cpp

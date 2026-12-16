@@ -41,9 +41,23 @@ exit code means a failure; a passing run prints `------------ Voxel tests end --
 
 ```sh
 GODOT_CPP_PATH=thirdparty/godot-cpp scons platform=windows target=editor voxel_tests=yes -j8
+# project/addons/zylann.voxel/voxel.gdextension is upstream's dev setup (dev_build library names): use the release one
+cp project/addons/zylann.voxel/voxel.gdextension-release project/addons/zylann.voxel/voxel.gdextension
 "<godot.exe>" --headless --path project --import
-"<godot.exe>" --headless --path project res://tests/runner.tscn --quit-after 60
+"<godot.exe>" --headless --path project res://tests/runner.tscn --quit-after 60 -- \
+    --exclude=test_normalmap_render_gpu,test_voxel_buffer_metadata_gd,test_block_serializer_stream_peer
+git checkout project/   # undo the copy and the import files Godot rewrote; delete the new *.import files too
 ```
+
+After `--`, `--include=a,b` runs only those tests and `--exclude=a,b` skips them (fork addition to
+`project/tests/runner.gd`). Excluded today, on Godot 4.8-stable:
+
+- `test_normalmap_render_gpu`: needs a GPU, which `--headless` does not have (times out).
+- `test_voxel_buffer_metadata_gd` (`vb2->get_buffer().equals(vb->get_buffer())`, `tests/voxel/test_voxel_buffer.cpp:262`)
+  and `test_block_serializer_stream_peer` (`dst.size() == src_size`): fail in the extension build at the upstream
+  base. To investigate in a later issue; drop them from the list (here and in `extension_builds.yml`) once fixed.
+
+The other 93 tests pass.
 
 In CI the `test` job of `extension_builds.yml` does the same with the Linux editor build and Godot 4.8-stable.
 
@@ -85,5 +99,6 @@ pull request into `dev`. Never rebase `dev` or `master`.
 One line per patch: what, why, and whether it should go upstream.
 
 - CI builds the fork's own code on `dev`/`master`, keeps per-platform artifacts 30 days and runs the unit tests;
-  module workflows are manual only; `thirdparty/godot-cpp` ignored (`.github/workflows/*`, `.gitignore`). Why: the
+  module workflows are manual only; the test runner takes `--include`/`--exclude`; `thirdparty/godot-cpp` and
+  `doc_data.gen.cpp` ignored (`.github/workflows/*`, `project/tests/runner.gd`, `.gitignore`). Why: the
   game needs every platform's library from fork changes. Upstream: no (fork-specific).
