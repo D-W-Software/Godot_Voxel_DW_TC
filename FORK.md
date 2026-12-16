@@ -73,8 +73,9 @@ it is fixed.
 
 `VoxelGeneratorTobyCraft` (`generators/tobycraft/`) must generate exactly what the game's GDScript generator
 (`game/features/world/worldgen.gd`) does. `project/tests/tobycraft/worldgen_reference.gd` is a test fixture, never
-shipped: a copy of that script reduced to the part the native generator ports (its header says what was left out and
-which game commit it copies; refresh it when the game changes that code). `project/tests/tobycraft/parity.gd`
+shipped: a copy of that script with the generator helpers it calls (`cave_gen.gd`, `hush_gen.gd`, `seabed.gd`,
+`canes.gd`, `flora.gd`) as inner classes, without structures (its header says what changed and which game commit it
+copies; refresh it when the game changes that code). `project/tests/tobycraft/parity.gd`
 generates blocks with both and compares every voxel, then compares `height_at` and `biome_at`:
 
 ```sh
@@ -88,15 +89,22 @@ git checkout project/
 - Blocks (16^3, per seed): origins x, z in {-1600, -752, 96, 944} (a 4 x 4 grid), each at y -64 (bedrock), -16 (sea
   floor), 0 (sea level) and the block holding the ground at the column's middle (`floor(height_at(x + 8, z + 8) / 16) * 16`,
   or 16 if that is one of the others): 64 blocks. Then 8 blocks through the middles of the first 8 ravines
-  (`ravine_in_cell` over cells -20..20, z then x), which the grid may miss.
+  (`ravine_in_cell` over cells -20..20, z then x), which the grid may miss; with the feature flags on, also blocks
+  through the first 8 Chime Geodes, round the first 8 Pale Hollow trees and at the foot of the first tree of each
+  rarer kind (mangrove, ice spike, acacia, red and brown caps, poplar, blossom, jungle).
 - World types and features: `default` with every feature flag on and with all off, `large_biomes`, `tall_peaks`,
-  `islands` and `flat` with every flag on.
+  `islands` and `flat` with every flag on (the flags: `new_biomes`, `more_biomes`, `rivers`, `deep_ocean`,
+  `swamp_clay`, `cave_biomes`, `ravines`, `stone_palette`, `aquifers`, `more_flowers`, `cold_fruit`, `seabed`,
+  `glow_pods`, `hush`, `pale_hollows`, `reedwood`, `tall_flora`).
 - Columns: 4096 per seed and world type, x and z uniform in [-20000, 20000] from `RandomNumberGenerator` seeded with
   the world seed.
 
 - Ores, stone blobs and Underrock ores: the game's lists at the fixture's commit, with stand-in voxel ids (`parity.gd`).
+- Decoration blocks: stand-in voxel ids from 100 up; wild berries and fruit trees from the game's crops at the
+  fixture's commit; a stand-in set of replaceable blocks.
 
-Chime geodes, cave biome decoration and the rest of decoration are not ported yet, so neither side generates them.
+Structures (`structures.gd` and the site, deep, manor and hamlet generators it uses) are not ported yet, so neither
+side generates them.
 The CI test job runs the harness after the unit tests.
 
 ## CI and artifacts
@@ -151,7 +159,8 @@ One line per patch: what, why, and whether it should go upstream.
 - `engine/voxel_engine_gd.cpp`: the `voxel/threads/*` project settings are read with `get_setting_with_override`, so feature-tag overrides such as `.mobile` apply. Bug fix: send upstream.
 - `engine/voxel_engine_gd.cpp`, `doc/classes/VoxelEngine.xml`: `VoxelEngine.get_main_thread_time_budget_usec` / `set_main_thread_time_budget_usec` are bound and documented, so scripts can change the main-thread time budget at runtime. Send upstream.
 - `generators/tobycraft/`, `doc/classes/VoxelGeneratorTobyCraft.xml`, `project/tests/tobycraft/`: `VoxelGeneratorTobyCraft`,
-  a native port of TobyCraft's terrain generator (heights, biomes, surface, caves, ravines, stone blobs, ores;
-  geodes and decoration to follow),
+  a native port of TobyCraft's terrain generator (heights, biomes, surface, caves, ravines, stone blobs, ores, Chime
+  Geodes, cave biome and Hush decoration, plants, trees, reedwood, the seabed, Pale Hollows, tall flora; structures
+  to follow),
   registered with the basic generators, and its parity harness against the GDScript reference, run by the CI test
   job. Why: generating in GDScript costs several ms a block (audit row 5). Upstream: no (game-specific).

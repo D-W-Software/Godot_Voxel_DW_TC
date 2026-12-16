@@ -18,10 +18,11 @@ const COLUMN_SAMPLES := 4096
 const FLAGS := ["new_biomes", "more_biomes", "rivers", "deep_ocean", "swamp_clay", "cave_biomes", "ravines",
 	"stone_palette", "aquifers", "more_flowers", "cold_fruit", "seabed", "hush", "pale_hollows", "reedwood", "tall_flora"]
 ## Extra blocks per seed through the middle of a ravine (ravines are too rare for the grid to be sure to meet one),
-## and likewise through Chime Geodes and round Pale Hollow trees.
+## and likewise through Chime Geodes, round Pale Hollow trees and on the first tree of each kind in TREE_KINDS.
 const RAVINE_BLOCKS := 8
 const GEODE_BLOCKS := 8
 const PALE_BLOCKS := 8
+const TREE_KINDS := ["mangrove", "ice_spike", "acacia", "red_cap", "brown_cap", "poplar", "blossom", "jungle"]
 ## Blocks the generator places, given stand-in voxel ids from 100 up in this order (the game passes its Registry's).
 const NAMED := ["tall_grass", "fern", "dead_bush", "cactus", "reeds", "reedwood_cane",
 	"dandelion", "poppy", "cornflower", "daisy", "tulip", "lavender", "brown_mushroom", "red_mushroom",
@@ -134,7 +135,8 @@ func _add_decoration_ids() -> void:
 		ids.leaf_litter, ids.blossom_petals, ids.seagrass])
 
 
-## Origins of blocks through the first GEODE_BLOCKS Chime Geodes and round the first PALE_BLOCKS Pale Hollow trees.
+## Origins of blocks through the first GEODE_BLOCKS Chime Geodes, round the first PALE_BLOCKS Pale Hollow trees and at
+## the foot of the first tree of each kind in TREE_KINDS (every 7th tree cell in -1000..1000, z then x).
 func _feature_origins(ref) -> Array:
 	var res := []
 	var n := 0
@@ -144,7 +146,7 @@ func _feature_origins(ref) -> Array:
 			if g.is_empty() or n == GEODE_BLOCKS:
 				continue
 			var c: Vector3i = g.c
-			res.append(Vector3i(floori((c.x - 8) / 16.0) * 16, floori(c.y / 16.0) * 16, floori((c.z - 8) / 16.0) * 16))
+			res.append(Vector3i(floori(c.x / 16.0) * 16, floori(c.y / 16.0) * 16, floori(c.z / 16.0) * 16))
 			n += 1
 	n = 0
 	for cz in range(-25, 26):
@@ -154,6 +156,16 @@ func _feature_origins(ref) -> Array:
 				continue
 			res.append(Vector3i(floori(hp.x / 16.0) * 16, floori(hp.y / 16.0) * 16, floori(hp.z / 16.0) * 16))
 			n += 1
+	var kinds := TREE_KINDS.duplicate()
+	for cz in range(-1000, 1001, 7):
+		for cx in range(-1000, 1001, 7):
+			if kinds.is_empty():
+				return res
+			var t = ref.tree_in_cell(cx, cz)
+			if t == null or not t.kind in kinds:
+				continue
+			kinds.erase(t.kind)
+			res.append(Vector3i(floori(t.x / 16.0) * 16, floori((t.y - 4) / 16.0) * 16, floori(t.z / 16.0) * 16))
 	return res
 
 
@@ -182,7 +194,7 @@ func _initialize() -> void:
 				ref.set(f, cfg[1])
 				gen.set(f, cfg[1])
 			ref.seabed_gen.pods = cfg[1]
-			gen.set("glow_pods", cfg[1])
+			gen.glow_pods = cfg[1]
 			var origins := []
 			for by in BLOCK_YS:
 				for i in 16:

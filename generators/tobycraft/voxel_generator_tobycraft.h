@@ -86,6 +86,47 @@ public:
 		B_FUNGAL_TURF,
 		B_RED_SAND,
 		B_LAVA,
+		B_TALL_GRASS,
+		B_FERN,
+		B_DEAD_BUSH,
+		B_CACTUS,
+		B_REEDS,
+		B_REEDWOOD_CANE,
+		B_MANGROVE_ROOTS,
+		B_PACKED_ICE,
+		B_BLUE_ICE,
+		B_BLOSSOM_PETALS,
+		B_LEAF_LITTER,
+		B_MUSHROOM_STEM,
+		B_BROWN_MUSHROOM_CAP,
+		B_RED_MUSHROOM_CAP,
+		B_EMBER_TURF,
+		B_GLOOM_TURF,
+		B_MOSS_BLOCK,
+		B_MOSS_CARPET,
+		B_GLOW_VINE,
+		B_GLOW_VINE_BERRIES,
+		B_SPIRE_STONE,
+		B_SPIRE,
+		B_HANGING_SPIRE,
+		B_SULFUR_ROCK,
+		B_CINNABAR,
+		B_SULFUR_SPIKE,
+		B_GEODE_CRUST,
+		B_GEODE_RIND,
+		B_CHIME_CRYSTAL,
+		B_BUDDING_CHIME,
+		B_CHIME_BUD,
+		B_CHIME_CLUSTER,
+		B_HUSHMOSS,
+		B_LISTENER,
+		B_WAILER,
+		B_HUSH_HEART,
+		B_PALE_MOSS,
+		B_STILLWOOD_HEART,
+		B_KELPWEED,
+		B_SEAGRASS,
+		B_GLOW_POD,
 		B_COUNT
 	};
 
@@ -136,6 +177,30 @@ public:
 	void set_aquifers(bool enabled);
 	bool get_aquifers() const;
 
+	void set_more_flowers(bool enabled);
+	bool get_more_flowers() const;
+
+	void set_cold_fruit(bool enabled);
+	bool get_cold_fruit() const;
+
+	void set_seabed(bool enabled);
+	bool get_seabed() const;
+
+	void set_glow_pods(bool enabled);
+	bool get_glow_pods() const;
+
+	void set_hush(bool enabled);
+	bool get_hush() const;
+
+	void set_pale_hollows(bool enabled);
+	bool get_pale_hollows() const;
+
+	void set_reedwood(bool enabled);
+	bool get_reedwood() const;
+
+	void set_tall_flora(bool enabled);
+	bool get_tall_flora() const;
+
 	void set_ores(Array ores);
 	Array get_ores() const;
 
@@ -176,6 +241,14 @@ private:
 		bool ravines = false;
 		bool stone_palette = false;
 		bool aquifers = false;
+		bool more_flowers = false;
+		bool cold_fruit = false;
+		bool seabed = false;
+		bool glow_pods = false;
+		bool hush = false;
+		bool pale_hollows = false;
+		bool reedwood = false;
+		bool tall_flora = false;
 		Dictionary block_ids;
 		Array ores;
 		Array stone_blobs;
