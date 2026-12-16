@@ -62,7 +62,30 @@ const CROPS := [["blackberry", "temperate", ""], ["blueberry", "cold", ""], ["ra
 	["lime", "arid", "acacia"], ["orange", "arid", "acacia"], ["grapefruit", "arid", "acacia"],
 	["tamarind", "arid", "acacia"], ["pine_nut", "cold", "pine"], ["sea_buckthorn", "cold", "birch"],
 	["maple_sap", "cold", "maple"]]
-## [world type, feature flags on]
+## Structure blocks (structures.gd, hamlets.gd), given stand-in voxel ids 16 apart from 400 up in this order, so a
+## block's states (facing, crop stage, pane arms) stay apart; "rail:1", "farmland:1" and "barrel:2" are the states the
+## generators place by name. Blocks already in `ids` (oak_log, birch_log, mushrooms, dirt, grass) keep theirs.
+const STRUCT_NAMED := ["stone_bricks", "mossy_stone_bricks", "cracked_stone_bricks", "cobblestone",
+	"mossy_cobblestone", "chest", "waystone", "monster_cage", "torch", "cauldron", "rail", "rail:1",
+	"farmland", "farmland:1", "footpath", "glass_pane", "wall_torch", "lantern", "cobblestone_slab", "hay_bale",
+	"furnace", "red_wool", "bookshelf", "barrel", "barrel:2", "wheat_crop", "carrot_crop", "potato_crop", "beet_crop",
+	"buckwheat_crop", "cabbage_crop", "bed", "green_bed", "grey_bed", "purple_bed", "blue_bed", "town_bell",
+	"oak_planks", "oak_stairs", "oak_slab", "oak_door", "oak_fence",
+	"acacia_planks", "acacia_stairs", "acacia_slab", "acacia_door", "acacia_fence",
+	"pine_planks", "pine_stairs", "pine_slab", "pine_door", "pine_fence",
+	"maple_planks", "maple_stairs", "maple_slab", "maple_door", "maple_fence"]
+## Crop state counts (the game's Registry "state_count"; stand-ins).
+const CROP_STATES := {"wheat_crop": 8, "carrot_crop": 4, "potato_crop": 4, "beet_crop": 4, "buckwheat_crop": 4,
+	"cabbage_crop": 4}
+## Structure families the world turns on by feature (World sets them from the save's "features").
+const STRUCT_FLAGS := ["mineshafts", "hamlets", "witch_huts"]
+## Extra blocks per seed centred on the first STRUCTURE_BLOCKS structures (and the first of each kind, if later) and
+## on the first HAMLET_BLOCKS hamlets (region scan over -24..24, z then x): a hamlet gets one on its well, its field,
+## each cottage and just outside two corners of the land kept free of trees.
+const STRUCTURE_BLOCKS := 8
+const HAMLET_BLOCKS := 4
+const STRUCT_KINDS := ["ruin", "watchtower", "shrine", "dungeon", "mineshaft", "witch_hut"]
+## [world type, feature flags on (with them, flat worlds get flat_structures)]
 const CONFIGS := [
 	["default", true],
 	["default", false],
@@ -131,6 +154,9 @@ func _add_decoration_ids() -> void:
 	ids["fruit_trees"] = trees
 	ids["fruit_pods"] = pods
 	# Registry.is_replaceable: the fluids and the blocks marked "replaceable" (a stand-in set)
+	for i in STRUCT_NAMED.size():
+		ids[STRUCT_NAMED[i]] = 400 + i * 16
+	ids["crop_states"] = CROP_STATES
 	ids["replaceable"] = PackedInt32Array([ids.water, ids.lava, ids.tall_grass, ids.fern, ids.dead_bush,
 		ids.leaf_litter, ids.blossom_petals, ids.seagrass])
 
@@ -169,6 +195,40 @@ func _feature_origins(ref) -> Array:
 	return res
 
 
+## Origins of blocks centred on structures and hamlets (see STRUCTURE_BLOCKS).
+func _structure_origins(ref) -> Array:
+	var res := []
+	var kinds := STRUCT_KINDS.duplicate()
+	var n := 0
+	var nh := 0
+	for rz in range(-24, 25):
+		for rx in range(-24, 25):
+			var s: Dictionary = ref.structures.in_region(rx, rz)
+			if s.is_empty():
+				continue
+			if s.kind == "hamlet":
+				if nh == HAMLET_BLOCKS:
+					continue
+				nh += 1
+				var at := [Vector3i(s.x, s.y, s.z)]
+				if not s.field.is_empty():
+					var fp: Vector2i = ref.structures.hamlet_gen.lane_xz(s.x, s.z, s.axis, s.field.lu, s.field.s * 6)
+					at.append(Vector3i(fp.x, s.field.f, fp.y))
+				for hs: Dictionary in s.houses:
+					at.append(Vector3i(hs.c.x, hs.f + 3, hs.c.y))
+				var b: Array = s.box
+				for c: Vector2i in [Vector2i(b[0] - 6, b[1] - 6), Vector2i(b[2] + 6, b[3] + 6)]:
+					at.append(Vector3i(c.x, ref.height_at(c.x, c.y), c.y))
+				for p: Vector3i in at:
+					res.append(p - Vector3i(8, 8, 8))
+				continue
+			if n < STRUCTURE_BLOCKS or s.kind in kinds:
+				n += 1
+				kinds.erase(s.kind)
+				res.append(Vector3i(s.x - 8, s.y - 8 + (4 if s.kind == "watchtower" else 0), s.z - 8))
+	return res
+
+
 func _initialize() -> void:
 	_add_decoration_ids()
 	var failed := false
@@ -181,9 +241,14 @@ func _initialize() -> void:
 		var special := 0  # voxels of lava, ores and stone blobs in the reference
 		var deco := 0  # voxels of decoration blocks (plants, trees, cave and sea floor blocks) in the reference
 		var nblocks := 0
+		var nstruct := 0
+		var svox := 0  # voxels of structure blocks in the reference
+		var ts_gd := 0  # time on the blocks centred on structures
+		var ts_cpp := 0
 		for s: int in SEEDS:
-			var ref = Reference.new(s, ids, cfg[0], false)
+			var ref = Reference.new(s, ids, cfg[0], cfg[1])
 			var gen := VoxelGeneratorTobyCraft.new()
+			gen.flat_structures = cfg[1]
 			gen.block_ids = ids
 			gen.world_seed = s
 			gen.world_type = cfg[0]
@@ -194,6 +259,9 @@ func _initialize() -> void:
 				ref.set(f, cfg[1])
 				gen.set(f, cfg[1])
 			ref.seabed_gen.pods = cfg[1]
+			for f: String in STRUCT_FLAGS:
+				ref.structures.set(f, cfg[1])
+				gen.set(f, cfg[1])
 			gen.glow_pods = cfg[1]
 			var origins := []
 			for by in BLOCK_YS:
@@ -204,7 +272,12 @@ func _initialize() -> void:
 			origins.append_array(_ravine_origins(ref))
 			if cfg[1]:
 				origins.append_array(_feature_origins(ref))
-			for origin: Vector3i in origins:
+			var so := _structure_origins(ref)
+			nstruct += so.size()
+			var first_struct := origins.size()
+			origins.append_array(so)
+			for oi in origins.size():
+				var origin: Vector3i = origins[oi]
 				nblocks += 1
 				var a := VoxelBuffer.new()
 				a.create(16, 16, 16)
@@ -217,6 +290,9 @@ func _initialize() -> void:
 				var t2 := Time.get_ticks_usec()
 				t_gd += t1 - t0
 				t_cpp += t2 - t1
+				if oi >= first_struct:
+					ts_gd += t1 - t0
+					ts_cpp += t2 - t1
 				var d := 0
 				var solid := false
 				for z in 16:
@@ -229,6 +305,8 @@ func _initialize() -> void:
 								solid = true
 							if va == 19 or (va >= 30 and va < 100):
 								special += 1
+							elif va >= 400:
+								svox += 1
 							elif va >= 100:
 								deco += 1
 				if solid:
@@ -246,9 +324,10 @@ func _initialize() -> void:
 				if h != gen.height_at(x, z) or ref.biome_at(x, z, h) != gen.biome_at(x, z, h):
 					col_diff += 1
 		var blocks := nblocks
-		print("%-12s flags %-5s: %d blocks (%d not empty, %d lava/ore/blob voxels, %d decoration voxels): %d differing voxels, %d differing columns of %d; per block GDScript %.3f ms, C++ %.3f ms" % [
-			cfg[0], str(cfg[1]), nblocks, nonempty, special, deco, total_diff, col_diff,
-			SEEDS.size() * COLUMN_SAMPLES, t_gd / 1000.0 / blocks, t_cpp / 1000.0 / blocks])
+		print("%-12s flags %-5s: %d blocks (%d on structures, %d not empty, %d lava/ore/blob voxels, %d decoration voxels, %d structure voxels): %d differing voxels, %d differing columns of %d; per block GDScript %.3f ms, C++ %.3f ms (on structures %.3f ms, %.3f ms)" % [
+			cfg[0], str(cfg[1]), nblocks, nstruct, nonempty, special, deco, svox, total_diff, col_diff,
+			SEEDS.size() * COLUMN_SAMPLES, t_gd / 1000.0 / blocks, t_cpp / 1000.0 / blocks,
+			ts_gd / 1000.0 / maxi(nstruct, 1), ts_cpp / 1000.0 / maxi(nstruct, 1)])
 		if total_diff > 0 or col_diff > 0:
 			failed = true
 	print("PARITY FAILED" if failed else "PARITY OK")
