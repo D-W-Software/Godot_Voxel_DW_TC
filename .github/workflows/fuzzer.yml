@@ -1,7 +1,7 @@
 name: 🐺️ Fuzzer
+# Nightly and on demand only for now: push and pull request runs come back with feature #38 (CI fuzzer).
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
   schedule:
     - cron: '0 0 * * *'
 
