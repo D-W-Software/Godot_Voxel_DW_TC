@@ -10,10 +10,11 @@ on:
         type: string
         default: "['single']"
       
+      # godot-cpp branch, tag or commit. Empty uses the ref pinned in .github/actions/godot-cpp/action.yml.
       godot-cpp-branch:
         required: false
         type: string
-        default: master
+        default: ""
       
       with_tests: # "yes" or "no"
         required: false
@@ -47,12 +48,11 @@ jobs:
             { platform: linux, arch: arm64, os: ubuntu-22.04-arm },
             { platform: windows, arch: x86_64, os: windows-latest },
             # { platform: windows, arch: x86_32, os: windows-latest },
-            { platform: macos, arch: universal, os: macos-latest },
+            # macOS is not built by this fork for now: GitHub never assigned macOS runners to its jobs.
             { platform: android, arch: arm64, os: ubuntu-22.04 },
             # { platform: android, arch: arm32, os: ubuntu-22.04 },
             { platform: android, arch: x86_64, os: ubuntu-22.04 },
             # { platform: android, arch: x86_32, os: ubuntu-22.04 },
-            { platform: ios, arch: arm64, os: macos-latest },
             # { platform: web, arch: wasm32, os: ubuntu-22.04 }
           ]
         target-type: [editor, template_release]
@@ -67,6 +67,7 @@ jobs:
         #     target-type: template_release
         #     float-precision: double
 
+    name: ${{ matrix.target.platform }} ${{ matrix.target.arch }} ${{ matrix.target-type }} ${{ matrix.float-precision }}
     runs-on: ${{ matrix.target.os }}
     steps:
       # Clone our repo
@@ -84,15 +85,14 @@ jobs:
 
       # Get GodotCpp
       - name: Checkout GodotCpp
-        uses: actions/checkout@v4
+        id: godotcpp
+        uses: ./.github/actions/godot-cpp
         with:
-          repository: godotengine/godot-cpp
-          ref: ${{inputs.godot-cpp-branch}}
-          path: ${{env.GODOT_CPP_PATH}}
+          ref: ${{ inputs.godot-cpp-branch }}
 
       # Setup custom buildroot so we may use an old but compatible GLIBC version, while keeping recent toolchain.
       # This allows to make production builds that are compatible with older Linux distros.
-      # See the kind of nasty things we try to avoid: https://github.com/Zylann/godot_voxel/issues/842
+      # See the kind of nasty things we try to avoid: upstream issue #842 (godot_voxel)
       # This step is after checkout because the checkout step changes the working directory for all following steps.
       # Also adds system directory in a way that persists between steps.
       # TODO Enhancement: cache buildroot so future runs can use it? Would save 15s
@@ -122,7 +122,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.scons-cache/
-          key: ${{ matrix.target.platform }}_${{ matrix.target.arch }}_${{ matrix.float-precision }}_tests_${{matrix.with_tests}}_${{ matrix.target-type }}_${{ inputs.godot-cpp-branch }}_gdextension_cache
+          key: ${{ matrix.target.platform }}_${{ matrix.target.arch }}_${{ matrix.float-precision }}_tests_${{matrix.with_tests}}_${{ matrix.target-type }}_${{ steps.godotcpp.outputs.ref }}_gdextension_cache
       
       - name: Build
         shell: sh
@@ -130,22 +130,6 @@ jobs:
           SCONS_CACHE: ${{ github.workspace }}/.scons-cache/
         run: |
           scons target=${{ matrix.target-type }} platform=${{ matrix.target.platform }} arch=${{ matrix.target.arch }} precision=${{ matrix.float-precision }} dev_build=no verbose=yes use_static_cpp=yes voxel_tests=${{ inputs.with_tests }}
-
-      # Sign the binary (macOS only)
-      # - name: Mac Sign
-      #   # Disable sign if secrets are not set
-      #   if: ${{ matrix.target.platform == 'macos' && env.APPLE_CERT_BASE64 }}
-      #   env:
-      #     APPLE_CERT_BASE64: ${{ secrets.APPLE_CERT_BASE64 }}
-      #   uses: ./.github/actions/sign
-      #   with:
-      #     FRAMEWORK_PATH: bin/macos/macos.framework
-      #     APPLE_CERT_BASE64: ${{ secrets.APPLE_CERT_BASE64 }}
-      #     APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
-      #     APPLE_DEV_PASSWORD: ${{ secrets.APPLE_DEV_PASSWORD }}
-      #     APPLE_DEV_ID: ${{ secrets.APPLE_DEV_ID }}
-      #     APPLE_DEV_TEAM_ID: ${{ secrets.APPLE_DEV_TEAM_ID }}
-      #     APPLE_DEV_APP_ID: ${{ secrets.APPLE_DEV_APP_ID }}
 
       # Clean up compilation files
       - name: Windows - Delete compilation files
