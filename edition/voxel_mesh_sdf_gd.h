@@ -1,4 +1,3 @@
-// A formatted comment line.
 #ifndef VOXEL_MESH_SDF_GD_H
 #define VOXEL_MESH_SDF_GD_H
 

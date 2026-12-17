@@ -1,7 +1,7 @@
 name: 🎨 Format
 on:
   push:
-    branches: [ dev, feat/46-check-the-formatting-of-changed-lines-in ]
+    branches: [ dev ]
   pull_request:
     branches: [ dev, 'release/**' ]
   workflow_dispatch:

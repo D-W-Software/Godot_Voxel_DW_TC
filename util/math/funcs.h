@@ -573,4 +573,3 @@ inline uint64_t multiply_check_overflow_u64(const uint64_t a, const uint64_t b) 
 } // namespace zylann::math
 
 #endif // VOXEL_MATH_FUNCS_H
-int   bad_fork( ){return 1;}
