@@ -51,12 +51,14 @@ jobs:
           sudo cp -f modules/voxel/misc/sources.list /etc/apt/sources.list
           sudo apt-get update
 
-      # Install all packages (except scons)
+      # Install all packages (scons from pip: Ubuntu's package is older than recent Godot versions require)
       - name: Configure dependencies
         run: |
           sudo apt-get install build-essential pkg-config libx11-dev libxcursor-dev \
-            libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev yasm scons \
+            libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev yasm \
             xvfb wget unzip
+          python3 -m pip install --user scons
+          scons --version
 
       # Upload cache on completion and check it out now
       - name: Load .scons_cache directory
