@@ -56,7 +56,7 @@ jobs:
       - name: Configure dependencies
         run: |
           sudo apt-get install build-essential pkg-config libx11-dev libxcursor-dev \
-            libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev yasm \
+            libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev yasm lld \
             xvfb wget unzip
           python3 -m pip install --user scons zstandard
           scons --version
@@ -86,10 +86,11 @@ jobs:
           df -h
 
       # NO-PIE is for more detailed bactraces with line symbols.
+      # linker=lld: gold fails with an internal error on the size of the sanitizer editor of recent Godot.
       # accesskit=no: the screen reader driver needs an SDK that is not installed here.
       - name: Compilation
         run: |
-          scons target=editor use_ubsan=yes use_asan=yes linker=gold dev_build=yes accesskit=no CCFLAGS="-fpie" LINKFLAGS="-no-pie" "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=4
+          scons target=editor use_ubsan=yes use_asan=yes linker=lld dev_build=yes accesskit=no CCFLAGS="-fpie" LINKFLAGS="-no-pie" "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=4
 
       - uses: actions/upload-artifact@v4
         with:
