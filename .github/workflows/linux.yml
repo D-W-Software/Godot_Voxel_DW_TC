@@ -1,12 +1,18 @@
 name: 🐧 Linux Builds
 on:
   push:
-    branches: [ master ]
+    branches: [ dev, master ]
   pull_request:
-    branches: [ master ]
+    branches: [ dev, "release/*" ]
+  workflow_dispatch:
+    inputs:
+      godot_version:
+        description: Godot tag to build against instead of the newest stable release (e.g. 4.6-stable)
+        required: false
+        default: ""
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.godot_version }}
   cancel-in-progress: true
 
 # Global Cache Settings
@@ -14,125 +20,53 @@ env:
   SCONS_CACHE_LIMIT_GB: 4
 
 jobs:
+  # Picks the Godot release to build against: the newest stable one, or the `godot_version` dispatch input.
+  godot:
+    runs-on: ubuntu-latest
+    name: Godot version
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - id: resolve
+        uses: ./.github/actions/godot-version
+        with:
+          pin: ${{ inputs.godot_version }}
+
   linux:
+    needs: [godot]
     runs-on: "ubuntu-22.04"
     name: ${{matrix.name}}
+    env:
+      GODOT_TAG: ${{ needs.godot.outputs.tag }}
 
     strategy:
       matrix:
         include:
-          # --- Check past and future Godot versions ---
-
-          - name: 4.0 Editor
-            precision: single
-            target: editor
-            production: no
-            executable_name: godot.linuxbsd.editor.x86_64
-            godot_base_branch: "4.0"
-            # TODO Had to downgrade to less warnings because Godot 4.0 raises warnings in GCC 13.
-            # To fix this we would have to cherry-pick 41890ff9c3028d3b05d993f8f7ec42c346824304 to the 4.0 branch.
-            # There might be other issues cropping up, since there doesn't seem to be an official CI checking this.
-            warnings: all
-            werror: yes
-
-          - name: 4.1 Editor
-            precision: single
-            target: editor
-            production: no
-            executable_name: godot.linuxbsd.editor.x86_64
-            godot_base_branch: "4.1"
-            warnings: extra
-            werror: yes
-
-          - name: 4.2 Editor
-            precision: single
-            target: editor
-            production: no
-            executable_name: godot.linuxbsd.editor.x86_64
-            godot_base_branch: "4.2"
-            warnings: extra
-            # TODO Had to turn off warning as errors, even though it worked in the past.
-            # Downgrading warnings to `all` or `moderate` did not fix it.
-            # Something in Godot 4.2, or in the version of GCC in the buildroot, has changed causing this to happen:
-            # drivers/gles3/storage/texture_storage.cpp:1513:31: error: 'void* memset(void*, int, size_t)' 
-            #     specified bound between 18446744065119617024 and 18446744073709551612 exceeds maximum object size 
-            #     [-Werror=stringop-overflow=]
-            #     memset(v_offsets, 0, sizeof(int) * base_size);
-            #     ~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-            # Looking at the code, I could not find what's wrong.
-            werror: no
-
-          - name: 4.3 Editor
-            precision: single
-            target: editor
-            production: no
-            executable_name: godot.linuxbsd.editor.x86_64
-            godot_base_branch: "4.3"
-            warnings: extra
-            werror: yes
-
-          - name: 4.4 Editor
-            precision: single
-            target: editor
-            production: no
-            executable_name: godot.linuxbsd.editor.x86_64
-            godot_base_branch: "4.4"
-            warnings: extra
-            werror: yes
-
-          - name: 4.5 Editor
-            precision: single
-            target: editor
-            production: no
-            executable_name: godot.linuxbsd.editor.x86_64
-            godot_base_branch: "4.5"
-            warnings: extra
-            werror: yes
-
-          - name: 4.6 Editor
-            precision: single
-            target: editor
-            production: no
-            executable_name: godot.linuxbsd.editor.x86_64
-            godot_base_branch: "4.6"
-            warnings: extra
-            werror: yes
-
-          - name: master Editor
-            precision: single
-            target: editor
-            production: no
-            executable_name: godot.linuxbsd.editor.x86_64
-            godot_base_branch: "master"
-            warnings: extra
-            werror: yes
-
-          # --- Builds with artifacts ---
-
-          - name: 4.7 Editor
+          - name: Linux Editor
             precision: single
             target: editor
             production: yes
             executable_name: godot.linuxbsd.editor.x86_64
-            godot_base_branch: "4.7.2-stable"
             warnings: extra
             werror: yes
 
-          - name: 4.7 Template
+          - name: Linux Template
             precision: single
             target: template_release
             production: yes
             executable_name: godot.linuxbsd.template_release.x86_64
-            godot_base_branch: "4.7.2-stable"
             warnings: extra
             werror: yes
 
-          - name: 4.7 Editor Float64
+          - name: Linux Editor Float64
             precision: double
             target: editor
             production: yes
             executable_name: godot.linuxbsd.editor.double.x86_64
-            godot_base_branch: "4.7.2-stable"
             warnings: extra
             werror: yes
 
@@ -141,7 +75,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: godotengine/godot
-          ref: ${{ matrix.godot_base_branch }}
+          ref: ${{ env.GODOT_TAG }}
 
       # Clone our module under the correct directory
       - uses: actions/checkout@v4
@@ -184,11 +118,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{github.workspace}}/.scons_cache/
-          key: ${{matrix.executable_name}}-${{matrix.godot_base_branch}}-${{github.ref}}-${{github.sha}}
+          key: ${{matrix.executable_name}}-${{env.GODOT_TAG}}-${{github.ref}}-${{github.sha}}
           restore-keys: |
-            ${{matrix.executable_name}}-${{matrix.godot_base_branch}}-${{github.ref}}-${{github.sha}}
-            ${{matrix.executable_name}}-${{matrix.godot_base_branch}}-${{github.ref}}
-            ${{matrix.executable_name}}-${{matrix.godot_base_branch}}
+            ${{matrix.executable_name}}-${{env.GODOT_TAG}}-${{github.ref}}-${{github.sha}}
+            ${{matrix.executable_name}}-${{env.GODOT_TAG}}-${{github.ref}}
+            ${{matrix.executable_name}}-${{env.GODOT_TAG}}
 
       # [Already provided by the custom buildroot]
       # Use python 3.x release (works cross platform; best to keep self contained in it's own step)

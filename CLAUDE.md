@@ -64,8 +64,9 @@ There is no standalone build: both paths need an external Godot or godot-cpp che
 
 - **As a module** (primary workflow, entry point `SCsub` + `config.py`): place this repo at `<godot>/modules/voxel`
   (the folder name must be `voxel`) and build Godot with SCons from the Godot root, e.g.
-  `scons platform=windows target=editor dev_build=yes`. CI uses Godot `4.7.2-stable` (`GODOT_BASE_BRANCH` in
-  `.github/workflows/windows.yml`).
+  `scons platform=windows target=editor dev_build=yes`. CI builds the module against the newest stable Godot release
+  (resolved by `.github/actions/godot-version`); pin another one with the `godot_version` input of a manual
+  (`workflow_dispatch`) run.
 - **As a GDExtension** (entry point `SConstruct`): set `GODOT_CPP_PATH` to a godot-cpp checkout (the default in
   `SConstruct` is the upstream author's local path), then run
   `scons platform=windows target=editor dev_build=yes voxel_tests=yes -j8` from this repo's root (`dev_build=yes`

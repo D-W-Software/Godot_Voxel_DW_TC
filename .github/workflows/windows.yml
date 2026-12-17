@@ -1,36 +1,60 @@
 name: 🚪 Windows Builds
 on:
   push:
-    branches: [ master ]
+    branches: [ dev, master ]
   pull_request:
-    branches: [ master ]
+    branches: [ dev, "release/*" ]
+  workflow_dispatch:
+    inputs:
+      godot_version:
+        description: Godot tag to build against instead of the newest stable release (e.g. 4.6-stable)
+        required: false
+        default: ""
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.godot_version }}
   cancel-in-progress: true
 
 # Global Cache Settings
 # SCONS_CACHE for windows must be set in the build environment
 env:
-  GODOT_BASE_BRANCH: "4.7.2-stable"
   SCONS_CACHE_MSVC_CONFIG: true
   SCONS_CACHE_LIMIT_GB: 4
 
 jobs:
+  # Picks the Godot release to build against: the newest stable one, or the `godot_version` dispatch input.
+  godot:
+    runs-on: ubuntu-latest
+    name: Godot version
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - id: resolve
+        uses: ./.github/actions/godot-version
+        with:
+          pin: ${{ inputs.godot_version }}
+
   windows:
+    needs: [godot]
     # Windows 10 with latest image
     runs-on: "windows-latest"
     name: ${{matrix.name}}
+    env:
+      GODOT_TAG: ${{ needs.godot.outputs.tag }}
 
     strategy:
       matrix:
         include:
-          - name: 4.7 Editor
+          - name: Windows Editor
             target: editor
             precision: single
             executable_name: godot.windows.editor.x86_64.exe
 
-          - name: 4.7 Editor + Tracy 0.13.1
+          - name: Windows Editor + Tracy 0.13.1
             target: editor
             precision: single
             executable_name: godot.windows.tracy.editor.x86_64.exe
@@ -39,12 +63,12 @@ jobs:
             # So we use a relative path, but currently Godot's Tracy integration looks them up relative to core/profiling
             extra_scons_params: profiler=tracy "profiler_path=../../thirdparty/tracy/public"
 
-          - name: 4.7 Editor Float64
+          - name: Windows Editor Float64
             target: editor
             precision: double
             executable_name: godot.windows.editor.double.x86_64.exe
 
-          - name: 4.7 Template
+          - name: Windows Template
             target: template_release
             precision: single
             executable_name: godot.windows.template_release.x86_64.exe
@@ -54,7 +78,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: godotengine/godot
-          ref: ${{ env.GODOT_BASE_BRANCH }}
+          ref: ${{ env.GODOT_TAG }}
 
       # Clone our module under the correct directory
       - uses: actions/checkout@v4
@@ -76,11 +100,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{github.workspace}}/.scons_cache/
-          key: ${{matrix.executable_name}}-${{env.GODOT_BASE_BRANCH}}-${{github.ref}}-${{github.sha}}
+          key: ${{matrix.executable_name}}-${{env.GODOT_TAG}}-${{github.ref}}-${{github.sha}}
           restore-keys: |
-            ${{matrix.executable_name}}-${{env.GODOT_BASE_BRANCH}}-${{github.ref}}-${{github.sha}}
-            ${{matrix.executable_name}}-${{env.GODOT_BASE_BRANCH}}-${{github.ref}}
-            ${{matrix.executable_name}}-${{env.GODOT_BASE_BRANCH}}
+            ${{matrix.executable_name}}-${{env.GODOT_TAG}}-${{github.ref}}-${{github.sha}}
+            ${{matrix.executable_name}}-${{env.GODOT_TAG}}-${{github.ref}}
+            ${{matrix.executable_name}}-${{env.GODOT_TAG}}
 
       # Use python 3.x release (works cross platform; best to keep self contained in it's own step)
       - name: Set up Python 3.x
