@@ -51,13 +51,14 @@ jobs:
           sudo cp -f modules/voxel/misc/sources.list /etc/apt/sources.list
           sudo apt-get update
 
-      # Install all packages (scons from pip: Ubuntu's package is older than recent Godot versions require)
+      # Install all packages. SCons comes from pip: Ubuntu's package is older than recent Godot versions require,
+      # and recent Godot also needs the zstandard Python module to build.
       - name: Configure dependencies
         run: |
           sudo apt-get install build-essential pkg-config libx11-dev libxcursor-dev \
             libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev yasm \
             xvfb wget unzip
-          python3 -m pip install --user scons
+          python3 -m pip install --user scons zstandard
           scons --version
 
       # Upload cache on completion and check it out now
