@@ -1,12 +1,18 @@
 name: 🍎 macOS Builds
 on:
   push:
-    branches: [master]
+    branches: [dev, master]
   pull_request:
-    branches: [master]
+    branches: [dev, "release/*"]
+  workflow_dispatch:
+    inputs:
+      godot_version:
+        description: Godot tag to build against instead of the newest stable release (e.g. 4.6-stable)
+        required: false
+        default: ""
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.godot_version }}
   cancel-in-progress: true
 
 # Global Cache Settings
@@ -14,32 +20,49 @@ env:
   SCONS_CACHE_LIMIT_GB: 4
 
 jobs:
+  # Picks the Godot release to build against: the newest stable one, or the `godot_version` dispatch input.
+  godot:
+    runs-on: ubuntu-latest
+    name: Godot version
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - id: resolve
+        uses: ./.github/actions/godot-version
+        with:
+          pin: ${{ inputs.godot_version }}
+
   build:
+    needs: [godot]
     # macOS with latest image
     runs-on: "macos-latest"
     name: ${{matrix.name}} ${{matrix.arch}}
+    env:
+      GODOT_TAG: ${{ needs.godot.outputs.tag }}
 
     strategy:
       matrix:
         arch: [x86_64, arm64]
         target: [editor, template_release]
         include:
-          - name: 4.7 Editor
+          - name: macOS Editor
             target: editor
             executable_name: godot.macos.editor
-            godot_base_branch: "4.7.2-stable"
 
-          - name: 4.7 Template
+          - name: macOS Template
             target: template_release
             executable_name: godot.macos.template_release
-            godot_base_branch: "4.7.2-stable"
 
     steps:
       # Clone Godot
       - uses: actions/checkout@v4
         with:
           repository: godotengine/godot
-          ref: ${{ matrix.godot_base_branch }}
+          ref: ${{ env.GODOT_TAG }}
       
       # Clone our module under the correct directory
       - uses: actions/checkout@v4
@@ -52,11 +75,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{github.workspace}}/.scons_cache/
-          key: ${{matrix.executable_name}}-${{matrix.arch}}-${{matrix.godot_base_branch}}-${{github.ref}}-${{github.sha}}
+          key: ${{matrix.executable_name}}-${{matrix.arch}}-${{env.GODOT_TAG}}-${{github.ref}}-${{github.sha}}
           restore-keys: |
-            ${{matrix.executable_name}}-${{matrix.arch}}-${{matrix.godot_base_branch}}-${{github.ref}}-${{github.sha}}
-            ${{matrix.executable_name}}-${{matrix.arch}}-${{matrix.godot_base_branch}}-${{github.ref}}
-            ${{matrix.executable_name}}-${{matrix.arch}}-${{matrix.godot_base_branch}}
+            ${{matrix.executable_name}}-${{matrix.arch}}-${{env.GODOT_TAG}}-${{github.ref}}-${{github.sha}}
+            ${{matrix.executable_name}}-${{matrix.arch}}-${{env.GODOT_TAG}}-${{github.ref}}
+            ${{matrix.executable_name}}-${{matrix.arch}}-${{env.GODOT_TAG}}
 
       # Use python 3.x release (works cross platform; best to keep self contained in it's own step)
       - name: Set up Python 3.x
@@ -116,16 +139,17 @@ jobs:
           path: bin/${{matrix.executable_name}}.universal
 
   create-app-bundles:
-    needs: [create-universal-binaries]
+    needs: [godot, create-universal-binaries]
     runs-on: "macos-latest"
+    name: Create app bundles
 
     steps:
       # We need Godot again to get some stuff for making the bundle
       - uses: actions/checkout@v4
         with:
           repository: godotengine/godot
-          # Must be same version as what we compiled; `matrix.*` not available from here
-          ref: "4.7.2-stable"
+          # Must be same version as what we compiled
+          ref: ${{ needs.godot.outputs.tag }}
      
       - uses: actions/download-artifact@v4
         with:
