@@ -69,6 +69,9 @@ jobs:
 
     name: ${{ matrix.target.platform }} ${{ matrix.target.arch }} ${{ matrix.target-type }} ${{ matrix.float-precision }}
     runs-on: ${{ matrix.target.os }}
+    env:
+      # The tests run once, in the Linux x86_64 single-precision editor build.
+      RUN_VOXEL_TESTS: ${{ inputs.with_tests == 'yes' && matrix.target.platform == 'linux' && matrix.target.arch == 'x86_64' && matrix.target-type == 'editor' && matrix.float-precision == 'single' && 'yes' || 'no' }}
     steps:
       # Clone our repo
       - uses: actions/checkout@v4
@@ -130,6 +133,42 @@ jobs:
           SCONS_CACHE: ${{ github.workspace }}/.scons-cache/
         run: |
           scons target=${{ matrix.target-type }} platform=${{ matrix.target.platform }} arch=${{ matrix.target.arch }} precision=${{ matrix.float-precision }} dev_build=no verbose=yes use_static_cpp=yes voxel_tests=${{ inputs.with_tests }}
+
+      # Run the voxel tests with the library just built, in the official Linux editor of the newest stable Godot.
+      - name: Resolve Godot version for tests
+        id: godot
+        if: ${{ env.RUN_VOXEL_TESTS == 'yes' }}
+        uses: ./.github/actions/godot-version
+
+      # The test project's voxel.gdextension only lists the local Windows dev library; the release one lists the
+      # Linux library this job builds (`dev_build=no`).
+      # runner.gd calls VoxelEngine.run_tests() on the first frame. The script fails the job on a non-zero exit,
+      # a missing begin/end marker or an error printed by a test.
+      - name: Run voxel tests
+        if: ${{ env.RUN_VOXEL_TESTS == 'yes' }}
+        shell: bash
+        env:
+          GODOT_TAG: ${{ steps.godot.outputs.tag }}
+        run: |
+          set -euo pipefail
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_TAG}/Godot_v${GODOT_TAG}_linux.x86_64.zip" -O "${RUNNER_TEMP}/godot.zip"
+          unzip -q "${RUNNER_TEMP}/godot.zip" -d "${RUNNER_TEMP}/godot"
+          godot="${RUNNER_TEMP}/godot/Godot_v${GODOT_TAG}_linux.x86_64"
+          chmod +x "$godot"
+          cp project/addons/zylann.voxel/voxel.gdextension-release project/addons/zylann.voxel/voxel.gdextension
+          # Imports the project once so the scene and script load (its errors, if any, show here but do not count).
+          timeout 600 "$godot" --headless --path project --import || echo "::warning::Project import exited with $?"
+          bash .github/scripts/run_voxel_tests.sh "${RUNNER_TEMP}/voxel_tests.log" \
+            timeout 900 "$godot" --headless --path project res://tests/runner.tscn --quit-after 100
+          git checkout -- project/addons/zylann.voxel/voxel.gdextension
+
+      - name: Upload voxel test log
+        if: ${{ failure() && env.RUN_VOXEL_TESTS == 'yes' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: voxel-tests-log-extension
+          path: ${{ runner.temp }}/voxel_tests.log
+          if-no-files-found: ignore
 
       # Clean up compilation files
       - name: Windows - Delete compilation files

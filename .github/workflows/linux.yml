@@ -53,6 +53,8 @@ jobs:
             executable_name: godot.linuxbsd.editor.x86_64
             warnings: extra
             werror: yes
+            # Builds the voxel tests in and runs them after the build.
+            voxel_tests: yes
 
           - name: Linux Template
             precision: single
@@ -61,6 +63,7 @@ jobs:
             executable_name: godot.linuxbsd.template_release.x86_64
             warnings: extra
             werror: yes
+            voxel_tests: no
 
           - name: Linux Editor Float64
             precision: double
@@ -69,6 +72,7 @@ jobs:
             executable_name: godot.linuxbsd.editor.double.x86_64
             warnings: extra
             werror: yes
+            voxel_tests: no
 
     steps:
       # Clone Godot
@@ -156,7 +160,26 @@ jobs:
           SCONS_CACHE_LIMIT: 4096
         run: |
           PATH=${GITHUB_WORKSPACE}/x86_64-godot-linux-gnu_sdk-buildroot/bin:$PATH
-          scons verbose=yes warnings=${{matrix.warnings}} werror=${{matrix.werror}} strict_checks=yes platform=linuxbsd tests=no dev_build=no target=${{matrix.target}} production=${{matrix.production}} precision=${{matrix.precision}} "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=${{env.SCONS_CACHE_LIMIT_GB}}
+          scons verbose=yes warnings=${{matrix.warnings}} werror=${{matrix.werror}} strict_checks=yes platform=linuxbsd tests=no voxel_tests=${{matrix.voxel_tests}} dev_build=no target=${{matrix.target}} production=${{matrix.production}} precision=${{matrix.precision}} "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=${{env.SCONS_CACHE_LIMIT_GB}}
+
+      # Run the voxel tests with the editor just built. `--run_voxel_tests` runs them while the module initializes;
+      # an empty project and `--quit` then make the editor exit instead of opening the project manager.
+      # The script fails the job on a non-zero exit, a missing begin/end marker or an error printed by a test.
+      - name: Run voxel tests
+        if: ${{ matrix.voxel_tests == 'yes' }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/voxel_tests_project"
+          touch "${RUNNER_TEMP}/voxel_tests_project/project.godot"
+          bash modules/voxel/.github/scripts/run_voxel_tests.sh "${RUNNER_TEMP}/voxel_tests.log" \
+            timeout 900 bin/${{matrix.executable_name}} --headless --path "${RUNNER_TEMP}/voxel_tests_project" --quit --run_voxel_tests
+
+      - name: Upload voxel test log
+        if: ${{ failure() && matrix.voxel_tests == 'yes' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: voxel-tests-log-module
+          path: ${{ runner.temp }}/voxel_tests.log
+          if-no-files-found: ignore
 
       # Make build available
       - uses: actions/upload-artifact@v4
