@@ -1,7 +1,7 @@
 name: 🐧 Linux Builds
 on:
   push:
-    branches: [ dev, master ]
+    branches: [ dev, master, feat/43-run-the-voxel-tests-in-ci ]
   pull_request:
     branches: [ dev, "release/*" ]
   workflow_dispatch:
