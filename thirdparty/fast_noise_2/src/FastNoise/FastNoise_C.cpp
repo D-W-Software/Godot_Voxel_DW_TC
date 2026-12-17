@@ -315,3 +315,4 @@ bool fnSetHybridFloat( void* node, int hybridIndex, float value )
     }
     return false;
 }
+int   bad_tp( ){return 1;}
