@@ -1,0 +1,77 @@
+name: 🎨 Format
+on:
+  push:
+    branches: [ dev ]
+  pull_request:
+    branches: [ dev, 'release/**' ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The version that reproduces the repository's current formatting with the root .clang-format.
+  CLANG_FORMAT_VERSION: "20.1.8"
+
+jobs:
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history, so the base commit is reachable.
+          fetch-depth: 0
+
+      - name: Install clang-format
+        run: |
+          python3 -m pip install --user "clang-format==${CLANG_FORMAT_VERSION}"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Find the base commit
+        id: base
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT" in
+            pull_request)
+              base=$(git merge-base "$PR_BASE" HEAD) ;;
+            push)
+              base="$PUSH_BEFORE" ;;
+            *)
+              base=$(git merge-base origin/dev HEAD) ;;
+          esac
+          # New branch, unknown commit, or nothing to compare with: check the last commit.
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null || [ "$(git rev-parse "$base")" = "$(git rev-parse HEAD)" ]; then
+            base=$(git rev-parse HEAD~1)
+          fi
+          echo "Base commit: $base"
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+
+      - name: Check the formatting of the changed lines
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          clang-format --version
+          # Only the lines changed since the base commit, in C/C++ files outside thirdparty/.
+          git clang-format --diff --extensions c,h,cc,hh,cpp,hpp,cxx,hxx,inc "$BASE" -- . ':(exclude)thirdparty/**' > format.diff || true
+          if grep -q '^diff --git' format.diff; then
+            cat format.diff
+            {
+              echo "## Formatting"
+              echo "These changed lines do not match \`.clang-format\` (clang-format ${CLANG_FORMAT_VERSION})."
+              echo "Apply the diff below, or run \`git clang-format ${BASE}\` locally."
+              echo ""
+              echo '```diff'
+              cat format.diff
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Changed lines are not formatted. See the diff above or in the job summary."
+            exit 1
+          fi
+          cat format.diff
+          echo "## Formatting" >> "$GITHUB_STEP_SUMMARY"
+          echo "The changed lines are formatted (clang-format ${CLANG_FORMAT_VERSION})." >> "$GITHUB_STEP_SUMMARY"
