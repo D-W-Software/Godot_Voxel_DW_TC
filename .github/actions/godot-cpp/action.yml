@@ -1,0 +1,38 @@
+name: godot-cpp checkout
+description: >-
+  Checks out godot-cpp into thirdparty/godot-cpp at the one ref every GDExtension workflow of this repository uses,
+  unless a caller overrides it.
+
+inputs:
+  ref:
+    description: godot-cpp branch, tag or commit to use instead of the pinned one. Empty uses the pinned ref.
+    required: false
+    default: ""
+
+outputs:
+  ref:
+    description: The godot-cpp ref that was checked out.
+    value: ${{ steps.pick.outputs.ref }}
+
+runs:
+  using: composite
+  steps:
+    - id: pick
+      shell: bash
+      env:
+        OVERRIDE: ${{ inputs.ref }}
+        # The single place that defines the godot-cpp ref.
+        # Pinned because godot-cpp master fails to compile `cast_to<const T*>`, see
+        # https://github.com/godotengine/godot-cpp/pull/1974#issuecomment-4434507799
+        # Move to master (or a release tag) once that builds again.
+        PINNED: b4ce22a76b56bb5f734a5161d6105eb4b8d1021d
+      run: |
+        ref="${OVERRIDE:-$PINNED}"
+        echo "ref=$ref" >> "$GITHUB_OUTPUT"
+        echo "godot-cpp: $ref"
+
+    - uses: actions/checkout@v4
+      with:
+        repository: godotengine/godot-cpp
+        ref: ${{ steps.pick.outputs.ref }}
+        path: thirdparty/godot-cpp
