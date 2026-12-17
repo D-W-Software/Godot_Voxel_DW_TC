@@ -85,13 +85,13 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h
 
-      # The sanitizer editor of recent Godot is too large for gold (internal error) and, linked as a non-PIE
-      # executable, for 32-bit relocations: link it with lld as a PIE (the default), like Godot's own CI does.
-      # Backtraces keep their line numbers through the debug symbols of dev_build.
+      # Unoptimized, the sanitizer editor of recent Godot has more than 2 GB of code: 32-bit relocations to the
+      # sanitizer runtimes overflow and gold fails with an internal error. optimize=debug (-Og) keeps it small enough
+      # while backtraces keep their line numbers (debug symbols of dev_build); lld links it as a PIE (the default).
       # accesskit=no: the screen reader driver needs an SDK that is not installed here.
       - name: Compilation
         run: |
-          scons target=editor use_ubsan=yes use_asan=yes linker=lld dev_build=yes accesskit=no "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=4
+          scons target=editor use_ubsan=yes use_asan=yes linker=lld dev_build=yes optimize=debug accesskit=no "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=4
 
       - name: Save .scons_cache directory
         if: always() && steps.fuzzer-cache.outcome == 'success'
