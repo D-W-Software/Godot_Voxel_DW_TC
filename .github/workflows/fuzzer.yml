@@ -61,10 +61,10 @@ jobs:
           python3 -m pip install --user scons zstandard
           scons --version
 
-      # Upload cache on completion and check it out now
+      # Restored here and saved after the build even if it failed, so a retry does not recompile everything.
       - name: Load .scons_cache directory
         id: fuzzer-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{github.workspace}}/.scons_cache/
           key: ${{github.job}}-${{steps.godot.outputs.tag}}-${{github.ref}}-${{github.sha}}
@@ -85,12 +85,20 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h
 
-      # NO-PIE is for more detailed bactraces with line symbols.
-      # linker=lld: gold fails with an internal error on the size of the sanitizer editor of recent Godot.
+      # The sanitizer editor of recent Godot is too large for gold (internal error) and, linked as a non-PIE
+      # executable, for 32-bit relocations: link it with lld as a PIE (the default), like Godot's own CI does.
+      # Backtraces keep their line numbers through the debug symbols of dev_build.
       # accesskit=no: the screen reader driver needs an SDK that is not installed here.
       - name: Compilation
         run: |
-          scons target=editor use_ubsan=yes use_asan=yes linker=lld dev_build=yes accesskit=no CCFLAGS="-fpie" LINKFLAGS="-no-pie" "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=4
+          scons target=editor use_ubsan=yes use_asan=yes linker=lld dev_build=yes accesskit=no "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=4
+
+      - name: Save .scons_cache directory
+        if: always() && steps.fuzzer-cache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{github.workspace}}/.scons_cache/
+          key: ${{github.job}}-${{steps.godot.outputs.tag}}-${{github.ref}}-${{github.sha}}
 
       - uses: actions/upload-artifact@v4
         with:
