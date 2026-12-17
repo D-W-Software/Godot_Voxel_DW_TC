@@ -77,7 +77,7 @@
   },
   "manage": {
     "parallel": 3,
-    "handoff_tokens": 100000
+    "handoff_tokens": 200000
   },
   "release": {
     "auto": true
