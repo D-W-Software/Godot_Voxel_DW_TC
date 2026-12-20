@@ -131,6 +131,9 @@ struct BakedModel {
 	uint32_t box_collision_mask;
 	uint32_t tags_mask;
 	StdVector<AABB> box_collision_aabbs;
+	// Fork patch: 0..15 each.
+	uint8_t light_emission = 0;
+	uint8_t light_opacity = 0;
 
 	inline void clear() {
 		model.clear();
@@ -182,6 +185,9 @@ struct BakedLibrary {
 	// StdVector<VariantInfo> variant_infos;
 
 	unsigned int indexed_materials_count = 0;
+
+	// Indexed by model ID: 1 if the model blocks the view for mesh block connectivity (see blocky_connectivity.h).
+	StdVector<uint8_t> connectivity_opaque;
 
 	inline bool has_model(uint32_t i) const {
 		return i < models.size();

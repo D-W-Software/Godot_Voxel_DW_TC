@@ -5,6 +5,7 @@
 #include "../../engine/meshing_dependency.h"
 #include "../../storage/voxel_data.h"
 #include "../../util/containers/std_unordered_map.h"
+#include "../../util/containers/std_unordered_set.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/core/gdvirtual.h"
 #include "../../util/godot/memory.h"
@@ -12,6 +13,7 @@
 #include "../voxel_data_block_enter_info.h"
 #include "../voxel_mesh_map.h"
 #include "../voxel_node.h"
+#include "mesh_block_visibility.h"
 #include "voxel_mesh_block_vt.h"
 #include "voxel_terrain_multiplayer_synchronizer.h"
 
@@ -29,6 +31,7 @@ class VoxelTool;
 class VoxelSaveCompletionTracker;
 class VoxelTerrainMultiplayerSynchronizer;
 class BufferedTaskScheduler;
+struct VoxelTerrainLightTaskOutput;
 
 #ifdef VOXEL_ENABLE_INSTANCER
 class VoxelInstancer;
@@ -87,6 +90,10 @@ public:
 	int get_max_view_distance() const;
 	void set_max_view_distance(int distance_in_voxels);
 
+	// Fork patch: mesh blocks further than this many mesh blocks from the camera are not drawn (0 = off).
+	int get_mesh_visibility_range() const;
+	void set_mesh_visibility_range(int distance_in_blocks);
+
 	void set_block_enter_notification_enabled(bool enable);
 	bool is_block_enter_notification_enabled() const;
 
@@ -95,6 +102,17 @@ public:
 
 	void set_automatic_loading_enabled(bool enable);
 	bool is_automatic_loading_enabled() const;
+
+	// Fork patch: block light and sky light, computed on voxel threads (see storage/voxel_light.h).
+	void set_light_enabled(bool enable);
+	bool is_light_enabled() const;
+
+	// Fork patch: hides mesh blocks the camera cannot see through open space (see mesh_block_visibility.h).
+	void set_occlusion_culling_enabled(bool enable);
+	bool is_occlusion_culling_enabled() const;
+
+	void set_occlusion_culling_camera_path(NodePath path);
+	NodePath get_occlusion_culling_camera_path() const;
 
 	void set_material_override(Ref<Material> material);
 	Ref<Material> get_material_override() const;
@@ -138,6 +156,14 @@ public:
 		uint32_t time_request_blocks_to_load = 0;
 		uint32_t time_process_load_responses = 0;
 		uint32_t time_request_blocks_to_update = 0;
+		// Fork patch: occlusion culling
+		uint32_t time_occlusion_culling = 0;
+		// Fork patch: lighting. Main-thread time of the last frame, and totals of the finished lighting tasks.
+		uint32_t time_process_light = 0;
+		uint64_t light_tasks = 0;
+		uint64_t light_task_usec_total = 0;
+		uint32_t light_task_usec_max = 0;
+		uint64_t light_blocks_lit = 0;
 	};
 
 	const Stats &get_stats() const;
@@ -203,6 +229,7 @@ protected:
 	void _on_render_layers_mask_changed() override;
 
 private:
+	float get_mesh_visibility_range_end() const;
 	void process();
 	void process_viewers();
 	void process_viewer_data_box_change(
@@ -232,9 +259,29 @@ private:
 	void unview_mesh_block(Vector3i bpos, bool mesh_flag, bool collision_flag);
 	// void unload_data_block(Vector3i bpos);
 	void unload_mesh_block(Vector3i bpos);
+	// Fork patch: unloads queued by viewer box changes, processed under a time budget
+	void process_queued_unloads();
+	void flush_queued_data_block_unloaded(Vector3i bpos);
 	// void make_data_block_dirty(Vector3i bpos);
 	void try_schedule_mesh_update(VoxelMeshBlockVT &block);
 	void try_schedule_mesh_update_from_data(const Box3i &box_in_voxels);
+
+	// Fork patch: lighting
+	void queue_light_block(Vector3i bpos);
+	void queue_light_box(Box3i box_in_voxels);
+	void process_light_results();
+	void start_light_tasks();
+	void emit_queued_light_signals();
+	void process_light();
+	void cancel_light();
+	bool is_light_pending_in_area(const Box3i &data_blocks_box) const;
+
+	// Fork patch: occlusion culling
+	void process_occlusion_culling();
+	bool get_occlusion_culling_camera_position(Vector3 &out_position) const;
+	void set_all_mesh_blocks_occlusion_visible();
+	void update_mesh_block_visibility(VoxelMeshBlockVT &block) const;
+	void update_occlusion_culling_block(const Vector3i bpos, const uint16_t connectivity_mask);
 
 	void save_all_modified_blocks(bool with_copy, std::shared_ptr<AsyncDependencyTracker> tracker) override;
 	void get_viewer_pos_and_direction(Vector3 &out_pos, Vector3 &out_direction) const;
@@ -313,6 +360,8 @@ private:
 	uint32_t _mesh_block_size_po2 = constants::DEFAULT_BLOCK_SIZE_PO2;
 
 	unsigned int _max_view_distance_voxels = 128;
+	// Fork patch, in mesh blocks
+	unsigned int _mesh_visibility_range = 0;
 
 	// TODO Terrains only need to handle the visible portion of voxels, which reduces the bounds blocks to handle.
 	// Therefore, could a simple grid be better to use than a hashmap?
@@ -321,6 +370,9 @@ private:
 		RefCount viewers;
 		// TODO Optimize allocations here
 		StdVector<ViewerID> viewers_to_notify;
+		// Fork patch: true while its position is in `_blocks_pending_load` and the request is not sent yet. Cancelled
+		// blocks are not searched out of that list: entries whose loading block is gone, or already sent, are skipped.
+		bool load_request_pending = false;
 	};
 
 	// Blocks currently being loaded.
@@ -330,7 +382,19 @@ private:
 	StdVector<Vector3i> _blocks_pending_load;
 	// Block meshes that should be updated on the next process call.
 	// The order in that list does not matter.
+	// Fork patch: unloaded blocks are not searched out of it; entries of blocks that are gone or no longer in the
+	// update list are skipped.
 	StdVector<Vector3i> _blocks_pending_update;
+	// Fork patch: work left by viewer box changes, done a little each frame under a time budget (oldest first).
+	// Mesh blocks whose mesh or collision viewers reached zero: they are hidden (or their collision disabled) right
+	// away, and their mesh, collider and block are freed from here, unless they are viewed again first.
+	StdVector<Vector3i> _mesh_blocks_to_unload;
+	unsigned int _mesh_blocks_to_unload_begin = 0;
+	// Data blocks unloaded whose `block_unloaded` signal is not emitted yet. The set holds the positions still due, so
+	// a block loaded again first gets its `block_unloaded` before its `block_loaded`.
+	StdVector<Vector3i> _data_blocks_unloaded_signals;
+	unsigned int _data_blocks_unloaded_signals_begin = 0;
+	StdUnorderedSet<Vector3i> _data_blocks_unloaded_signals_due;
 	// Blocks that should be saved on the next process call.
 	// The order in that list does not matter.
 	StdVector<VoxelData::BlockToSave> _blocks_to_save;
@@ -362,6 +426,43 @@ private:
 	// If enabled, VoxelViewers will cause blocks to automatically load around them.
 	bool _automatic_loading_enabled = true;
 	bool _generator_use_gpu = false;
+
+	// Fork patch: lighting. Blocks and edited boxes waiting to be relit, grouped by region (columns of
+	// LIGHT_REGION_SIZE^2 data blocks, key with Y = 0), data blocks not lit yet (with how many times they are queued or
+	// being lit), the lighting tasks in progress (several at once, over regions whose footprints don't overlap), and
+	// the blocks waiting for their `block_light_changed` signal.
+	struct LightRegionQueue {
+		StdVector<Vector3i> blocks;
+		StdVector<Box3i> boxes;
+	};
+	struct LightRunningTask {
+		std::shared_ptr<VoxelTerrainLightTaskOutput> output;
+		// In data blocks; only X and Z are used, as relighting a box reads and writes every block below it
+		Box3i footprint;
+	};
+	bool _light_enabled = false;
+	StdUnorderedMap<Vector3i, LightRegionQueue> _light_queues;
+	unsigned int _light_queued_count = 0;
+	StdUnorderedMap<Vector3i, unsigned int> _light_unlit_blocks;
+	StdVector<LightRunningTask> _light_tasks;
+	StdVector<Vector3i> _light_signal_queue;
+	size_t _light_signal_queue_head = 0;
+
+	// Fork patch: occlusion culling. The grid is rebuilt from the mesh blocks when marked dirty, moved when the camera
+	// enters other blocks, and kept up to date block by block otherwise (`update_occlusion_culling_block`). The flood
+	// runs again when the blocks around the camera change, or, when blocks were removed or lost connections, after
+	// 20 times the duration of the last flood, and at most `OCCLUSION_CULLING_STALE_FLOOD_INTERVAL_USEC` later.
+	static constexpr uint64_t OCCLUSION_CULLING_STALE_FLOOD_INTERVAL_USEC = 250000;
+	bool _occlusion_culling_enabled = false;
+	bool _occlusion_culling_dirty = true;
+	bool _occlusion_culling_has_prev_camera_position = false;
+	NodePath _occlusion_culling_camera_path;
+	Vector3 _occlusion_culling_prev_camera_position;
+	Vector3i _occlusion_culling_seed_min;
+	Vector3i _occlusion_culling_seed_max;
+	MeshBlockVisibilityGrid _occlusion_culling_grid;
+	uint64_t _occlusion_culling_last_flood_usec = 0;
+	uint64_t _occlusion_culling_last_flood_duration_usec = 0;
 
 	Ref<Material> _material_override;
 

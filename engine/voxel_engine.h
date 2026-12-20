@@ -11,6 +11,7 @@
 #include "../util/tasks/progressive_task_runner.h"
 #include "../util/tasks/threaded_task_runner.h"
 #include "../util/tasks/time_spread_task_runner.h"
+#include "../util/thread/mutex.h"
 #include "ids.h"
 #include "priority_dependency.h"
 
@@ -350,7 +351,13 @@ private:
 	bool _threaded_graphics_resource_building_enabled = false;
 
 #ifdef VOXEL_ENABLE_GPU
+	void ensure_gpu_task_runner_started();
+
 	GPUTaskRunner _gpu_task_runner;
+	// Fork patch: the runner (and its local RenderingDevice) starts when the first GPU task is pushed, see
+	// `ensure_gpu_task_runner_started`
+	std::atomic_bool _gpu_task_runner_started = { false };
+	Mutex _gpu_task_runner_start_mutex;
 #endif
 
 	// There can be multiple types of generation tasks, so we count them with a common counter.

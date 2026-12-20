@@ -20,6 +20,13 @@ on:
         type: string
         default: no
 
+      # Fork: "no" leaves out the macOS and iOS builds (pull requests: GitHub's macOS runners are often not
+      # available, and the game ships only Windows and Android). "yes" builds every platform.
+      with_apple: # "yes" or "no"
+        required: false
+        type: string
+        default: "yes"
+
 concurrency:
   # Cancel in-progress builds when triggering new ones, to save resources.
   # Not using `${{ github.workflow }}` because when called from another workflow, it takes the value of the caller,
@@ -57,6 +64,9 @@ jobs:
           ]
         target-type: [editor, template_release]
         float-precision: ${{ fromJson(inputs.float-precisions) }}
+        # Fork: with `with_apple: no` the Apple entries are not in the matrix at all (no skipped or failed jobs).
+        # These must match the `target` entries above exactly.
+        exclude: ${{ fromJson(inputs.with_apple == 'no' && '[{"target":{"platform":"macos","arch":"universal","os":"macos-latest"}},{"target":{"platform":"ios","arch":"arm64","os":"macos-latest"}}]' || '[]') }}
 
         # include: # Also build a release version for these specific targets. Remove if you add template_release above.
         #   - target: { platform: linux, arch: x86_64, os: ubuntu-22.04 }
@@ -167,6 +177,8 @@ jobs:
           name: ${{env.LIB_NAME}}-${{ matrix.target.platform }}-${{ matrix.target.arch }}-${{ matrix.float-precision }}-${{ matrix.target-type }}
           path: |
             ${{ github.workspace }}/project/addons/zylann.voxel/bin/**
+          # Fork: the game downloads these by run id (`gh run download`), keep them a while.
+          retention-days: 30
 
   # Merges all the build artifacts together into a single godot-cpp-template artifact.
   # If you comment out this step, all the builds will be uploaded individually.
@@ -179,4 +191,73 @@ jobs:
         with:
           name: ${{env.LIB_NAME}}
           pattern: ${{env.LIB_NAME}}-*
-          delete-merged: true
+          # Fork: keep the per-platform artifacts too (the game downloads them one by one), and the test job uses one.
+          delete-merged: false
+          retention-days: 30
+
+  # Fork: runs the unit tests (tests/) with the Linux editor build, in a headless Godot.
+  # The tests crash the process (trap) on the first failed assertion, so a failure gives a non-zero exit code.
+  test:
+    # Fork: waits for the whole build matrix but needs only the Windows editor build, so it also runs when another
+    # build failed or was cancelled. If the Windows editor artifact is missing, the download step below fails.
+    if: ${{ !cancelled() && inputs.with_tests == 'yes' }}
+    # Windows, like the local run in FORK.md: on Linux test_region_file cannot remove its test directory.
+    # (The console exe starts the GUI exe next to it, so both keep their release names.)
+    runs-on: windows-latest
+    needs: build
+    env:
+      GODOT_VERSION: 4.8-stable
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the Windows editor build
+        # Fails ("Unable to download artifact(s)") when the Windows editor build did not succeed.
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{env.LIB_NAME}}-windows-x86_64-single-editor
+          path: project/addons/zylann.voxel/bin
+
+      - name: Get Godot
+        shell: bash
+        run: |
+          curl -sSLo godot.zip https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_win64.exe.zip
+          7z x -y godot.zip > /dev/null  # Git Bash on the Windows runner has no unzip
+          ls Godot_v${GODOT_VERSION}_win64*.exe
+
+      - name: Run tests
+        shell: bash
+        run: |
+          # voxel.gdextension is upstream's local dev setup (dev_build library names); use the release one.
+          cp project/addons/zylann.voxel/voxel.gdextension-release project/addons/zylann.voxel/voxel.gdextension
+          # Import once so Godot registers the extension, then run the test scene.
+          ./Godot_v${GODOT_VERSION}_win64_console.exe --headless --path project --import || true
+          # Excluded: see "Known failing tests" in FORK.md.
+          ./Godot_v${GODOT_VERSION}_win64_console.exe --headless --path project res://tests/runner.tscn --quit-after 60 -- \
+            --exclude=test_normalmap_render_gpu,test_voxel_buffer_metadata_gd,test_block_serializer_stream_peer \
+            2>&1 | tee tests.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Voxel tests end" tests.log
+
+      - name: Run the occlusion culling scene test
+        shell: bash
+        run: |
+          # Fork addition: VoxelTerrain.occlusion_culling_enabled hides a closed cave and shows an open one (see FORK.md).
+          ./Godot_v${GODOT_VERSION}_win64_console.exe --headless --path project -s res://tests/occlusion_culling.gd 2>&1 | tee occlusion.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "OCCLUSION CULLING OK" occlusion.log
+
+      - name: Check VoxelTerrain's viewer box changes
+        shell: bash
+        run: |
+          # Fork addition: no block left loaded or missing after moving a viewer back and forth (see FORK.md).
+          ./Godot_v${GODOT_VERSION}_win64_console.exe --headless --path project -s res://tests/viewer_box_change.gd 2>&1 | tee viewer_box.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "VIEWER BOX OK" viewer_box.log
+
+      - name: Check the light API
+        shell: bash
+        run: |
+          # Fork addition: VoxelTool.get_voxel_light and VoxelTerrain.block_light_changed (see FORK.md).
+          ./Godot_v${GODOT_VERSION}_win64_console.exe --headless --path project -s res://tests/light_api.gd 2>&1 | tee light_api.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Light API test passed" light_api.log
