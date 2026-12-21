@@ -7,6 +7,17 @@
 
 namespace zylann::voxel::light {
 
+void copy_without_light(const VoxelBuffer &src, VoxelBuffer &dst) {
+	dst.copy_format(src);
+	dst.create(src.get_size());
+	for (unsigned int channel_index = 0; channel_index < VoxelBuffer::MAX_CHANNELS; ++channel_index) {
+		if (channel_index != CHANNEL) {
+			dst.copy_channel_from(src, channel_index);
+		}
+	}
+	dst.copy_voxel_metadata(src);
+}
+
 void LightGrid::create(Box3i blocks_box, unsigned int block_size_po2, SpatialLock3D *lock) {
 	_blocks_box = blocks_box;
 	_block_size_po2 = block_size_po2;

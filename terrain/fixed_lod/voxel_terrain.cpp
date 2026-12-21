@@ -120,23 +120,31 @@ public:
 	}
 };
 
-void get_light_table(const VoxelMesher *mesher, light::LightTable &table) {
+// Gets the light properties of the mesher's models if they were baked since `bake_id`, and updates it. Returns false
+// if there is nothing new.
+bool get_light_table(const VoxelMesher *mesher, light::LightTable &table, uint32_t &bake_id) {
 	const VoxelMesherBlocky *blocky = Object::cast_to<VoxelMesherBlocky>(mesher);
 	if (blocky == nullptr) {
-		return;
+		return false;
 	}
 	Ref<VoxelBlockyLibraryBase> library = blocky->get_library();
 	if (library.is_null()) {
-		return;
+		return false;
 	}
 	RWLockRead rlock(library->get_baked_data_rw_lock());
-	const StdVector<blocky::BakedModel> &models = library->get_baked_data().models;
+	const blocky::BakedLibrary &baked_data = library->get_baked_data();
+	if (baked_data.bake_id == bake_id) {
+		return false;
+	}
+	bake_id = baked_data.bake_id;
+	const StdVector<blocky::BakedModel> &models = baked_data.models;
 	table.emission.resize(models.size());
 	table.opacity.resize(models.size());
 	for (unsigned int i = 0; i < models.size(); ++i) {
 		table.emission[i] = models[i].light_emission;
 		table.opacity[i] = models[i].light_opacity;
 	}
+	return true;
 }
 
 } // namespace
@@ -373,6 +381,8 @@ void VoxelTerrain::_on_shadow_casting_changed() {
 	_mesh_map.for_each_block([mode](VoxelMeshBlockVT &block) { //
 		block.set_shadow_casting(mode);
 	});
+	// Fork patch: blocks hidden by occlusion culling are only kept for the shadows they cast
+	_mesh_map.for_each_block([this](VoxelMeshBlockVT &block) { update_mesh_block_visibility(block); });
 }
 
 void VoxelTerrain::_on_render_layers_mask_changed() {
@@ -536,8 +546,15 @@ void VoxelTerrain::set_light_enabled(bool enable) {
 		for (const auto &it : _light_unlit_blocks) {
 			unlit_blocks.push_back(it.first);
 		}
+		StdVector<Box3i> edited_boxes;
+		for (const auto &it : _light_edits_to_mesh) {
+			edited_boxes.push_back(it.second.box);
+		}
 		cancel_light();
 		// Meshing was waiting for them
+		for (const Box3i &box : edited_boxes) {
+			try_schedule_mesh_update_from_data(box);
+		}
 		const int bs = get_data_block_size();
 		for (const Vector3i bpos : unlit_blocks) {
 			try_schedule_mesh_update_from_data(Box3i(bpos * bs, Vector3iUtil::create(bs)));
@@ -566,6 +583,18 @@ bool VoxelTerrain::is_occlusion_culling_enabled() const {
 	return _occlusion_culling_enabled;
 }
 
+void VoxelTerrain::set_occlusion_culling_keep_shadows(bool enable) {
+	if (enable == _occlusion_culling_keep_shadows) {
+		return;
+	}
+	_occlusion_culling_keep_shadows = enable;
+	_mesh_map.for_each_block([this](VoxelMeshBlockVT &block) { update_mesh_block_visibility(block); });
+}
+
+bool VoxelTerrain::is_occlusion_culling_keep_shadows() const {
+	return _occlusion_culling_keep_shadows;
+}
+
 void VoxelTerrain::set_occlusion_culling_camera_path(NodePath path) {
 	_occlusion_culling_camera_path = path;
 	_occlusion_culling_dirty = true;
@@ -577,7 +606,11 @@ NodePath VoxelTerrain::get_occlusion_culling_camera_path() const {
 }
 
 void VoxelTerrain::update_mesh_block_visibility(VoxelMeshBlockVT &block) const {
-	block.set_visible(block.mesh_viewers.get() > 0 && block.occlusion_visible);
+	// The camera cannot see a culled block, but it may see the shadow it casts
+	const bool shadows_only = !block.occlusion_visible && _occlusion_culling_keep_shadows &&
+			get_shadow_casting() != GeometryInstance3D::SHADOW_CASTING_SETTING_OFF;
+	block.set_shadows_only(shadows_only);
+	block.set_visible(block.mesh_viewers.get() > 0 && (block.occlusion_visible || shadows_only));
 }
 
 void VoxelTerrain::set_all_mesh_blocks_occlusion_visible() {
@@ -761,6 +794,8 @@ namespace {
 static constexpr int LIGHT_REGION_SIZE_PO2 = 3;
 // Most blocks a lighting task lights, so results come back often and blocks near viewers go first
 static constexpr unsigned int LIGHT_TASK_MAX_BLOCKS = 64;
+// How long the mesh update of an edit waits for its light
+static constexpr uint64_t LIGHT_EDIT_MESH_DELAY_USEC = 100000;
 
 inline Vector3i get_light_region_key(Vector3i bpos) {
 	return Vector3i(bpos.x >> LIGHT_REGION_SIZE_PO2, 0, bpos.z >> LIGHT_REGION_SIZE_PO2);
@@ -778,18 +813,77 @@ void VoxelTerrain::queue_light_block(Vector3i bpos) {
 	++_light_unlit_blocks[bpos];
 }
 
-void VoxelTerrain::queue_light_box(Box3i box_in_voxels) {
+// The block was lit, or does not need to be anymore. To be called once for each time it was queued.
+void VoxelTerrain::unqueue_light_block(Vector3i bpos) {
+	auto it = _light_unlit_blocks.find(bpos);
+	if (it != _light_unlit_blocks.end()) {
+		if (it->second <= 1) {
+			_light_unlit_blocks.erase(it);
+		} else {
+			--it->second;
+		}
+	}
+}
+
+void VoxelTerrain::queue_light_box(Box3i box_in_voxels, bool update_mesh) {
 	const Vector3i bpos = box_in_voxels.position >> get_data_block_size_pow2();
-	_light_queues[get_light_region_key(bpos)].boxes.push_back(box_in_voxels);
+	LightRegionQueue &queue = _light_queues[get_light_region_key(bpos)];
+	queue.boxes.push_back(box_in_voxels);
 	++_light_queued_count;
+	if (update_mesh) {
+		const uint32_t id = _light_next_edit_id++;
+		queue.edits_to_mesh.push_back(id);
+		_light_edits_to_mesh[id] =
+				LightEditToMesh{ box_in_voxels, Time::get_singleton()->get_ticks_usec() + LIGHT_EDIT_MESH_DELAY_USEC };
+	}
+}
+
+// Lights everything again if the light properties of the models changed (library baked or replaced).
+void VoxelTerrain::update_light_table() {
+	light::LightTable table;
+	if (get_light_table(_mesher.ptr(), table, _light_table_bake_id) && !(table == _light_table)) {
+		_light_table = std::move(table);
+		relight_all_blocks();
+	}
+}
+
+void VoxelTerrain::relight_all_blocks() {
+	// Replaces what was waiting. Tasks in progress may use previous light properties, but all they touch is lit again
+	// after them.
+	for (const auto &it : _light_queues) {
+		for (const Vector3i bpos : it.second.blocks) {
+			unqueue_light_block(bpos);
+		}
+	}
+	_light_queues.clear();
+	_light_queued_count = 0;
+	_data->for_each_block_position([this](Vector3i bpos) { queue_light_block(bpos); });
+}
+
+// Meshes the edits whose light takes too long.
+void VoxelTerrain::mesh_late_light_edits() {
+	if (_light_edits_to_mesh.empty()) {
+		return;
+	}
+	const uint64_t now = Time::get_singleton()->get_ticks_usec();
+	for (auto it = _light_edits_to_mesh.begin(); it != _light_edits_to_mesh.end();) {
+		if (now >= it->second.deadline_usec) {
+			try_schedule_mesh_update_from_data(it->second.box);
+			it = _light_edits_to_mesh.erase(it);
+		} else {
+			++it;
+		}
+	}
 }
 
 void VoxelTerrain::cancel_light() {
 	for (LightRunningTask &task : _light_tasks) {
 		task.output->cancelled = true;
 	}
-	_light_tasks.clear();
+	// Cancelled tasks stay in `_light_tasks` until they end, as they may still be writing light: tasks started
+	// meanwhile must not touch the same blocks
 	_light_queues.clear();
+	_light_edits_to_mesh.clear();
 	_light_queued_count = 0;
 	_light_unlit_blocks.clear();
 	_light_signal_queue.clear();
@@ -816,8 +910,10 @@ void VoxelTerrain::process_light() {
 		return;
 	}
 	ProfilingClock profiling_clock;
+	update_light_table();
 	process_light_results();
 	start_light_tasks();
+	mesh_late_light_edits();
 	emit_queued_light_signals();
 	_stats.time_process_light = profiling_clock.get_elapsed_microseconds();
 }
@@ -827,34 +923,39 @@ void VoxelTerrain::process_light_results() {
 	ZN_PROFILE_SCOPE();
 	StdVector<Vector3i> lit_blocks;
 	StdVector<Vector3i> changed_blocks;
+	StdVector<Box3i> edited_boxes;
 	for (size_t i = 0; i < _light_tasks.size();) {
 		const std::shared_ptr<VoxelTerrainLightTaskOutput> &output = _light_tasks[i].output;
 		if (!output->finished) {
 			++i;
 			continue;
 		}
-		++_stats.light_tasks;
-		_stats.light_task_usec_total += output->run_usec;
-		_stats.light_task_usec_max = math::max(_stats.light_task_usec_max, output->run_usec);
-		_stats.light_blocks_lit += output->lit_blocks.size();
-		lit_blocks.insert(lit_blocks.end(), output->lit_blocks.begin(), output->lit_blocks.end());
-		changed_blocks.insert(changed_blocks.end(), output->changed_blocks.begin(), output->changed_blocks.end());
+		if (!output->cancelled) {
+			++_stats.light_tasks;
+			_stats.light_task_usec_total += output->run_usec;
+			_stats.light_task_usec_max = math::max(_stats.light_task_usec_max, output->run_usec);
+			_stats.light_blocks_lit += output->lit_blocks.size();
+			lit_blocks.insert(lit_blocks.end(), output->lit_blocks.begin(), output->lit_blocks.end());
+			changed_blocks.insert(changed_blocks.end(), output->changed_blocks.begin(), output->changed_blocks.end());
+			for (const uint32_t id : _light_tasks[i].edits_to_mesh) {
+				auto it = _light_edits_to_mesh.find(id);
+				if (it != _light_edits_to_mesh.end()) {
+					edited_boxes.push_back(it->second.box);
+					_light_edits_to_mesh.erase(it);
+				}
+			}
+		}
 		_light_tasks[i] = std::move(_light_tasks.back());
 		_light_tasks.pop_back();
 	}
+	for (const Vector3i bpos : lit_blocks) {
+		unqueue_light_block(bpos);
+	}
+	for (const Box3i &box : edited_boxes) {
+		try_schedule_mesh_update_from_data(box);
+	}
 	if (lit_blocks.empty() && changed_blocks.empty()) {
 		return;
-	}
-
-	for (const Vector3i bpos : lit_blocks) {
-		auto it = _light_unlit_blocks.find(bpos);
-		if (it != _light_unlit_blocks.end()) {
-			if (it->second <= 1) {
-				_light_unlit_blocks.erase(it);
-			} else {
-				--it->second;
-			}
-		}
 	}
 
 	// The lit blocks and the blocks whose light changed, once each
@@ -959,14 +1060,7 @@ void VoxelTerrain::start_light_tasks() {
 				++i;
 				continue;
 			}
-			auto uit = _light_unlit_blocks.find(bpos);
-			if (uit != _light_unlit_blocks.end()) {
-				if (uit->second <= 1) {
-					_light_unlit_blocks.erase(uit);
-				} else {
-					--uit->second;
-				}
-			}
+			unqueue_light_block(bpos);
 			queue.blocks[i] = queue.blocks.back();
 			queue.blocks.pop_back();
 			++dropped;
@@ -1038,7 +1132,7 @@ void VoxelTerrain::start_light_tasks() {
 
 		VoxelTerrainLightTask *task = ZN_NEW(VoxelTerrainLightTask);
 		task->data = _data;
-		get_light_table(_mesher.ptr(), task->table);
+		task->table = _light_table;
 		// Taken blocks leave the queue, each queued copy of them (a block queued twice is lit twice, as the count in
 		// `_light_unlit_blocks` goes down once per lighting)
 		for (size_t i = 0; i < queue.blocks.size();) {
@@ -1080,11 +1174,12 @@ void VoxelTerrain::start_light_tasks() {
 			}
 		}
 		_light_queued_count -= block_count + task->boxes.size();
+		task->output = make_shared_instance<VoxelTerrainLightTaskOutput>();
+		_light_tasks.push_back(LightRunningTask{ task->output, footprint, std::move(queue.edits_to_mesh) });
+		queue.edits_to_mesh.clear();
 		if (queue.blocks.empty()) {
 			_light_queues.erase(it);
 		}
-		task->output = make_shared_instance<VoxelTerrainLightTaskOutput>();
-		_light_tasks.push_back(LightRunningTask{ task->output, footprint });
 		VoxelEngine::get_singleton().push_async_task(task);
 	}
 }
@@ -1478,14 +1573,20 @@ Dictionary VoxelTerrain::_b_get_statistics() const {
 	}
 	// Counted here rather than in each pass: blocks get or lose meshes between passes
 	int occlusion_culled_blocks = 0;
+	int occlusion_culled_shadow_blocks = 0;
 	if (_occlusion_culling_enabled) {
-		_mesh_map.for_each_block([&occlusion_culled_blocks](const VoxelMeshBlockVT &block) {
+		_mesh_map.for_each_block([&occlusion_culled_blocks,
+								  &occlusion_culled_shadow_blocks](const VoxelMeshBlockVT &block) {
 			if (!block.occlusion_visible && block.has_mesh()) {
 				++occlusion_culled_blocks;
+				if (block.is_shadows_only()) {
+					++occlusion_culled_shadow_blocks;
+				}
 			}
 		});
 	}
 	d["occlusion_culled_blocks"] = occlusion_culled_blocks;
+	d["occlusion_culled_shadow_blocks"] = occlusion_culled_shadow_blocks;
 
 	d["dropped_block_loads"] = _stats.dropped_block_loads;
 	d["dropped_block_meshs"] = _stats.dropped_block_meshs;
@@ -1672,7 +1773,7 @@ void VoxelTerrain::post_edit_area(Box3i box_in_voxels, bool update_mesh) {
 	box_in_voxels.clip(_data->get_bounds());
 
 	if (_light_enabled && !box_in_voxels.is_empty()) {
-		queue_light_box(box_in_voxels);
+		queue_light_box(box_in_voxels, update_mesh);
 	}
 
 	// TODO Maybe remove this in preference for multiplayer synchronizer virtual functions?
@@ -1688,7 +1789,10 @@ void VoxelTerrain::post_edit_area(Box3i box_in_voxels, bool update_mesh) {
 	}
 
 	if (update_mesh) {
-		try_schedule_mesh_update_from_data(box_in_voxels);
+		// Fork patch: with light, the edit is meshed once its light is computed (see `queue_light_box`)
+		if (!_light_enabled) {
+			try_schedule_mesh_update_from_data(box_in_voxels);
+		}
 
 #ifdef VOXEL_ENABLE_INSTANCER
 		if (_instancer != nullptr) {
@@ -1976,14 +2080,7 @@ void VoxelTerrain::consume_block_data_save_requests(
 				// Fork patch: light is recomputed on load, not saved. Save a copy without it (the light channel may
 				// be written by the lighting task meanwhile, so it is not read here).
 				std::shared_ptr<VoxelBuffer> copy = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
-				copy->copy_format(*voxels);
-				copy->create(voxels->get_size());
-				for (unsigned int channel_index = 0; channel_index < VoxelBuffer::MAX_CHANNELS; ++channel_index) {
-					if (channel_index != light::CHANNEL) {
-						copy->copy_channel_from(*voxels, channel_index);
-					}
-				}
-				copy->copy_voxel_metadata(*voxels);
+				light::copy_without_light(*voxels, *copy);
 				voxels = copy;
 			}
 
@@ -3351,6 +3448,13 @@ void VoxelTerrain::_bind_methods() {
 	);
 	ClassDB::bind_method(D_METHOD("is_occlusion_culling_enabled"), &VoxelTerrain::is_occlusion_culling_enabled);
 	ClassDB::bind_method(
+			D_METHOD("set_occlusion_culling_keep_shadows", "enabled"),
+			&VoxelTerrain::set_occlusion_culling_keep_shadows
+	);
+	ClassDB::bind_method(
+			D_METHOD("is_occlusion_culling_keep_shadows"), &VoxelTerrain::is_occlusion_culling_keep_shadows
+	);
+	ClassDB::bind_method(
 			D_METHOD("set_occlusion_culling_camera_path", "path"), &VoxelTerrain::set_occlusion_culling_camera_path
 	);
 	ClassDB::bind_method(
@@ -3461,6 +3565,11 @@ void VoxelTerrain::_bind_methods() {
 			PropertyInfo(Variant::BOOL, "occlusion_culling_enabled"),
 			"set_occlusion_culling_enabled",
 			"is_occlusion_culling_enabled"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::BOOL, "occlusion_culling_keep_shadows"),
+			"set_occlusion_culling_keep_shadows",
+			"is_occlusion_culling_keep_shadows"
 	);
 	ADD_PROPERTY(
 			PropertyInfo(

@@ -4,6 +4,7 @@
 #include "../../constants/voxel_constants.h"
 #include "../../engine/meshing_dependency.h"
 #include "../../storage/voxel_data.h"
+#include "../../storage/voxel_light.h"
 #include "../../util/containers/std_unordered_map.h"
 #include "../../util/containers/std_unordered_set.h"
 #include "../../util/containers/std_vector.h"
@@ -110,6 +111,10 @@ public:
 	// Fork patch: hides mesh blocks the camera cannot see through open space (see mesh_block_visibility.h).
 	void set_occlusion_culling_enabled(bool enable);
 	bool is_occlusion_culling_enabled() const;
+
+	// Hidden blocks still cast shadows
+	void set_occlusion_culling_keep_shadows(bool enable);
+	bool is_occlusion_culling_keep_shadows() const;
 
 	void set_occlusion_culling_camera_path(NodePath path);
 	NodePath get_occlusion_culling_camera_path() const;
@@ -268,7 +273,11 @@ private:
 
 	// Fork patch: lighting
 	void queue_light_block(Vector3i bpos);
-	void queue_light_box(Box3i box_in_voxels);
+	void unqueue_light_block(Vector3i bpos);
+	void queue_light_box(Box3i box_in_voxels, bool update_mesh);
+	void update_light_table();
+	void relight_all_blocks();
+	void mesh_late_light_edits();
 	void process_light_results();
 	void start_light_tasks();
 	void emit_queued_light_signals();
@@ -434,13 +443,27 @@ private:
 	struct LightRegionQueue {
 		StdVector<Vector3i> blocks;
 		StdVector<Box3i> boxes;
+		// Keys in `_light_edits_to_mesh`
+		StdVector<uint32_t> edits_to_mesh;
+	};
+	// An edited box whose mesh update waits for its light, so it does not show with light of before the edit
+	struct LightEditToMesh {
+		Box3i box;
+		// Meshed anyway from there
+		uint64_t deadline_usec;
 	};
 	struct LightRunningTask {
 		std::shared_ptr<VoxelTerrainLightTaskOutput> output;
 		// In data blocks; only X and Z are used, as relighting a box reads and writes every block below it
 		Box3i footprint;
+		StdVector<uint32_t> edits_to_mesh;
 	};
 	bool _light_enabled = false;
+	// Light properties of the library's models, and the bake they come from (see `blocky::BakedLibrary::bake_id`)
+	light::LightTable _light_table;
+	uint32_t _light_table_bake_id = 0;
+	StdUnorderedMap<uint32_t, LightEditToMesh> _light_edits_to_mesh;
+	uint32_t _light_next_edit_id = 0;
 	StdUnorderedMap<Vector3i, LightRegionQueue> _light_queues;
 	unsigned int _light_queued_count = 0;
 	StdUnorderedMap<Vector3i, unsigned int> _light_unlit_blocks;
@@ -454,6 +477,7 @@ private:
 	// 20 times the duration of the last flood, and at most `OCCLUSION_CULLING_STALE_FLOOD_INTERVAL_USEC` later.
 	static constexpr uint64_t OCCLUSION_CULLING_STALE_FLOOD_INTERVAL_USEC = 250000;
 	bool _occlusion_culling_enabled = false;
+	bool _occlusion_culling_keep_shadows = true;
 	bool _occlusion_culling_dirty = true;
 	bool _occlusion_culling_has_prev_camera_position = false;
 	NodePath _occlusion_culling_camera_path;

@@ -1,6 +1,7 @@
 #include "voxel_terrain_multiplayer_synchronizer.h"
 #include "../../constants/voxel_string_names.h"
 #include "../../storage/voxel_buffer.h"
+#include "../../storage/voxel_light.h"
 #include "../../streams/voxel_block_serializer.h"
 #include "../../util/containers/container_funcs.h"
 #include "../../util/godot/classes/multiplayer_api.h"
@@ -45,6 +46,13 @@ bool VoxelTerrainMultiplayerSynchronizer::is_server() const {
 	return mp->is_server();
 }
 
+namespace {
+// Fork patch: with lighting, each peer computes its own light: it must neither be sent nor overwritten
+inline uint8_t get_synchronized_channels_mask(const VoxelTerrain &terrain) {
+	return terrain.is_light_enabled() ? (0xff & ~(1 << light::CHANNEL)) : 0xff;
+}
+} // namespace
+
 void VoxelTerrainMultiplayerSynchronizer::send_block(
 		int viewer_peer_id,
 		const VoxelDataBlock &data_block,
@@ -52,8 +60,22 @@ void VoxelTerrainMultiplayerSynchronizer::send_block(
 ) {
 	ZN_PROFILE_SCOPE();
 
+	ZN_ASSERT_RETURN(_terrain != nullptr);
+
+	// Fork patch: light is not sent, clients compute it. Lighting tasks may be writing it at the same time, so the
+	// block is copied without it, and under a lock.
+	const VoxelBuffer *voxels = &data_block.get_voxels_const();
+	VoxelBuffer voxels_without_light(VoxelBuffer::ALLOCATOR_POOL);
+	if (_terrain->is_light_enabled()) {
+		SpatialLock3D::Read srlock(
+				_terrain->get_storage().get_spatial_lock(0), BoxBounds3i::from_position(bpos)
+		);
+		light::copy_without_light(*voxels, voxels_without_light);
+		voxels = &voxels_without_light;
+	}
+
 	BlockSerializer::SerializeResult result =
-			BlockSerializer::serialize_and_compress(data_block.get_voxels_const(), CompressedData::COMPRESSION_LZ4);
+			BlockSerializer::serialize_and_compress(*voxels, CompressedData::COMPRESSION_LZ4);
 	ZN_ASSERT_RETURN(result.success);
 
 	PackedByteArray message_data;
@@ -93,7 +115,7 @@ void VoxelTerrainMultiplayerSynchronizer::send_area(Box3i voxel_box) {
 	// Not particularly efficient for single-voxel edits, but should scale ok with bigger boxes
 	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_POOL);
 	voxels.create(voxel_box.size);
-	_terrain->get_storage().copy(voxel_box.position, voxels, 0xff, true);
+	_terrain->get_storage().copy(voxel_box.position, voxels, get_synchronized_channels_mask(*_terrain), true);
 
 	BlockSerializer::SerializeResult result =
 			BlockSerializer::serialize_and_compress(voxels, CompressedData::COMPRESSION_LZ4);
@@ -234,7 +256,7 @@ void VoxelTerrainMultiplayerSynchronizer::_b_receive_area(PackedByteArray messag
 	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_POOL);
 	ZN_ASSERT_RETURN(BlockSerializer::decompress_and_deserialize(mr.data.sub(mr.pos, voxel_data_size), voxels));
 
-	_terrain->get_storage().paste(pos, voxels, 0xff, false, true);
+	_terrain->get_storage().paste(pos, voxels, get_synchronized_channels_mask(*_terrain), false, true);
 	_terrain->post_edit_area(
 			Box3i(pos, voxels.get_size()),
 			// Don't bother for now, update mesh regardless. If necessary we would have to add a flag with the message

@@ -54,7 +54,15 @@ struct LightTable {
 	inline uint8_t get_opacity(uint32_t type) const {
 		return type < opacity.size() ? opacity[type] : 0;
 	}
+
+	inline bool operator==(const LightTable &other) const {
+		return emission == other.emission && opacity == other.opacity;
+	}
 };
+
+// Copies a block without its light, to save or send it (light is recomputed by whoever loads it). Does not read the
+// light itself, which lighting tasks may be writing.
+void copy_without_light(const VoxelBuffer &src, VoxelBuffer &dst);
 
 // Where open sky starts in each column (see `VoxelGenerator::get_surface_heights`, which `relight_box` uses on a
 // `VoxelData`). Called from lighting threads.

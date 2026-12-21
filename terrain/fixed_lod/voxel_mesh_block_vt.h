@@ -101,6 +101,12 @@ public:
 
 		VoxelMeshBlock::set_mesh(mesh, gi_mode, shadow_setting, render_layers_mask);
 
+		// Fork patch
+		_shadow_setting = shadow_setting;
+		if (_shadows_only) {
+			VoxelMeshBlock::set_shadow_casting(RenderingServerEnums::SHADOW_CASTING_SETTING_SHADOWS_ONLY);
+		}
+
 		// Fork: `VoxelTerrain.mesh_visibility_range`
 		if (_visibility_range_end > 0.f) {
 			if (_mesh_instance.is_valid()) {
@@ -145,6 +151,32 @@ public:
 		return _visibility_range_end;
 	}
 
+	// Fork patch: when `true`, the block is not drawn but still casts shadows (if it is visible otherwise).
+	void set_shadows_only(bool shadows_only) {
+		if (_shadows_only == shadows_only) {
+			return;
+		}
+		_shadows_only = shadows_only;
+		VoxelMeshBlock::set_shadow_casting(
+				shadows_only ? RenderingServerEnums::SHADOW_CASTING_SETTING_SHADOWS_ONLY : _shadow_setting
+		);
+	}
+
+	bool is_shadows_only() const {
+		return _shadows_only;
+	}
+
+	void set_shadow_casting(RenderingServerEnums::ShadowCastingSetting setting) {
+		_shadow_setting = setting;
+		if (!_shadows_only) {
+			VoxelMeshBlock::set_shadow_casting(setting);
+		}
+	}
+
+	bool is_visible() const {
+		return _visible && !_shadows_only;
+	}
+
 	void set_visible(bool visible) {
 		if (_visible == visible) {
 			return;
@@ -186,6 +218,8 @@ protected:
 
 private:
 	float _visibility_range_end = 0.f;
+	RenderingServerEnums::ShadowCastingSetting _shadow_setting = RenderingServerEnums::SHADOW_CASTING_SETTING_ON;
+	bool _shadows_only = false;
 };
 
 } // namespace zylann::voxel

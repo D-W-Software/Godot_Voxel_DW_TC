@@ -261,3 +261,7 @@ jobs:
           ./Godot_v${GODOT_VERSION}_win64_console.exe --headless --path project -s res://tests/light_api.gd 2>&1 | tee light_api.log
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "Light API test passed" light_api.log
+          # Fork addition: library changes, edits, multiplayer and culled shadows with light (see FORK.md).
+          ./Godot_v${GODOT_VERSION}_win64_console.exe --headless --path project -s res://tests/light_updates.gd 2>&1 | tee light_updates.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Light updates test passed" light_updates.log

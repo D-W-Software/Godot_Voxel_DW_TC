@@ -138,6 +138,8 @@ struct BakedModel {
 	inline void clear() {
 		model.clear();
 		empty = true;
+		light_emission = 0;
+		light_opacity = 0;
 	}
 };
 
@@ -188,6 +190,9 @@ struct BakedLibrary {
 
 	// Indexed by model ID: 1 if the model blocks the view for mesh block connectivity (see blocky_connectivity.h).
 	StdVector<uint8_t> connectivity_opaque;
+
+	// Fork patch: changes every time a library is baked, and is never the same for two libraries. 0 if not baked.
+	uint32_t bake_id = 0;
 
 	inline bool has_model(uint32_t i) const {
 		return i < models.size();
