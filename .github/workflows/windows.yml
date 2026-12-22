@@ -54,7 +54,7 @@ jobs:
             precision: single
             executable_name: godot.windows.editor.x86_64.exe
 
-          - name: Windows Editor + Tracy 0.13.1
+          - name: Windows Editor + Tracy
             target: editor
             precision: single
             executable_name: godot.windows.tracy.editor.x86_64.exe

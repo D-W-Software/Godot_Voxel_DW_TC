@@ -91,12 +91,13 @@ No test framework: tests in `tests/` are plain functions that print errors on fa
   GDScript (`project/tests/runner.tscn` does this for the extension).
 - Run a subset: `VoxelEngine.run_tests({"includes": ["test_box3i_intersects"]})`; `"excludes"` also works. Names are
   the exact function names from `tests/tests.cpp`.
+- CI jobs: `GDExtension / test` runs them on the extension, `Linux Editor` on the module.
 
 ## Formatting
 
 `clang-format` with the root `.clang-format` (tabs, 120 columns), applied to the lines you change only
 (`git clang-format --diff origin/dev`). Never reformat untouched code: it bloats upstream merges. A formatting-only
-change gets its own pull request.
+change gets its own pull request. CI job: `Format`.
 
 ## Architecture
 
