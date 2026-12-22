@@ -73,6 +73,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_int32_to_string_base10);
 	VOXEL_TEST(test_string_base10_to_int32);
 	VOXEL_TEST(test_voxel_buffer_metadata);
+	VOXEL_TEST(test_voxel_buffer_equals_metadata);
 	VOXEL_TEST(test_voxel_buffer_metadata_gd);
 	VOXEL_TEST(test_voxel_buffer_paste_masked);
 	VOXEL_TEST(test_voxel_buffer_paste_masked_metadata);

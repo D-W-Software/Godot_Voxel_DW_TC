@@ -172,6 +172,40 @@ void test_voxel_buffer_metadata() {
 	}
 }
 
+void test_voxel_buffer_equals_metadata() {
+	const Vector3i pos0(1, 2, 3);
+	const Vector3i pos1(4, 5, 6);
+
+	VoxelBuffer vb1(VoxelBuffer::ALLOCATOR_DEFAULT);
+	vb1.create(10, 10, 10);
+	vb1.get_or_create_voxel_metadata(pos0)->set_u64(42);
+	vb1.get_or_create_voxel_metadata(pos1)->set_u64(43);
+
+	VoxelBuffer vb2(VoxelBuffer::ALLOCATOR_DEFAULT);
+	vb2.create(10, 10, 10);
+	vb2.get_or_create_voxel_metadata(pos0)->set_u64(42);
+	vb2.get_or_create_voxel_metadata(pos1)->set_u64(43);
+
+	// Same positions, same values
+	ZN_TEST_ASSERT(vb1.equals(vb2));
+	ZN_TEST_ASSERT(vb2.equals(vb1));
+
+	// Same positions, one different value
+	vb2.get_or_create_voxel_metadata(pos1)->set_u64(44);
+	ZN_TEST_ASSERT(vb1.equals(vb2) == false);
+	ZN_TEST_ASSERT(vb2.equals(vb1) == false);
+
+	// Same positions, one different type
+	vb2.get_or_create_voxel_metadata(pos1)->clear();
+	ZN_TEST_ASSERT(vb1.equals(vb2) == false);
+	ZN_TEST_ASSERT(vb2.equals(vb1) == false);
+
+	// Equal again
+	vb2.get_or_create_voxel_metadata(pos1)->set_u64(43);
+	ZN_TEST_ASSERT(vb1.equals(vb2));
+	ZN_TEST_ASSERT(vb2.equals(vb1));
+}
+
 void test_voxel_buffer_metadata_gd() {
 	// Basic get and set (Godot)
 	{
@@ -230,7 +264,7 @@ void test_voxel_buffer_metadata_gd() {
 		ZN_TEST_ASSERT(vb1->get_buffer().equals(vb2->get_buffer()));
 
 		vb2->set_voxel_metadata(Vector3i(1, 2, 3), 43);
-		ZN_TEST_ASSERT(vb1->get_buffer().equals(vb2->get_buffer()));
+		ZN_TEST_ASSERT(vb1->get_buffer().equals(vb2->get_buffer()) == false);
 	}
 	// Serialization (Godot)
 	{
@@ -264,8 +298,7 @@ void test_voxel_buffer_metadata_gd() {
 
 		ZN_TEST_ASSERT(vb2->get_buffer().equals(vb->get_buffer()));
 
-		// `equals` does not compare metadata at the moment, mainly because it's not trivial and there is no use case
-		// for it apart from this test, so do it manually
+		// `equals` also compares metadata, but check each value separately to tell which part differs
 
 		const FlatMapMoveOnly<Vector3i, VoxelMetadata> &vb_meta_map = vb->get_buffer().get_voxel_metadata();
 		const FlatMapMoveOnly<Vector3i, VoxelMetadata> &vb2_meta_map = vb2->get_buffer().get_voxel_metadata();
