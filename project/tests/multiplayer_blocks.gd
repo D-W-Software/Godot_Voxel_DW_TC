@@ -1,7 +1,8 @@
 extends SceneTree
 ## Multiplayer replication test (fork addition, see FORK.md), with two peers in one process: an edit done between the
 ## moment blocks are queued for a client and the moment they are sent must reach the client, and queued blocks the
-## client no longer needs are not sent. Exits with 1 if anything is wrong.
+## client no longer needs are not sent. Viewers removed since the terrain last processed are skipped. Exits with 1 if
+## anything is wrong. Needs Godot 4.5 or newer (Logger).
 ##   godot --headless --path project -s res://tests/multiplayer_blocks.gd
 
 const AIR := 0
@@ -53,6 +54,16 @@ class EditBeforeSend extends Node:
 		vt.do_box(Vector3i(EDIT_BEGIN.x, 0, EDIT_BEGIN.z), EDIT_END)
 
 
+class ErrorCounter extends Logger:
+	var count := 0
+
+	func _log_error(
+			_function: String, _file: String, _line: int, _code: String, _rationale: String, _editor_notify: bool,
+			_error_type: int, _script_backtraces: Array[ScriptBacktrace]
+	) -> void:
+		count += 1
+
+
 func _initialize() -> void:
 	_run.call_deferred()
 
@@ -61,6 +72,7 @@ func _run() -> void:
 	Engine.max_fps = 60
 	await _test_edit_before_send()
 	await _test_drop_unneeded_blocks()
+	await _test_removed_viewer()
 	print("Multiplayer blocks test ", "FAILED" if _failed else "passed")
 	quit(1 if _failed else 0)
 
@@ -225,3 +237,52 @@ func _test_drop_unneeded_blocks() -> void:
 	var differences := _count_differences()
 	_check(differences == 0, "%d voxels differ after coming back" % differences)
 	await _stop()
+
+
+## A removed viewer stays paired with the terrain until the terrain processes again. Areas sent and queried before that
+## must skip it.
+func _test_removed_viewer() -> void:
+	await _start(FlatStone.new(), PORT + 2)
+	var remote_viewer := _make_remote_viewer()
+	_server.add_child(remote_viewer)
+	await _wait_until(func() -> bool: return _is_loaded(_client), "client terrain")
+	var peers := _get_peers_at(EDIT_BEGIN)
+	# Both local viewers are in this process, so the server terrain sees them both
+	_check(peers == [-1, -1, _client_id], "all viewers are found, got %s" % [peers])
+
+	var result := { "done": false }
+	var edit := func() -> void:
+		var vt := _server.get_voxel_tool()
+		vt.channel = VoxelBuffer.CHANNEL_TYPE
+		vt.value = AIR
+		vt.do_box(EDIT_BEGIN, Vector3i(EDIT_END.x, -1, EDIT_END.z))
+		result.peers = _get_peers_at(EDIT_BEGIN)
+		result.done = true
+	# The viewer unregisters in a deferred call, so this one runs right after it. As this function resumes from
+	# `process_frame`, both run before the terrain processes.
+	remote_viewer.free()
+	edit.call_deferred()
+	await _wait_until(func() -> bool: return result.done, "edit after removing the viewer")
+	_check(result.get("peers") == [-1, -1], "only the remaining viewers are found, got %s" % [result.get("peers")])
+	for i in 30:
+		await process_frame
+	var server_vt := _server.get_voxel_tool()
+	var client_vt := _client.get_voxel_tool()
+	server_vt.channel = VoxelBuffer.CHANNEL_TYPE
+	client_vt.channel = VoxelBuffer.CHANNEL_TYPE
+	_check(server_vt.get_voxel(EDIT_BEGIN) == AIR, "the server is edited after removing the viewer")
+	_check(client_vt.get_voxel(EDIT_BEGIN) == STONE, "the edit is not sent to a client without a viewer")
+
+	var error_counter := ErrorCounter.new()
+	OS.add_logger(error_counter)
+	var far_peers := _get_peers_at(Vector3i(5000, 0, 0))
+	OS.remove_logger(error_counter)
+	_check(far_peers.is_empty(), "no peers where there is no viewer")
+	_check(error_counter.count == 0, "no error is printed where there is no viewer")
+	await _stop()
+
+
+func _get_peers_at(pos: Vector3i) -> Array:
+	var peers := Array(_server.get_viewer_network_peer_ids_in_area(pos, Vector3i.ONE))
+	peers.sort()
+	return peers
