@@ -22,5 +22,6 @@ shift-exponent:modules/voxel/meshers/blocky/voxel_mesher_blocky.cpp
 float-cast-overflow:modules/voxel/terrain/voxel_viewer.cpp
 # Color components outside 0-1:
 float-cast-overflow:modules/voxel/*util/math/color8.h
-# memcpy of an empty array:
+# memcpy of empty arrays:
 nonnull-attribute:modules/voxel/storage/voxel_data.cpp
+nonnull-attribute:modules/voxel/*util/godot/core/packed_arrays.cpp
