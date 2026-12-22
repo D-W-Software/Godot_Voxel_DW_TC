@@ -15,7 +15,7 @@ void test_wrap() {
 			for (int x = range_min; x < range_max; ++x) {
 				const int result = math::wrap(x, d);
 
-				ZN_TEST_ASSERT(result == expected + 1);
+				ZN_TEST_ASSERT(result == expected);
 
 				++expected;
 				if (expected == d) {
