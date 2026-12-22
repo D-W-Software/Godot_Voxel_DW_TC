@@ -2,6 +2,7 @@
 #define VOXEL_MESH_BLOCK_VT_H
 
 #include "../../util/godot/classes/material.h"
+#include "../../util/profiling.h"
 #include "../voxel_mesh_block.h"
 
 namespace zylann::voxel {
@@ -30,6 +31,17 @@ public:
 	// This is needed to know if the area is loaded, in terms of collisions. If the game uses voxels directly for
 	// collision, it may be a better idea to use `is_area_editable` and not use mesh blocks
 	bool is_loaded = false;
+
+	// Fork patch: in `VoxelTerrain::_mesh_blocks_to_unload`
+	bool is_in_unload_queue = false;
+
+	// Which faces of the block see each other through open voxels, from its last meshing (see
+	// `VoxelMesher::Output::connectivity_mask`). All connected until the block is meshed.
+	uint16_t connectivity_mask = 0x7fff;
+
+	// False if occlusion culling found that the camera cannot see this block (see `VoxelTerrain`). The block is then
+	// hidden but keeps its mesh.
+	bool occlusion_visible = true;
 
 	VoxelMeshBlockVT(const Vector3i bpos, unsigned int size) : VoxelMeshBlock(bpos) {
 		_position_in_voxels = bpos * size;
@@ -88,6 +100,22 @@ public:
 		}
 
 		VoxelMeshBlock::set_mesh(mesh, gi_mode, shadow_setting, render_layers_mask);
+
+		// Fork patch
+		_shadow_setting = shadow_setting;
+		if (_shadows_only) {
+			VoxelMeshBlock::set_shadow_casting(RenderingServerEnums::SHADOW_CASTING_SETTING_SHADOWS_ONLY);
+		}
+
+		// Fork: `VoxelTerrain.mesh_visibility_range`
+		if (_visibility_range_end > 0.f) {
+			if (_mesh_instance.is_valid()) {
+				_mesh_instance.set_visibility_range_end(_visibility_range_end);
+			}
+			if (shadow_occluder.is_valid()) {
+				shadow_occluder.set_visibility_range_end(_visibility_range_end);
+			}
+		}
 	}
 
 	void drop_mesh() {
@@ -102,6 +130,51 @@ public:
 			shadow_occluder.set_render_layers_mask(mask);
 		}
 		VoxelMeshBlock::set_render_layers_mask(mask);
+	}
+
+	// Fork: the renderer hides the block's instances further than `end` from the camera (0 = always drawn). They stay
+	// in the world, so they reappear when the camera comes closer.
+	void set_visibility_range_end(float end) {
+		if (_visibility_range_end == end) {
+			return;
+		}
+		_visibility_range_end = end;
+		if (_mesh_instance.is_valid()) {
+			_mesh_instance.set_visibility_range_end(end);
+		}
+		if (shadow_occluder.is_valid()) {
+			shadow_occluder.set_visibility_range_end(end);
+		}
+	}
+
+	float get_visibility_range_end() const {
+		return _visibility_range_end;
+	}
+
+	// Fork patch: when `true`, the block is not drawn but still casts shadows (if it is visible otherwise).
+	void set_shadows_only(bool shadows_only) {
+		if (_shadows_only == shadows_only) {
+			return;
+		}
+		_shadows_only = shadows_only;
+		VoxelMeshBlock::set_shadow_casting(
+				shadows_only ? RenderingServerEnums::SHADOW_CASTING_SETTING_SHADOWS_ONLY : _shadow_setting
+		);
+	}
+
+	bool is_shadows_only() const {
+		return _shadows_only;
+	}
+
+	void set_shadow_casting(RenderingServerEnums::ShadowCastingSetting setting) {
+		_shadow_setting = setting;
+		if (!_shadows_only) {
+			VoxelMeshBlock::set_shadow_casting(setting);
+		}
+	}
+
+	bool is_visible() const {
+		return _visible && !_shadows_only;
 	}
 
 	void set_visible(bool visible) {
@@ -142,6 +215,11 @@ protected:
 		}
 		VoxelMeshBlock::_set_visible(visible);
 	}
+
+private:
+	float _visibility_range_end = 0.f;
+	RenderingServerEnums::ShadowCastingSetting _shadow_setting = RenderingServerEnums::SHADOW_CASTING_SETTING_ON;
+	bool _shadows_only = false;
 };
 
 } // namespace zylann::voxel

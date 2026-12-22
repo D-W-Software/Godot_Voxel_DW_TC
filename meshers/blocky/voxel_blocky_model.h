@@ -83,6 +83,15 @@ public:
 	void set_tags_mask(const uint32_t mask);
 	uint32_t get_tags_mask() const;
 
+	// Light emitted by voxels of this model, from 0 (none) to 15 (fork patch).
+	void set_light_emission(int emission);
+	int get_light_emission() const;
+
+	// How much light is lost going through voxels of this model, from 0 (fully transparent) to 15 (blocks all light)
+	// (fork patch).
+	void set_light_opacity(int opacity);
+	int get_light_opacity() const;
+
 #ifdef TOOLS_ENABLED
 	virtual void get_configuration_warnings(PackedStringArray &out_warnings) const;
 #endif
@@ -182,6 +191,8 @@ private:
 	bool _culls_neighbors = true;
 	bool _random_tickable = false;
 	uint32_t _tags_mask = 1;
+	uint8_t _light_emission = 0;
+	uint8_t _light_opacity = 15;
 	uint8_t _mesh_ortho_rotation = 0;
 
 	bool _lod_skirts = true;
