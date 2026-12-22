@@ -72,6 +72,7 @@ public:
 	void set_mesh_block_size(unsigned int p_block_size);
 
 	void post_edit_voxel(Vector3i pos);
+	// `update_mesh` is false if the edit cannot change meshes nor light (voxel metadata)
 	void post_edit_area(Box3i box_in_voxels, bool update_mesh);
 
 	void set_generate_collisions(bool enabled);
@@ -274,7 +275,7 @@ private:
 	// Fork patch: lighting
 	void queue_light_block(Vector3i bpos);
 	void unqueue_light_block(Vector3i bpos);
-	void queue_light_box(Box3i box_in_voxels, bool update_mesh);
+	void queue_light_box(Box3i box_in_voxels);
 	void update_light_table();
 	void relight_all_blocks();
 	void mesh_late_light_edits();

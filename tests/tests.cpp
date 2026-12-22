@@ -86,6 +86,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_light_open_and_close_wall);
 	VOXEL_TEST(test_voxel_light_sky_under_overhang);
 	VOXEL_TEST(test_voxel_light_remove_source);
+	VOXEL_TEST(test_voxel_light_changed_blocks);
 	VOXEL_TEST(test_voxel_light_across_block_borders);
 	VOXEL_TEST(test_voxel_light_baked_model_properties);
 	VOXEL_TEST(test_voxel_light_surface_hint_deep_cave);

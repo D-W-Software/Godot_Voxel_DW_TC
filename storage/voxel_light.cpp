@@ -3,6 +3,7 @@
 #include "../util/profiling.h"
 #include "../util/thread/spatial_lock_3d.h"
 #include "voxel_data.h"
+#include <cstring>
 #include <limits>
 
 namespace zylann::voxel::light {
@@ -131,6 +132,30 @@ void LightGrid::load(Block &block) const {
 	block.loaded = true;
 }
 
+// Whether the light of the copy is still the light of the buffer. The block must be locked.
+bool LightGrid::has_same_light(const Block &block) const {
+	const VoxelBuffer &buffer = *block.buffer;
+	if (buffer.get_channel_depth(CHANNEL) != VoxelBuffer::DEPTH_8_BIT) {
+		return false;
+	}
+	const size_t volume = size_t(1) << (3 * _block_size_po2);
+	if (buffer.is_uniform(CHANNEL)) {
+		const uint8_t v = buffer.get_voxel(Vector3i(), CHANNEL);
+		if (block.light == nullptr) {
+			return block.light_uniform == v;
+		}
+		for (size_t i = 0; i < volume; ++i) {
+			if (block.light[i] != v) {
+				return false;
+			}
+		}
+		return true;
+	}
+	Span<const uint8_t> src;
+	return block.light != nullptr && buffer.get_channel_as_bytes_read_only(CHANNEL, src) && src.size() == volume &&
+			memcmp(src.data(), block.light, volume) == 0;
+}
+
 void LightGrid::write_back() {
 	ZN_PROFILE_SCOPE();
 	const unsigned int volume = 1 << (3 * _block_size_po2);
@@ -143,6 +168,14 @@ void LightGrid::write_back() {
 		const BoxBounds3i lock_box = BoxBounds3i::from_position(block.position);
 		if (_lock != nullptr) {
 			_lock->lock_write(lock_box);
+		}
+		if (has_same_light(block)) {
+			// Light was removed and came back the same
+			_changed[i] = 0;
+			if (_lock != nullptr) {
+				_lock->unlock_write(lock_box);
+			}
+			continue;
 		}
 		VoxelBuffer &buffer = *block.buffer;
 		if (buffer.get_channel_depth(CHANNEL) != VoxelBuffer::DEPTH_8_BIT) {

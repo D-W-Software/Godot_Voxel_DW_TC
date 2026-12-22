@@ -91,7 +91,8 @@ public:
 
 	void prepare();
 
-	// Copies the light of the changed blocks back into their buffers.
+	// Copies the light of the changed blocks back into their buffers. Blocks that were written but ended up with the
+	// light they had are left alone, and no longer count as changed.
 	void write_back();
 
 	inline const Box3i &get_blocks_box() const {
@@ -102,7 +103,7 @@ public:
 		return _block_size_po2;
 	}
 
-	// Positions (in blocks) of the blocks whose light changed.
+	// Positions (in blocks) of the blocks whose light changed. Call after `write_back`.
 	void get_changed_blocks(StdVector<Vector3i> &out_positions) const;
 
 	struct Block {
@@ -207,6 +208,7 @@ public:
 
 private:
 	void load(Block &block) const;
+	bool has_same_light(const Block &block) const;
 	int32_t get_surface_height(int x, int z) const;
 
 	struct SurfaceColumn {
@@ -222,6 +224,7 @@ private:
 	SpatialLock3D *_lock = nullptr;
 	StdVector<std::shared_ptr<VoxelBuffer>> _blocks;
 	mutable StdVector<Block> _infos;
+	// Blocks whose copy was written to; after `write_back`, only those whose light is different
 	StdVector<uint8_t> _changed;
 	SurfaceHint *_surface_hint = nullptr;
 	// One per block column of `_blocks_box` (X, Z), filled lazily

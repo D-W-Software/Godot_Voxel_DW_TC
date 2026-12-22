@@ -826,17 +826,16 @@ void VoxelTerrain::unqueue_light_block(Vector3i bpos) {
 	}
 }
 
-void VoxelTerrain::queue_light_box(Box3i box_in_voxels, bool update_mesh) {
+// Relights an edited box, then updates its meshes.
+void VoxelTerrain::queue_light_box(Box3i box_in_voxels) {
 	const Vector3i bpos = box_in_voxels.position >> get_data_block_size_pow2();
 	LightRegionQueue &queue = _light_queues[get_light_region_key(bpos)];
 	queue.boxes.push_back(box_in_voxels);
 	++_light_queued_count;
-	if (update_mesh) {
-		const uint32_t id = _light_next_edit_id++;
-		queue.edits_to_mesh.push_back(id);
-		_light_edits_to_mesh[id] =
-				LightEditToMesh{ box_in_voxels, Time::get_singleton()->get_ticks_usec() + LIGHT_EDIT_MESH_DELAY_USEC };
-	}
+	const uint32_t id = _light_next_edit_id++;
+	queue.edits_to_mesh.push_back(id);
+	_light_edits_to_mesh[id] =
+			LightEditToMesh{ box_in_voxels, Time::get_singleton()->get_ticks_usec() + LIGHT_EDIT_MESH_DELAY_USEC };
 }
 
 // Lights everything again if the light properties of the models changed (library baked or replaced).
@@ -972,6 +971,8 @@ void VoxelTerrain::process_light_results() {
 	if (_mesher.is_valid()) {
 		const int bs = get_data_block_size();
 		const int mesh_bs = get_mesh_block_size();
+		// If meshes don't show light, only those that were waiting for it need an update
+		const bool light_in_meshes = (_mesher->get_used_channels_mask() & (1 << light::CHANNEL)) != 0;
 		StdVector<Vector3i> mesh_positions;
 		for (const Vector3i bpos : blocks) {
 			Box3i(bpos * bs, Vector3iUtil::create(bs))
@@ -983,7 +984,7 @@ void VoxelTerrain::process_light_results() {
 		mesh_positions.erase(std::unique(mesh_positions.begin(), mesh_positions.end()), mesh_positions.end());
 		for (const Vector3i mpos : mesh_positions) {
 			VoxelMeshBlockVT *block = _mesh_map.get_block(mpos);
-			if (block != nullptr) {
+			if (block != nullptr && (light_in_meshes || block->is_waiting_for_light)) {
 				try_schedule_mesh_update(*block);
 			}
 		}
@@ -1233,6 +1234,7 @@ void VoxelTerrain::try_schedule_mesh_update(VoxelMeshBlockVT &mesh_block) {
 
 	if (data_available && _light_enabled && is_light_pending_in_area(data_box)) {
 		// Fork patch: mesh once the light is computed. The lighting task schedules it when done.
+		mesh_block.is_waiting_for_light = true;
 		return;
 	}
 
@@ -1240,6 +1242,7 @@ void VoxelTerrain::try_schedule_mesh_update(VoxelMeshBlockVT &mesh_block) {
 		// Regardless of if the updater is updating the block already,
 		// the block could have been modified again so we schedule another update
 		mesh_block.is_in_update_list = true;
+		mesh_block.is_waiting_for_light = false;
 		_blocks_pending_update.push_back(mesh_block.position);
 	}
 }
@@ -1773,8 +1776,8 @@ void VoxelTerrain::post_edit_area(Box3i box_in_voxels, bool update_mesh) {
 
 	box_in_voxels.clip(_data->get_bounds());
 
-	if (_light_enabled && !box_in_voxels.is_empty()) {
-		queue_light_box(box_in_voxels, update_mesh);
+	if (_light_enabled && update_mesh && !box_in_voxels.is_empty()) {
+		queue_light_box(box_in_voxels);
 	}
 
 	// TODO Maybe remove this in preference for multiplayer synchronizer virtual functions?
