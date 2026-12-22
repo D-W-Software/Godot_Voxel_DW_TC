@@ -2,8 +2,6 @@ name: 🐺️ Fuzzer
 # Nightly and on demand only for now: push and pull request runs come back with feature #38 (CI fuzzer).
 on:
   workflow_dispatch:
-  push:  # TEMPORARY, verification of #49 only
-    branches: [ "feat/49-build-the-fuzzer-s-godot-from-the-newest" ]
   schedule:
     - cron: '0 0 * * *'
 
