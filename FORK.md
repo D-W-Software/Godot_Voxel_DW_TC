@@ -48,6 +48,10 @@ cp project/addons/zylann.voxel/voxel.gdextension-release project/addons/zylann.v
 git checkout project/   # undo the copy and the import files Godot rewrote; delete the new *.import files too
 ```
 
+The first import can crash when Godot closes (a segmentation fault, exit code 139 or 134). That is a Godot bug which
+any extension can trigger, and the import is complete by then: continue with the next command. The comment next to the
+import in `extension_builds.yml` explains the cause.
+
 After `--`, `--include=a,b` runs only those tests and `--exclude=a,b` skips them (fork addition to
 `project/tests/runner.gd`). The module build has `--run_voxel_tests` and
 `--exclude_voxel_tests=a,b` (the latter is a fork addition).
