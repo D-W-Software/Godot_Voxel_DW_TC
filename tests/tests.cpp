@@ -70,6 +70,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_string_base10_to_int32);
 	VOXEL_TEST(test_voxel_buffer_metadata);
 	VOXEL_TEST(test_voxel_buffer_equals_metadata);
+	VOXEL_TEST(test_voxel_buffer_transform_metadata);
 	VOXEL_TEST(test_voxel_buffer_metadata_gd);
 	VOXEL_TEST(test_voxel_buffer_paste_masked);
 	VOXEL_TEST(test_voxel_buffer_paste_masked_metadata);
@@ -137,6 +138,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_unordered_remove_if);
 	VOXEL_TEST(test_instance_data_serialization);
 	VOXEL_TEST(test_transform_3d_array_zxy);
+	VOXEL_TEST(test_transform_3d_array_zxy_all_bases);
 	VOXEL_TEST(test_octree_update);
 	VOXEL_TEST(test_octree_find_in_box);
 	VOXEL_TEST(test_get_curve_monotonic_sections);

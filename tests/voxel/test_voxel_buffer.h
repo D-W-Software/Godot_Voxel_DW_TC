@@ -6,6 +6,7 @@ namespace zylann::voxel::tests {
 void test_voxel_buffer_create();
 void test_voxel_buffer_metadata();
 void test_voxel_buffer_equals_metadata();
+void test_voxel_buffer_transform_metadata();
 void test_voxel_buffer_metadata_gd();
 void test_voxel_buffer_paste_masked();
 void test_voxel_buffer_paste_masked_metadata();
