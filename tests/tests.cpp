@@ -27,6 +27,7 @@
 #include "voxel/test_voxel_blocky_model_cube.h"
 #include "voxel/test_voxel_buffer.h"
 #include "voxel/test_voxel_data_map.h"
+#include "voxel/test_voxel_generator_multipass_cb.h"
 #include "voxel/test_voxel_graph.h"
 #include "voxel/test_voxel_instancer.h"
 #include "voxel/test_voxel_light.h"
@@ -216,6 +217,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_graph_set_default_input_by_name);
 	VOXEL_TEST(test_voxel_graph_get_io_indices);
 	VOXEL_TEST(test_voxel_graph_xz_caching);
+	VOXEL_TEST(test_voxel_generator_multipass_cb_debug_column);
 
 	print_line("------------ Voxel tests end -------------");
 }

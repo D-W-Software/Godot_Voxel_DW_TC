@@ -91,7 +91,6 @@ _set_data # https://github.com/Zylann/godot_voxel/issues/463
 debug_measure_microseconds_per_voxel # Slow function
 debug_print_sdf_top_down # Slow and spams hundreads of things
 set_path_cache # Godot, not voxel: a freed resource stays in ResourceCache, and a later set_path() uses it after free
-debug_generate_test_column # VoxelGeneratorMultipassCB: crashes on "i < N" with some generator settings
 get_spot_positions_in_area_2d # ZN_SpotNoise: see get_spot_positions_in_area_3d; too slow with small cells
 get_spot_positions_in_area_3d # ZN_SpotNoise: with small cells the result does not fit in memory, which kills the CI runner
 convert_to_nodes # Not a bug: the caller owns the returned nodes, but Qarminer does not free them, which reports leaks
