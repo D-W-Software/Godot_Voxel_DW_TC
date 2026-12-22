@@ -1,6 +1,8 @@
 name: 🐺️ Fuzzer
-# Nightly and on demand only for now: push and pull request runs come back with feature #38 (CI fuzzer).
+# Not a required check: the fuzzer is random, so it can find a problem that the pull request did not cause.
 on:
+  pull_request:
+    branches: [ dev, "release/*" ]
   workflow_dispatch:
   schedule:
     - cron: '0 0 * * *'
@@ -114,7 +116,7 @@ jobs:
   # Different step, to be able to repeat it if needed
   fuzz-project:
     runs-on: "ubuntu-24.04"
-    name: Fuzzer
+    name: Fuzzer run
     needs: module-compilation
     env:
       # Ends Godot when it uses about 12 GB: a runner that is out of memory (16 GB) shuts down and loses all results.
@@ -171,87 +173,102 @@ jobs:
 
       # HEADLESS
       - name: Run fuzzer Headless
+        id: fuzz-headless
         run: |
-          UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 960 xvfb-run bin/${{ env.GODOT_BINARY_NAME }} FunctionExecutor.tscn 600 --headless --path fuzzer 2>&1 | tee sanitizers_log.txt || true
-          tail -n 200 sanitizers_log.txt >> project_results.txt
-
-      - name: Copy results from fuzzer directory
-        run: |
+          UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 960 xvfb-run bin/${{ env.GODOT_BINARY_NAME }} FunctionExecutor.tscn 600 --headless --path fuzzer 2>&1 | tee sanitizers_log_headless.txt || true
+          echo "================================== Headless" | tee -a sanitizers_log_tails.txt results_connected.txt
+          grep -a ": runtime error: " sanitizers_log_headless.txt | sort -u >> sanitizers_log_tails.txt || true
+          tail -n 200 sanitizers_log_headless.txt >> sanitizers_log_tails.txt
+          python3 modules/voxel/misc/check_ci_log.py sanitizers_log_headless.txt || echo "problem=$?" >> "$GITHUB_OUTPUT"
           mv fuzzer/results.txt . || true
-          mv fuzzer/CRASH_FOUND . || true
-          mv fuzzer/crash_reproduce.gd results.txt || true
+          cat results.txt >> results_connected.txt || true
 
+      # Reduces the calls of the last round to the ones that cause the problem, and writes crash_reproduce.gd and
+      # CRASH_FOUND. If it fails, all calls are stored instead.
+      # Only for crashes, leaks and timeouts: it does not look for undefined behavior (57), and with GLES3 it also
+      # reports the rendering resources that Godot leaks in runs without a problem.
       - name: Run reproducer Headless
+        if: steps.fuzz-headless.outputs.problem != '' && steps.fuzz-headless.outputs.problem != '57'
         run: |
           echo "extends Node" > temp.txt
           echo "func _process(delta):" >> temp.txt
           if [ -f results.txt ]; then
-            cat temp.txt results.txt > fuzzer/Node.gd.test || true
-            UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/${{ env.GODOT_BINARY_NAME }} 60_50 fuzzer --headless
+            cat temp.txt results.txt > fuzzer/Node.gd.test
+            cp fuzzer/Node.gd.test fuzzer_calls.gd
+            UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/${{ env.GODOT_BINARY_NAME }} 60_50 fuzzer --headless || true
+            if [ ! -f crash_reproduce.gd ]; then cp fuzzer_calls.gd crash_reproduce.gd; fi
           fi
 
       - name: Store reproducer Headless
         uses: actions/upload-artifact@v4
         with:
-          name: reproducer_4_headless
+          name: fuzzer-reproducer-headless-${{ needs.module-compilation.outputs.godot_tag }}
           path: crash_reproduce.gd
           if-no-files-found: ignore
 
       - name: Clear data before next run
         run: |
-          echo "==================================" >> results_connected.txt || true
-          cat results.txt >> results_connected.txt || true
-          rm results.txt || true
-          rm crash_reproduce.gd || true
-
+          rm -f results.txt crash_reproduce.gd fuzzer_calls.gd
 
       # GLES 3
       - name: Run fuzzer GLES3
+        id: fuzz-gles3
         run: |
-          UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 960 xvfb-run bin/${{ env.GODOT_BINARY_NAME }} FunctionExecutor.tscn 600 --rendering-driver opengl3 --audio-driver Dummy --path fuzzer 2>&1 | tee sanitizers_log.txt || true
-          tail -n 200 sanitizers_log.txt >> project_results.txt
-
-      - name: Copy results from fuzzer directory
-        run: |
+          UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 960 xvfb-run bin/${{ env.GODOT_BINARY_NAME }} FunctionExecutor.tscn 600 --rendering-driver opengl3 --audio-driver Dummy --path fuzzer 2>&1 | tee sanitizers_log_gles3.txt || true
+          echo "================================== GLES3" | tee -a sanitizers_log_tails.txt results_connected.txt
+          grep -a ": runtime error: " sanitizers_log_gles3.txt | sort -u >> sanitizers_log_tails.txt || true
+          tail -n 200 sanitizers_log_gles3.txt >> sanitizers_log_tails.txt
+          python3 modules/voxel/misc/check_ci_log.py sanitizers_log_gles3.txt || echo "problem=$?" >> "$GITHUB_OUTPUT"
           mv fuzzer/results.txt . || true
-          mv fuzzer/CRASH_FOUND . || true
-          mv fuzzer/crash_reproduce.gd results.txt || true
+          cat results.txt >> results_connected.txt || true
 
+      # Reduces the calls of the last round to the ones that cause the problem, and writes crash_reproduce.gd and
+      # CRASH_FOUND. If it fails, all calls are stored instead.
+      # Only for crashes, leaks and timeouts: it does not look for undefined behavior (57), and with GLES3 it also
+      # reports the rendering resources that Godot leaks in runs without a problem.
       - name: Run reproducer GLES3
+        if: steps.fuzz-gles3.outputs.problem != '' && steps.fuzz-gles3.outputs.problem != '57'
         run: |
           echo "extends Node" > temp.txt
           echo "func _process(delta):" >> temp.txt
           if [ -f results.txt ]; then
-            cat temp.txt results.txt > fuzzer/Node.gd.test || true
-            UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/${{ env.GODOT_BINARY_NAME }} 60_50 fuzzer --rendering-driver opengl3 --audio-driver Dummy
+            cat temp.txt results.txt > fuzzer/Node.gd.test
+            cp fuzzer/Node.gd.test fuzzer_calls.gd
+            UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/${{ env.GODOT_BINARY_NAME }} 60_50 fuzzer --rendering-driver opengl3 --audio-driver Dummy || true
+            if [ ! -f crash_reproduce.gd ]; then cp fuzzer_calls.gd crash_reproduce.gd; fi
           fi
 
       - name: Store reproducer GLES3
         uses: actions/upload-artifact@v4
         with:
-          name: reproducer_4_gles3
+          name: fuzzer-reproducer-gles3-${{ needs.module-compilation.outputs.godot_tag }}
           path: crash_reproduce.gd
           if-no-files-found: ignore
 
-      - name: Clear data before next run
-        run: |
-          echo "==================================" >> results_connected.txt || true
-          cat results.txt >> results_connected.txt || true
-          rm results.txt || true
-          rm crash_reproduce.gd || true
-
-      - name: Store project results
+      # results_connected.txt: functions called in the last round of each run.
+      # sanitizers_log_tails.txt: all UBSan reports and the end of the log of each run.
+      - name: Store results
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: project-results
-          path: project_results.txt
+          name: fuzzer-results-${{ needs.module-compilation.outputs.godot_tag }}
+          path: |
+            results_connected.txt
+            sanitizers_log_tails.txt
 
-      - name: Store last run functions
-        uses: actions/upload-artifact@v4
-        with:
-          name: last-run-functions
-          path: results_connected.txt
-
+      # The steps above ignore failures to collect all results; this one decides if the job fails.
       - name: Check fuzzer output
+        if: ${{ !cancelled() }}
         run: |
-          modules/voxel/misc/check_ci_log.py sanitizers_log.txt
+          failed=0
+          for run in headless gles3; do
+            echo "== $run" | tee -a summary.txt
+            python3 modules/voxel/misc/check_ci_log.py "sanitizers_log_$run.txt" 2>&1 | tee -a summary.txt
+            if [ "${PIPESTATUS[0]}" -ne 0 ]; then failed=1; fi
+          done
+          if [ -f CRASH_FOUND ]; then
+            echo "ERROR: The reproducer found a crash" | tee -a summary.txt
+            failed=1
+          fi
+          { echo '```'; cat summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$failed"
