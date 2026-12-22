@@ -566,6 +566,20 @@ void test_block_serializer_old_versions_invalid() {
 
 	ScopedErrorSilencer error_silencer;
 
+	// Block sizes of zero on one axis, with data that fits: an uncompressed channel followed by uniform ones
+	for (uint8_t version = 2; version <= 4; ++version) {
+		for (unsigned int axis = 0; axis < 3; ++axis) {
+			StdVector<uint8_t> data = { version, 1, 0, 1, 0, 1, 0, 0x00 };
+			data[1 + 2 * axis] = 0;
+			for (unsigned int i = 1; i < VoxelBuffer::MAX_CHANNELS; ++i) {
+				data.push_back(0x01);
+				data.push_back(0x00);
+			}
+			append(data, g_epilogue);
+			L::check_fails(data);
+		}
+	}
+
 	for (uint8_t version = 2; version <= 3; ++version) {
 		const StdVector<uint8_t> data = make_versioned_block(version, OLD_METADATA_BLOCK_AND_VOXELS);
 		const StdVector<uint8_t> voxel_data = make_versioned_voxel_data(version);

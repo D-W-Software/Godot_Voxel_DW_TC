@@ -689,6 +689,8 @@ bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
 	const unsigned int size_x = f.get_16();
 	const unsigned int size_y = f.get_16();
 	const unsigned int size_z = f.get_16();
+	// Empty blocks are never saved
+	ERR_FAIL_COND_V(size_x == 0 || size_y == 0 || size_z == 0, false);
 
 	out_voxel_buffer.create(Vector3i(size_x, size_y, size_z));
 
