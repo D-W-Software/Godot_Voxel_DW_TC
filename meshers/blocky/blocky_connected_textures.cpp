@@ -1,4 +1,5 @@
 #include "blocky_connected_textures.h"
+#include "../../util/math/conv.h"
 
 namespace zylann::voxel::blocky {
 

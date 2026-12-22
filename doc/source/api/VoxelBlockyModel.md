@@ -78,7 +78,7 @@ Group used to connect textures between neighbor voxels: voxels whose models have
 
 Only sides made of a single quad covering the whole face of the voxel, with UVs aligned to the axes of the face, can connect. For example, the top and lateral sides of a [VoxelBlockyModelCube](VoxelBlockyModelCube.md) lower than one voxel cannot. Fluid models never connect.
 
-Note: this is currently only stored in the baked library, meshes do not use it yet.
+[VoxelMesherBlocky](VoxelMesherBlocky.md) draws each quarter of such a side with the tile matching the neighbors around it (see [connect_uv_offsets](VoxelBlockyModel.md#i_connect_uv_offsets)). Shading and collision do not change. Sides cut by a neighbor (see [VoxelBlockyModelMesh.side_cutout_enabled](VoxelBlockyModelMesh.md#i_side_cutout_enabled)) and LOD skirts keep the regular tile.
 
 ### [PackedVector2Array](https://docs.godotengine.org/en/stable/classes/class_packedvector2array.html)<span id="i_connect_uv_offsets"></span> **connect_uv_offsets** = PackedVector2Array(0, 0, 0, 0, 0, 0, 0, 0)
 

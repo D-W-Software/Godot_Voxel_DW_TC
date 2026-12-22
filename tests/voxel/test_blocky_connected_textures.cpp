@@ -8,6 +8,7 @@
 #include "../../storage/voxel_light.h"
 #include "../../util/godot/classes/array_mesh.h"
 #include "../../util/godot/core/packed_arrays.h"
+#include "../../util/math/conv.h"
 #include "../../util/math/ortho_basis.h"
 #include "../../util/testing/test_macros.h"
 
