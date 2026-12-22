@@ -25,11 +25,16 @@ const CLUSTERS: Array[Vector3i] = [
 ]
 ## Frames without any work before a terrain counts as done. An edit takes a few to go through the queues.
 const QUIET_FRAMES := 6
+## Mesh comparisons per case: before edits and after each edit, for 2 edits of 8 voxels in 7 clusters, then for 4 times 6
+## edits in opposite corners
+const CHECKS_PER_CASE := (7 * 16 + 1) + (4 * 6 + 1)
 ## Only there to end the test if something hangs
 const TIMEOUT_MSEC := 120000
 
 var _failed := false
 var _timed_out := false
+## Number of times all meshes were compared to the end. A script error stops a function without failing the test.
+var _finished_checks := 0
 
 
 ## Read by several threads, so `cubes` must not change once the generator is used
@@ -76,6 +81,8 @@ func _run() -> void:
 			await _test_opposite_corners(case_name)
 		if _timed_out:
 			break
+	_check(_finished_checks == only.size() * CHECKS_PER_CASE,
+			"only %d mesh comparisons were completed" % _finished_checks)
 	print("Connected textures edits test ", "FAILED" if _failed else "passed")
 	quit(1 if _failed else 0)
 
@@ -314,6 +321,7 @@ func _check_meshes(what: String, meshes: Dictionary, expected: Dictionary) -> vo
 			var same_uvs := _get_uvs(meshes, bpos) == _get_uvs(expected, bpos)
 			_check(false, "%s: the mesh of block %s differs from one meshed from scratch (%s)" % [
 					what, bpos, "same UVs" if same_uvs else "different UVs"])
+	_finished_checks += 1
 
 
 func _get_block_position(pos: Vector3i, block_size: int) -> Vector3i:
