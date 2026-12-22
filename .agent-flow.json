@@ -18,10 +18,11 @@
     "EsotericRyoushi"
   ],
   "checks": [
-    "GDExtension build with tests (needs SCons, MSVC or another C++ compiler, and GODOT_CPP_PATH set to a godot-cpp checkout at the commit pinned in .github/workflows/extension_ci.yml): scons platform=windows target=editor dev_build=yes voxel_tests=yes -j8",
-    "Voxel tests (needs a Godot 4.4.1+ editor binary): godot --headless --path project res://tests/runner.tscn --quit-after 100   then check the output between the 'Voxel tests begin' and end lines has no errors; for one test, call VoxelEngine.run_tests({\"includes\": [\"<test name>\"]})",
-    "If the change touches optional features or common.py: also build with the flag(s) turned off, as .github/workflows/extension_strip_checks.yml does",
-    "Formatting of the changed lines only: git clang-format --diff origin/dev   (no output means clean; never reformat untouched code)"
+    "CI jobs 'GDExtension / linux x86_64 editor single', 'GDExtension / linux x86_64 template_release single', 'GDExtension / linux arm64 editor single', 'GDExtension / linux arm64 template_release single', 'GDExtension / windows x86_64 editor single', 'GDExtension / windows x86_64 template_release single', 'GDExtension / android arm64 editor single', 'GDExtension / android arm64 template_release single', 'GDExtension / android x86_64 editor single', 'GDExtension / android x86_64 template_release single': GDExtension build with tests. Locally (needs SCons, MSVC or another C++ compiler, and GODOT_CPP_PATH set to a godot-cpp checkout at the commit pinned in .github/actions/godot-cpp/action.yml): scons platform=windows target=editor dev_build=yes voxel_tests=yes -j8",
+    "CI jobs 'GDExtension / test' (extension) and 'Linux Editor' (module): voxel tests. Locally (needs a Godot 4.4.1+ editor binary): godot --headless --path project res://tests/runner.tscn --quit-after 100   then check the output between the 'Voxel tests begin' and end lines has no errors; for one test, call VoxelEngine.run_tests({\"includes\": [\"<test name>\"]}). The module runs them with --run_voxel_tests",
+    "CI jobs 'Windows Editor', 'Windows Editor + Tracy', 'Windows Editor Float64', 'Windows Template', 'Linux Editor', 'Linux Editor Float64', 'Linux Template': engine module builds. Locally, if the change can affect the module build (needs a Godot source checkout with this repository at modules/voxel), from the Godot root: scons platform=windows target=editor warnings=extra voxel_werror=yes strict_checks=yes   (add precision=double for Float64, target=template_release for Template)",
+    "CI job 'Minimal': build with all optional features off. Locally, if the change touches optional features or common.py: build with the flag(s) turned off, as .github/workflows/extension_strip_checks.yml does",
+    "CI job 'Format': formatting of the changed lines only. Locally: git clang-format --diff --extensions c,h,cc,hh,cpp,hpp,cxx,hxx,inc origin/dev   (no output means clean; never reformat untouched code)"
   ],
   "release_checklist": [
     "Pulled `dev`, built the GDExtension (and the Godot module build if it is used) on a real machine without errors",
