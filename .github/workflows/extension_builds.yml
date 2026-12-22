@@ -228,6 +228,10 @@ jobs:
           "$GODOT" --headless --path project -s res://tests/viewer_box_change.gd 2>&1 | tee viewer_box.log
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "VIEWER BOX OK" viewer_box.log
+          # Fork addition: mesh blocks without viewers stop counting as loaded at once and are all freed (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/mesh_block_unload.gd 2>&1 | tee mesh_block_unload.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "MESH BLOCK UNLOAD OK" mesh_block_unload.log
 
       - name: Check the light API
         shell: bash
