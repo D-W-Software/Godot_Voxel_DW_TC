@@ -40,6 +40,8 @@ Cube::Side VoxelBlockyModelCube::name_to_side(const String &s) {
 }
 
 void VoxelBlockyModelCube::set_tile(VoxelBlockyModel::Side side, Vector2i pos) {
+	// Scripts can pass any integer
+	ZN_ASSERT_RETURN_MSG(side >= 0 && side < SIDE_COUNT, "Invalid cube side");
 	pos.x = math::max(pos.x, 0);
 	pos.y = math::max(pos.y, 0);
 	if (_tiles[side] != pos) {

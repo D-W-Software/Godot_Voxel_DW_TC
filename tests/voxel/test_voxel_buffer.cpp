@@ -3,7 +3,10 @@
 #include "../../storage/metadata/voxel_metadata_factory.h"
 #include "../../storage/metadata/voxel_metadata_variant.h"
 #include "../../storage/voxel_buffer_gd.h"
+#include "../../storage/voxel_format_gd.h"
 #include "../../streams/voxel_block_serializer.h"
+#include "../../util/godot/classes/image.h"
+#include "../../util/godot/classes/image_texture_3d.h"
 #include "../../util/io/log.h"
 #include "../../util/string/format.h"
 #include "../../util/string/std_string.h"
@@ -727,6 +730,65 @@ void test_voxel_buffer_get_channel_bytes() {
 		const uint64_t expected_len = Vector3iUtil::get_volume_u64(res) * sizeof(uint16_t);
 		ZN_TEST_ASSERT(static_cast<uint64_t>(pba.size()) == expected_len);
 	}
+}
+
+void test_voxel_buffer_sdf_3d_texture_invalid_arguments() {
+	const godot::VoxelBuffer::ChannelId channel = godot::VoxelBuffer::CHANNEL_SDF;
+
+	Ref<godot::VoxelBuffer> vb;
+	vb.instantiate();
+	vb->create(4, 5, 6);
+	vb->set_channel_depth(channel, godot::VoxelBuffer::DEPTH_16_BIT);
+
+	// Supported
+	Ref<ImageTexture3D> texture = vb->create_3d_texture_from_sdf_zxy(Image::FORMAT_R8);
+	ZN_TEST_ASSERT(texture.is_valid());
+	ZN_TEST_ASSERT(texture->get_format() == Image::FORMAT_R8);
+	ZN_TEST_ASSERT(texture->get_depth() == 6);
+
+	// Unsupported or invalid formats
+	ZN_TEST_ASSERT(vb->create_3d_texture_from_sdf_zxy(Image::FORMAT_RF).is_null());
+	ZN_TEST_ASSERT(vb->create_3d_texture_from_sdf_zxy(static_cast<Image::Format>(-1)).is_null());
+	ZN_TEST_ASSERT(vb->create_3d_texture_from_sdf_zxy(Image::FORMAT_MAX).is_null());
+
+	// Unsupported depths
+	const std::array<godot::VoxelBuffer::Depth, 2> unsupported_depths = {
+		godot::VoxelBuffer::DEPTH_8_BIT, //
+		godot::VoxelBuffer::DEPTH_32_BIT //
+	};
+	for (const godot::VoxelBuffer::Depth depth : unsupported_depths) {
+		vb->set_channel_depth(channel, depth);
+		ZN_TEST_ASSERT(vb->create_3d_texture_from_sdf_zxy(Image::FORMAT_R8).is_null());
+
+		// The existing texture must be left alone
+		vb->update_3d_texture_from_sdf_zxy(texture);
+		ZN_TEST_ASSERT(texture->get_format() == Image::FORMAT_R8);
+		ZN_TEST_ASSERT(texture->get_depth() == 6);
+	}
+}
+
+void test_voxel_format_invalid_arguments() {
+	const godot::VoxelBuffer::ChannelId channel = godot::VoxelBuffer::CHANNEL_SDF;
+
+	Ref<godot::VoxelFormat> format;
+	format.instantiate();
+	format->set_channel_depth(channel, godot::VoxelBuffer::DEPTH_32_BIT);
+	ZN_TEST_ASSERT(format->get_channel_depth(channel) == godot::VoxelBuffer::DEPTH_32_BIT);
+
+	// 256 becomes a valid depth if it gets truncated to 8 bits
+	const std::array<int, 3> invalid_depths = { -1, godot::VoxelBuffer::DEPTH_COUNT, 256 };
+	for (const int depth : invalid_depths) {
+		format->set_channel_depth(channel, static_cast<godot::VoxelBuffer::Depth>(depth));
+		ZN_TEST_ASSERT(format->get_channel_depth(channel) == godot::VoxelBuffer::DEPTH_32_BIT);
+	}
+
+	const std::array<int, 2> invalid_channels = { -1, godot::VoxelBuffer::MAX_CHANNELS };
+	for (const int invalid_channel : invalid_channels) {
+		format->set_channel_depth(
+				static_cast<godot::VoxelBuffer::ChannelId>(invalid_channel), godot::VoxelBuffer::DEPTH_8_BIT
+		);
+	}
+	ZN_TEST_ASSERT(format->get_channel_depth(channel) == godot::VoxelBuffer::DEPTH_32_BIT);
 }
 
 } // namespace zylann::voxel::tests
