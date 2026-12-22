@@ -73,7 +73,7 @@ jobs:
         run: |
           ldd -r project/addons/zylann.voxel/bin/libvoxel.linux.editor.x86_64.so 2>&1 | c++filt | tee symbols.log
           test "${PIPESTATUS[0]}" -eq 0
-          if grep -i "undefined symbol" symbols.log; then
+          if grep -qi "undefined symbol" symbols.log; then
             echo "::error::The library references symbols that are not defined, so it cannot link on Windows"
             exit 1
           fi
