@@ -14,13 +14,17 @@ fname = sys.argv[1]
 fileread = open(fname.strip(), "r", encoding="utf-8", errors="replace")
 file_contents = fileread.read()
 
+# Every check runs, so that the output names all problems. The exit code is the one of the first problem found, except
+# undefined behavior (57), which is only used if there is nothing else: fuzzer.yml skips the reproducer for it.
+exit_codes = []
+
 # If find "ERROR: AddressSanitizer:", then happens invalid read or write
 # This is critical bug, so we need to fix this as fast as possible
 # Example - https://github.com/godotengine/godot/issues/48114#issue-865502805
 
 if file_contents.find("ERROR: AddressSanitizer:") != -1:
     print("FATAL ERROR: An incorrectly used memory was found.")
-    sys.exit(51)
+    exit_codes.append(51)
 
 # There is also possible, that program crashed with or without backtrace.
 # Example - https://github.com/godotengine/godot/issues/51620#issue-970308653
@@ -35,7 +39,7 @@ if (
 
 ):
     print("FATAL ERROR: Godot has been crashed.")
-    sys.exit(52)
+    exit_codes.append(52)
 
 # Finding memory leaks in Godot is quite difficult, because we need to take into
 # account leaks also in external libraries. They are usually provided without
@@ -47,7 +51,7 @@ if (
 if file_contents.find("ERROR: LeakSanitizer:") != -1:
     if file_contents.find("#4 0x") != -1:
         print("ERROR: Memory leak was found")
-        sys.exit(53)
+        exit_codes.append(53)
 
 # It may happen that Godot detects leaking nodes/resources and removes them, so
 # this possibility should also be handled as a potential error, even if
@@ -56,7 +60,7 @@ if file_contents.find("ERROR: LeakSanitizer:") != -1:
 
 if file_contents.find("ObjectDB instances leaked at exit") != -1:
     print('ERROR: Memory leak was found (search for "ObjectDB instances leaked at exit" in CI log)')
-    sys.exit(54)
+    exit_codes.append(54)
 
 # UndefinedBehaviorSanitizer reports. Only those located in the voxel module fail the check, except two kinds that every
 # run reports and that are no bugs of the module:
@@ -78,7 +82,7 @@ if voxel_reports:
     print("ERROR: Undefined behavior was found in the voxel module:")
     for report in voxel_reports:
         print("  " + report)
-    sys.exit(57)
+    exit_codes.append(57)
 
 # For now Godot leaks a lot of rendering stuff so for now we just show info
 # about it and this needs to be re-enabled after fixing this memory leaks.
@@ -101,22 +105,24 @@ if file_contents.find("Attempted to free invalid ID") != -1:
 
 if file_contents.find("Killed") != -1:
     print('ERROR: CI was killed due one of possible bugs')
-    sys.exit(62)
+    exit_codes.append(62)
 
 if file_contents.find("timeout: sending signal") != -1:
     print('ERROR: timeout of command')
-    sys.exit(63)
+    exit_codes.append(63)
 
 # ASAN_OPTIONS=hard_rss_limit_mb ends the program without an "ERROR: AddressSanitizer:" line
 if file_contents.find("hard rss limit exhausted") != -1:
     print("ERROR: Godot used more memory than the limit of AddressSanitizer allows")
-    sys.exit(64)
+    exit_codes.append(64)
 
 # Printed by Qarminer when its time is over. Without it, Godot did not start or ended early for an unknown reason.
 if file_contents.find("Ending test") == -1:
     print("ERROR: The fuzzer did not run to its end")
-    sys.exit(65)
+    exit_codes.append(65)
 
-print("No problem was found.")
+if not exit_codes:
+    print("No problem was found.")
+    sys.exit(0)
 
-sys.exit(0)
+sys.exit(next((code for code in exit_codes if code != 57), 57))
