@@ -1,0 +1,50 @@
+name: Temporary import crash check
+on:
+  push:
+    branches: ["feat/78-*"]
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/godot-cpp
+      - name: Resolve Godot version
+        id: godot
+        uses: ./.github/actions/godot-version
+      - name: Get Godot
+        env:
+          GODOT_TAG: ${{ steps.godot.outputs.tag }}
+        run: |
+          for t in "$GODOT_TAG" 4.4.1-stable; do
+            curl -fsSLo g.zip "https://github.com/godotengine/godot/releases/download/${t}/Godot_v${t}_linux.x86_64.zip"
+            unzip -q g.zip -d "$RUNNER_TEMP/godot"
+          done
+          ls "$RUNNER_TEMP/godot"
+          python3 -m pip install -q scons
+          sudo apt-get update -q; sudo apt-get install -yq gdb > /dev/null
+      - name: Build the test extension of godot-cpp
+        run: cd thirdparty/godot-cpp/test && scons platform=linux target=editor -j4 > /dev/null && ls project/bin
+      - name: Build upstream (no fork changes)
+        run: |
+          git worktree add ../upstream 5c13111d
+          cd ../upstream && GODOT_CPP_PATH="$GITHUB_WORKSPACE/thirdparty/godot-cpp" scons platform=linux target=editor -j4 > /dev/null
+          ls project/addons/zylann.voxel/bin
+      - name: Import
+        run: |
+          mkdir -p mini/bin
+          cp thirdparty/godot-cpp/test/project/bin/libgdexample.linux.editor.x86_64.so mini/bin/
+          printf 'config_version=5\n\n[application]\n\nconfig/name="Mini"\n' > mini/project.godot
+          printf '[configuration]\n\nentry_symbol = "example_library_init"\ncompatibility_minimum = "4.4"\n\n[libraries]\n\nlinux.debug.x86_64 = "res://bin/libgdexample.linux.editor.x86_64.so"\n' > mini/example.gdextension
+          cp -r mini none && rm none/example.gdextension
+          cp -r ../upstream/project up
+          cp up/addons/zylann.voxel/voxel.gdextension-release up/addons/zylann.voxel/voxel.gdextension
+          for g in "$RUNNER_TEMP"/godot/*; do for p in none mini up; do for i in 1 2 3 4; do
+            rm -rf run ~/.cache/godot; cp -r $p run
+            s=0; timeout 300 "$g" --headless --path run --import > log 2>&1 || s=$?
+            s2=0; timeout 300 "$g" --headless --path run --import > log2 2>&1 || s2=$?
+            echo "RESULT $(basename $g) $p run $i: first import exit $s, second import exit $s2"
+          done; done; done
+          rm -rf run; cp -r mini run
+          gdb -batch -ex 'handle SIG34 nostop' -ex run -ex bt -ex 'x/i $pc' -ex 'p $_siginfo._sifields._sigfault' --args "$(ls "$RUNNER_TEMP"/godot/* | tail -1)" --headless --path run --import 2>&1 | tail -40
