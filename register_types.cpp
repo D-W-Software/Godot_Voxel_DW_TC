@@ -119,8 +119,6 @@
 #include "editor/graph/graph_nodes_doc_tool.h"
 #include "editor/graph/voxel_graph_editor_node_preview.h"
 #include "editor/graph/voxel_graph_editor_plugin.h"
-#include "editor/instance_library/control_sizer.h"
-
 #include "editor/instancer/voxel_instancer_editor_plugin.h"
 #include "editor/multipass/voxel_generator_multipass_editor_plugin.h"
 #include "editor/spot_noise/spot_noise_editor_plugin.h"
@@ -133,6 +131,7 @@
 #endif
 
 #ifdef VOXEL_ENABLE_INSTANCER
+#include "editor/instance_library/control_sizer.h"
 #include "editor/instance_library/voxel_instance_library_editor_plugin.h"
 #include "editor/instance_library/voxel_instance_library_list_editor.h"
 #include "editor/instance_library/voxel_instance_library_multimesh_item_editor_plugin.h"
@@ -467,7 +466,6 @@ void initialize_voxel_module(ModuleInitializationLevel p_level) {
 		ClassDB::register_internal_class<ZN_ModelViewer>();
 		ClassDB::register_internal_class<ZN_EditorPropertyAABBMinMax>();
 		ClassDB::register_internal_class<ZN_EditorPropertyTextChangeOnSubmit>();
-		ClassDB::register_internal_class<ZN_ControlSizer>();
 
 		ClassDB::register_internal_class<ZN_FastNoiseLiteEditorPlugin>();
 		ClassDB::register_internal_class<ZN_FastNoiseLiteEditorInspectorPlugin>();
@@ -518,6 +516,7 @@ void initialize_voxel_module(ModuleInitializationLevel p_level) {
 #endif
 
 #ifdef VOXEL_ENABLE_INSTANCER
+		ClassDB::register_internal_class<ZN_ControlSizer>();
 		ClassDB::register_internal_class<VoxelInstancerEditorPlugin>();
 		ClassDB::register_internal_class<VoxelInstancerStatView>();
 

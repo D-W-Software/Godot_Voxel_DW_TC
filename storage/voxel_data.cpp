@@ -835,7 +835,10 @@ void VoxelData::update_lods(Span<const Vector3i> modified_lod0_blocks, StdVector
 		dst_lod0.resize(modified_lod0_blocks.size());
 		// TODO Could use std::copy, but I'm unsure if Vector3i will be considered "trivial" enough for the copy to get
 		// optimized as a memcpy/memmove. Needs to be checked, and if possible should write a test for it.
-		memcpy(dst_lod0.data(), modified_lod0_blocks.data(), dst_lod0.size() * sizeof(Vector3i));
+		// The pointers can be null when there are no blocks, which `memcpy` doesn't allow even if the size is 0.
+		if (dst_lod0.size() > 0) {
+			memcpy(dst_lod0.data(), modified_lod0_blocks.data(), dst_lod0.size() * sizeof(Vector3i));
+		}
 	}
 	{
 		Lod &data_lod0 = _lods[0];

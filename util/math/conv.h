@@ -6,26 +6,31 @@
 #include "../godot/core/vector2i.h"
 #include "../godot/core/vector3.h"
 #include "../godot/core/vector3i.h"
+#include "funcs.h"
 #include "transform3f.h"
 #include "vector2f.h"
 #include "vector3d.h"
 #include "vector3f.h"
 #include "vector3i16.h"
 #include <limits>
+#include <type_traits>
 
 namespace zylann {
 
 // Explicit conversion methods. Not in respective files because it would cause circular dependencies.
 
+// Converting floating point vectors to integer vectors truncates towards zero. Coordinates that don't fit in 32 bits
+// become the nearest integer that fits, and NaN becomes 0.
+
 // Godot => Godot
 // Note, in Godot modules there are implicit conversions. But I dont like implicit.
 
 inline Vector2i to_vec2i(const Vector2 v) {
-	return Vector2i(v.x, v.y);
+	return Vector2i(math::to_int32_saturated(v.x), math::to_int32_saturated(v.y));
 }
 
 inline Vector3i to_vec3i(Vector3 v) {
-	return Vector3i(v.x, v.y, v.z);
+	return Vector3i(math::to_int32_saturated(v.x), math::to_int32_saturated(v.y), math::to_int32_saturated(v.z));
 }
 
 inline Vector3 to_vec3(const Vector3i v) {
@@ -82,12 +87,20 @@ inline Vector2 to_vec2(const Vector2T<T> v) {
 
 template <typename T>
 inline Vector2i to_vec2i(const Vector2T<T> v) {
-	return Vector2i(v.x, v.y);
+	if constexpr (std::is_floating_point<T>::value) {
+		return Vector2i(math::to_int32_saturated(v.x), math::to_int32_saturated(v.y));
+	} else {
+		return Vector2i(v.x, v.y);
+	}
 }
 
 template <typename T>
 inline Vector3i to_vec3i(const Vector3T<T> v) {
-	return Vector3i(v.x, v.y, v.z);
+	if constexpr (std::is_floating_point<T>::value) {
+		return Vector3i(math::to_int32_saturated(v.x), math::to_int32_saturated(v.y), math::to_int32_saturated(v.z));
+	} else {
+		return Vector3i(v.x, v.y, v.z);
+	}
 }
 
 template <typename T>
@@ -128,23 +141,43 @@ inline bool can_convert_to_i16(Vector3i p) {
 namespace math {
 
 inline Vector3i floor_to_int(const Vector3 &f) {
-	return Vector3i(Math::floor(f.x), Math::floor(f.y), Math::floor(f.z));
+	return Vector3i(
+			to_int32_saturated(Math::floor(f.x)),
+			to_int32_saturated(Math::floor(f.y)),
+			to_int32_saturated(Math::floor(f.z))
+	);
 }
 
 inline Vector3i floor_to_int(const Vector3f &f) {
-	return Vector3i(Math::floor(f.x), Math::floor(f.y), Math::floor(f.z));
+	return Vector3i(
+			to_int32_saturated(Math::floor(f.x)),
+			to_int32_saturated(Math::floor(f.y)),
+			to_int32_saturated(Math::floor(f.z))
+	);
 }
 
 inline Vector3i round_to_int(const Vector3 &f) {
-	return Vector3i(Math::round(f.x), Math::round(f.y), Math::round(f.z));
+	return Vector3i(
+			to_int32_saturated(Math::round(f.x)),
+			to_int32_saturated(Math::round(f.y)),
+			to_int32_saturated(Math::round(f.z))
+	);
 }
 
 inline Vector3i ceil_to_int(const Vector3 &f) {
-	return Vector3i(Math::ceil(f.x), Math::ceil(f.y), Math::ceil(f.z));
+	return Vector3i(
+			to_int32_saturated(Math::ceil(f.x)),
+			to_int32_saturated(Math::ceil(f.y)),
+			to_int32_saturated(Math::ceil(f.z))
+	);
 }
 
 inline Vector3i ceil_to_int(const Vector3f &f) {
-	return Vector3i(Math::ceil(f.x), Math::ceil(f.y), Math::ceil(f.z));
+	return Vector3i(
+			to_int32_saturated(Math::ceil(f.x)),
+			to_int32_saturated(Math::ceil(f.y)),
+			to_int32_saturated(Math::ceil(f.z))
+	);
 }
 
 } // namespace math

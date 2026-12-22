@@ -1038,7 +1038,10 @@ void VoxelBuffer::transform(const math::OrthoBasis &basis) {
 	}
 
 	const size_t volume = get_volume();
-	Vector3i trans_origin;
+	// Channels must all be transformed from the original size, so `_size` is only changed after the loop. The new size
+	// and origin are the same for every channel. They are also needed when no channel has data to transform.
+	Vector3i trans_size;
+	Vector3i trans_origin = get_3d_array_transform_origin(basis, _size, &trans_size);
 
 	for (Channel &channel : _channels) {
 		if (channel.compression == VoxelBuffer::COMPRESSION_UNIFORM) {
@@ -1049,20 +1052,21 @@ void VoxelBuffer::transform(const math::OrthoBasis &basis) {
 #endif
 		switch (channel.depth) {
 			case VoxelBuffer::DEPTH_8_BIT:
-				_size = transform_channel<uint8_t>(Span<uint8_t>(channel.data, volume), _size, basis, trans_origin);
+				trans_size =
+						transform_channel<uint8_t>(Span<uint8_t>(channel.data, volume), _size, basis, trans_origin);
 				break;
 			case VoxelBuffer::DEPTH_16_BIT:
-				_size = transform_channel<uint16_t>(
+				trans_size = transform_channel<uint16_t>(
 						Span<uint16_t>(reinterpret_cast<uint16_t *>(channel.data), volume), _size, basis, trans_origin
 				);
 				break;
 			case VoxelBuffer::DEPTH_32_BIT:
-				_size = transform_channel<uint32_t>(
+				trans_size = transform_channel<uint32_t>(
 						Span<uint32_t>(reinterpret_cast<uint32_t *>(channel.data), volume), _size, basis, trans_origin
 				);
 				break;
 			case VoxelBuffer::DEPTH_64_BIT:
-				_size = transform_channel<uint64_t>(
+				trans_size = transform_channel<uint64_t>(
 						Span<uint64_t>(reinterpret_cast<uint64_t *>(channel.data), volume), _size, basis, trans_origin
 				);
 				break;
@@ -1071,6 +1075,8 @@ void VoxelBuffer::transform(const math::OrthoBasis &basis) {
 				break;
 		}
 	}
+
+	_size = trans_size;
 
 	if (_voxel_metadata.size() > 0) {
 		_voxel_metadata.remap_keys_unchecked([basis, trans_origin](Vector3i pos) {
