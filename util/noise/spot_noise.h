@@ -142,6 +142,12 @@ inline bool box_intersects(Vector3f a_min, Vector3f a_max, Vector3f b_min, Vecto
 	return true;
 }
 
+// Tells if cells can be checked one by one along an axis, given the first and last cell. The coordinates must fit in
+// integers, otherwise loops could never end. Checked as floats, because integers could overflow.
+inline bool can_check_cells(const float cell_min, const float cell_max, const float max_count) {
+	return math::fits_in_int32(cell_min) && math::fits_in_int32(cell_max) && cell_max - cell_min < max_count;
+}
+
 inline math::Interval spot_noise_2d_range(
 		math::Interval2 pos,
 		float cell_size,
@@ -151,6 +157,11 @@ inline math::Interval spot_noise_2d_range(
 ) {
 	vec2 min_cell_origin_norm = math::floor(vec2(pos.x.min, pos.y.min) / cell_size);
 	vec2 max_cell_origin_norm = math::floor(vec2(pos.x.max, pos.y.max) / cell_size);
+
+	if (!can_check_cells(min_cell_origin_norm.x, max_cell_origin_norm.x, 10.f) ||
+		!can_check_cells(min_cell_origin_norm.y, max_cell_origin_norm.y, 10.f)) {
+		return math::Interval(0, 1);
+	}
 
 	ivec2 min_cell_origin_norm_i = to_vec2i(min_cell_origin_norm);
 	ivec2 max_cell_origin_norm_i = to_vec2i(max_cell_origin_norm);
@@ -197,6 +208,12 @@ inline math::Interval spot_noise_3d_range(
 ) {
 	vec3 min_cell_origin_norm = math::floor(vec3(pos.x.min, pos.y.min, pos.z.min) / cell_size);
 	vec3 max_cell_origin_norm = math::floor(vec3(pos.x.max, pos.y.max, pos.z.max) / cell_size);
+
+	if (!can_check_cells(min_cell_origin_norm.x, max_cell_origin_norm.x, 30.f) ||
+		!can_check_cells(min_cell_origin_norm.y, max_cell_origin_norm.y, 30.f) ||
+		!can_check_cells(min_cell_origin_norm.z, max_cell_origin_norm.z, 30.f)) {
+		return math::Interval(0, 1);
+	}
 
 	ivec3 min_cell_origin_norm_i = to_vec3i(min_cell_origin_norm);
 	ivec3 max_cell_origin_norm_i = to_vec3i(max_cell_origin_norm);

@@ -3,6 +3,7 @@
 #include "../../util/math/conv.h"
 #include "../../util/math/funcs.h"
 #include "../../util/math/vector3i.h"
+#include "../../util/noise/spot_noise.h"
 #include "../../util/testing/test_macros.h"
 #include <limits>
 
@@ -101,6 +102,35 @@ void test_float_vector_to_int_conversions() {
 	ZN_TEST_ASSERT(math::ceil_to_int(invalid) == expected);
 	ZN_TEST_ASSERT(math::ceil_to_int(invalid_f) == expected);
 	ZN_TEST_ASSERT(math::round_to_int(invalid) == expected);
+}
+
+void test_spot_noise_range_far_away() {
+	using namespace math;
+	const float infinity = std::numeric_limits<float>::infinity();
+	const Interval size = Interval::from_single_value(1.f);
+	const Interval close(1.f, 2.f);
+	// Cells that don't fit in integers: these must end, and the result is unknown
+	const Interval far_intervals[] = {
+		Interval(1e12f, 2e12f),		  Interval::from_single_value(1e12f), Interval::from_single_value(-1e12f),
+		Interval(infinity, infinity), Interval(-infinity, infinity),	  Interval(-1e12f, 1e12f)
+	};
+	for (const Interval &a : far_intervals) {
+		const Interval results[] = {
+			SpotNoise::spot_noise_2d_range(Interval2{ a, close }, 10.f, size, 0.5f, 131),
+			SpotNoise::spot_noise_2d_range(Interval2{ a, a }, 10.f, size, 0.5f, 131),
+			SpotNoise::spot_noise_3d_range(Interval3{ close, a, close }, 10.f, size, 0.5f, 131),
+			SpotNoise::spot_noise_3d_range(Interval3{ a, a, a }, 10.f, size, 0.5f, 131),
+		};
+		for (const Interval &r : results) {
+			ZN_TEST_ASSERT(r.min == 0.f && r.max == 1.f);
+		}
+	}
+	// Without jitter, spots are at the center of cells, so the corner of a cell has none
+	const Interval corner(0.f, 0.5f);
+	const Interval r2 = SpotNoise::spot_noise_2d_range(Interval2{ corner, corner }, 10.f, size, 0.f, 131);
+	const Interval r3 = SpotNoise::spot_noise_3d_range(Interval3{ corner, corner, corner }, 10.f, size, 0.f, 131);
+	ZN_TEST_ASSERT(r2.min == 0.f && r2.max == 0.f);
+	ZN_TEST_ASSERT(r3.min == 0.f && r3.max == 0.f);
 }
 
 void test_arithmetic_lshift() {

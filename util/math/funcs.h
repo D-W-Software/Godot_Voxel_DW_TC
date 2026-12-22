@@ -505,14 +505,20 @@ inline constexpr int32_t arithmetic_lshift(int32_t a, unsigned int b) {
 	return static_cast<int32_t>(static_cast<uint32_t>(a) << b);
 }
 
+// Tells if `static_cast` to a 32-bit integer is defined for that number. It is not for NaN.
+template <typename T>
+inline constexpr bool fits_in_int32(const T x) {
+	static_assert(std::is_floating_point<T>::value);
+	// Both bounds are powers of two, so they are exact with any floating point type (the maximum integer isn't)
+	return x >= T(-2147483648.0) && x < T(2147483648.0);
+}
+
 // Converts to a 32-bit integer like `static_cast` does (truncates towards zero), but also accepts numbers that don't
 // fit, for which `static_cast` is undefined: they become the nearest integer that fits, and NaN becomes 0.
 template <typename T>
 inline constexpr int32_t to_int32_saturated(const T x) {
-	static_assert(std::is_floating_point<T>::value);
-	// Both bounds are powers of two, so they are exact with any floating point type (the maximum integer isn't).
 	// Numbers that fit are the common case, so they are tested first. NaN fails every comparison.
-	if (x >= T(-2147483648.0) && x < T(2147483648.0)) {
+	if (fits_in_int32(x)) {
 		return static_cast<int32_t>(x);
 	}
 	if (x > T(0)) {

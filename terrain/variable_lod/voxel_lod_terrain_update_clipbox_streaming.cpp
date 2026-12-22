@@ -3,6 +3,7 @@
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
 #include "../../util/string/format.h"
+#include "../viewer_position.h"
 #include "voxel_lod_terrain_update_task.h"
 
 // #include <fstream>
@@ -223,10 +224,11 @@ void process_viewers(
 		paired_viewer.prev_state = paired_viewer.state;
 
 		{
-			const int view_distance_voxels_h =
-					static_cast<int>(static_cast<float>(viewer.view_distances.horizontal) * view_distance_scale);
+			const int view_distance_voxels_h = math::to_int32_saturated(
+					static_cast<float>(viewer.view_distances.horizontal) * view_distance_scale
+			);
 			const int view_distance_voxels_v =
-					static_cast<int>(static_cast<float>(viewer.view_distances.vertical) * view_distance_scale);
+					math::to_int32_saturated(static_cast<float>(viewer.view_distances.vertical) * view_distance_scale);
 
 			paired_viewer.state.view_distance_voxels.horizontal =
 					math::min(view_distance_voxels_h, static_cast<int>(volume_settings.view_distance_voxels));
@@ -244,7 +246,7 @@ void process_viewers(
 
 		const Vector3 local_position = world_to_local_transform.xform(viewer.world_position);
 
-		paired_viewer.state.local_position_voxels = math::floor_to_int(local_position);
+		paired_viewer.state.local_position_voxels = get_viewer_position_in_voxels(local_position);
 		paired_viewer.state.requires_collisions = viewer.require_collisions && can_mesh;
 		paired_viewer.state.requires_visuals = viewer.require_visuals && can_mesh;
 

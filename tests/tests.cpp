@@ -68,6 +68,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_to_int32_saturated);
 	VOXEL_TEST(test_float_vector_to_int_conversions);
 	VOXEL_TEST(test_arithmetic_lshift);
+	VOXEL_TEST(test_spot_noise_range_far_away);
 	VOXEL_TEST(test_color8_from_color);
 	VOXEL_TEST(test_int32_to_string_base10);
 	VOXEL_TEST(test_string_base10_to_int32);
@@ -160,6 +161,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_blocky_connectivity);
 	VOXEL_TEST(test_blocky_connectivity_bench);
 	VOXEL_TEST(test_mesh_block_visibility_flood);
+	VOXEL_TEST(test_mesh_block_visibility_flood_far_seeds);
 	VOXEL_TEST(test_mesh_block_visibility_flood_bench);
 	VOXEL_TEST(test_mesh_block_visibility_incremental);
 	VOXEL_TEST(test_threaded_task_runner_misc);
