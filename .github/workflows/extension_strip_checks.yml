@@ -3,7 +3,7 @@
 name: ✂ Extension Strip Checks
 on:
   push:
-    branches: [ dev, master ]
+    branches: [ dev, master, 'feat/77-**' ] # TODO temporary
   pull_request:
     branches: [ dev, 'release/**' ]
   workflow_dispatch:
@@ -65,6 +65,18 @@ jobs:
         #   SCONS_CACHE: ${{ github.workspace }}/.scons-cache/
         run: |
           scons target=editor platform=linux arch=x86_64 dev_build=no verbose=yes use_llvm=yes ${{ matrix.sconsflags }}
+
+      # Linux links a shared library even when it references symbols that no source defines, unlike Windows.
+      # `ldd -r` reports them, for example when a class is registered but its source is only compiled with a feature.
+      - name: Check undefined symbols
+        shell: bash
+        run: |
+          ldd -r project/addons/zylann.voxel/bin/libvoxel.linux.editor.x86_64.so 2>&1 | c++filt | tee symbols.log
+          test "${PIPESTATUS[0]}" -eq 0
+          if grep -i "undefined symbol" symbols.log; then
+            echo "::error::The library references symbols that are not defined, so it cannot link on Windows"
+            exit 1
+          fi
 
       - name: Print
         run: |
