@@ -14,7 +14,9 @@ implicit-integer-sign-change:thirdparty/icu4c/common/unistr.cpp
 # Coordinates, sizes or settings that are too large or negative:
 float-cast-overflow:modules/voxel/*thirdparty/fast_noise/FastNoiseLite.h
 signed-integer-overflow:modules/voxel/*thirdparty/fast_noise/FastNoiseLite.h
+shift-base:modules/voxel/*thirdparty/fast_noise/FastNoiseLite.h
 signed-integer-overflow:modules/voxel/*util/noise/spot_noise.h
+float-cast-overflow:modules/voxel/*util/math/conv.h
 shift-base:modules/voxel/*util/math/vector3i.h
 shift-exponent:modules/voxel/meshers/blocky/voxel_mesher_blocky.cpp
 float-cast-overflow:modules/voxel/terrain/voxel_viewer.cpp

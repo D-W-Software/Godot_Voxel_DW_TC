@@ -162,7 +162,6 @@ jobs:
         run: |
           wget -nv https://github.com/qarmin/Qarminer/releases/download/reproducer/find_minimal_godot_crash_0.1.0 -O reproducer
           chmod +x ./reproducer
-          strings reproducer | grep -aE "CRASH_FOUND|crash_reproduce" | cut -c1-1500 # TEMPORARY
 
       # 960 seconds - Hard timeout time, controlled by OS/timeout app
       # 600 seconds - Timeout controlled by Fuzzer app(certain functions may freeze Godot, so this is not reliable method, so using also method from above with little bigger timeout value)
@@ -176,29 +175,30 @@ jobs:
 
       # HEADLESS
       - name: Run fuzzer Headless
+        id: fuzz-headless
         run: |
           UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 960 xvfb-run bin/${{ env.GODOT_BINARY_NAME }} FunctionExecutor.tscn 600 --headless --path fuzzer 2>&1 | tee sanitizers_log_headless.txt || true
           echo "================================== Headless" | tee -a sanitizers_log_tails.txt results_connected.txt
           grep -a ": runtime error: " sanitizers_log_headless.txt | sort -u >> sanitizers_log_tails.txt || true
           tail -n 200 sanitizers_log_headless.txt >> sanitizers_log_tails.txt
+          python3 modules/voxel/misc/check_ci_log.py sanitizers_log_headless.txt || echo "problem=$?" >> "$GITHUB_OUTPUT"
           mv fuzzer/results.txt . || true
           cat results.txt >> results_connected.txt || true
 
-      # Without a crash the reproducer stops after its first attempt.
-      # If it cannot reduce a crash, the unreduced list of functions is stored instead.
+      # Reduces the calls of the last round to the ones that cause the problem, and writes crash_reproduce.gd and
+      # CRASH_FOUND. If it fails, all calls are stored instead.
+      # Only for crashes, leaks and timeouts: it does not look for undefined behavior (57), and with GLES3 it also
+      # reports the rendering resources that Godot leaks in runs without a problem.
       - name: Run reproducer Headless
+        if: steps.fuzz-headless.outputs.problem != '' && steps.fuzz-headless.outputs.problem != '57'
         run: |
           echo "extends Node" > temp.txt
           echo "func _process(delta):" >> temp.txt
           if [ -f results.txt ]; then
             cat temp.txt results.txt > fuzzer/Node.gd.test
-            cp fuzzer/Node.gd.test unreduced.gd
+            cp fuzzer/Node.gd.test fuzzer_calls.gd
             UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/${{ env.GODOT_BINARY_NAME }} 60_50 fuzzer --headless || true
-            ls -la . fuzzer # TEMPORARY
-            mv fuzzer/CRASH_FOUND fuzzer/crash_reproduce.gd . || true
-            if [ ! -f crash_reproduce.gd ] && grep -qaE "Program crashed with signal|ERROR: AddressSanitizer:" sanitizers_log_headless.txt; then
-              cp unreduced.gd crash_reproduce.gd
-            fi
+            if [ ! -f crash_reproduce.gd ]; then cp fuzzer_calls.gd crash_reproduce.gd; fi
           fi
 
       - name: Store reproducer Headless
@@ -210,33 +210,34 @@ jobs:
 
       - name: Clear data before next run
         run: |
-          rm -f results.txt crash_reproduce.gd unreduced.gd
+          rm -f results.txt crash_reproduce.gd fuzzer_calls.gd
 
       # GLES 3
       - name: Run fuzzer GLES3
+        id: fuzz-gles3
         run: |
           UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 960 xvfb-run bin/${{ env.GODOT_BINARY_NAME }} FunctionExecutor.tscn 600 --rendering-driver opengl3 --audio-driver Dummy --path fuzzer 2>&1 | tee sanitizers_log_gles3.txt || true
           echo "================================== GLES3" | tee -a sanitizers_log_tails.txt results_connected.txt
           grep -a ": runtime error: " sanitizers_log_gles3.txt | sort -u >> sanitizers_log_tails.txt || true
           tail -n 200 sanitizers_log_gles3.txt >> sanitizers_log_tails.txt
+          python3 modules/voxel/misc/check_ci_log.py sanitizers_log_gles3.txt || echo "problem=$?" >> "$GITHUB_OUTPUT"
           mv fuzzer/results.txt . || true
           cat results.txt >> results_connected.txt || true
 
-      # Without a crash the reproducer stops after its first attempt.
-      # If it cannot reduce a crash, the unreduced list of functions is stored instead.
+      # Reduces the calls of the last round to the ones that cause the problem, and writes crash_reproduce.gd and
+      # CRASH_FOUND. If it fails, all calls are stored instead.
+      # Only for crashes, leaks and timeouts: it does not look for undefined behavior (57), and with GLES3 it also
+      # reports the rendering resources that Godot leaks in runs without a problem.
       - name: Run reproducer GLES3
+        if: steps.fuzz-gles3.outputs.problem != '' && steps.fuzz-gles3.outputs.problem != '57'
         run: |
           echo "extends Node" > temp.txt
           echo "func _process(delta):" >> temp.txt
           if [ -f results.txt ]; then
             cat temp.txt results.txt > fuzzer/Node.gd.test
-            cp fuzzer/Node.gd.test unreduced.gd
+            cp fuzzer/Node.gd.test fuzzer_calls.gd
             UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/${{ env.GODOT_BINARY_NAME }} 60_50 fuzzer --rendering-driver opengl3 --audio-driver Dummy || true
-            ls -la . fuzzer # TEMPORARY
-            mv fuzzer/CRASH_FOUND fuzzer/crash_reproduce.gd . || true
-            if [ ! -f crash_reproduce.gd ] && grep -qaE "Program crashed with signal|ERROR: AddressSanitizer:" sanitizers_log_gles3.txt; then
-              cp unreduced.gd crash_reproduce.gd
-            fi
+            if [ ! -f crash_reproduce.gd ]; then cp fuzzer_calls.gd crash_reproduce.gd; fi
           fi
 
       - name: Store reproducer GLES3
