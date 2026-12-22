@@ -49,3 +49,5 @@ StdString to_hex_table(Span<const uint8_t> data) {
 #endif
 
 } // namespace zylann
+
+static   int ruleset_test( ){return 0;}
