@@ -68,6 +68,8 @@ func _create_scene() -> void:
 	_terrain.mesher = mesher
 	_terrain.generate_collisions = true
 	_terrain.max_view_distance = 512
+	# After the node that applies finished tasks, so meshes requested in a frame are never applied in the same frame
+	_terrain.process_priority = 1
 	_terrain.bounds = AABB(Vector3.ONE * -EXTENT, Vector3.ONE * EXTENT * 2)
 	_terrain.mesh_block_entered.connect(func(p: Vector3i) -> void: _entered[p] = _entered.get(p, 0) + 1)
 	_terrain.mesh_block_exited.connect(func(p: Vector3i) -> void: _exited[p] = _exited.get(p, 0) + 1)
@@ -144,8 +146,7 @@ func _test_collision_viewer_returns() -> void:
 	_check(_exited.is_empty(), "mesh blocks do not exit while they have mesh viewers")
 
 	_viewer.requires_collisions = true
-	# The terrain sees the change during the first frame, and cannot have a new mesh before the second one
-	await process_frame
+	# The terrain sees the change during this frame, and cannot get a new mesh before the next one (see `process_priority`)
 	await process_frame
 	_check(not _is_ground_meshed(), "the ground is not meshed while its collision is disabled")
 	var frames := 0
