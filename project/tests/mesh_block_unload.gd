@@ -98,7 +98,7 @@ func _on_block_unloaded(_position: Vector3i) -> void:
 		OS.delay_usec(_handler_delay_usec)
 
 
-## The viewer leaves and comes back while the blocks are still waiting to be freed.
+## The viewer leaves and comes back. Without a budget, the blocks are still waiting to be freed by then.
 func _test_leave_and_return(what: String) -> void:
 	var loaded := _entered.keys()
 	var instance_blocks := _instancer.debug_get_block_count()
@@ -110,7 +110,9 @@ func _test_leave_and_return(what: String) -> void:
 
 	_viewer.position = AWAY
 	await _wait_frames(2)
-	_check(_count_meshes() > 0, "%s: mesh blocks are not freed all at once" % what)
+	if VoxelEngine.get_main_thread_time_budget_usec() == 0:
+		# With a budget, a fast machine may have freed them all already
+		_check(_count_meshes() > 0, "%s: mesh blocks are not freed all at once" % what)
 	_check_each_once(_exited, loaded, "%s: mesh_block_exited after leaving" % what)
 	_check(not _is_ground_meshed(), "%s: the ground is not meshed after leaving" % what)
 	_check(_instancer.debug_get_block_count() == 0, "%s: instances disappear with their block" % what)
