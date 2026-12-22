@@ -51,6 +51,26 @@ int VoxelGeneratorScript::get_used_channels_mask() const {
 	return mask;
 }
 
+bool VoxelGeneratorScript::get_surface_heights(Vector2i origin, Vector2i size, Span<int32_t> out_heights) {
+	PackedInt32Array heights;
+	if (!GDVIRTUAL_CALL(_get_surface_heights, origin, size, heights)) {
+		// Not implemented: no hint
+		return false;
+	}
+	if (heights.size() == 0) {
+		return false;
+	}
+	ERR_FAIL_COND_V_MSG(
+			static_cast<size_t>(heights.size()) != out_heights.size(),
+			false,
+			"_get_surface_heights must return one height per column (size.x * size.y), or an empty array"
+	);
+	for (unsigned int i = 0; i < out_heights.size(); ++i) {
+		out_heights[i] = heights[i];
+	}
+	return true;
+}
+
 bool VoxelGeneratorScript::is_runnable() const {
 	Ref<Script> my_script = get_script();
 	if (my_script.is_null()) {
@@ -65,6 +85,7 @@ bool VoxelGeneratorScript::is_runnable() const {
 void VoxelGeneratorScript::_bind_methods() {
 	GDVIRTUAL_BIND(_generate_block, "out_buffer", "origin_in_voxels", "lod");
 	GDVIRTUAL_BIND(_get_used_channels_mask);
+	GDVIRTUAL_BIND(_get_surface_heights, "origin", "size");
 }
 
 } // namespace zylann::voxel

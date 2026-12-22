@@ -162,11 +162,8 @@ void VoxelEngine::try_initialize_gpu_features() {
 			"Auto-detected threaded graphics resource building: {}", _threaded_graphics_resource_building_enabled
 	));
 
-#ifdef VOXEL_ENABLE_GPU
-	if (_gpu_task_runner.is_running() == false) {
-		_gpu_task_runner.start();
-	}
-#endif
+	// Fork patch: the GPU task runner is no longer started here but by the first GPU task (see
+	// `ensure_gpu_task_runner_started`)
 }
 
 void VoxelEngine::wait_and_clear_all_tasks(bool warn) {
@@ -327,7 +324,27 @@ void VoxelEngine::push_async_io_tasks(Span<zylann::IThreadedTask *> tasks) {
 
 #ifdef VOXEL_ENABLE_GPU
 void VoxelEngine::push_gpu_task(IGPUTask *task) {
+	ensure_gpu_task_runner_started();
 	_gpu_task_runner.push(task);
+}
+
+// Fork patch: starts the GPU task runner the first time it is needed instead of when the first terrain is processed.
+// Its thread creates a local RenderingDevice, and doing so while the main thread renders a frame could deadlock both
+// threads (seen on Windows with Vulkan: `create_local_rendering_device` never returned and the main thread blocked
+// in the same frame). Projects that use no GPU feature no longer create that device at all.
+// Can be called from any thread. The runner is started at most once (not again after `stop` on shutdown).
+void VoxelEngine::ensure_gpu_task_runner_started() {
+	if (_gpu_task_runner_started) {
+		return;
+	}
+	MutexLock mlock(_gpu_task_runner_start_mutex);
+	if (_gpu_task_runner_started) {
+		return;
+	}
+	if (_gpu_task_runner.is_running() == false) {
+		_gpu_task_runner.start();
+	}
+	_gpu_task_runner_started = true;
 }
 
 uint32_t VoxelEngine::get_pending_gpu_tasks_count() const {

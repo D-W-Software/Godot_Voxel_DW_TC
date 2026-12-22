@@ -1,0 +1,232 @@
+# D-W-Software fork of godot_voxel
+
+This is D-W-Software's fork of [Zylann/godot_voxel](https://github.com/Zylann/godot_voxel), built as a GDExtension
+(`addons/zylann.voxel`) or as an engine module. It is upstream plus a small set of patches, listed at the end of
+this file. Keep it that way: no reformatting or unrelated refactors, so merging upstream stays cheap. The patches are
+generic engine features and fixes: nothing game-specific lives here.
+
+- **Upstream base:** `5c13111d4589f0a2b0ea7fb07837776ab714230b` (Zylann/godot_voxel `master`, 2026-12-11).
+- **Branches:** work goes into `dev` through pull requests; `master` gets `dev` through the release pull request.
+
+## Building locally (Windows)
+
+Needs Visual Studio 2026 with the "Desktop development with C++" workload, Python (`py`), Git and SCons
+(`py -m pip install scons`).
+
+The build needs the godot-cpp sources. `SConstruct` finds them through the `GODOT_CPP_PATH` environment variable;
+the fork keeps them in `thirdparty/godot-cpp` (ignored by git), at the commit CI uses
+(`PINNED` in `.github/actions/godot-cpp/action.yml`):
+
+```sh
+git clone https://github.com/godotengine/godot-cpp thirdparty/godot-cpp
+git -C thirdparty/godot-cpp checkout b4ce22a76b56bb5f734a5161d6105eb4b8d1021d
+```
+
+Then, from the repository root (Git Bash; in PowerShell set `$env:GODOT_CPP_PATH = "thirdparty/godot-cpp"` first):
+
+```sh
+GODOT_CPP_PATH=thirdparty/godot-cpp scons platform=windows target=editor -j8
+```
+
+(`py -m SCons` works too if `scons` is not on `PATH`.) A first build takes about 20 minutes; it writes
+`project/addons/zylann.voxel/bin/libvoxel.windows.editor.x86_64.dll`. Use `target=template_release` for the release
+library. To try it in a project, copy the `.dll` into its `addons/zylann.voxel/bin/`.
+
+## Unit tests
+
+The tests in `tests/` are compiled in with `voxel_tests=yes` and run inside Godot, by the test scene
+`project/tests/runner.tscn` (it calls `VoxelEngine.run_tests()`). A failed assertion crashes Godot, so a non-zero
+exit code means a failure; a passing run prints `------------ Voxel tests end -------------`.
+
+```sh
+GODOT_CPP_PATH=thirdparty/godot-cpp scons platform=windows target=editor voxel_tests=yes -j8
+# project/addons/zylann.voxel/voxel.gdextension is upstream's dev setup (dev_build library names): use the release one
+cp project/addons/zylann.voxel/voxel.gdextension-release project/addons/zylann.voxel/voxel.gdextension
+"<godot.exe>" --headless --path project --import
+"<godot.exe>" --headless --path project res://tests/runner.tscn --quit-after 60 -- \
+    --exclude=test_normalmap_render_gpu,test_voxel_buffer_metadata_gd,test_block_serializer_stream_peer
+git checkout project/   # undo the copy and the import files Godot rewrote; delete the new *.import files too
+```
+
+After `--`, `--include=a,b` runs only those tests and `--exclude=a,b` skips them (fork addition to
+`project/tests/runner.gd`). The other 101 tests pass on Windows with Godot 4.8-stable.
+
+In CI the `test` job of `extension_builds.yml` does the same on `windows-latest`, with the Windows editor build
+(`libvoxel-windows-x86_64-single-editor`) and the Godot 4.8-stable win64 console executable.
+
+`project/tests/occlusion_culling.gd` is a scene test of `VoxelTerrain.occlusion_culling_enabled` (a closed cave
+below the camera is hidden, a cave seen through a shaft is shown); the CI test job runs it after the unit tests:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/occlusion_culling.gd   # prints OCCLUSION CULLING OK, exit code 0
+```
+
+### Known failing tests
+
+Each of these is a follow-up issue to open; drop a test from the lists (here and in `extension_builds.yml`) once
+it is fixed.
+
+- `test_normalmap_render_gpu` (excluded): needs a GPU, which `--headless` does not have (times out).
+- `test_voxel_buffer_metadata_gd` (excluded): fails in the extension build at the upstream base, on
+  `vb2->get_buffer().equals(vb->get_buffer())` (`tests/voxel/test_voxel_buffer.cpp:262`).
+- `test_block_serializer_stream_peer` (excluded): fails in the extension build at the upstream base, on
+  `dst.size() == src_size`.
+- `test_region_file` and `test_voxel_stream_region_files` (not excluded; the reason CI runs on Windows): on
+  Linux (`ubuntu-22.04`) `test_region_file` cannot remove its test directory (`util/testing/test_directory.cpp:46`),
+  then `test_voxel_stream_region_files` traps on `test_dir.is_valid()`. They pass on Windows.
+
+### Viewer box changes
+
+`project/tests/viewer_box_change.gd` moves a `VoxelViewer` across mesh block lines over a generated, meshed terrain
+with collisions (slowly, diagonally, and one line per frame so loads get cancelled), prints the worst per-frame
+`time_detect_required_blocks` of `VoxelTerrain.get_statistics()` (the cost of the viewer box changes, queued unloads
+included), and checks that the loaded data blocks and meshed blocks at the far end and back at the start are exactly
+those of the first visit. The CI test job runs it; it prints `VIEWER BOX OK`:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/viewer_box_change.gd
+```
+
+### Light API test
+
+`project/tests/light_api.gd` lights a small `VoxelTerrain` over flat ground, places a light source in the air and
+removes it, and checks what `VoxelTool.get_voxel_light` reads around it after `VoxelTerrain.block_light_changed`
+(with the release `voxel.gdextension` copied as above; the CI test job runs it too):
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/light_api.gd   # prints "Light API test passed", exit code 0
+```
+
+### Light updates test
+
+`project/tests/light_updates.gd` checks that light follows library and mesher changes, that edits are not meshed before
+their light is computed, that light is not sent to multiplayer clients (two peers on localhost, UDP port 29571), and
+that mesh blocks hidden by occlusion culling keep casting shadows. `-- --only=library,edit,multiplayer,shadows` picks
+parts, which can run at the same time in separate processes. The CI test job runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/light_updates.gd   # prints "Light updates test passed", exit code 0
+```
+
+### Terrain benchmark
+
+`project/tests/terrain_bench.gd` measures a blocky `VoxelTerrain` (3D noise with overhangs and caves, one cube model,
+16-voxel mesh blocks, bounds Y -128..192, a shadowed sun) at view distance 320: at a point on the surface and in a cave
+after loading settles (120 frames each), then a 15 s straight flight at 40 m/s. It prints draw calls, triangles,
+objects, the main-thread time of the terrain's process (measured between two probe nodes), `time_occlusion_culling`,
+`occlusion_culled_blocks` and the shown mesh blocks. It needs a renderer (not `--headless`: draw calls are 0 there)
+and runs with upstream builds too (fork-only properties are set only if they exist). Run it with a wall-clock limit:
+
+```sh
+timeout 280 "<godot.exe>" --path project --rendering-method forward_plus --resolution 1280x720 \
+    -s res://tests/terrain_bench.gd -- --view 320 [--culling] [--gen-delay-us 3000] [--fly-seconds 15] [--dump <prefix>]
+```
+
+`--gen-delay-us N` makes each generated block N us slower (a stand-in for a generator written in script, so the
+flight is limited by generation); `--dump <prefix>` writes the names of the shown mesh blocks at the two
+static points, to diff two builds. `--decor` decorates the generator (light emitters and partly transparent blobs, in script), `--light` adds `--decor` and turns on `light_enabled` (terrain and mesher), `--check-light N` checks N voxels around each static point (each must equal max(its emission, neighbors' light minus opacity)), `--no-probe` drops the main-thread reads (16 `get_voxel` (+ `get_voxel_light` with `--light`) a frame around the camera, timed). It also prints stalls, the worst viewer box change, `process_light`, meshed blocks and a loading timeline. `--sqlite <file>` adds a `VoxelStreamSQLite`; with a slowed generator at view 192
+or more it did not finish loading within the limit with either build (upstream too); not investigated.
+
+**Draw calls against upstream (2026-12-16).** This benchmark, built at the upstream base
+5c13111d and at 8bcf1fa3 with culling off, finds none of the fork patches adding draws: the shown mesh blocks at both
+static points are the same blocks (diffed with `--dump`) and every number matches, with a fast generator and with a
+3 ms and a 15 ms slower one (static: 2475 / 2539 draw calls, 6116 / 6156 blocks, 0 empty mesh instances, one surface
+per block; flight 2185 vs 2174, 2161 vs 2163, 1703 vs 1720). No duplicate or empty mesh instances, queued unloads stay
+hidden, and the light patches do not change meshes when off. The upstream
+`return` in "Cancel missing blocks" (fixed by the skipped-mesh-blocks patch) never triggered here (no
+"never requested" message in `--verbose` runs); where it does, upstream stops requesting the blocks entering the view
+for that box change and leaves holes, so drawing those blocks is correct.
+
+**Occlusion culling cost (2026-12-16).** The first version rebuilt the grid from every mesh block, flooded it and
+visited every mesh block again whenever anything changed, which while streaming is every frame. Now the grid is kept up to date (see the patch line
+below). Benchmark above, view 320, culling on, 8bcf1fa3 -> this change (3 runs before, 2 after):
+
+| | before | after |
+|---|---|---|
+| surface / cave (static): draw calls, culled blocks | 761 / 748, 4461 / 4324 | the same |
+| flight, fast generator: culling avg / worst | 0.082 / 4.77 ms | 0.021 / 4.65 ms |
+| flight, generator +3 ms (streaming): culling avg / worst | 0.55-0.59 / 3.4-4.2 ms | 0.03-0.08 / 3.4-3.7 ms |
+| flight, generator +3 ms: terrain process avg / worst | 0.60-0.65 / 5.3-6.0 ms | 0.12-0.13 / 4.2-5.0 ms |
+
+The worst frames left are the full floods when the camera enters another block (about 40 000 cells at 320). A check
+run (not committed) that compared every frame of a flight with a full flood from scratch found no block hidden that
+should be shown, and on average 0.01 blocks a frame shown that a full flood would hide. Average draw calls in the
+flight vary with frame timing (the flight is timed by the clock while streaming): 650-680 before, 760-800 after, and
+720-730 vs 700 with that check slowing both to the same frame rate.
+
+**Light channel cost (2026-12-16).** With `light_enabled`, one lighting task at a time held a write lock over its whole
+area: at view 320 it took 8.3 s for 5320 blocks, then 2.2 s more for only 69 mesh blocks; the flight drew 196 draw calls
+(light off 2695), the terrain process peaked at 116.6 ms and a viewer box change at 22.6 ms. Parallel tasks alone made
+it worse (box changes up to 226 ms, read lock starvation of `VoxelData::view_area`). The fix is in the light patch line
+below: copies and short per-block locks, parallel regions, unlit blocks treated as missing (the sky flood per block went
+from about 33 000 to 1 600 voxels; about 0.3 ms a block instead of 0.7-4 ms). Final build, `--fly-seconds 15`,
+light off (`--decor`) vs on (`--light`), one run each:
+
+| | load ms | surface draws | flight draws | meshed avg | terrain process avg / max ms | worst frame ms (>25 ms) | worst box change ms | process_light avg / max ms | reads max ms |
+|---|---|---|---|---|---|---|---|---|---|
+| 96 off / on | 231 / 287 | 658 / 658 | 396 / 386 | 390 / 380 | 0.008 / 0.70, 0.012 / 0.72 | 1.7 / 2.6 (0 / 0) | 0.46 / 0.46 | - / 0.003 / 0.45 | 0.07 / 0.43 |
+| 320 off / on | 2223 / 4281 | 3066 / 3066 | 2702 / 2702 | 6200 / 6168 | 0.129 / 2.80, 0.315 / 5.09 | 11.2 / 22.4 (0 / 0) | 1.69 / 1.84 | - / 0.047 / 0.81 | 0.13 / 0.35 |
+| 320 culling off / on | 2250 / 4300 | 1048 / 1048 | 1030 / 1012 | 6195 / 6169 | 0.115 / 5.91, 0.255 / 4.77 | 17.9 / 17.9 (0 / 0) | 1.93 / 2.01 | - / 0.031 / 0.70 | 0.42 / 0.17 |
+| 320 generator +3 ms off / on | 17967 / 19441 | 3066 / 3066 | 2701 / 2695 | 5890 / 5368 | 0.140 / 3.08, 0.414 / 5.60 | 11.5 / 18.1 (0 / 0) | 1.92 / 1.99 | - / 0.173 / 0.80 | 0.17 / 0.05 |
+
+Light roughly doubles the initial load at 320 (lighting waits for the blocks above), costs 0.1-0.3 ms a frame of main
+thread on average and draws the same; with a generator 3 ms slower a block, the flight shows about 9% fewer meshed
+blocks (lighting trails generation). Worst frames vary by several ms between runs of the same build (an earlier 320
+light run: 14.2 ms). `--check-light 20000` found 0 wrong values at both static points. Decisions: blocks do not mesh
+before their light is final (they would mesh twice and flash dark), and upstream's `view_area` locking is unchanged.
+The view 96-192 runs used to freeze in their second frame (also at d9542e57): the GPU task runner deadlock (see its patch line).
+
+## CI and artifacts
+
+`.github/workflows/extension_ci.yml` runs on every push to `dev` and `master`, on pull requests into `dev` and
+`release/**`, and by hand. It calls `extension_builds.yml`, which builds `editor` and `template_release` for Windows
+x86_64, Linux x86_64 and arm64, Android arm64 and x86_64, with the unit tests compiled in, then runs the tests.
+
+The `test` job waits for the build matrix but needs only the Windows editor build: it
+runs even when another build failed, and fails if the `libvoxel-windows-x86_64-single-editor` artifact is missing.
+The `merge` job (the `libvoxel` artifact) needs every build of the run.
+
+Artifacts are kept 30 days: one per platform and target (`libvoxel-<platform>-<arch>-single-<target>`) and `libvoxel`
+with all of them. Download them by run id:
+
+```sh
+gh run list -R D-W-Software/Godot_Voxel_DW_TC --workflow extension_ci.yml --branch dev
+gh run download <run-id> -R D-W-Software/Godot_Voxel_DW_TC -n libvoxel
+```
+
+`extension_release.yml` (by hand) builds without tests and packages the addon as `GodotVoxelExtension`.
+
+`linux.yml` and `windows.yml` build a whole Godot with the voxel module, against the newest stable Godot.
+
+## Merging an upstream release
+
+```sh
+git remote add upstream https://github.com/Zylann/godot_voxel   # once
+git fetch upstream --tags
+git switch -c feat/<issue>-merge-upstream-<tag> origin/dev
+git merge <tag>          # or upstream/master
+```
+
+Resolve conflicts keeping each fork patch below (drop a patch upstream has taken, and its line here), update
+"Upstream base" above, check that the pinned godot-cpp still builds, build and run the tests as above, and open the
+pull request into `dev`. Never rebase `dev` or `master`.
+
+## Fork patches
+
+One line per patch: what, why, and whether it should go upstream.
+
+- CI keeps per-platform artifacts 30 days and runs the unit and scene tests with the Windows editor build; the test
+  runner takes `--include`/`--exclude`; `thirdparty/godot-cpp` and `doc_data.gen.cpp` ignored
+  (`.github/workflows/extension_builds.yml`, `project/tests/runner.gd`, `.gitignore`). Upstream: no (fork-specific).
+- `terrain/fixed_lod/voxel_terrain.cpp`: in the "Cancel missing blocks" loop, a block that was never requested no longer makes the update return early and skip the remaining blocks for that frame (`return` -> `continue`). Bug fix: send upstream.
+- `engine/voxel_engine_gd.cpp`: the `voxel/threads/*` project settings are read with `get_setting_with_override`, so feature-tag overrides such as `.mobile` apply. Bug fix: send upstream.
+- `engine/voxel_engine_gd.cpp`, `doc/classes/VoxelEngine.xml`: `VoxelEngine.get_main_thread_time_budget_usec` / `set_main_thread_time_budget_usec` are bound and documented, so scripts can change the main-thread time budget at runtime. Send upstream.
+- Mesh block connectivity (cave culling data): the blocky mesher flood fills each block's open voxels (anything but a full opaque cube) and stores which of its six faces see each other as a 15-bit mask, `VoxelMesher::Output::connectivity_mask`, kept on `VoxelMeshBlockVT` by `VoxelTerrain` at each remesh (`meshers/blocky/blocky_connectivity.*`, `voxel_mesher_blocky.cpp`, `voxel_mesher.h`, per-model opacity baked in `blocky_baked_library.h` / `voxel_blocky_library_base.cpp`, `voxel_terrain.cpp`, `voxel_mesh_block_vt.h`, `tests/voxel/test_blocky_connectivity.*`). Why: hiding blocks the camera cannot see through open space. Upstream: maybe, together with the hiding step (it is only useful with it).
+- Block light and sky light (`storage/voxel_light.*`, `terrain/fixed_lod/voxel_terrain.*`, `meshers/blocky/voxel_blocky_model*`, `meshers/blocky/blocky_baked_library.h`, `doc/classes/VoxelTerrain.xml`, `doc/classes/VoxelBlockyModel.xml`, `tests/voxel/test_voxel_light.*`): `VoxelBlockyModel.light_emission` / `light_opacity` (0-15; `VoxelBlockyModelEmpty` defaults to opacity 0) and `VoxelTerrain.light_enabled` (off by default; nothing runs when off). Light lives in `CHANNEL_DATA5` (sky light high 4 bits, block light low 4 bits) and is computed with breadth-first removal/addition queues on voxel threads, after a block loads (its meshing waits for it) and after edits (`post_edit_area`, so `VoxelTool` edits), relighting only what can change and remeshing the blocks whose light changed. Unloaded space above loaded blocks counts as open sky. Lighting runs in parallel tasks (up to half the voxel threads) over regions of 8x8 block columns whose footprints (2 blocks of padding) never overlap, so two tasks never write the same light; nearest blocks and edits first, at most 64 blocks a task, top down (a block waits for the block above while that one is loading or unlit; blocks not lit yet count as missing, not as dark). A task works on copies of the blocks it touches, taking each block's lock only to copy it and to write back a changed block, so voxel reads, meshing and viewer box changes never wait for light to spread. `block_light_changed` is emitted time-sliced (only if connected); `get_statistics()` has `light_*` keys and `meshed_blocks`. Why: with one task holding a write lock over its whole area, view 320 meshed 69 blocks in 2 s instead of 6000 and viewer box changes stalled up to 226 ms (see Terrain benchmark). **Light is recomputed, not saved:** `VoxelTerrain` saves blocks without the light channel and lights loaded blocks like generated ones, so saves stay small and light rules can change without migrating worlds. Why: caves lit by the world itself instead of a box around the player (`docs/voxel_engine_audit.md`). Upstream: maybe, as an optional feature; `VoxelLodTerrain` is not covered.
+- Light fixes (2026-12-21; `terrain/fixed_lod/voxel_terrain*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `storage/voxel_light.*`, `meshers/blocky/blocky_baked_library.h`, `meshers/blocky/voxel_blocky_library_base.cpp`, `doc/classes/VoxelTerrain.xml`, `project/tests/light_updates.gd`): baking the library or replacing the mesher lights everything again if emission or opacity changed (`BakedLibrary::bake_id`); with `light_enabled`, an edit is meshed when its light is done, or after 100 ms (it used to be meshed at once too, showing dark faces for a moment); `VoxelTerrainMultiplayerSynchronizer` neither sends nor overwrites light, and copies blocks under a lock (lighting tasks may be writing them); cancelled lighting tasks keep their area reserved until they end; `VoxelTerrain.occlusion_culling_keep_shadows` (on by default) keeps hidden blocks as shadow casters, so sunlight does not leak (benchmark at view 192, culling on, without -> with: surface 516 -> 664 draw calls, cave 585 -> 841). Upstream: with the light channel and occlusion culling.
+- `engine/voxel_engine.*`: the GPU task runner (and its local `RenderingDevice`) starts when the first GPU task is pushed, no longer when the first terrain is processed. Why: creating that device on its thread while the main thread rendered deadlocked both (Windows, Vulkan: the terrain benchmark froze in its second frame at view 96-192, every run); projects without GPU features never create it now. GPU users can still hit it on their first GPU task (not seen in the windowed `test_normalmap_render_gpu`). Upstream: yes, as a bug report (root cause may be in Godot's local device creation).
+- Smooth light in the blocky mesher (`meshers/blocky/voxel_mesher_blocky.*`, `doc/classes/VoxelMesherBlocky.xml`, `tests/voxel/test_voxel_light.*`): `VoxelMesherBlocky.light_enabled` (off by default; nothing changes when off) reads the light channel and writes it per vertex to `CUSTOM0` (RG float: R = sky light, G = block light, 0-1), smoothed like ambient occlusion (each face corner averages the 4 voxels in front of it, skipping voxels of light opacity 15); `COLOR` stays model colour times AO. Needs `VoxelTerrain.light_enabled` for the light to be computed. Why: block shaders can read light from the mesh, without a separate light texture. Upstream: maybe, with the light channel.
+- Mesh block occlusion culling (`terrain/fixed_lod/mesh_block_visibility.*`, `voxel_terrain.*`, `voxel_mesh_block_vt.h`, `doc/classes/VoxelTerrain.xml`, `tests/voxel/test_mesh_block_visibility.*`, scene test `project/tests/occlusion_culling.gd`): `VoxelTerrain.occlusion_culling_enabled` (off by default; nothing runs when off) and `occlusion_culling_camera_path` (default: the viewport's camera). A breadth-first search from the blocks around the camera through the connectivity masks (only moving away from the camera on each axis, each block entered once per face, on a dense grid of the blocks within `max_view_distance`, or `mesh_visibility_range` if smaller, clipped to `bounds`) decides which blocks are shown; the others are hidden without freeing their meshes. The grid is kept between frames: built from the mesh blocks once, moved (keeping its cells) when the camera enters another block, and updated block by block as blocks are added, removed or remeshed. The flood runs again in full only when the camera enters another block; a new block or new connections continue the last flood from there right away (exact), and removed blocks or lost connections (which can only hide more) mark it stale and are flooded again after 20 times the last flood's duration, at most 0.25 s later; only blocks whose visibility changed are touched. Runs on the main thread at the end of `process`; `get_statistics` reports `time_occlusion_culling` and `occlusion_culled_blocks` (counted when asked). Why: caves and buried blocks were drawn from the surface. Upstream: maybe, together with the connectivity data.
+- Light for scripts (`edition/voxel_tool*.*`, `terrain/fixed_lod/voxel_terrain.cpp`, `constants/voxel_string_names.*`, `doc/classes/VoxelTool.xml`, `doc/classes/VoxelTerrain.xml`, `project/tests/light_api.gd`, CI test job): `VoxelTool.get_voxel_light(pos) -> Vector2i` (sky, block; implemented by `VoxelToolTerrain` and `VoxelToolBuffer`) and the `VoxelTerrain.block_light_changed(position)` signal, emitted once per data block when a lighting pass finishes, for newly lit blocks and blocks whose light changed. Why: gameplay (spawning, growth, visibility) reads the same light the mesher shows. Upstream: maybe, with the light channel.
+- `terrain/fixed_lod/voxel_terrain.*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `util/godot/direct_mesh_instance.*`, `doc/classes/VoxelTerrain.xml`, `tests/voxel/test_voxel_terrain_visibility_range.*`: `VoxelTerrain.mesh_visibility_range` (mesh blocks, 0 = off): mesh blocks further from the camera than this are not drawn but stay loaded, with collisions, and reappear when the camera comes closer. Applied as the visibility range end of each block's mesh and shadow-occluder instances, so the renderer culls them with no per-frame work. Why: phones can stream and keep collisions wider than they draw (audit, cave culling and streaming). Upstream: maybe (small, optional).
+- `terrain/fixed_lod/voxel_terrain.*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `doc/classes/VoxelTerrain.xml`, `project/tests/viewer_box_change.gd`, `.github/workflows/extension_builds.yml`: viewer box changes are time-sliced. Mesh blocks that lose their last mesh/collision viewer are hidden (collision disabled) right away and freed later, a sixteenth of `VoxelEngine`'s main-thread time budget per frame (0.5 ms by default), unless viewed again first; `block_unloaded` signals are emitted the same way (a block loaded again gets its pending `block_unloaded` before `block_loaded`); cancelled loads and unloaded mesh blocks are no longer searched out of `_blocks_pending_load` / `_blocks_pending_update` (stale entries are skipped). Which blocks end up loaded does not change. Why: crossing a block line froze the main thread for several ms on phones (audit, cave culling and streaming). Upstream: yes.

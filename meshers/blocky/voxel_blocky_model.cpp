@@ -238,6 +238,8 @@ void VoxelBlockyModel::bake(blocky::ModelBakingContext &ctx) const {
 	baked_data.tags_mask = _tags_mask;
 	baked_data.box_collision_aabbs = _collision_aabbs;
 	baked_data.lod_skirts = _lod_skirts;
+	baked_data.light_emission = _light_emission;
+	baked_data.light_opacity = _light_opacity;
 
 	blocky::BakedModel::Model &model = baked_data.model;
 
@@ -332,6 +334,22 @@ uint32_t VoxelBlockyModel::get_tags_mask() const {
 	return _tags_mask;
 }
 
+void VoxelBlockyModel::set_light_emission(int emission) {
+	_light_emission = math::clamp(emission, 0, 15);
+}
+
+int VoxelBlockyModel::get_light_emission() const {
+	return _light_emission;
+}
+
+void VoxelBlockyModel::set_light_opacity(int opacity) {
+	_light_opacity = math::clamp(opacity, 0, 15);
+}
+
+int VoxelBlockyModel::get_light_opacity() const {
+	return _light_opacity;
+}
+
 #ifdef TOOLS_ENABLED
 
 void VoxelBlockyModel::get_configuration_warnings(PackedStringArray &out_warnings) const {
@@ -352,6 +370,8 @@ void VoxelBlockyModel::copy_base_properties_from(const VoxelBlockyModel &src) {
 	_transparency_index = src._transparency_index;
 	_culls_neighbors = src._culls_neighbors;
 	_random_tickable = src._random_tickable;
+	_light_emission = src._light_emission;
+	_light_opacity = src._light_opacity;
 	_color = src._color;
 	_collision_aabbs = src._collision_aabbs;
 	_collision_mask = src._collision_mask;
@@ -598,6 +618,12 @@ void VoxelBlockyModel::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_random_tickable"), &VoxelBlockyModel::set_random_tickable);
 
 	ClassDB::bind_method(D_METHOD("get_tags_mask"), &VoxelBlockyModel::get_tags_mask);
+	ClassDB::bind_method(D_METHOD("set_light_emission", "emission"), &VoxelBlockyModel::set_light_emission);
+	ClassDB::bind_method(D_METHOD("get_light_emission"), &VoxelBlockyModel::get_light_emission);
+
+	ClassDB::bind_method(D_METHOD("set_light_opacity", "opacity"), &VoxelBlockyModel::set_light_opacity);
+	ClassDB::bind_method(D_METHOD("get_light_opacity"), &VoxelBlockyModel::get_light_opacity);
+
 	ClassDB::bind_method(D_METHOD("set_tags_mask"), &VoxelBlockyModel::set_tags_mask);
 
 	ClassDB::bind_method(
@@ -639,6 +665,16 @@ void VoxelBlockyModel::_bind_methods() {
 	);
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lod_skirts_enabled"), "set_lod_skirts_enabled", "get_lod_skirts_enabled");
+	ADD_PROPERTY(
+			PropertyInfo(Variant::INT, "light_emission", PROPERTY_HINT_RANGE, "0,15"),
+			"set_light_emission",
+			"get_light_emission"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::INT, "light_opacity", PROPERTY_HINT_RANGE, "0,15"),
+			"set_light_opacity",
+			"get_light_opacity"
+	);
 
 	ADD_GROUP("Box collision", "");
 

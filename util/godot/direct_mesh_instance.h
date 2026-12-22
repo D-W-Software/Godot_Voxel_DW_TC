@@ -30,6 +30,8 @@ public:
 	void set_shader_instance_parameter(StringName key, Variant value);
 	void set_gi_mode(GeometryInstance3D::GIMode mode);
 	void set_render_layers_mask(int mask);
+	// Hides the instance beyond `end` distance from the camera (0 disables it), without fading.
+	void set_visibility_range_end(float end);
 	void set_interpolated(const bool enabled);
 
 	Ref<Mesh> get_mesh() const;

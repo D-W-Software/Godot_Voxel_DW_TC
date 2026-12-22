@@ -8,6 +8,7 @@
 #include "../util/containers/std_vector.h"
 #include "../util/godot/classes/resource.h"
 #include "../util/math/box3i.h"
+#include "../util/math/vector2i.h"
 #include "../util/math/vector3f.h"
 #include "../util/tasks/cancellation_token.h"
 #include "../util/thread/mutex.h"
@@ -117,6 +118,13 @@ public:
 
 	// Declares the channels this generator will use
 	virtual int get_used_channels_mask() const;
+
+	// Fork patch (D-W-Software): optional hint for lighting. Writes the Y of the highest solid voxel of each column
+	// of the rectangle `origin` + `size` (`x` is X, `y` is Z), row by row along Z: index `dx + dz * size.x`.
+	// Light uses it where the space above a loaded voxel is not loaded: that space counts as open sky only if the
+	// voxel is at or above its column's height. Returns false when the generator gives no hint (the default): all
+	// unloaded space above counts as open sky. Called from lighting threads.
+	virtual bool get_surface_heights(Vector2i origin, Vector2i size, Span<int32_t> out_heights);
 
 #ifdef VOXEL_ENABLE_GPU
 	// GPU support

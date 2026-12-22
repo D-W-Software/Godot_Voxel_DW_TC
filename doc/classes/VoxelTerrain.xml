@@ -61,9 +61,22 @@
 					"remaining_main_thread_blocks": int,
 					"dropped_block_loads": int,
 					"dropped_block_meshs": int,
-					"updated_blocks": int
+					"updated_blocks": int,
+					"time_occlusion_culling": int,
+					"occlusion_culled_blocks": int,
+					"time_process_light": int,
+					"light_tasks": int,
+					"light_task_usec_total": int,
+					"light_task_usec_max": int,
+					"light_blocks_lit": int,
+					"light_queued_blocks": int,
+					"light_unlit_blocks": int,
+					"light_tasks_running": int,
+					"meshed_blocks": int
 				}
 				[/codeblock]
+				[code]time_occlusion_culling[/code] is the time spent by [member occlusion_culling_enabled] in the last process call, in microseconds, and [code]occlusion_culled_blocks[/code] how many mesh blocks with a mesh it hides (counted by this call); [code]occlusion_culled_shadow_blocks[/code] is how many of those still cast shadows (see [member occlusion_culling_keep_shadows]).
+				With [member light_enabled]: [code]time_process_light[/code] is the main-thread time of lighting in the last process call (microseconds); [code]light_tasks[/code], [code]light_task_usec_total[/code], [code]light_task_usec_max[/code] and [code]light_blocks_lit[/code] count the finished lighting tasks, their time on voxel threads and the blocks they lit since the terrain started; [code]light_queued_blocks[/code] is how many blocks and edited boxes wait for a lighting task, [code]light_unlit_blocks[/code] how many loaded blocks are not lit yet (they are not meshed until they are) and [code]light_tasks_running[/code] how many lighting tasks are running. [code]meshed_blocks[/code] is how many mesh blocks have a mesh (counted by this call).
 			</description>
 		</method>
 		<method name="get_viewer_network_peer_ids_in_area" qualifiers="const">
@@ -144,6 +157,13 @@
 			Note 1: you also need [VoxelViewer] to request collisions, otherwise they won't generate.
 			Note 2: If you need simple Minecraft/AABB physics, you can use [VoxelBoxMover] which may perform better in blocky worlds.
 		</member>
+		<member name="light_enabled" type="bool" setter="set_light_enabled" getter="is_light_enabled" default="false">
+			If enabled, block light and sky light are computed for every loaded block, on voxel threads, and stored in [constant VoxelBuffer.CHANNEL_DATA5]: sky light in the high 4 bits and block light in the low 4 bits of each voxel, both from 0 to 15.
+			Block light comes from voxels whose model has a [member VoxelBlockyModel.light_emission]. Sky light comes from unloaded space above loaded blocks (the open sky), and goes straight down at full strength through voxels of [member VoxelBlockyModel.light_opacity] 0. Both spread to neighbor voxels, losing levels according to [member VoxelBlockyModel.light_opacity]. Emission and opacity come from the library of the [VoxelMesherBlocky] used by the terrain.
+			A block is lit after it is loaded and before it is meshed. Edits relight only the area they can affect (including blocks below, for sky light), and the blocks whose light changed are meshed again. Light is not saved: blocks are saved without it and lit again when loaded.
+			Lighting runs as several tasks at once, over columns of blocks far enough apart not to affect each other, nearest to the viewers first (edits before loads). A block waits for the block above it if that one is still loading or waiting for light, so columns are lit from the top down. Relighting works on copies of the blocks it touches, so it holds no lock while light spreads and main-thread reads of voxels do not wait for it.
+			An edit is meshed when its light is computed, usually a frame or two later, or after 100 milliseconds if lighting is busy. If the library is baked again, or the mesher replaced, with other emissions or opacities, every loaded block is lit again. [VoxelTerrainMultiplayerSynchronizer] does not send light: turn this on for each peer that needs it.
+		</member>
 		<member name="material_override" type="Material" setter="set_material_override" getter="get_material_override">
 		</member>
 		<member name="max_view_distance" type="int" setter="set_max_view_distance" getter="get_max_view_distance" default="128">
@@ -155,11 +175,32 @@
 			Values other than 16 and 32 are not supported.
 			Note: this setting also affects [VoxelInstancer] chunks.
 		</member>
+		<member name="mesh_visibility_range" type="int" setter="set_mesh_visibility_range" getter="get_mesh_visibility_range" default="0">
+			Mesh blocks further than this many mesh blocks ([member mesh_block_size] voxels each) from the camera are not drawn, so the terrain can load and mesh further than it draws (for example on phones). 0 draws every loaded block.
+			Blocks beyond the range are hidden by the renderer, not unloaded: they stay in memory, keep their collisions, and reappear as soon as the camera comes closer. The distance is measured from the camera to the center of the block, in the terrain's local units (the terrain's scale is not taken into account), and is applied with [member GeometryInstance3D.visibility_range_end] on each block's mesh instance, without fading.
+		</member>
+		<member name="occlusion_culling_camera_path" type="NodePath" setter="set_occlusion_culling_camera_path" getter="get_occlusion_culling_camera_path" default="NodePath(&quot;&quot;)">
+			The [Camera3D] used by [member occlusion_culling_enabled]. If empty, the current camera of the terrain's viewport is used.
+		</member>
+		<member name="occlusion_culling_enabled" type="bool" setter="set_occlusion_culling_enabled" getter="is_occlusion_culling_enabled" default="false">
+			If enabled, mesh blocks the camera cannot see through open space are hidden (for example caves below the ground), without freeing their meshes. This uses the face-to-face connectivity of each mesh block, computed when it is meshed; only [VoxelMesherBlocky] computes it (other meshers count every block as open, so nothing is hidden).
+			A breadth-first search starts from the blocks around the camera and goes from block to block through faces that are connected inside each block, only moving away from the camera along each axis. Blocks it does not reach are hidden. It runs again when the camera enters another mesh block. Mesh blocks that are added or gain connections are applied right away; blocks that are removed or lose connections (which can only hide more blocks) are applied by a new search a little later (at most 0.25 seconds), so that streaming does not search every frame. It runs on the main thread at the end of the terrain's process; its cost is reported by [method get_statistics].
+			The blocks around the camera include a margin as large as the camera's last movement, so a block the camera moves into is already shown. Blocks farther than [member max_view_distance] (or [member mesh_visibility_range], if smaller) from the camera are not hidden. Hiding a block does not change collisions. If there is no camera (or in the editor), every block is shown.
+		</member>
+		<member name="occlusion_culling_keep_shadows" type="bool" setter="set_occlusion_culling_keep_shadows" getter="is_occlusion_culling_keep_shadows" default="true">
+			If enabled, mesh blocks hidden by [member occlusion_culling_enabled] still cast shadows (unless [member VoxelNode.cast_shadow] is off), because the camera can see the shadow of a block it cannot see. They are then only drawn in shadow maps, so this costs nothing without lights that cast shadows. If disabled, sunlight can leak where a hidden block should cast its shadow, for fewer draw calls.
+		</member>
 		<member name="use_gpu_generation" type="bool" setter="set_generator_use_gpu" getter="get_generator_use_gpu" default="false">
 			Enables GPU block generation, which can speed it up. This is only valid for generators that support it. Vulkan is required.
 		</member>
 	</members>
 	<signals>
+		<signal name="block_light_changed">
+			<param index="0" name="position" type="Vector3i" />
+			<description>
+				Emitted when the light of a data block was computed or changed, once per block each time a lighting pass finishes, if [member light_enabled] is on. Signals are emitted over the following frames, within a sixteenth of [method VoxelEngine.get_main_thread_time_budget_usec] per frame, and only if something is connected. [param position] is in data block coordinates (multiply by [method get_data_block_size] to get voxel coordinates). It is emitted after a block is loaded and lit for the first time, and for every block whose light changed after an edit, including blocks around and below it. A block can be notified several times while blocks around it load, as each lighting pass refines its light. Read the light with [method VoxelTool.get_voxel_light].
+			</description>
+		</signal>
 		<signal name="block_loaded">
 			<param index="0" name="position" type="Vector3i" />
 			<description>
@@ -170,6 +211,7 @@
 			<param index="0" name="position" type="Vector3i" />
 			<description>
 				Emitted when a data block is unloaded due to being outside view distance.
+				Unloads caused by viewers moving are signalled a little at a time under the main-thread time budget, so this can come a few frames after the block left the view distance. A block loaded again before that gets this signal first, then [signal block_loaded].
 			</description>
 		</signal>
 		<signal name="mesh_block_entered">
@@ -182,6 +224,7 @@
 			<param index="0" name="position" type="Vector3i" />
 			<description>
 				Emitted when a mesh block gets unloaded. It is the counterpart of [signal mesh_block_entered].
+				When viewers move away, a mesh block is hidden (and its collision disabled) right away, but freed a little at a time under the main-thread time budget, so this can come a few frames later. A block that comes back into view before that is not unloaded, and gets neither this signal nor a new [signal mesh_block_entered].
 			</description>
 		</signal>
 	</signals>

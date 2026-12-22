@@ -55,6 +55,11 @@ public:
 	TintMode get_tint_mode() const;
 	void set_tint_mode(const TintMode new_mode);
 
+	// Fork patch: bakes smooth sky and block light (from the light channel, see storage/voxel_light.h) into
+	// CUSTOM0 of each vertex.
+	void set_light_enabled(bool enable);
+	bool is_light_enabled() const;
+
 	void build(VoxelMesher::Output &output, const VoxelMesher::Input &input) override;
 
 	// TODO GDX: Resource::duplicate() cannot be overriden (while it can in modules).
@@ -85,6 +90,8 @@ public:
 		StdVector<Color> colors;
 		StdVector<int> indices;
 		StdVector<float> tangents;
+		// Fork patch: sky and block light per vertex (2 floats each, 0-1), filled when light is enabled.
+		StdVector<float> light;
 
 		void clear() {
 			positions.clear();
@@ -93,6 +100,7 @@ public:
 			colors.clear();
 			indices.clear();
 			tangents.clear();
+			light.clear();
 		}
 	};
 
@@ -114,6 +122,8 @@ private:
 		uint8_t shadow_occluders_mask = 0;
 		Ref<VoxelBlockyLibraryBase> library;
 		TintMode tint_mode = TINT_NONE;
+		// Fork patch
+		bool light_enabled = false;
 	};
 
 	struct Cache {
