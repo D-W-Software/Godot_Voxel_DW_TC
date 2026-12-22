@@ -112,7 +112,9 @@ void test_spot_noise_range_far_away() {
 	// Cells that don't fit in integers: these must end, and the result is unknown
 	const Interval far_intervals[] = {
 		Interval(1e12f, 2e12f),		  Interval::from_single_value(1e12f), Interval::from_single_value(-1e12f),
-		Interval(infinity, infinity), Interval(-infinity, infinity),	  Interval(-1e12f, 1e12f)
+		Interval(infinity, infinity), Interval(-infinity, infinity),	  Interval(-1e12f, 1e12f),
+		// Cells that fit in integers, but are too many to check. Some counts don't fit in 32 bits.
+		Interval(0.f, 1e10f),		  Interval(-2e10f, 2e10f)
 	};
 	for (const Interval &a : far_intervals) {
 		const Interval results[] = {
@@ -131,6 +133,15 @@ void test_spot_noise_range_far_away() {
 	const Interval r3 = SpotNoise::spot_noise_3d_range(Interval3{ corner, corner, corner }, 10.f, size, 0.f, 131);
 	ZN_TEST_ASSERT(r2.min == 0.f && r2.max == 0.f);
 	ZN_TEST_ASSERT(r3.min == 0.f && r3.max == 0.f);
+}
+
+void test_vector2i_get_area() {
+	ZN_TEST_ASSERT(Vector2iUtil::get_area(Vector2i(3, 5)) == 15);
+	ZN_TEST_ASSERT(Vector2iUtil::get_area(Vector2i(0, 5)) == 0);
+	// Areas that don't fit in 32 bits
+	ZN_TEST_ASSERT(Vector2iUtil::get_area(Vector2i(65536, 65536)) == 4294967296);
+	const int64_t int_max = std::numeric_limits<int32_t>::max();
+	ZN_TEST_ASSERT(Vector2iUtil::get_area(Vector2i(int_max, int_max)) == int_max * int_max);
 }
 
 void test_arithmetic_lshift() {
