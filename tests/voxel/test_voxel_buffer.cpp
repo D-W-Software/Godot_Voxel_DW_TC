@@ -206,6 +206,34 @@ void test_voxel_buffer_equals_metadata() {
 	ZN_TEST_ASSERT(vb2.equals(vb1));
 }
 
+void test_voxel_buffer_transform_metadata() {
+	const Vector3i src_size(3, 4, 2);
+	const Vector3i src_pos(2, 1, 0);
+	const VoxelBuffer::ChannelId channel = VoxelBuffer::CHANNEL_TYPE;
+
+	// 24 rotations, and the same ones mirrored
+	for (int basis_index = 0; basis_index < math::ORTHOGONAL_BASIS_COUNT * 2; ++basis_index) {
+		math::OrthoBasis basis = math::get_ortho_basis_from_index(basis_index % math::ORTHOGONAL_BASIS_COUNT);
+		if (basis_index >= math::ORTHOGONAL_BASIS_COUNT) {
+			basis = math::OrthoBasis(-basis.x, -basis.y, -basis.z);
+		}
+
+		VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+		vb.create(src_size);
+		vb.set_voxel(1, src_pos, channel);
+		vb.get_or_create_voxel_metadata(src_pos)->set_u64(42);
+
+		vb.transform(basis);
+
+		// The metadata must still be on the voxel it was on before
+		const FlatMapMoveOnly<Vector3i, VoxelMetadata> &meta_map = vb.get_voxel_metadata();
+		ZN_TEST_ASSERT(meta_map.size() == 1);
+		const Vector3i dst_pos = meta_map.begin()->key;
+		ZN_TEST_ASSERT(vb.is_position_valid(dst_pos));
+		ZN_TEST_ASSERT(vb.get_voxel(dst_pos, channel) == 1);
+	}
+}
+
 void test_voxel_buffer_metadata_gd() {
 	// Basic get and set (Godot)
 	{
