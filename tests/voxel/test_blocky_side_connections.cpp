@@ -339,7 +339,9 @@ void test_blocky_side_connections_rebake() {
 	fluid_model->set_fluid(fluid);
 	fluid_model->set_connect_group(3);
 	fluid_model->set_connect_uv_offsets(make_test_offsets());
-	library->set_model(1, fluid_model);
+	Array models = library->get("models");
+	models[1] = fluid_model;
+	library->set("models", models);
 	library->bake();
 	check_no_connections(get_baked_model(library));
 }
