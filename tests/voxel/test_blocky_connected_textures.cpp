@@ -607,7 +607,7 @@ Ref<ArrayMesh> make_shuffled_cube_mesh() {
 	PackedInt32Array indices;
 
 	for (unsigned int side = 0; side < Cube::SIDE_COUNT; ++side) {
-		const unsigned int(&order)[4] = orders[side % 3];
+		const unsigned int (&order)[4] = orders[side % 3];
 		const bool mirrored = side == Cube::SIDE_POSITIVE_Z;
 		FixedArray<unsigned int, 4> new_indices;
 		float uv_sum = 0.f;

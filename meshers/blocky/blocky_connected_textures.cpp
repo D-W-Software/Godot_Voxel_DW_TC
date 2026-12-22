@@ -58,8 +58,8 @@ void split_last_quad(
 			unsigned int a = quarter;
 			unsigned int b = i;
 			if (i != quarter && vertex_on_diagonal == quarter_on_diagonal) {
-				// Opposite vertices: this is the center. It is on the edge shared by the two triangles, so only the ends
-				// of that edge have an influence on it.
+				// Opposite vertices: this is the center. It is on the edge shared by the two triangles, so only the
+				// ends of that edge have an influence on it.
 				a = diagonal[0];
 				b = diagonal[1];
 			}
