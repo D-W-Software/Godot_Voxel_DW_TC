@@ -172,6 +172,8 @@ Only 16-bit SDF channel is supported.
 
 Only [Image.FORMAT_R8](https://docs.godotengine.org/en/stable/classes/class_image.html#class-image-constant-FORMAT-R8) and [Image.FORMAT_L8](https://docs.godotengine.org/en/stable/classes/class_image.html#class-image-constant-FORMAT-L8) output formats are suported.
 
+If the channel depth or the output format is not supported, an error is printed and `null` is returned.
+
 Note: when sampling this texture in a shader, you need to swizzle 3D coordinates with `.yxz`. This is how voxels are internally stored, and this function does not change this convention.
 
 ### [Image[]](https://docs.godotengine.org/en/stable/classes/class_image[].html)<span id="i_debug_print_sdf_y_slices"></span> **debug_print_sdf_y_slices**( [float](https://docs.godotengine.org/en/stable/classes/class_float.html) scale=1.0 ) 
@@ -344,6 +346,6 @@ If this [VoxelBuffer](VoxelBuffer.md) is saved, this metadata will also be saved
 
 ### [void](#)<span id="i_update_3d_texture_from_sdf_zxy"></span> **update_3d_texture_from_sdf_zxy**( [ImageTexture3D](https://docs.godotengine.org/en/stable/classes/class_imagetexture3d.html) existing_texture ) 
 
-Updates an existing 3D texture from the SDF channel. See [create_3d_texture_from_sdf_zxy](VoxelBuffer.md#i_create_3d_texture_from_sdf_zxy) for more information.
+Updates an existing 3D texture from the SDF channel. See [create_3d_texture_from_sdf_zxy](VoxelBuffer.md#i_create_3d_texture_from_sdf_zxy) for more information. If the channel depth or the format of the texture is not supported, an error is printed and the texture is not changed.
 
-_Generated on Aug 20, 2026_
+_Generated on Dec 22, 2026_
