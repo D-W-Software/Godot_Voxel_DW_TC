@@ -69,8 +69,9 @@ public:
 	}
 
 	void process() {
-		VoxelEngine::get_singleton().process();
+		// The terrain goes first, so results of tasks that are already done arrive after it loaded or unloaded blocks
 		_terrain->notification(Node::NOTIFICATION_PROCESS);
+		VoxelEngine::get_singleton().process();
 	}
 
 	void request_block() {
