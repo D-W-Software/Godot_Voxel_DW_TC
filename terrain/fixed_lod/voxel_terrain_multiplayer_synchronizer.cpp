@@ -66,7 +66,7 @@ void VoxelTerrainMultiplayerSynchronizer::send_block(
 	// block is copied without it, and under a lock.
 	const VoxelBuffer *voxels = &data_block.get_voxels_const();
 	VoxelBuffer voxels_without_light(VoxelBuffer::ALLOCATOR_POOL);
-	if (_terrain->is_light_enabled()) {
+	if (_terrain->may_light_be_written()) {
 		SpatialLock3D::Read srlock(_terrain->get_storage().get_spatial_lock(0), BoxBounds3i::from_position(bpos));
 		light::copy_without_light(*voxels, voxels_without_light);
 		voxels = &voxels_without_light;
