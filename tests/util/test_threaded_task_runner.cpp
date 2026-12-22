@@ -242,7 +242,7 @@ void test_threaded_task_runner_debug_names() {
 		}
 
 		// Count names
-		for (int i = 0; i < task_names.size(); ++i) {
+		for (unsigned int i = 0; i < task_names.size(); ++i) {
 			const StdString &name = task_names[i];
 			auto it = name_counts.find(name);
 			if (it == name_counts.end()) {

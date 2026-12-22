@@ -44,15 +44,18 @@ GODOT_CPP_PATH=thirdparty/godot-cpp scons platform=windows target=editor voxel_t
 cp project/addons/zylann.voxel/voxel.gdextension-release project/addons/zylann.voxel/voxel.gdextension
 "<godot.exe>" --headless --path project --import
 "<godot.exe>" --headless --path project res://tests/runner.tscn --quit-after 60 -- \
-    --exclude=test_normalmap_render_gpu,test_voxel_buffer_metadata_gd,test_block_serializer_stream_peer
+    --exclude=test_normalmap_render_gpu
 git checkout project/   # undo the copy and the import files Godot rewrote; delete the new *.import files too
 ```
 
 After `--`, `--include=a,b` runs only those tests and `--exclude=a,b` skips them (fork addition to
-`project/tests/runner.gd`). The other 101 tests pass on Windows with Godot 4.8-stable.
+`project/tests/runner.gd`). The module build has `--run_voxel_tests` and
+`--exclude_voxel_tests=a,b` (the latter is a fork addition).
 
-In CI the `test` job of `extension_builds.yml` does the same on `windows-latest`, with the Windows editor build
-(`libvoxel-windows-x86_64-single-editor`) and the Godot 4.8-stable win64 console executable.
+CI runs them twice, on Linux with the newest stable Godot: as an extension (the `test` job of `extension_builds.yml`,
+with the Linux editor build and the official editor) and as a module (the Linux Editor job of `linux.yml`). Both use
+`.github/scripts/run_voxel_tests.sh`, which also fails on errors printed by the tests, except the expected ones it
+lists. A new test that prints an error on purpose needs an entry there.
 
 `project/tests/occlusion_culling.gd` is a scene test of `VoxelTerrain.occlusion_culling_enabled` (a closed cave
 below the camera is hidden, a cave seen through a shaft is shown); the CI test job runs it after the unit tests:
@@ -61,19 +64,9 @@ below the camera is hidden, a cave seen through a shaft is shown); the CI test j
 "<godot.exe>" --headless --path project -s res://tests/occlusion_culling.gd   # prints OCCLUSION CULLING OK, exit code 0
 ```
 
-### Known failing tests
+### Excluded test
 
-Each of these is a follow-up issue to open; drop a test from the lists (here and in `extension_builds.yml`) once
-it is fixed.
-
-- `test_normalmap_render_gpu` (excluded): needs a GPU, which `--headless` does not have (times out).
-- `test_voxel_buffer_metadata_gd` (excluded): fails in the extension build at the upstream base, on
-  `vb2->get_buffer().equals(vb->get_buffer())` (`tests/voxel/test_voxel_buffer.cpp:262`).
-- `test_block_serializer_stream_peer` (excluded): fails in the extension build at the upstream base, on
-  `dst.size() == src_size`.
-- `test_region_file` and `test_voxel_stream_region_files` (not excluded; the reason CI runs on Windows): on
-  Linux (`ubuntu-22.04`) `test_region_file` cannot remove its test directory (`util/testing/test_directory.cpp:46`),
-  then `test_voxel_stream_region_files` traps on `test_dir.is_valid()`. They pass on Windows.
+`test_normalmap_render_gpu` needs a GPU, which `--headless` does not have (times out).
 
 ### Viewer box changes
 
@@ -182,8 +175,8 @@ The view 96-192 runs used to freeze in their second frame (also at d9542e57): th
 `release/**`, and by hand. It calls `extension_builds.yml`, which builds `editor` and `template_release` for Windows
 x86_64, Linux x86_64 and arm64, Android arm64 and x86_64, with the unit tests compiled in, then runs the tests.
 
-The `test` job waits for the build matrix but needs only the Windows editor build: it
-runs even when another build failed, and fails if the `libvoxel-windows-x86_64-single-editor` artifact is missing.
+The `test` job waits for the build matrix but needs only the Linux editor build: it
+runs even when another build failed, and fails if the `libvoxel-linux-x86_64-single-editor` artifact is missing.
 The `merge` job (the `libvoxel` artifact) needs every build of the run.
 
 Artifacts are kept 30 days: one per platform and target (`libvoxel-<platform>-<arch>-single-<target>`) and `libvoxel`
@@ -219,6 +212,11 @@ One line per patch: what, why, and whether it should go upstream.
   runner takes `--include`/`--exclude`; `thirdparty/godot-cpp` and `doc_data.gen.cpp` ignored
   (`.github/workflows/extension_builds.yml`, `project/tests/runner.gd`, `.gitignore`). Upstream: no (fork-specific).
 - `terrain/fixed_lod/voxel_terrain.cpp`: in the "Cancel missing blocks" loop, a block that was never requested no longer makes the update return early and skip the remaining blocks for that frame (`return` -> `continue`). Bug fix: send upstream.
+- GDExtension fixes found by the unit tests. Bug fixes: send upstream.
+  - `util/godot/core/variant.cpp`: `decode_variant` returns the size it read. Only the first voxel metadata of a buffer was loaded, the others were lost.
+  - `util/godot/classes/stream_peer.h`: `stream_peer_get_data` unpacks the `[error, data]` array Godot returns, so `VoxelBlockSerializer.deserialize_from_stream_peer` works.
+  - `util/godot/classes/directory.cpp`: `erase_directory_contents_recursive` also erases hidden files (used by the tests only).
+- `register_types.cpp`: `--exclude_voxel_tests=a,b` skips tests of `--run_voxel_tests` (module). `tests/util/test_spatial_lock.cpp`, `test_threaded_task_runner.cpp`, `tests/voxel/test_edition_funcs.cpp`, `test_voxel_graph.cpp`: fixed GCC warnings (a ` .` ends drawing lines that ended with a backslash).
 - `engine/voxel_engine_gd.cpp`: the `voxel/threads/*` project settings are read with `get_setting_with_override`, so feature-tag overrides such as `.mobile` apply. Bug fix: send upstream.
 - `engine/voxel_engine_gd.cpp`, `doc/classes/VoxelEngine.xml`: `VoxelEngine.get_main_thread_time_budget_usec` / `set_main_thread_time_budget_usec` are bound and documented, so scripts can change the main-thread time budget at runtime. Send upstream.
 - Mesh block connectivity (cave culling data): the blocky mesher flood fills each block's open voxels (anything but a full opaque cube) and stores which of its six faces see each other as a 15-bit mask, `VoxelMesher::Output::connectivity_mask`, kept on `VoxelMeshBlockVT` by `VoxelTerrain` at each remesh (`meshers/blocky/blocky_connectivity.*`, `voxel_mesher_blocky.cpp`, `voxel_mesher.h`, per-model opacity baked in `blocky_baked_library.h` / `voxel_blocky_library_base.cpp`, `voxel_terrain.cpp`, `voxel_mesh_block_vt.h`, `tests/voxel/test_blocky_connectivity.*`). Why: hiding blocks the camera cannot see through open space. Upstream: maybe, together with the hiding step (it is only useful with it).

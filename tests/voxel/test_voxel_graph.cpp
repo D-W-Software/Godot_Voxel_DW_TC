@@ -149,7 +149,7 @@ void test_voxel_graph_invalid_connection() {
 
 void load_graph_with_sphere_on_plane(VoxelGraphFunction &g, float radius) {
 	//      X
-	//       \
+	//       \ .
 	//  Z --- Sphere --- Union --- OutSDF
 	//       /          /
 	//      Y --- Plane
@@ -190,9 +190,9 @@ void load_graph_with_expression(VoxelGraphFunction &g) {
 	const uint32_t n_expression = g.create_node(VoxelGraphFunction::NODE_EXPRESSION, Vector2());
 
 	//             0.5
-	//                \
+	//                \ .
 	//     0.1   y --- min
-	//        \           \
+	//        \           \ .
 	//   x --- * --- + --- + --- sdf
 	//              /
 	//     0.2 --- *
@@ -216,8 +216,8 @@ void load_graph_with_expression_and_noises(VoxelGraphFunction &g, Ref<ZN_FastNoi
 	//                       SdfPreview
 	//                      /
 	//     X --- FastNoise2D
-	//      \/              \
-	//      /\               \
+	//      \/              \ .
+	//      /\               \ .
 	//     Z --- Noise2D ----- a+b+c --- OutputSDF
 	//                        /
 	//     Y --- SdfPlane ----
@@ -590,9 +590,9 @@ void test_voxel_graph_equivalence_merging() {
 		// Basic graph with two equivalent branches
 
 		//        1
-		//         \
+		//         \ .
 		//    X --- +                         1
-		//           \             =>          \
+		//           \             =>          \ .
 		//        1   + --- Out           X --- + === + --- Out
 		//         \ /
 		//    X --- +
@@ -623,9 +623,9 @@ void test_voxel_graph_equivalence_merging() {
 		// Same as previous but the X input node is shared
 
 		//          1
-		//           \
+		//           \ .
 		//    X ----- +
-		//     \       \
+		//     \       \ .
 		//      \   1   + --- Out
 		//       \   \ /
 		//        --- +
@@ -907,7 +907,7 @@ void test_voxel_graph_functions_autoconnect() {
 	{
 		VoxelGraphFunction &g = **generator->get_main_function();
 		//      X (auto)
-		//              \
+		//              \ .
 		//  Y (auto) --- Func --- OutSDF
 		//              /
 		//     Z --- Add+5
@@ -1011,7 +1011,7 @@ void test_voxel_graph_functions_misc() {
 				VoxelGraphFunction &g = **func;
 				//
 				//          X              OutCustom
-				//           \
+				//           \ .
 				//       Z -- Add --- Add --- OutSDF
 				//                   /
 				//           InCustom
@@ -1043,7 +1043,7 @@ void test_voxel_graph_functions_misc() {
 			Ref<VoxelGeneratorGraph> generator;
 			generator.instantiate();
 			//      X
-			//       \
+			//       \ .
 			//  Z --- Func --- OutSDF
 			//
 			{
@@ -1446,7 +1446,7 @@ void test_voxel_graph_unused_single_texture_output() {
 
 	{
 		//               Plane
-		//                    \
+		//                    \ .
 		// Noise2D --- Mul --- Sub --- OutSDF
 		//
 		//                             OutSingleTexture
@@ -1650,7 +1650,7 @@ void test_voxel_graph_spots2d_optimized_execution_map() {
 		// Plane --- OutSDF
 		//
 		//           0
-		//            \
+		//            \ .
 		//       1 --- Select --- OutSingleTexture
 		//            /
 		//     Spots2D
@@ -1850,9 +1850,9 @@ void test_voxel_graph_unused_inner_output() {
 		//    X             OutSDF
 		//     \           /
 		// Y -- Normalize3D -- (unused `ny`)
-		//     /         \ \
+		//     /         \ \ .
 		//    Z           \ (unused `nz`)
-		//                 \
+		//                 \ .
 		//                  (unused `len`)
 
 		const uint32_t n_x = g->create_node(VoxelGraphFunction::NODE_INPUT_X, Vector2());
@@ -2466,7 +2466,7 @@ void test_voxel_graph_multiple_function_instances() {
 		Ref<VoxelGraphFunction> mf = graph->get_main_function();
 
 		//     X
-		//      \
+		//      \ .
 		// Y --- F1 --- Add --- Out
 		//             /
 		//     X --- F2
@@ -2500,7 +2500,7 @@ void test_voxel_graph_issue783() {
 
 		//               ---
 		//        A1 ---|    B1
-		//      /        ---   \
+		//      /        ---   \ .
 		//     X                Add --- Out
 		//      \        ---   /
 		//        A2 ---|    B2
