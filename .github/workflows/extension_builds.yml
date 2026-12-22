@@ -207,6 +207,11 @@ jobs:
           # voxel.gdextension is upstream's local dev setup (dev_build library names); use the release one.
           cp project/addons/zylann.voxel/voxel.gdextension-release project/addons/zylann.voxel/voxel.gdextension
           # Import once so Godot registers the extension, then run the test scene.
+          # The exit code is ignored because Godot itself (seen with 4.7.2 and 4.8) can crash when it closes after the
+          # first import of a project that has any extension, also one without our code: loading the new extension
+          # makes the editor reload its class docs in a thread, which defers `EditorHelp::_gen_extensions_docs`. When
+          # the editor closes first, `Main::cleanup` runs that call after `EditorHelp::cleanup_doc` freed the docs.
+          # The import is complete by then. The test scenes below fail if it is not.
           timeout 600 "$GODOT" --headless --path project --import || echo "::warning::Project import exited with $?"
           # Excluded: see "Excluded test" in FORK.md.
           bash .github/scripts/run_voxel_tests.sh voxel_tests.log \
