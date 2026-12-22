@@ -245,6 +245,9 @@ void VoxelStreamSQLite::save_voxel_blocks(Span<VoxelStream::VoxelQueryData> p_bl
 		case ConnectionResult::NOT_CONFIGURED:
 			return;
 		default:
+			for (VoxelStream::VoxelQueryData &q : p_blocks) {
+				q.result = RESULT_ERROR;
+			}
 			return;
 	}
 
@@ -262,6 +265,7 @@ void VoxelStreamSQLite::save_voxel_blocks(Span<VoxelStream::VoxelQueryData> p_bl
 		const Vector3i pos = q.position_in_blocks;
 
 		if (!validate_range(pos, q.lod_index, coordinate_range, lod_count)) {
+			q.result = RESULT_ERROR;
 			continue;
 		}
 

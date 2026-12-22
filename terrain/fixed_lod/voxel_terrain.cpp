@@ -1683,7 +1683,7 @@ void VoxelTerrain::stop_streamer() {
 	_loading_blocks.clear();
 	_blocks_pending_load.clear();
 	_quick_reloading_blocks.clear();
-	_unloaded_saving_blocks.clear();
+	_saving_blocks.clear();
 }
 
 void VoxelTerrain::clear_mesh_map() {
@@ -2019,8 +2019,8 @@ void VoxelTerrain::send_data_load_requests() {
 				loading_block_it->second.load_request_pending = false;
 			}
 
-			auto saving_block_it = _unloaded_saving_blocks.find(block_pos);
-			const bool quick_reloading = saving_block_it != _unloaded_saving_blocks.end();
+			auto saving_block_it = _saving_blocks.find(block_pos);
+			const bool quick_reloading = saving_block_it != _saving_blocks.end();
 
 			if (quick_reloading) {
 				ZN_PROFILE_SCOPE_NAMED("Quick reloading");
@@ -2031,10 +2031,10 @@ void VoxelTerrain::send_data_load_requests() {
 				std::shared_ptr<VoxelBuffer> voxel_data =
 						make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
 				// Duplicating to make sure the saving version doesn't get altered by possible upcoming modifications.
-				saving_block_it->second->copy_to(*voxel_data, true);
+				saving_block_it->second.voxels->copy_to(*voxel_data, true);
 				_quick_reloading_blocks.push_back(QuickReloadingBlock{ voxel_data, block_pos });
 				// Don't erase it just yet, we may only do this once we know it is saved
-				// _unloaded_saving_blocks.erase(saving_block_it);
+				// _saving_blocks.erase(saving_block_it);
 
 				// Notes:
 				// Could we change the design so that saving tasks actually save a box of VoxelData?
@@ -2085,8 +2085,29 @@ void VoxelTerrain::consume_block_data_save_requests(
 				voxels = copy;
 			}
 
+			// Remember the block until this version is saved, in case it gets unloaded and requested again before that
+			const uint64_t version = ++_last_saving_version;
+			std::shared_ptr<std::atomic_uint64_t> written_version;
+			if (b.voxels != nullptr) {
+				SavingBlock &saving_block = _saving_blocks[b.position];
+				if (saving_block.written_version == nullptr) {
+					saving_block.written_version = make_shared_instance<std::atomic_uint64_t>(0);
+				}
+				saving_block.voxels = b.voxels;
+				saving_block.version = version;
+				written_version = saving_block.written_version;
+			}
+
 			SaveBlockDataTask *task = ZN_NEW(SaveBlockDataTask(
-					_volume_id, b.position, 0, voxels, _streaming_dependency, saving_tracker, with_flush
+					_volume_id,
+					b.position,
+					0,
+					voxels,
+					_streaming_dependency,
+					saving_tracker,
+					with_flush,
+					written_version,
+					version
 			));
 
 			// No priority data, saving doesn't need sorting.
@@ -2476,9 +2497,10 @@ void VoxelTerrain::process_viewers() {
 
 	// It's possible the user didn't set a stream yet, or it is turned off
 	if (can_load_blocks) {
-		send_data_load_requests();
+		// Saving first, because loading has to know which blocks are being saved
 		BufferedTaskScheduler &task_scheduler = BufferedTaskScheduler::get_for_current_thread();
 		consume_block_data_save_requests(task_scheduler, nullptr, false);
+		send_data_load_requests();
 		task_scheduler.flush();
 	}
 
@@ -2512,8 +2534,6 @@ void VoxelTerrain::process_viewer_data_box_change(
 		tls_missing_blocks.clear();
 		tls_found_blocks_positions.clear();
 
-		const unsigned int to_save_index0 = _blocks_to_save.size();
-
 		// Decrement refcounts from loaded blocks, and unload them
 		prev_data_box.difference(new_data_box, [this, may_save](Box3i out_of_range_box) {
 			// ZN_PRINT_VERBOSE(format("Unview data box {}", out_of_range_box));
@@ -2525,12 +2545,6 @@ void VoxelTerrain::process_viewer_data_box_change(
 					may_save ? &_blocks_to_save : nullptr
 			);
 		});
-
-		// Temporarily store unloaded blocks in a map until saving completes
-		for (unsigned int i = to_save_index0; i < _blocks_to_save.size(); ++i) {
-			const VoxelData::BlockToSave &bts = _blocks_to_save[i];
-			_unloaded_saving_blocks[bts.position] = bts.voxels;
-		}
 
 		{
 			ZN_PROFILE_SCOPE_NAMED("Unload signals");
@@ -2648,11 +2662,11 @@ void VoxelTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob) {
 			ERR_PRINT(String("Could not save block {0}").format(varray(ob.position)));
 
 		} else if (ob.had_voxels) {
-			// TODO What if the version that was saved is older than the one we cached here?
-			// For that to be a problem, you'd have to edit a chunk, move away, move back in, edit it again, move away,
-			// and have the first save complete before the second.
-			// But we may consider adding version numbers, which requires adding block metadata
-			_unloaded_saving_blocks.erase(ob.position);
+			// Keep the block if a newer version is still waiting to be saved
+			auto saving_block_it = _saving_blocks.find(ob.position);
+			if (saving_block_it != _saving_blocks.end() && saving_block_it->second.version == ob.saved_version) {
+				_saving_blocks.erase(saving_block_it);
+			}
 
 		}
 #ifdef VOXEL_ENABLE_INSTANCER
