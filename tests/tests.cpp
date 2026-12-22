@@ -198,6 +198,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
 #endif
 	VOXEL_TEST(test_spot_noise);
+	VOXEL_TEST(test_spot_noise_positions_in_area);
+	VOXEL_TEST(test_spot_noise_area_limit);
 	VOXEL_TEST(test_voxel_graph_multiple_function_instances);
 	VOXEL_TEST(test_voxel_graph_issue783);
 	VOXEL_TEST(test_voxel_graph_broad_block);

@@ -95,6 +95,4 @@ set_tile # VoxelBlockyModelCube: a side outside 0-5 is not checked and crashes o
 get_tile # VoxelBlockyModelCube: same as set_tile
 set_channel_depth # VoxelFormat: a depth outside of the enum is not checked and crashes on "d < DEPTH_COUNT"
 debug_generate_test_column # VoxelGeneratorMultipassCB: crashes on "i < N" with some generator settings
-get_spot_positions_in_area_2d # ZN_SpotNoise: see get_spot_positions_in_area_3d; too slow with small cells
-get_spot_positions_in_area_3d # ZN_SpotNoise: with small cells the result does not fit in memory, which kills the CI runner
 convert_to_nodes # Not a bug: the caller owns the returned nodes, but Qarminer does not free them, which reports leaks

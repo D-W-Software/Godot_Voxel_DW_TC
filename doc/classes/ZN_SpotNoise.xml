@@ -41,12 +41,16 @@
 			<return type="PackedVector2Array" />
 			<param index="0" name="rect" type="Rect2" />
 			<description>
+				Returns the positions of all spots found inside the given rectangle. Every grid cell touching the area is searched, so the cost depends on the size of the area relative to [member cell_size].
+				The area can touch at most 4194304 cells (for example 2048x2048 cells). If there are more, if the area has non-finite values, or if it is too far away for cell coordinates to fit in 32-bit integers, an error is printed and an empty array is returned. To search a larger area, split it into smaller ones.
 			</description>
 		</method>
 		<method name="get_spot_positions_in_area_3d" qualifiers="const">
 			<return type="PackedVector3Array" />
 			<param index="0" name="aabb" type="AABB" />
 			<description>
+				Returns the positions of all spots found inside the given box. Every grid cell touching the area is searched, so the cost depends on the size of the area relative to [member cell_size].
+				The area can touch at most 4194304 cells (for example 161x161x161 cells). If there are more, if the area has non-finite values, or if it is too far away for cell coordinates to fit in 32-bit integers, an error is printed and an empty array is returned. To search a larger area, split it into smaller ones.
 			</description>
 		</method>
 	</methods>

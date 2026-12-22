@@ -34,6 +34,8 @@ expected_errors=(
 	"ERROR: No compiled graph available"
 	# test_voxel_mesh_sdf_issue463
 	'ERROR: Condition "!zylann::godot::try_get(d, "res", res)" is true.'
+	# test_spot_noise_area_limit
+	"ERROR: Can't search spots, "
 	# test_voxel_stream_sqlite_transaction_recovery
 	"ERROR: cannot start a transaction within a transaction"
 )
