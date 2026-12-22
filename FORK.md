@@ -183,11 +183,75 @@ light run: 14.2 ms). `--check-light 20000` found 0 wrong values at both static p
 before their light is final (they would mesh twice and flash dark), and upstream's `view_area` locking is unchanged.
 The view 96-192 runs used to freeze in their second frame (also at d9542e57): the GPU task runner deadlock (see its patch line).
 
+### Blocky meshing benchmark
+
+`tests/voxel/test_blocky_meshing_bench.cpp` meshes 16 blocks of 16^3 voxels (an area of 64x64) many times and prints
+the median time per block and the vertices of all 16 blocks, with ambient occlusion and light on and off. It checks
+nothing. `test_blocky_meshing_bench_ungrouped` meshes cubes without a `connect_group`: hills made of three cubes with a
+few holes ("terrain"), flat ground, and separate clusters of 2x2x2 cubes. `test_blocky_meshing_bench_grouped` meshes the
+flat ground and the clusters with and without a group. On the flat ground only the sides along the border of the grouped
+area split in four (244 of 4096); in the clusters every side does, which is the worst case.
+
+To repeat the measurements, build the release library with the tests, let the editor load it instead of the editor
+library, and run each test in its own process, with nothing else using the processor:
+
+```sh
+GODOT_CPP_PATH=thirdparty/godot-cpp scons platform=windows target=template_release voxel_tests=yes -j8
+# In project/addons/zylann.voxel/voxel.gdextension (copied from the release one, see "Unit tests"), set:
+#   windows.debug.x86_64 = "./bin/libvoxel.windows.template_release.x86_64.dll"
+"<godot.exe>" --headless --path project --import
+"<godot.exe>" --headless --path project res://tests/runner.tscn --quit-after 100 -- \
+    --include=test_blocky_meshing_bench_ungrouped      # then again with test_blocky_meshing_bench_grouped
+```
+
+To compare with a version without the benchmark, copy `test_blocky_meshing_bench.*` into it and add the file to
+`common.py` and the two tests to `tests/tests.cpp`. The file sets the properties of connected textures by name, so it
+also compiles without them. Alternate the runs of the two builds.
+
+**Connected textures (2026-12-22).** Windows, MSVC, Ryzen 7 5800X, Godot 4.7.2. Median of the runs' medians, with the
+lowest and highest run in parentheses, in us per block.
+
+Without groups, before the model properties were added (8699bf2e) and after connected textures (43e27661), 24 runs of
+each build, alternating:
+
+| | occlusion, light | before | after |
+|---|---|---|---|
+| terrain | off, off | 100.2 (94.1-113.6) | 96.3 (92.3-110.5) |
+| terrain | on, off | 139.6 (137.5-159.3) | 138.8 (137.6-140.6) |
+| terrain | off, on | 148.8 (108.4-161.8) | 145.6 (105.7-150.8) |
+| terrain | on, on | 136.8 (135.6-181.3) | 134.1 (133.1-175.3) |
+| flat ground | off, off | 48.9 (48.7-49.6) | 46.4 (46.1-53.9) |
+| flat ground | on, off | 56.8 (56.1-64.0) | 55.3 (55.0-62.6) |
+| flat ground | off, on | 63.4 (62.8-64.0) | 60.5 (60.2-68.1) |
+| flat ground | on, on | 71.6 (71.1-72.9) | 70.8 (69.7-77.6) |
+| clusters | off, off | 359.6 (353.2-376.4) | 359.2 (353.3-369.8) |
+| clusters | on, off | 470.1 (462.1-509.2) | 474.2 (465.4-487.8) |
+| clusters | off, on | 597.8 (588.7-613.6) | 594.6 (584.5-606.3) |
+| clusters | on, on | 724.6 (663.8-745.8) | 719.1 (665.6-730.0) |
+
+Nothing is slower beyond the spread: the largest increase is 0.9% (clusters, occlusion only), and the ranges of all cases
+overlap. "Terrain" with light only takes either about 107 or about 148 us for a whole run, with both builds about
+equally often (before: 10 and 14 runs, after: 11 and 13), so compare many runs of it. Why was not looked into.
+
+With groups, 12 runs, next to the same cubes without a group:
+
+| | occlusion, light | no group | grouped | time | vertices |
+|---|---|---|---|---|---|
+| flat ground | off, off | 46.7 (46.4-55.4) | 58.7 (58.4-66.8) | x1.26 | 16384 -> 19312 |
+| flat ground | on, off | 55.3 (55.0-63.8) | 65.8 (65.6-74.1) | x1.19 | the same |
+| flat ground | off, on | 60.4 (60.2-69.6) | 73.4 (73.1-81.9) | x1.22 | the same |
+| flat ground | on, on | 69.8 (69.3-78.7) | 81.7 (81.5-90.2) | x1.17 | the same |
+| clusters (worst case) | off, off | 358.3 (354.2-365.6) | 1764.4 (1752.4-1798.1) | x4.9 | 244068 -> 976272 |
+| clusters (worst case) | on, off | 465.3 (461.8-483.2) | 1879.6 (1866.8-1893.8) | x4.0 | the same |
+| clusters (worst case) | off, on | 574.2 (567.4-595.8) | 2266.1 (2252.7-2330.9) | x3.9 | the same |
+| clusters (worst case) | on, on | 705.8 (698.8-712.3) | 2406.4 (2374.8-2439.9) | x3.4 | the same |
+
 ## CI and artifacts
 
 `.github/workflows/extension_ci.yml` runs on every push to `dev` and `master`, on pull requests into `dev` and
 `release/**`, and by hand. It calls `extension_builds.yml`, which builds `editor` and `template_release` for Windows
-x86_64, Linux x86_64 and arm64, Android arm64 and x86_64, with the unit tests compiled in, then runs the tests.
+x86_64, Linux x86_64 and arm64, Android arm64 and x86_64, plus `template_debug` for Android
+arm64, with the unit tests compiled in, then runs the tests.
 
 The `test` job waits for the build matrix but needs only the Linux editor build: it
 runs even when another build failed, and fails if the `libvoxel-linux-x86_64-single-editor` artifact is missing.
@@ -242,7 +306,7 @@ One line per patch: what, why, and whether it should go upstream.
 - `terrain/fixed_lod/voxel_terrain_multiplayer_synchronizer.*`, `terrain/fixed_lod/voxel_terrain.cpp`, `project/tests/multiplayer_blocks.gd`, CI test job: `VoxelTerrainMultiplayerSynchronizer` queues the positions of the blocks to send and serializes them when it sends them, skipping blocks the peer no longer needs. They were serialized when queued, while edits are sent at once: an edit in between reached the client before the block, was ignored, and the client kept the old voxels. Bug fix: send upstream.
 - `engine/voxel_engine.*`: the GPU task runner (and its local `RenderingDevice`) starts when the first GPU task is pushed, no longer when the first terrain is processed. Why: creating that device on its thread while the main thread rendered deadlocked both (Windows, Vulkan: the terrain benchmark froze in its second frame at view 96-192, every run); projects without GPU features never create it now. GPU users can still hit it on their first GPU task (not seen in the windowed `test_normalmap_render_gpu`). Upstream: yes, as a bug report (root cause may be in Godot's local device creation).
 - Smooth light in the blocky mesher (`meshers/blocky/voxel_mesher_blocky.*`, `doc/classes/VoxelMesherBlocky.xml`, `tests/voxel/test_voxel_light.*`): `VoxelMesherBlocky.light_enabled` (off by default; nothing changes when off) reads the light channel and writes it per vertex to `CUSTOM0` (RG float: R = sky light, G = block light, 0-1), smoothed like ambient occlusion (each face corner averages the 4 voxels in front of it, skipping voxels of light opacity 15); `COLOR` stays model colour times AO. Needs `VoxelTerrain.light_enabled` for the light to be computed. Why: block shaders can read light from the mesh, without a separate light texture. Upstream: maybe, with the light channel.
-- Connected textures (`meshers/blocky/blocky_side_connections.*`, `blocky_connected_textures.*`, `voxel_mesher_blocky.cpp`, `voxel_blocky_model.*`, `blocky_baked_library.h`, `doc/classes/VoxelBlockyModel.xml`, `tests/voxel/test_blocky_side_connections.*`, `tests/voxel/test_blocky_connected_textures.*`): `VoxelBlockyModel.connect_group` (0 = none, the default) and `connect_uv_offsets` (4 UV offsets to the joined tiles). Baking stores them in `BakedModel` with a mask of the sides that can connect (a single quad covering the whole face, UVs aligned to its axes) and the directions their U and V follow, after rotation. The blocky mesher picks a tile for each quarter of these sides from the neighbors of the same group in the plane of the face: it moves the UVs of the quad if all quarters agree, otherwise it replaces the quad by four with the same shading (collision, cutout sides and LOD skirts do not change). Why: blocks such as glass can be drawn without borders between them, with the analysis of models done once when baking. Models without a group are meshed as before. Upstream: maybe.
+- Connected textures (`meshers/blocky/blocky_side_connections.*`, `blocky_connected_textures.*`, `voxel_mesher_blocky.cpp`, `voxel_blocky_model.*`, `blocky_baked_library.h`, `doc/classes/VoxelBlockyModel.xml`, `tests/voxel/test_blocky_side_connections.*`, `tests/voxel/test_blocky_connected_textures.*`): `VoxelBlockyModel.connect_group` (0 = none, the default) and `connect_uv_offsets` (4 UV offsets to the joined tiles). Baking stores them in `BakedModel` with a mask of the sides that can connect (a single quad covering the whole face, UVs aligned to its axes) and the directions their U and V follow, after rotation. The blocky mesher picks a tile for each quarter of these sides from the neighbors of the same group in the plane of the face: it moves the UVs of the quad if all quarters agree, otherwise it replaces the quad by four with the same shading (collision, cutout sides and LOD skirts do not change). Why: blocks such as glass can be drawn without borders between them, with the analysis of models done once when baking. Models without a group are meshed as before, at the same speed; `tests/voxel/test_blocky_meshing_bench.*` measures both (see "Blocky meshing benchmark"). Upstream: maybe.
 - Mesh block occlusion culling (`terrain/fixed_lod/mesh_block_visibility.*`, `voxel_terrain.*`, `voxel_mesh_block_vt.h`, `doc/classes/VoxelTerrain.xml`, `tests/voxel/test_mesh_block_visibility.*`, scene test `project/tests/occlusion_culling.gd`): `VoxelTerrain.occlusion_culling_enabled` (off by default; nothing runs when off) and `occlusion_culling_camera_path` (default: the viewport's camera). A breadth-first search from the blocks around the camera through the connectivity masks (only moving away from the camera on each axis, each block entered once per face, on a dense grid of the blocks within `max_view_distance`, or `mesh_visibility_range` if smaller, clipped to `bounds`) decides which blocks are shown; the others are hidden without freeing their meshes. The grid is kept between frames: built from the mesh blocks once, moved (keeping its cells) when the camera enters another block, and updated block by block as blocks are added, removed or remeshed. The flood runs again in full only when the camera enters another block; a new block or new connections continue the last flood from there right away (exact), and removed blocks or lost connections (which can only hide more) mark it stale and are flooded again after 20 times the last flood's duration, at most 0.25 s later; only blocks whose visibility changed are touched. Runs on the main thread at the end of `process`; `get_statistics` reports `time_occlusion_culling` and `occlusion_culled_blocks` (counted when asked). Why: caves and buried blocks were drawn from the surface. Upstream: maybe, together with the connectivity data.
 - Undefined behavior fixes: conversions from floating point to integer vectors saturate instead of being undefined for numbers that don't fit, and NaN becomes 0 (`util/math/conv.h`, `to_int32_saturated` in `util/math/funcs.h`, `terrain/voxel_viewer.cpp`), and code that looped or computed boxes from them handles the limits (`terrain/viewer_position.h`, `terrain/fixed_lod/*`, `terrain/variable_lod/voxel_lod_terrain_update_*_streaming.cpp`, `util/noise/spot_noise.h`); `Color8` clamps components outside 0-1 (`util/math/color8.h`); `Vector3i << int` accepts negative coordinates (`util/math/vector3i.h`); `VoxelMesherBlocky.set/get_shadow_occluder_side` reject invalid sides; no `memcpy` of empty arrays (`storage/voxel_data.cpp`, `util/godot/core/packed_arrays.cpp`). Tests: `tests/util/test_math_funcs.cpp`, `tests/voxel/test_mesh_block_visibility.cpp`. Send upstream.
 - Light for scripts (`edition/voxel_tool*.*`, `terrain/fixed_lod/voxel_terrain.cpp`, `constants/voxel_string_names.*`, `doc/classes/VoxelTool.xml`, `doc/classes/VoxelTerrain.xml`, `project/tests/light_api.gd`, CI test job): `VoxelTool.get_voxel_light(pos) -> Vector2i` (sky, block; implemented by `VoxelToolTerrain` and `VoxelToolBuffer`) and the `VoxelTerrain.block_light_changed(position)` signal, emitted once per data block when a lighting pass finishes, for newly lit blocks and blocks whose light changed. Why: gameplay (spawning, growth, visibility) reads the same light the mesher shows. Upstream: maybe, with the light channel.
