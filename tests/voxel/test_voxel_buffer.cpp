@@ -824,4 +824,210 @@ void test_voxel_format_invalid_arguments() {
 	ZN_TEST_ASSERT(format->get_channel_depth(channel) == godot::VoxelBuffer::DEPTH_32_BIT);
 }
 
+namespace {
+
+// Has three different side lengths, so mixing up axes gives a wrong result
+const Vector3i TRANSFORM_TEST_SIZE(3, 4, 5);
+
+const std::array<VoxelBuffer::ChannelId, 4> TRANSFORM_TEST_CHANNELS = {
+	VoxelBuffer::CHANNEL_TYPE, //
+	VoxelBuffer::CHANNEL_SDF, //
+	VoxelBuffer::CHANNEL_COLOR, //
+	VoxelBuffer::CHANNEL_DATA5 //
+};
+
+const std::array<VoxelBuffer::Depth, 4> TRANSFORM_TEST_DEPTHS = {
+	VoxelBuffer::DEPTH_8_BIT, //
+	VoxelBuffer::DEPTH_16_BIT, //
+	VoxelBuffer::DEPTH_32_BIT, //
+	VoxelBuffer::DEPTH_64_BIT //
+};
+
+const std::array<Vector3i, 3> TRANSFORM_TEST_METADATA_POSITIONS = {
+	Vector3i(0, 0, 0), //
+	Vector3i(2, 0, 1), //
+	Vector3i(1, 3, 4) //
+};
+
+uint64_t get_transform_test_voxel(const Vector3i pos, const unsigned int channel_index) {
+	// Different for every voxel, and fits in 8 bits
+	return 1 + channel_index + pos.x + 10 * pos.y + 50 * pos.z;
+}
+
+// The first `non_uniform_channel_count` test channels get a different value in every voxel, others are uniform.
+Ref<godot::VoxelBuffer> create_transform_test_buffer(
+		const unsigned int non_uniform_channel_count,
+		const bool with_metadata
+) {
+	Ref<godot::VoxelBuffer> vb_gd;
+	vb_gd.instantiate();
+	VoxelBuffer &vb = vb_gd->get_buffer();
+
+	for (unsigned int i = 0; i < TRANSFORM_TEST_CHANNELS.size(); ++i) {
+		vb.set_channel_depth(TRANSFORM_TEST_CHANNELS[i], TRANSFORM_TEST_DEPTHS[i]);
+	}
+	vb.create(TRANSFORM_TEST_SIZE);
+
+	for (unsigned int i = 0; i < TRANSFORM_TEST_CHANNELS.size(); ++i) {
+		const VoxelBuffer::ChannelId channel = TRANSFORM_TEST_CHANNELS[i];
+		if (i >= non_uniform_channel_count) {
+			vb.fill(i + 1, channel);
+			continue;
+		}
+		Vector3i pos;
+		for (pos.z = 0; pos.z < TRANSFORM_TEST_SIZE.z; ++pos.z) {
+			for (pos.x = 0; pos.x < TRANSFORM_TEST_SIZE.x; ++pos.x) {
+				for (pos.y = 0; pos.y < TRANSFORM_TEST_SIZE.y; ++pos.y) {
+					vb.set_voxel(get_transform_test_voxel(pos, i), pos, channel);
+				}
+			}
+		}
+	}
+
+	if (with_metadata) {
+		for (unsigned int i = 0; i < TRANSFORM_TEST_METADATA_POSITIONS.size(); ++i) {
+			VoxelMetadata *meta = vb.get_or_create_voxel_metadata(TRANSFORM_TEST_METADATA_POSITIONS[i]);
+			ZN_TEST_ASSERT(meta != nullptr);
+			meta->set_u64(100 + i);
+		}
+	}
+
+	return vb_gd;
+}
+
+// Checks a transformed test buffer. `get_expected_position` tells where a voxel of the original buffer must be.
+template <typename F>
+void check_transformed_test_buffer(
+		const VoxelBuffer &vb,
+		const Vector3i expected_size,
+		const unsigned int non_uniform_channel_count,
+		const bool with_metadata,
+		F get_expected_position
+) {
+	ZN_TEST_ASSERT(vb.get_size() == expected_size);
+
+	for (unsigned int i = 0; i < TRANSFORM_TEST_CHANNELS.size(); ++i) {
+		const VoxelBuffer::ChannelId channel = TRANSFORM_TEST_CHANNELS[i];
+		const bool uniform = i >= non_uniform_channel_count;
+		ZN_TEST_ASSERT(vb.is_uniform(channel) == uniform);
+
+		Vector3i pos;
+		for (pos.z = 0; pos.z < TRANSFORM_TEST_SIZE.z; ++pos.z) {
+			for (pos.x = 0; pos.x < TRANSFORM_TEST_SIZE.x; ++pos.x) {
+				for (pos.y = 0; pos.y < TRANSFORM_TEST_SIZE.y; ++pos.y) {
+					const uint64_t expected_value = uniform ? i + 1 : get_transform_test_voxel(pos, i);
+					ZN_TEST_ASSERT(vb.get_voxel(get_expected_position(pos), channel) == expected_value);
+				}
+			}
+		}
+	}
+
+	if (with_metadata) {
+		for (unsigned int i = 0; i < TRANSFORM_TEST_METADATA_POSITIONS.size(); ++i) {
+			const VoxelMetadata *meta =
+					vb.get_voxel_metadata(get_expected_position(TRANSFORM_TEST_METADATA_POSITIONS[i]));
+			ZN_TEST_ASSERT(meta != nullptr);
+			ZN_TEST_ASSERT(meta->get_u64() == 100 + i);
+		}
+	}
+}
+
+Vector3i rotate_size_90(const Vector3i size, const Vector3i::Axis axis) {
+	switch (axis) {
+		case Vector3i::AXIS_X:
+			return Vector3i(size.x, size.z, size.y);
+		case Vector3i::AXIS_Y:
+			return Vector3i(size.z, size.y, size.x);
+		case Vector3i::AXIS_Z:
+			return Vector3i(size.y, size.x, size.z);
+		default:
+			ZN_CRASH();
+	}
+	return Vector3i();
+}
+
+// Moves a position the way one clockwise turn of a buffer of the given size does
+Vector3i rotate_position_90(const Vector3i pos, const Vector3i::Axis axis, const Vector3i size) {
+	switch (axis) {
+		case Vector3i::AXIS_X:
+			return Vector3i(pos.x, pos.z, size.y - 1 - pos.y);
+		case Vector3i::AXIS_Y:
+			return Vector3i(size.z - 1 - pos.z, pos.y, pos.x);
+		case Vector3i::AXIS_Z:
+			return Vector3i(pos.y, size.x - 1 - pos.x, pos.z);
+		default:
+			ZN_CRASH();
+	}
+	return Vector3i();
+}
+
+} // namespace
+
+void test_voxel_buffer_rotate_90() {
+	const std::array<Vector3i::Axis, 3> axes = { Vector3i::AXIS_X, Vector3i::AXIS_Y, Vector3i::AXIS_Z };
+
+	for (unsigned int channel_count = 0; channel_count <= TRANSFORM_TEST_CHANNELS.size(); ++channel_count) {
+		for (const bool with_metadata : { false, true }) {
+			for (const Vector3i::Axis axis : axes) {
+				for (int turns = -4; turns <= 4; ++turns) {
+					Ref<godot::VoxelBuffer> vb = create_transform_test_buffer(channel_count, with_metadata);
+					vb->rotate_90(axis, turns);
+
+					const int positive_turns = (turns + 4) % 4;
+					Vector3i expected_size = TRANSFORM_TEST_SIZE;
+					for (int i = 0; i < positive_turns; ++i) {
+						expected_size = rotate_size_90(expected_size, axis);
+					}
+					check_transformed_test_buffer(
+							vb->get_buffer(),
+							expected_size,
+							channel_count,
+							with_metadata,
+							[axis, positive_turns](Vector3i pos) {
+								Vector3i size = TRANSFORM_TEST_SIZE;
+								for (int i = 0; i < positive_turns; ++i) {
+									pos = rotate_position_90(pos, axis, size);
+									size = rotate_size_90(size, axis);
+								}
+								return pos;
+							}
+					);
+				}
+
+				// Four single turns must give back the original
+				Ref<godot::VoxelBuffer> original = create_transform_test_buffer(channel_count, with_metadata);
+				Ref<godot::VoxelBuffer> vb = create_transform_test_buffer(channel_count, with_metadata);
+				for (int i = 0; i < 4; ++i) {
+					vb->rotate_90(axis, 1);
+				}
+				ZN_TEST_ASSERT(vb->get_buffer().equals(original->get_buffer()));
+			}
+		}
+	}
+}
+
+void test_voxel_buffer_mirror() {
+	const std::array<Vector3i::Axis, 3> axes = { Vector3i::AXIS_X, Vector3i::AXIS_Y, Vector3i::AXIS_Z };
+
+	for (unsigned int channel_count = 0; channel_count <= TRANSFORM_TEST_CHANNELS.size(); ++channel_count) {
+		for (const bool with_metadata : { false, true }) {
+			for (const Vector3i::Axis axis : axes) {
+				Ref<godot::VoxelBuffer> original = create_transform_test_buffer(channel_count, with_metadata);
+				Ref<godot::VoxelBuffer> vb = create_transform_test_buffer(channel_count, with_metadata);
+
+				vb->mirror(axis);
+				check_transformed_test_buffer(
+						vb->get_buffer(), TRANSFORM_TEST_SIZE, channel_count, with_metadata, [axis](Vector3i pos) {
+							pos[axis] = TRANSFORM_TEST_SIZE[axis] - 1 - pos[axis];
+							return pos;
+						}
+				);
+
+				vb->mirror(axis);
+				ZN_TEST_ASSERT(vb->get_buffer().equals(original->get_buffer()));
+			}
+		}
+	}
+}
+
 } // namespace zylann::voxel::tests
