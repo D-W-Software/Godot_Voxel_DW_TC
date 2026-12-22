@@ -9,8 +9,8 @@ class ZN_SpotNoise : public Resource {
 	GDCLASS(ZN_SpotNoise, Resource);
 
 public:
-	// Maximum number of grid cells `get_spot_positions_in_area_*` accept to search. Each cell contains one spot, so this
-	// also bounds the size of the returned array.
+	// Maximum number of grid cells `get_spot_positions_in_area_*` accept to search. Each cell contains one spot, so
+	// this also bounds the size of the returned array.
 	static constexpr int64_t MAX_SEARCHED_CELL_COUNT = 4194304; // 2048^2, or about 161^3
 
 	int get_seed() const;
