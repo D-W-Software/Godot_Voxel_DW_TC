@@ -167,7 +167,7 @@ public:
 	inline void set_light(const Ref &ref, uint8_t v) {
 		Block &block = *ref.block;
 		if (block.light == nullptr) {
-			block.light_data.resize(1 << (3 * _block_size_po2), block.light_uniform);
+			block.light_data.resize(size_t(1) << (3 * _block_size_po2), block.light_uniform);
 			block.light = block.light_data.data();
 		}
 		block.light[ref.index] = v;
