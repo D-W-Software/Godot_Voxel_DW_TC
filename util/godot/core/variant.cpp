@@ -63,8 +63,9 @@ bool decode_variant(Span<const uint8_t> src, Variant &dst, size_t &out_read_size
 	ZN_ASSERT_RETURN_V(pba_data != nullptr, false);
 	memcpy(pba_data, src.data(), src.size());
 	dst = ::godot::UtilityFunctions::bytes_to_var(pba);
-	// TODO Can't tell how many bytes were actually read!
-	out_read_size = src.size();
+	// Fork: Godot doesn't tell how many bytes were read, and `src` can contain more data after the Variant. So get the
+	// size by encoding the result again.
+	out_read_size = get_variant_encoded_size(dst);
 	return true;
 #endif
 }

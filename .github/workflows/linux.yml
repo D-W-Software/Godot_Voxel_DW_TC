@@ -160,18 +160,22 @@ jobs:
           SCONS_CACHE_LIMIT: 4096
         run: |
           PATH=${GITHUB_WORKSPACE}/x86_64-godot-linux-gnu_sdk-buildroot/bin:$PATH
-          scons verbose=yes warnings=${{matrix.warnings}} werror=${{matrix.werror}} strict_checks=yes platform=linuxbsd tests=no voxel_tests=${{matrix.voxel_tests}} dev_build=no target=${{matrix.target}} production=${{matrix.production}} precision=${{matrix.precision}} "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=${{env.SCONS_CACHE_LIMIT_GB}}
+          scons -k verbose=yes warnings=${{matrix.warnings}} werror=${{matrix.werror}} strict_checks=yes platform=linuxbsd tests=no voxel_tests=${{matrix.voxel_tests}} dev_build=no target=${{matrix.target}} production=${{matrix.production}} precision=${{matrix.precision}} "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=${{env.SCONS_CACHE_LIMIT_GB}}
 
       # Run the voxel tests with the editor just built. `--run_voxel_tests` runs them while the module initializes;
-      # an empty project and `--quit` then make the editor exit instead of opening the project manager.
-      # The script fails the job on a non-zero exit, a missing begin/end marker or an error printed by a test.
+      # the empty scene and `--quit` then make Godot exit normally.
+      # The script fails the job on a non-zero exit, a missing begin/end marker or an unexpected error.
+      # Excluded: test_normalmap_render_gpu needs a GPU, which the runner does not have.
       - name: Run voxel tests
         if: ${{ matrix.voxel_tests == 'yes' }}
         run: |
-          mkdir -p "${RUNNER_TEMP}/voxel_tests_project"
-          touch "${RUNNER_TEMP}/voxel_tests_project/project.godot"
+          project="${RUNNER_TEMP}/voxel_tests_project"
+          mkdir -p "$project"
+          printf '[application]\nrun/main_scene="res://main.tscn"\n' > "$project/project.godot"
+          printf '[gd_scene format=3]\n\n[node name="Main" type="Node"]\n' > "$project/main.tscn"
           bash modules/voxel/.github/scripts/run_voxel_tests.sh "${RUNNER_TEMP}/voxel_tests.log" \
-            timeout 900 bin/${{matrix.executable_name}} --headless --path "${RUNNER_TEMP}/voxel_tests_project" --quit --run_voxel_tests
+            timeout 900 bin/${{matrix.executable_name}} --headless --path "$project" --quit \
+            --run_voxel_tests --exclude_voxel_tests=test_normalmap_render_gpu
 
       - name: Upload voxel test log
         if: ${{ failure() && matrix.voxel_tests == 'yes' }}
