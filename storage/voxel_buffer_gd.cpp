@@ -229,12 +229,15 @@ TypedArray<Image> sdf_to_3d_texture_data_zxy(const VoxelBuffer &vb, const Image:
 
 Ref<ImageTexture3D> create_3d_texture_from_sdf_zxy(const VoxelBuffer &vb, const Image::Format output_format) {
 	TypedArray<Image> images = sdf_to_3d_texture_data_zxy(vb, output_format);
+	// Creating a texture without images fails, and leaks with some renderers
+	ZN_ASSERT_RETURN_V_MSG(images.size() > 0, Ref<ImageTexture3D>(), "Can't create a 3D texture from the SDF channel");
 	Ref<ImageTexture3D> texture = zylann::godot::create_image_texture_3d(output_format, vb.get_size(), false, images);
 	return texture;
 }
 
 void update_3d_texture_from_sdf_zxy(const VoxelBuffer &vb, ImageTexture3D &texture) {
 	TypedArray<Image> images = sdf_to_3d_texture_data_zxy(vb, texture.get_format());
+	ZN_ASSERT_RETURN_MSG(images.size() > 0, "Can't update a 3D texture from the SDF channel");
 	// Format and size must match
 	zylann::godot::update_image_texture_3d(texture, images);
 }

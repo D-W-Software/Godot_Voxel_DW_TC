@@ -16,6 +16,7 @@
 
 #include "voxel/test_block_serializer.h"
 #include "voxel/test_blocky_connectivity.h"
+#include "voxel/test_blocky_side_connections.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_mesh_block_visibility.h"
@@ -23,8 +24,10 @@
 #include "voxel/test_raycast.h"
 #include "voxel/test_region_file.h"
 #include "voxel/test_storage_funcs.h"
+#include "voxel/test_voxel_blocky_model_cube.h"
 #include "voxel/test_voxel_buffer.h"
 #include "voxel/test_voxel_data_map.h"
+#include "voxel/test_voxel_generator_multipass_cb.h"
 #include "voxel/test_voxel_graph.h"
 #include "voxel/test_voxel_instancer.h"
 #include "voxel/test_voxel_light.h"
@@ -67,6 +70,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_int32_to_string_base10);
 	VOXEL_TEST(test_string_base10_to_int32);
 	VOXEL_TEST(test_voxel_buffer_metadata);
+	VOXEL_TEST(test_voxel_buffer_equals_metadata);
 	VOXEL_TEST(test_voxel_buffer_metadata_gd);
 	VOXEL_TEST(test_voxel_buffer_paste_masked);
 	VOXEL_TEST(test_voxel_buffer_paste_masked_metadata);
@@ -154,6 +158,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_blocky_connectivity_pair_bits);
 	VOXEL_TEST(test_blocky_connectivity);
 	VOXEL_TEST(test_blocky_connectivity_bench);
+	VOXEL_TEST(test_blocky_side_connections_properties);
+	VOXEL_TEST(test_blocky_side_connections_cube);
+	VOXEL_TEST(test_blocky_side_connections_rotated_cube);
+	VOXEL_TEST(test_blocky_side_connections_low_cube);
+	VOXEL_TEST(test_blocky_side_connections_mesh);
+	VOXEL_TEST(test_blocky_side_connections_rebake);
 	VOXEL_TEST(test_mesh_block_visibility_flood);
 	VOXEL_TEST(test_mesh_block_visibility_flood_bench);
 	VOXEL_TEST(test_mesh_block_visibility_incremental);
@@ -187,6 +197,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_buffer_set_channel_bytes);
 	VOXEL_TEST(test_voxel_buffer_get_channel_bytes);
 	VOXEL_TEST(test_voxel_buffer_issue769);
+	VOXEL_TEST(test_voxel_buffer_sdf_3d_texture_invalid_arguments);
+	VOXEL_TEST(test_voxel_format_invalid_arguments);
+	VOXEL_TEST(test_voxel_blocky_model_cube_invalid_side);
 	VOXEL_TEST(test_raycast_sdf);
 	VOXEL_TEST(test_raycast_blocky);
 	VOXEL_TEST(test_raycast_blocky_no_cache_graph);
@@ -206,6 +219,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_graph_set_default_input_by_name);
 	VOXEL_TEST(test_voxel_graph_get_io_indices);
 	VOXEL_TEST(test_voxel_graph_xz_caching);
+	VOXEL_TEST(test_voxel_generator_multipass_cb_debug_column);
 
 	print_line("------------ Voxel tests end -------------");
 }
