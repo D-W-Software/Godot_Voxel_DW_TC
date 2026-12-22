@@ -9,6 +9,9 @@ same sources. This repository (`D-W-Software/Godot_Voxel_DW_TC`) is a fork of `Z
 are merged in from there. Keep diffs to upstream files small so those merges stay easy. The full developer guide is
 `doc/source/development.md`.
 
+`FORK.md` holds the fork's own notes: the upstream base commit, the list of patches on top of it, how to run the unit
+tests, scene tests and benchmarks, and how to merge an upstream release. Read it before merging upstream.
+
 Branches: `master` is the release branch and only humans merge into it. `dev` is the integration branch; work happens
 on feature branches and reaches `dev` through pull requests. The TobyCraft separation below applies to every change,
 however it is made.
@@ -95,9 +98,15 @@ No test framework: tests in `tests/` are plain functions that print errors on fa
 
 ## Formatting
 
-`clang-format` with the root `.clang-format` (tabs, 120 columns), applied to the lines you change only
-(`git clang-format --diff origin/dev`). Never reformat untouched code: it bloats upstream merges. A formatting-only
-change gets its own pull request. CI job: `Format`.
+`clang-format` with the root `.clang-format` (tabs, 120 columns), applied to the lines you change only.
+Never reformat untouched code: it bloats upstream merges. A formatting-only change gets its own pull request.
+
+Check your changes with the same file types as the CI job `Format` (`.github/workflows/format.yml`, which also pins
+the clang-format version):
+
+```sh
+git clang-format --diff --extensions c,h,cc,hh,cpp,hpp,cxx,hxx,inc origin/dev -- . ':(exclude)thirdparty/**'
+```
 
 ## Architecture
 
