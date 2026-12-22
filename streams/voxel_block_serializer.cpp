@@ -174,7 +174,13 @@ struct ClearOnExit {
 
 // #define CLEAR_ON_EXIT(container) ClearOnExit<decltype(container)> clear_on_exit_##__LINE__;
 
+// Tells if at least `size` bytes are left to read. `MemoryReader` does not check that itself.
+inline bool can_read(const MemoryReader &mr, const size_t size) {
+	return mr.pos <= mr.data.size() && size <= mr.data.size() - mr.pos;
+}
+
 bool deserialize_metadata(VoxelMetadata &meta, MemoryReader &mr) {
+	ZN_ASSERT_RETURN_V_MSG(can_read(mr, sizeof(uint8_t)), false, "Unexpected end of metadata");
 	const uint8_t type = mr.get_8();
 	switch (type) {
 		case VoxelMetadata::TYPE_EMPTY:
@@ -182,6 +188,7 @@ bool deserialize_metadata(VoxelMetadata &meta, MemoryReader &mr) {
 			return true;
 
 		case VoxelMetadata::TYPE_U64:
+			ZN_ASSERT_RETURN_V_MSG(can_read(mr, sizeof(uint64_t)), false, "Unexpected end of metadata");
 			meta.set_u64(mr.get_64());
 			return true;
 
@@ -198,7 +205,7 @@ bool deserialize_metadata(VoxelMetadata &meta, MemoryReader &mr) {
 
 				uint64_t read_size = 0;
 				ZN_ASSERT_RETURN_V(custom->deserialize(mr.data.sub(mr.pos), read_size), false);
-				ZN_ASSERT_RETURN_V(mr.pos + read_size <= mr.data.size(), false);
+				ZN_ASSERT_RETURN_V(can_read(mr, read_size), false);
 				mr.pos += read_size;
 
 				meta = std::move(temp);
@@ -222,13 +229,16 @@ bool deserialize_metadata(Span<const uint8_t> p_src, VoxelBuffer &buffer) {
 	ClearOnExit<StdVector<Pair>> clear_tls_pairs{ tls_pairs };
 
 	while (mr.pos < mr.data.size()) {
+		ZN_ASSERT_RETURN_V_MSG(can_read(mr, 3 * sizeof(uint16_t)), false, "Unexpected end of metadata");
 		Vector3i pos;
 		pos.x = mr.get_16();
 		pos.y = mr.get_16();
 		pos.z = mr.get_16();
 
-		ZN_ASSERT_CONTINUE_MSG(
+		// What follows can't be trusted either
+		ZN_ASSERT_RETURN_V_MSG(
 				buffer.is_position_valid(pos),
+				false,
 				format("Invalid voxel metadata position {} for buffer of size {}", pos, buffer.get_size())
 		);
 
@@ -439,12 +449,10 @@ bool migrate_v3_to_v4(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 				// Read Variant
 				Variant src_meta;
 				size_t read_length;
-				const bool decode_success = zylann::godot::decode_variant(
-						Span<const uint8_t>(&mr.data[mr.pos], mr.data.size() - mr.pos), src_meta, read_length
-				);
+				const bool decode_success = zylann::godot::decode_variant(mr.data.sub(mr.pos), src_meta, read_length);
 				ZN_ASSERT_RETURN_V_MSG(decode_success, false, "Failed to deserialize v3 Variant metadata");
+				ZN_ASSERT_RETURN_V(can_read(mr, read_length), false);
 				mr.pos += read_length;
-				ZN_ASSERT(mr.pos <= mr.data.size());
 
 				// Write v4 equivalent
 				VoxelMetadata dst_meta;
@@ -465,6 +473,7 @@ bool migrate_v3_to_v4(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 		ZN_ASSERT_RETURN_V(L::convert_metadata_item(mr, mw), false);
 
 		while (mr.pos < mr.data.size()) {
+			ZN_ASSERT_RETURN_V_MSG(can_read(mr, 3 * sizeof(uint16_t)), false, "Unexpected end of v3 metadata");
 			const uint16_t pos_x = mr.get_16();
 			const uint16_t pos_y = mr.get_16();
 			const uint16_t pos_z = mr.get_16();
@@ -680,12 +689,21 @@ bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
 		}
 	}
 
+	ERR_FAIL_COND_V(!can_read(f, BLOCK_TRAILING_MAGIC_SIZE), false);
+
 	if (p_data.size() - f.get_position() > BLOCK_TRAILING_MAGIC_SIZE) {
 		const size_t metadata_size = f.get_32();
-		ERR_FAIL_COND_V(f.get_position() + metadata_size > p_data.size(), false);
+		ERR_FAIL_COND_V(!can_read(f, metadata_size), false);
+		ERR_FAIL_COND_V(p_data.size() - f.get_position() - metadata_size < BLOCK_TRAILING_MAGIC_SIZE, false);
 		metadata_tmp.resize(metadata_size);
 		f.get_buffer(to_span(metadata_tmp));
-		deserialize_metadata(to_span(metadata_tmp), out_voxel_buffer);
+		if (!deserialize_metadata(to_span(metadata_tmp), out_voxel_buffer)) {
+			// Voxels are fine at this point, so keep them. Like when serializing, discard all metadata as if it was
+			// empty.
+			ZN_PRINT_ERROR("Failed to deserialize metadata of a voxel block. The block will have no metadata.");
+			out_voxel_buffer.get_block_metadata().clear();
+			out_voxel_buffer.clear_voxel_metadata();
+		}
 	}
 
 	// Failure at this indicates file corruption
