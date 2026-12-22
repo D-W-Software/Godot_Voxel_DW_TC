@@ -46,6 +46,9 @@ expected_errors=(
 	"ERROR: Invalid channel index"
 	# test_voxel_blocky_model_cube_invalid_side
 	"ERROR: Invalid cube side"
+	# test_voxel_terrain_failed_save_keeps_edit
+	'ERROR: Condition "_directory_path.is_empty()" is true.'
+	"ERROR: Could not save block (0, 0, 0)"
 )
 
 if [ "$status" -ne 0 ]; then
