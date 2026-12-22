@@ -214,6 +214,7 @@ One line per patch: what, why, and whether it should go upstream.
 - `terrain/fixed_lod/voxel_terrain.cpp`: in the "Cancel missing blocks" loop, a block that was never requested no longer makes the update return early and skip the remaining blocks for that frame (`return` -> `continue`). Bug fix: send upstream.
 - GDExtension fixes found by the unit tests. Bug fixes: send upstream.
   - `util/godot/core/variant.cpp`: `decode_variant` returns the size it read. Only the first voxel metadata of a buffer was loaded, the others were lost.
+  - `util/godot/core/variant.cpp`, `streams/voxel_block_serializer.cpp`, `streams/sqlite/voxel_stream_sqlite.cpp`, `tests/voxel/test_block_serializer.*`: metadata that cannot be decoded gives an error, and nothing is read past its end. The voxels and the metadata stored before the error are kept. The SQLite stream reports blocks it cannot decode.
   - `util/godot/classes/stream_peer.h`: `stream_peer_get_data` unpacks the `[error, data]` array Godot returns, so `VoxelBlockSerializer.deserialize_from_stream_peer` works.
   - `util/godot/classes/directory.cpp`: `erase_directory_contents_recursive` also erases hidden files (used by the tests only).
 - `register_types.cpp`: `--exclude_voxel_tests=a,b` skips tests of `--run_voxel_tests` (module). `tests/util/test_spatial_lock.cpp`, `test_threaded_task_runner.cpp`, `tests/voxel/test_edition_funcs.cpp`, `test_voxel_graph.cpp`: fixed GCC warnings (a ` .` ends drawing lines that ended with a backslash).
