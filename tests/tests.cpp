@@ -205,6 +205,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_buffer_issue769);
 	VOXEL_TEST(test_voxel_buffer_sdf_3d_texture_invalid_arguments);
 	VOXEL_TEST(test_voxel_format_invalid_arguments);
+	VOXEL_TEST(test_voxel_buffer_rotate_90);
+	VOXEL_TEST(test_voxel_buffer_mirror);
 	VOXEL_TEST(test_voxel_blocky_model_cube_invalid_side);
 	VOXEL_TEST(test_raycast_sdf);
 	VOXEL_TEST(test_raycast_blocky);
