@@ -908,7 +908,7 @@ bool VoxelBuffer::equals(const VoxelBuffer &p_other) const {
 		}
 
 		const VoxelMetadata &meta = _voxel_metadata.get_value_at_index(i);
-		const VoxelMetadata &other_meta = _voxel_metadata.get_value_at_index(i);
+		const VoxelMetadata &other_meta = p_other._voxel_metadata.get_value_at_index(i);
 
 		if (!meta.equals(other_meta)) {
 			return false;
