@@ -1,6 +1,8 @@
 name: 🐺️ Fuzzer
 # Not a required check: the fuzzer is random, so it can find a problem that the pull request did not cause.
 on:
+  push: # TEMPORARY
+    branches: [ "feat/51-*" ]
   pull_request:
     branches: [ dev, "release/*" ]
   workflow_dispatch:
@@ -8,7 +10,7 @@ on:
     - cron: '0 0 * * *'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.sha }}
   cancel-in-progress: true
 
 env:
