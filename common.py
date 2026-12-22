@@ -198,6 +198,7 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_region_file.cpp",
             "tests/voxel/test_storage_funcs.cpp",
             "tests/voxel/test_util.cpp",
+            "tests/voxel/test_voxel_blocky_model_cube.cpp",
             "tests/voxel/test_voxel_buffer.cpp",
             "tests/voxel/test_voxel_data_map.cpp",
             "tests/voxel/test_voxel_light.cpp",

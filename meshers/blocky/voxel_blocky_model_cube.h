@@ -1,6 +1,7 @@
 #ifndef VOXEL_BLOCKY_MODEL_CUBE_H
 #define VOXEL_BLOCKY_MODEL_CUBE_H
 
+#include "../../util/errors.h"
 #include "voxel_blocky_model.h"
 
 namespace zylann::voxel {
@@ -15,6 +16,8 @@ public:
 	static Cube::Side name_to_side(const String &s);
 
 	Vector2i get_tile(VoxelBlockyModel::Side side) const {
+		// Scripts can pass any integer
+		ZN_ASSERT_RETURN_V_MSG(side >= 0 && side < SIDE_COUNT, Vector2i(), "Invalid cube side");
 		return _tiles[side];
 	}
 

@@ -23,6 +23,7 @@
 #include "voxel/test_raycast.h"
 #include "voxel/test_region_file.h"
 #include "voxel/test_storage_funcs.h"
+#include "voxel/test_voxel_blocky_model_cube.h"
 #include "voxel/test_voxel_buffer.h"
 #include "voxel/test_voxel_data_map.h"
 #include "voxel/test_voxel_generator_multipass_cb.h"
@@ -188,6 +189,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_buffer_set_channel_bytes);
 	VOXEL_TEST(test_voxel_buffer_get_channel_bytes);
 	VOXEL_TEST(test_voxel_buffer_issue769);
+	VOXEL_TEST(test_voxel_buffer_sdf_3d_texture_invalid_arguments);
+	VOXEL_TEST(test_voxel_format_invalid_arguments);
+	VOXEL_TEST(test_voxel_blocky_model_cube_invalid_side);
 	VOXEL_TEST(test_raycast_sdf);
 	VOXEL_TEST(test_raycast_blocky);
 	VOXEL_TEST(test_raycast_blocky_no_cache_graph);
