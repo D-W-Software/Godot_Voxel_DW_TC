@@ -229,6 +229,14 @@ jobs:
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "VIEWER BOX OK" viewer_box.log
 
+      - name: Check VoxelTerrain's block signals
+        shell: bash
+        run: |
+          # Fork addition: block_unloaded comes before block_loaded when a block is set again (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/block_signals.gd 2>&1 | tee block_signals.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "BLOCK SIGNALS OK" block_signals.log
+
       - name: Check the light API
         shell: bash
         run: |

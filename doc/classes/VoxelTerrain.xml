@@ -115,6 +115,8 @@
 			<param index="0" name="position" type="Vector3i" />
 			<param index="1" name="voxels" type="VoxelBuffer" />
 			<description>
+				Sets the voxels of a whole data block, replacing them if the block is already loaded. If the block is loading, that is cancelled.
+				Returns [code]false[/code] and does nothing if the block is not in the range of any viewer. Emits [signal block_loaded] if the block was not loaded.
 			</description>
 		</method>
 		<method name="voxel_to_data_block" qualifiers="const">
@@ -204,7 +206,7 @@
 		<signal name="block_loaded">
 			<param index="0" name="position" type="Vector3i" />
 			<description>
-				Emitted when a new data block is loaded from stream. This can happen before the mesh or collider becomes available.
+				Emitted when a new data block is loaded from stream, or added with [method try_set_block_data] (such as blocks a client receives from the server). [method try_set_block_data] does not emit it when it replaces the voxels of a loaded block. This can happen before the mesh or collider becomes available.
 			</description>
 		</signal>
 		<signal name="block_unloaded">
