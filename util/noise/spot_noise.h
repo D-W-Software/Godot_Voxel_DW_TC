@@ -5,6 +5,7 @@
 #include "../math/interval.h"
 #include "../math/vector2i.h"
 #include "../math/vector3i.h"
+#include <cstdint>
 
 namespace zylann::SpotNoise {
 
@@ -28,18 +29,23 @@ const int PRIME_X = 501125321;
 const int PRIME_Y = 1136930381;
 const int PRIME_Z = 1720413743;
 
+// The hashes multiply as unsigned integers, because they rely on wrapping around. Signed overflow is undefined
+// behavior, and compilers do return different hashes for the same cell when they optimize it.
+
 // Derived from FastNoiseLite's cellular noise.
 inline int hash2(Vector2i p, int seed) {
-	int hash = seed ^ (p.x * PRIME_X) ^ (p.y * PRIME_Y);
+	uint32_t hash = static_cast<uint32_t>(seed) ^ (static_cast<uint32_t>(p.x) * PRIME_X) ^
+			(static_cast<uint32_t>(p.y) * PRIME_Y);
 	hash *= 0x27d4eb2d;
-	return hash;
+	return static_cast<int>(hash);
 }
 
 // Derived from FastNoiseLite's cellular noise.
 inline int hash3(ivec3 p, int seed) {
-	int hash = seed ^ (p.x * PRIME_X) ^ (p.y * PRIME_Y) ^ (p.z * PRIME_Z);
+	uint32_t hash = static_cast<uint32_t>(seed) ^ (static_cast<uint32_t>(p.x) * PRIME_X) ^
+			(static_cast<uint32_t>(p.y) * PRIME_Y) ^ (static_cast<uint32_t>(p.z) * PRIME_Z);
 	hash *= 0x27d4eb2d;
-	return hash;
+	return static_cast<int>(hash);
 }
 
 // Standalone grid hash functions could be used in the future. Commenting for now cuz they are not used, yet

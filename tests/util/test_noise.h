@@ -5,6 +5,8 @@ namespace zylann::tests {
 
 void test_fnl_range();
 void test_spot_noise();
+void test_spot_noise_positions_in_area();
+void test_spot_noise_area_limit();
 
 } // namespace zylann::tests
 
