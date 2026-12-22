@@ -59,8 +59,11 @@ uint16_t compute_connectivity_t(
 	if (size.x <= 0 || size.y <= 0 || size.z <= 0) {
 		return CONNECTIVITY_ALL;
 	}
-	ZN_ASSERT_RETURN_V(size.y <= MAX_COLUMN_HEIGHT, CONNECTIVITY_ALL);
 	ZN_ASSERT_RETURN_V(type_buffer.size() >= Vector3iUtil::get_volume_u64(padded_size), CONNECTIVITY_ALL);
+	if (size.y > MAX_COLUMN_HEIGHT) {
+		// Valid input (e.g. meshing a tall buffer from a script), but not supported here
+		return CONNECTIVITY_ALL;
+	}
 
 	ConnectivityCache &cache = get_tls_connectivity_cache();
 	const unsigned int column_count = size.x * size.z;

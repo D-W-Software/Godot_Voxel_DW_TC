@@ -165,6 +165,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_mesher_cubes);
 	VOXEL_TEST(test_blocky_connectivity_pair_bits);
 	VOXEL_TEST(test_blocky_connectivity);
+	VOXEL_TEST(test_blocky_connectivity_tall_buffer);
 	VOXEL_TEST(test_blocky_connectivity_bench);
 	VOXEL_TEST(test_blocky_side_connections_properties);
 	VOXEL_TEST(test_blocky_side_connections_cube);
