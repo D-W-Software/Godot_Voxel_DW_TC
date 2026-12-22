@@ -162,6 +162,7 @@ jobs:
         run: |
           wget -nv https://github.com/qarmin/Qarminer/releases/download/reproducer/find_minimal_godot_crash_0.1.0 -O reproducer
           chmod +x ./reproducer
+          strings reproducer | grep -aE "CRASH_FOUND|crash_reproduce" | cut -c1-1500 # TEMPORARY
 
       # 960 seconds - Hard timeout time, controlled by OS/timeout app
       # 600 seconds - Timeout controlled by Fuzzer app(certain functions may freeze Godot, so this is not reliable method, so using also method from above with little bigger timeout value)
@@ -193,6 +194,7 @@ jobs:
             cat temp.txt results.txt > fuzzer/Node.gd.test
             cp fuzzer/Node.gd.test unreduced.gd
             UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/${{ env.GODOT_BINARY_NAME }} 60_50 fuzzer --headless || true
+            ls -la . fuzzer # TEMPORARY
             mv fuzzer/CRASH_FOUND fuzzer/crash_reproduce.gd . || true
             if [ ! -f crash_reproduce.gd ] && grep -qaE "Program crashed with signal|ERROR: AddressSanitizer:" sanitizers_log_headless.txt; then
               cp unreduced.gd crash_reproduce.gd
@@ -230,6 +232,7 @@ jobs:
             cat temp.txt results.txt > fuzzer/Node.gd.test
             cp fuzzer/Node.gd.test unreduced.gd
             UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/${{ env.GODOT_BINARY_NAME }} 60_50 fuzzer --rendering-driver opengl3 --audio-driver Dummy || true
+            ls -la . fuzzer # TEMPORARY
             mv fuzzer/CRASH_FOUND fuzzer/crash_reproduce.gd . || true
             if [ ! -f crash_reproduce.gd ] && grep -qaE "Program crashed with signal|ERROR: AddressSanitizer:" sanitizers_log_gles3.txt; then
               cp unreduced.gd crash_reproduce.gd
