@@ -28,6 +28,8 @@ failed=0
 expected_errors=(
 	# test_voxel_graph_issue471
 	"ERROR: The graph requires at least one input node matching 'test_input' (InputX)."
+	# test_fast_noise_2_empty_encoded_node_tree (module only)
+	"ERROR: Encoded node tree is empty."
 	# test_voxel_graph_empty_image
 	"ERROR: No compiled graph available"
 	# test_voxel_mesh_sdf_issue463
