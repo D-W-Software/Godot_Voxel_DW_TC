@@ -219,6 +219,61 @@ void test_block_serializer_metadata_variants() {
 	}
 }
 
+void test_block_serializer_saved_metadata() {
+	// Block saved in format version 4. It must keep loading the same way.
+	// clang-format off
+	const uint8_t saved_data[] = {
+		// Version, size
+		4, 2, 0, 2, 0, 2, 0,
+		// 8-bit uniform channels
+		1, 5, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0,
+		// Metadata size
+		102, 0, 0, 0,
+		// Block metadata: "Hello"
+		32, 4, 0, 0, 0, 5, 0, 0, 0, 'H', 'e', 'l', 'l', 'o', 0, 0, 0,
+		// (0, 1, 0): Array[int] containing 7 and 8
+		0, 0, 1, 0, 0, 0, 32, 28, 0, 1, 0, 2, 0, 0, 0, 2, 0, 0, 0, //
+		2, 0, 0, 0, 7, 0, 0, 0, 2, 0, 0, 0, 8, 0, 0, 0,
+		// (1, 0, 0): 64-bit integer
+		1, 0, 0, 0, 0, 0, 1, 42, 0, 0, 0, 0, 0, 0, 0,
+		// (1, 1, 1): { "a": true }
+		1, 0, 1, 0, 1, 0, 32, 27, 0, 0, 0, 1, 0, 0, 0, //
+		4, 0, 0, 0, 1, 0, 0, 0, 'a', 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0,
+		// End marker
+		0x0d, 0xf0, 0x0d, 0x90
+	};
+	// clang-format on
+	const StdVector<uint8_t> data(saved_data, saved_data + sizeof(saved_data));
+
+	VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+	ZN_TEST_ASSERT(BlockSerializer::deserialize(to_span(data), vb));
+	ZN_TEST_ASSERT(vb.get_size() == Vector3i(2, 2, 2));
+	ZN_TEST_ASSERT(vb.get_voxel(Vector3i(1, 1, 1), 0) == 5);
+	ZN_TEST_ASSERT(godot::get_as_variant(vb.get_block_metadata()) == Variant("Hello"));
+	ZN_TEST_ASSERT(vb.get_voxel_metadata().size() == 3);
+
+	const VoxelMetadata *array_meta = vb.get_voxel_metadata(Vector3i(0, 1, 0));
+	ZN_TEST_ASSERT(array_meta != nullptr);
+	const Array array = godot::get_as_variant(*array_meta);
+	ZN_TEST_ASSERT(array.is_typed());
+	ZN_TEST_ASSERT(array.size() == 2);
+	ZN_TEST_ASSERT(static_cast<int64_t>(array[0]) == 7);
+	ZN_TEST_ASSERT(static_cast<int64_t>(array[1]) == 8);
+
+	const VoxelMetadata *int_meta = vb.get_voxel_metadata(Vector3i(1, 0, 0));
+	ZN_TEST_ASSERT(int_meta != nullptr);
+	ZN_TEST_ASSERT(int_meta->get_u64() == 42);
+
+	const VoxelMetadata *dict_meta = vb.get_voxel_metadata(Vector3i(1, 1, 1));
+	ZN_TEST_ASSERT(dict_meta != nullptr);
+	const Dictionary dict = godot::get_as_variant(*dict_meta);
+	ZN_TEST_ASSERT(dict.size() == 1);
+	ZN_TEST_ASSERT(static_cast<bool>(dict["a"]));
+
+	// The format is unchanged
+	ZN_TEST_ASSERT(serialize_to_vector(vb) == data);
+}
+
 void test_block_serializer_invalid_metadata() {
 	VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
 	create_metadata_example(vb);

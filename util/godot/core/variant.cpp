@@ -117,8 +117,7 @@ bool decode_variant(Span<const uint8_t> src, Variant &dst, size_t &out_read_size
 			is_encoded_variant_size(src, encoded),
 			false,
 			"Failed to deserialize Variant: can't tell its size. It may have been saved with a different "
-			"floating-point "
-			"precision."
+			"floating-point precision."
 	);
 	out_read_size = encoded.size();
 	return true;

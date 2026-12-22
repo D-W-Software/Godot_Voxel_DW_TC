@@ -6,6 +6,7 @@ namespace zylann::voxel::tests {
 void test_block_serializer();
 void test_block_serializer_stream_peer();
 void test_block_serializer_metadata_variants();
+void test_block_serializer_saved_metadata();
 void test_block_serializer_invalid_metadata();
 void test_decode_variant_invalid();
 
