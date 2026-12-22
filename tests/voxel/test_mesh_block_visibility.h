@@ -4,6 +4,7 @@
 namespace zylann::voxel::tests {
 
 void test_mesh_block_visibility_flood();
+void test_mesh_block_visibility_flood_far_seeds();
 void test_mesh_block_visibility_flood_bench();
 void test_mesh_block_visibility_incremental();
 

@@ -5,6 +5,7 @@
 #include "../math/interval.h"
 #include "../math/vector2i.h"
 #include "../math/vector3i.h"
+#include <cstdint>
 
 namespace zylann::SpotNoise {
 
@@ -28,18 +29,23 @@ const int PRIME_X = 501125321;
 const int PRIME_Y = 1136930381;
 const int PRIME_Z = 1720413743;
 
+// The hashes multiply as unsigned integers, because they rely on wrapping around. Signed overflow is undefined
+// behavior, and compilers do return different hashes for the same cell when they optimize it.
+
 // Derived from FastNoiseLite's cellular noise.
 inline int hash2(Vector2i p, int seed) {
-	int hash = seed ^ (p.x * PRIME_X) ^ (p.y * PRIME_Y);
+	uint32_t hash = static_cast<uint32_t>(seed) ^ (static_cast<uint32_t>(p.x) * PRIME_X) ^
+			(static_cast<uint32_t>(p.y) * PRIME_Y);
 	hash *= 0x27d4eb2d;
-	return hash;
+	return static_cast<int>(hash);
 }
 
 // Derived from FastNoiseLite's cellular noise.
 inline int hash3(ivec3 p, int seed) {
-	int hash = seed ^ (p.x * PRIME_X) ^ (p.y * PRIME_Y) ^ (p.z * PRIME_Z);
+	uint32_t hash = static_cast<uint32_t>(seed) ^ (static_cast<uint32_t>(p.x) * PRIME_X) ^
+			(static_cast<uint32_t>(p.y) * PRIME_Y) ^ (static_cast<uint32_t>(p.z) * PRIME_Z);
 	hash *= 0x27d4eb2d;
-	return hash;
+	return static_cast<int>(hash);
 }
 
 // Standalone grid hash functions could be used in the future. Commenting for now cuz they are not used, yet
@@ -142,6 +148,12 @@ inline bool box_intersects(Vector3f a_min, Vector3f a_max, Vector3f b_min, Vecto
 	return true;
 }
 
+// Tells if cells can be checked one by one along an axis, given the first and last cell. The coordinates must fit in
+// integers, otherwise loops could never end. Checked as floats, because integers could overflow.
+inline bool can_check_cells(const float cell_min, const float cell_max, const float max_count) {
+	return math::fits_in_int32(cell_min) && math::fits_in_int32(cell_max) && cell_max - cell_min < max_count;
+}
+
 inline math::Interval spot_noise_2d_range(
 		math::Interval2 pos,
 		float cell_size,
@@ -151,6 +163,11 @@ inline math::Interval spot_noise_2d_range(
 ) {
 	vec2 min_cell_origin_norm = math::floor(vec2(pos.x.min, pos.y.min) / cell_size);
 	vec2 max_cell_origin_norm = math::floor(vec2(pos.x.max, pos.y.max) / cell_size);
+
+	if (!can_check_cells(min_cell_origin_norm.x, max_cell_origin_norm.x, 10.f) ||
+		!can_check_cells(min_cell_origin_norm.y, max_cell_origin_norm.y, 10.f)) {
+		return math::Interval(0, 1);
+	}
 
 	ivec2 min_cell_origin_norm_i = to_vec2i(min_cell_origin_norm);
 	ivec2 max_cell_origin_norm_i = to_vec2i(max_cell_origin_norm);
@@ -197,6 +214,12 @@ inline math::Interval spot_noise_3d_range(
 ) {
 	vec3 min_cell_origin_norm = math::floor(vec3(pos.x.min, pos.y.min, pos.z.min) / cell_size);
 	vec3 max_cell_origin_norm = math::floor(vec3(pos.x.max, pos.y.max, pos.z.max) / cell_size);
+
+	if (!can_check_cells(min_cell_origin_norm.x, max_cell_origin_norm.x, 30.f) ||
+		!can_check_cells(min_cell_origin_norm.y, max_cell_origin_norm.y, 30.f) ||
+		!can_check_cells(min_cell_origin_norm.z, max_cell_origin_norm.z, 30.f)) {
+		return math::Interval(0, 1);
+	}
 
 	ivec3 min_cell_origin_norm_i = to_vec3i(min_cell_origin_norm);
 	ivec3 max_cell_origin_norm_i = to_vec3i(max_cell_origin_norm);

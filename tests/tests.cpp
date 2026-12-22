@@ -15,6 +15,7 @@
 #include "util/test_threaded_task_runner.h"
 
 #include "voxel/test_block_serializer.h"
+#include "voxel/test_blocky_connected_textures.h"
 #include "voxel/test_blocky_connectivity.h"
 #include "voxel/test_blocky_side_connections.h"
 #include "voxel/test_curve_range.h"
@@ -68,10 +69,16 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	using namespace zylann::tests;
 
 	VOXEL_TEST(test_wrap);
+	VOXEL_TEST(test_to_int32_saturated);
+	VOXEL_TEST(test_float_vector_to_int_conversions);
+	VOXEL_TEST(test_arithmetic_lshift);
+	VOXEL_TEST(test_spot_noise_range_far_away);
+	VOXEL_TEST(test_color8_from_color);
 	VOXEL_TEST(test_int32_to_string_base10);
 	VOXEL_TEST(test_string_base10_to_int32);
 	VOXEL_TEST(test_voxel_buffer_metadata);
 	VOXEL_TEST(test_voxel_buffer_equals_metadata);
+	VOXEL_TEST(test_voxel_buffer_transform_metadata);
 	VOXEL_TEST(test_voxel_buffer_metadata_gd);
 	VOXEL_TEST(test_voxel_buffer_paste_masked);
 	VOXEL_TEST(test_voxel_buffer_paste_masked_metadata);
@@ -143,12 +150,17 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_unordered_remove_if);
 	VOXEL_TEST(test_instance_data_serialization);
 	VOXEL_TEST(test_transform_3d_array_zxy);
+	VOXEL_TEST(test_transform_3d_array_zxy_all_bases);
 	VOXEL_TEST(test_octree_update);
 	VOXEL_TEST(test_octree_find_in_box);
 	VOXEL_TEST(test_get_curve_monotonic_sections);
 	VOXEL_TEST(test_voxel_buffer_create);
 	VOXEL_TEST(test_block_serializer);
 	VOXEL_TEST(test_block_serializer_stream_peer);
+	VOXEL_TEST(test_block_serializer_metadata_variants);
+	VOXEL_TEST(test_block_serializer_saved_metadata);
+	VOXEL_TEST(test_block_serializer_invalid_metadata);
+	VOXEL_TEST(test_decode_variant_invalid);
 	VOXEL_TEST(test_region_file);
 	VOXEL_TEST(test_voxel_stream_region_files);
 	VOXEL_TEST(test_voxel_stream_region_files_lods);
@@ -162,14 +174,26 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_mesher_cubes);
 	VOXEL_TEST(test_blocky_connectivity_pair_bits);
 	VOXEL_TEST(test_blocky_connectivity);
+	VOXEL_TEST(test_blocky_connectivity_tall_buffer);
 	VOXEL_TEST(test_blocky_connectivity_bench);
 	VOXEL_TEST(test_blocky_side_connections_properties);
 	VOXEL_TEST(test_blocky_side_connections_cube);
 	VOXEL_TEST(test_blocky_side_connections_rotated_cube);
 	VOXEL_TEST(test_blocky_side_connections_low_cube);
 	VOXEL_TEST(test_blocky_side_connections_mesh);
+	VOXEL_TEST(test_blocky_side_connections_rotated_mesh);
+	VOXEL_TEST(test_blocky_side_connections_two_surfaces);
 	VOXEL_TEST(test_blocky_side_connections_rebake);
+	VOXEL_TEST(test_blocky_connected_textures_patterns);
+	VOXEL_TEST(test_blocky_connected_textures_rotations);
+	VOXEL_TEST(test_blocky_connected_textures_groups);
+	VOXEL_TEST(test_blocky_connected_textures_block_borders);
+	VOXEL_TEST(test_blocky_connected_textures_shading);
+	VOXEL_TEST(test_blocky_connected_textures_mesh_models);
+	VOXEL_TEST(test_blocky_connected_textures_cutout);
+	VOXEL_TEST(test_blocky_connected_textures_unconnected);
 	VOXEL_TEST(test_mesh_block_visibility_flood);
+	VOXEL_TEST(test_mesh_block_visibility_flood_far_seeds);
 	VOXEL_TEST(test_mesh_block_visibility_flood_bench);
 	VOXEL_TEST(test_mesh_block_visibility_incremental);
 	VOXEL_TEST(test_threaded_task_runner_misc);
@@ -204,10 +228,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_buffer_issue769);
 	VOXEL_TEST(test_voxel_buffer_sdf_3d_texture_invalid_arguments);
 	VOXEL_TEST(test_voxel_format_invalid_arguments);
+	VOXEL_TEST(test_voxel_buffer_rotate_90);
+	VOXEL_TEST(test_voxel_buffer_mirror);
 	VOXEL_TEST(test_voxel_blocky_model_cube_invalid_side);
 	VOXEL_TEST(test_raycast_sdf);
 	VOXEL_TEST(test_raycast_blocky);
 	VOXEL_TEST(test_raycast_blocky_no_cache_graph);
+	VOXEL_TEST(test_raycast_blocky_nearest_box);
+	VOXEL_TEST(test_raycast_blocky_transformed_terrain);
 	VOXEL_TEST(test_voxel_graph_constant_reduction);
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 	VOXEL_TEST(test_transvoxel_issue772);
@@ -216,6 +244,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
 #endif
 	VOXEL_TEST(test_spot_noise);
+	VOXEL_TEST(test_spot_noise_positions_in_area);
+	VOXEL_TEST(test_spot_noise_area_limit);
 	VOXEL_TEST(test_voxel_graph_multiple_function_instances);
 	VOXEL_TEST(test_voxel_graph_issue783);
 	VOXEL_TEST(test_voxel_graph_broad_block);

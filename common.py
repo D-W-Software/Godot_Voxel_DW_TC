@@ -189,6 +189,7 @@ def get_sources(env, is_editor_build):
             "tests/util/*.cpp",
 
             "tests/voxel/test_block_serializer.cpp",
+            "tests/voxel/test_blocky_connected_textures.cpp",
             "tests/voxel/test_blocky_connectivity.cpp",
             "tests/voxel/test_blocky_side_connections.cpp",
             "tests/voxel/test_curve_range.cpp",
