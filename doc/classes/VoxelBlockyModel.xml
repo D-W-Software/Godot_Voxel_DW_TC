@@ -71,6 +71,20 @@
 		<member name="color" type="Color" setter="set_color" getter="get_color" default="Color(1, 1, 1, 1)">
 			Color of the model. It will be used to modulate its color when built into a voxel mesh.
 		</member>
+		<member name="connect_group" type="int" setter="set_connect_group" getter="get_connect_group" default="0">
+			Group used to connect textures between neighbor voxels: voxels whose models have the same group count as joined. 0 means the model has no group and never connects. Negative values are replaced by 0.
+			Only sides made of a single quad covering the whole face of the voxel, with UVs aligned to the axes of the face, can connect. For example, the top and lateral sides of a [VoxelBlockyModelCube] lower than one voxel cannot. Fluid models never connect.
+			[b]Note:[/b] this is currently only stored in the baked library, meshes do not use it yet.
+		</member>
+		<member name="connect_uv_offsets" type="PackedVector2Array" setter="set_connect_uv_offsets" getter="get_connect_uv_offsets" default="PackedVector2Array(0, 0, 0, 0, 0, 0, 0, 0)">
+			Offsets to add to the UVs of a side to get its joined tiles, instead of its regular tile. Offsets are in the same units as the UVs of the mesh (0 to 1 over the whole texture), not in atlas tiles. For example, with an atlas of 4x4 tiles, the next tile to the right is at [code]Vector2(0.25, 0)[/code].
+			There are always 4 offsets. Setting a different number of them prints an error and changes nothing. In order:
+			- 0: joined left-right
+			- 1: joined up-down
+			- 2: joined on both sides, with an open inner corner
+			- 3: joined all round
+			Left, right, up and down are relative to the texture: right is where U increases, up is where V decreases. Offsets have no effect if [member connect_group] is 0.
+		</member>
 		<member name="culls_neighbors" type="bool" setter="set_culls_neighbors" getter="get_culls_neighbors" default="true">
 			If enabled, this voxel culls the faces of its neighbors. Disabling can be useful for denser transparent voxels, such as foliage.
 		</member>
