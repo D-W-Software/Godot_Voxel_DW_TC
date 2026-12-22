@@ -116,6 +116,9 @@ jobs:
     runs-on: "ubuntu-24.04"
     name: Fuzzer
     needs: module-compilation
+    env:
+      # Ends Godot when it uses about 12 GB: a runner that is out of memory (16 GB) shuts down and loses all results.
+      ASAN_OPTIONS: hard_rss_limit_mb=12000
     steps:
 
       # Download binaries from
@@ -140,7 +143,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qarmin/Qarminer
-          # At the time of writing, qarmin did not put out later than 4.1 versions, but claims that it works with Godot versions up to 4.3+
+          # The 4.1 branch is the one for Godot 4 (its project targets 4.3) and runs on the current Godot.
+          # master is older (last commit in 2021) and still a Godot 3 project, which Godot 4 cannot run.
           # See https://github.com/qarmin/Qarminer/issues/32
           ref: 4.1
           path: fuzzer
@@ -148,16 +152,6 @@ jobs:
       - name: Copy fuzzer settings
         run: |
           cp modules/voxel/misc/fuzzer_config.txt fuzzer/settings.txt
-
-      # Download, unzip and setup SwiftShader library
-      # See https://github.com/godotengine/regression-test-project/releases/tag/_ci-deps for details
-      - name: Download SwiftShader
-        if: ${{ matrix.tests }}
-        run: |
-          wget https://github.com/godotengine/regression-test-project/releases/download/_ci-deps/swiftshader-ubuntu20.04-20211002.zip
-          unzip swiftshader-ubuntu20.04-20211002.zip
-          curr="$(pwd)/libvk_swiftshader.so"
-          sed -i "s|PATH_TO_CHANGE|$curr|" vk_swiftshader_icd.json
 
       # Download reproducer
       - name: Download reproducer
@@ -232,7 +226,7 @@ jobs:
             UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/${{ env.GODOT_BINARY_NAME }} 60_50 fuzzer --rendering-driver opengl3 --audio-driver Dummy
           fi
 
-      - name: Store reproducer Headless
+      - name: Store reproducer GLES3
         uses: actions/upload-artifact@v4
         with:
           name: reproducer_4_gles3
@@ -245,42 +239,6 @@ jobs:
           cat results.txt >> results_connected.txt || true
           rm results.txt || true
           rm crash_reproduce.gd || true
-
-      # Vulkan
-      - name: Run fuzzer Vulkan
-        run: |
-          VK_ICD_FILENAMES=$(pwd)/vk_swiftshader_icd.json UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 960 xvfb-run bin/${{ env.GODOT_BINARY_NAME }} FunctionExecutor.tscn 600 --rendering-driver opengl3 --audio-driver Dummy  --path fuzzer 2>&1 | tee sanitizers_log.txt || true
-          tail -n 200 sanitizers_log.txt >> project_results.txt
-
-      - name: Copy results from fuzzer directory
-        run: |
-          mv fuzzer/results.txt . || true
-          mv fuzzer/CRASH_FOUND . || true
-          mv fuzzer/crash_reproduce.gd results.txt || true
-
-      - name: Run reproducer Vulkan
-        run: |
-          echo "extends Node" > temp.txt
-          echo "func _process(delta):" >> temp.txt
-          if [ -f results.txt ]; then
-            cat temp.txt results.txt > fuzzer/Node.gd.test || true
-            VK_ICD_FILENAMES=$(pwd)/vk_swiftshader_icd.json UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/${{ env.GODOT_BINARY_NAME }} 60_50 fuzzer --rendering-driver opengl3 --audio-driver Dummy
-          fi
-
-      - name: Store reproducer Vulkan
-        uses: actions/upload-artifact@v4
-        with:
-          name: reproducer_4_vulkan
-          path: crash_reproduce.gd
-          if-no-files-found: ignore
-
-      - name: Clear data before next run
-        run: |
-          echo "==================================" >> results_connected.txt || true
-          cat results.txt >> results_connected.txt || true
-          rm results.txt || true
-          rm crash_reproduce.gd || true
-
 
       - name: Store project results
         uses: actions/upload-artifact@v4
