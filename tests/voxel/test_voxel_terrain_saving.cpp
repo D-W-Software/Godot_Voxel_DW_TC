@@ -7,6 +7,7 @@
 #include "../../streams/voxel_stream_memory.h"
 #include "../../terrain/fixed_lod/voxel_terrain.h"
 #include "../../util/godot/classes/engine.h"
+#include "../../util/godot/classes/os.h"
 #include "../../util/godot/classes/scene_tree.h"
 #include "../../util/godot/classes/window.h"
 #include "../../util/io/log.h"
@@ -157,7 +158,11 @@ int get_saved_voxel(VoxelStream &stream) {
 
 // Returns null if there is no scene tree. It is the case in module builds, which run tests before the main loop exists.
 SceneTree *get_scene_tree() {
+#if defined(ZN_GODOT)
+	SceneTree *tree = Object::cast_to<SceneTree>(OS::get_singleton()->get_main_loop());
+#elif defined(ZN_GODOT_EXTENSION)
 	SceneTree *tree = Object::cast_to<SceneTree>(Engine::get_singleton()->get_main_loop());
+#endif
 	if (tree == nullptr) {
 		ZN_PRINT_VERBOSE("Skipping test because it needs a scene tree");
 	}
