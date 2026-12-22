@@ -294,34 +294,55 @@ void test_block_serializer_invalid_metadata() {
 
 	ZN_TEST_ASSERT(make_block_data(voxel_data, metadata, epilogue) == data);
 
+	// What should be loaded when only the first items are valid: nothing, then block metadata, then one more voxel each
+	StdVector<StdVector<uint8_t>> expected_data;
+	// Size of the metadata from which each of the above is expected
+	StdVector<size_t> expected_min_sizes;
+	expected_data.push_back(data_without_metadata);
+	expected_min_sizes.push_back(0);
+	{
+		VoxelBuffer partial(VoxelBuffer::ALLOCATOR_DEFAULT);
+		vb.copy_to(partial, false);
+		partial.get_block_metadata().copy_from(vb.get_block_metadata());
+		const unsigned int item_count = vb.get_voxel_metadata().size();
+		for (unsigned int i = 0; i <= item_count; ++i) {
+			expected_data.push_back(serialize_to_vector(partial));
+			expected_min_sizes.push_back(expected_data.back().size() - epilogue_size - metadata_pos);
+			if (i < item_count) {
+				const Vector3i pos = vb.get_voxel_metadata().get_key_at_index(i);
+				partial.get_or_create_voxel_metadata(pos)->copy_from(vb.get_voxel_metadata().get_value_at_index(i));
+			}
+		}
+	}
+	ZN_TEST_ASSERT(expected_data.size() == 6);
+	ZN_TEST_ASSERT(expected_data.back() == data);
+
 	struct L {
-		static void check_no_metadata(const StdVector<uint8_t> &block_data, const VoxelBuffer &expected) {
+		static void check(const StdVector<uint8_t> &block_data, const StdVector<uint8_t> &expected) {
 			VoxelBuffer loaded(VoxelBuffer::ALLOCATOR_DEFAULT);
+			// Metadata from a previous use must not remain
+			loaded.create(Vector3i(4, 5, 6));
+			loaded.get_block_metadata().set_u64(1);
+			loaded.get_or_create_voxel_metadata(Vector3i(3, 3, 3))->set_u64(2);
+			// Voxels are kept, so this succeeds
 			ZN_TEST_ASSERT(BlockSerializer::deserialize(to_span(block_data), loaded));
-			// Voxels are kept
-			ZN_TEST_ASSERT(loaded.equals(expected));
-			ZN_TEST_ASSERT(loaded.get_block_metadata().get_type() == VoxelMetadata::TYPE_EMPTY);
-			ZN_TEST_ASSERT(loaded.get_voxel_metadata().size() == 0);
+			// Compares voxels, block metadata and voxel metadata
+			ZN_TEST_ASSERT(serialize_to_vector(loaded) == expected);
 		}
 	};
 
 	ScopedErrorSilencer error_silencer;
 
 	// Truncated metadata
-	unsigned int valid_count = 0;
+	unsigned int expected_index = 0;
 	for (size_t size = 0; size < metadata_size; ++size) {
-		const StdVector<uint8_t> truncated = make_block_data(voxel_data, metadata.sub(0, size), epilogue);
-		VoxelBuffer loaded(VoxelBuffer::ALLOCATOR_DEFAULT);
-		ZN_TEST_ASSERT(BlockSerializer::deserialize(to_span(truncated), loaded));
-		if (loaded.get_block_metadata().get_type() == VoxelMetadata::TYPE_EMPTY) {
-			L::check_no_metadata(truncated, vb_without_metadata);
-		} else {
-			// Cut exactly between two items, so what's left is valid
-			ZN_TEST_ASSERT(loaded.get_voxel_metadata().size() == valid_count);
-			++valid_count;
+		if (size >= expected_min_sizes[expected_index + 1]) {
+			++expected_index;
 		}
+		// Items before the cut are kept, and the one being cut is not
+		L::check(make_block_data(voxel_data, metadata.sub(0, size), epilogue), expected_data[expected_index]);
 	}
-	ZN_TEST_ASSERT(valid_count == 4);
+	ZN_TEST_ASSERT(expected_index == 4);
 
 	// Metadata size larger than the data
 	{
@@ -330,29 +351,26 @@ void test_block_serializer_invalid_metadata() {
 		VoxelBuffer loaded(VoxelBuffer::ALLOCATOR_DEFAULT);
 		ZN_TEST_ASSERT(!BlockSerializer::deserialize(to_span(corrupted), loaded));
 	}
-	// Unknown type of metadata
-	{
+	// Unknown type of metadata, in each item
+	for (unsigned int i = 0; i + 1 < expected_data.size(); ++i) {
 		StdVector<uint8_t> corrupted = data;
-		corrupted[metadata_pos] = VoxelMetadata::TYPE_CUSTOM_BEGIN - 1;
-		L::check_no_metadata(corrupted, vb_without_metadata);
+		// Voxel metadata starts with a position
+		const size_t type_pos = metadata_pos + expected_min_sizes[i] + (i == 0 ? 0 : 3 * sizeof(uint16_t));
+		corrupted[type_pos] = VoxelMetadata::TYPE_CUSTOM_BEGIN - 1;
+		L::check(corrupted, expected_data[i]);
 	}
-	// Unknown type of variant
+	// Unknown type of variant in block metadata
 	{
 		StdVector<uint8_t> corrupted = data;
 		corrupted[metadata_pos + 1] = 0xff;
-		L::check_no_metadata(corrupted, vb_without_metadata);
+		L::check(corrupted, expected_data[0]);
 	}
-	// Position outside of the block
+	// Position outside of the block, in the second voxel metadata
 	{
-		StdVector<uint8_t> corrupted_metadata;
-		MemoryWriter mw(corrupted_metadata, ENDIANNESS_LITTLE_ENDIAN);
-		mw.store_8(VoxelMetadata::TYPE_EMPTY);
-		mw.store_16(1000);
-		mw.store_16(0);
-		mw.store_16(0);
-		mw.store_8(VoxelMetadata::TYPE_U64);
-		mw.store_64(42);
-		L::check_no_metadata(make_block_data(voxel_data, to_span(corrupted_metadata), epilogue), vb_without_metadata);
+		StdVector<uint8_t> corrupted = data;
+		// High byte of X
+		corrupted[metadata_pos + expected_min_sizes[2] + 1] = 0xff;
+		L::check(corrupted, expected_data[2]);
 	}
 }
 
