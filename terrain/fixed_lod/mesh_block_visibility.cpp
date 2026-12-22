@@ -19,12 +19,6 @@ inline uint8_t get_exits_from_entry(const uint16_t mask, const uint8_t entry_fac
 	}
 	return exits;
 }
-
-inline Vector3i get_face_step(const uint8_t face) {
-	Vector3i d;
-	d[face >> 1] = (face & 1) != 0 ? 1 : -1;
-	return d;
-}
 } // namespace
 
 void MeshBlockVisibilityGrid::reset(const Vector3i origin, const Vector3i size) {
@@ -35,7 +29,7 @@ void MeshBlockVisibilityGrid::reset(const Vector3i origin, const Vector3i size) 
 	_entries.resize(volume);
 	_exits.resize(volume);
 	_culled.resize(volume);
-	std::fill(_masks.begin(), _masks.end(), 0);
+	std::fill(_masks.begin(), _masks.end(), CONNECTIVITY_ALL);
 	std::fill(_entries.begin(), _entries.end(), 0);
 	std::fill(_exits.begin(), _exits.end(), 0);
 	std::fill(_culled.begin(), _culled.end(), 0);
@@ -62,7 +56,7 @@ void MeshBlockVisibilityGrid::reframe(const Vector3i origin, const Vector3i p_si
 	const size_t volume = static_cast<size_t>(size.x) * size.y * size.z;
 	StdVector<uint16_t> masks;
 	StdVector<uint8_t> culled;
-	masks.resize(volume, 0);
+	masks.resize(volume, CONNECTIVITY_ALL);
 	culled.resize(volume, 0);
 
 	unsigned int culled_count = 0;
@@ -132,94 +126,65 @@ void MeshBlockVisibilityGrid::update_block(const Vector3i bpos, const uint16_t c
 		return;
 	}
 
-	_queue.clear();
+	const bool is_new = (old_mask & PRESENT_BIT) == 0;
 
-	if ((old_mask & PRESENT_BIT) != 0) {
-		const uint16_t old_connections = old_mask & CONNECTIVITY_ALL;
-		if ((_entries[i] & REACHED_BIT) == 0 || is_seed(rpos)) {
-			// Not reached: its connections do not matter. Seeds are left through every face anyway.
-			return;
-		}
-		if ((old_connections & ~new_connections) != 0) {
-			_stale = true;
-		}
-		if ((new_connections & ~old_connections) != 0) {
-			// Faces the new connections lead to from the faces it was entered through
-			const uint8_t entries = _entries[i] & ALL_FACES;
-			uint8_t exits = 0;
-			for (uint8_t face = 0; face < CONNECTIVITY_FACE_COUNT; ++face) {
-				if ((entries & (1 << face)) != 0) {
-					exits |= get_exits_from_entry(new_connections, face);
-				}
-			}
-			exits &= ~_exits[i];
-			if (exits != 0) {
-				_exits[i] |= exits;
-				_queue.push_back({ rpos, exits });
-			}
-		}
-
-	} else {
-		// A new block
-		if (is_seed(rpos)) {
-			enter_seed(rpos, i);
-			if (_show_all) {
-				// The last flood had no seed and showed everything: it needs to run again
-				_stale = true;
-			}
-		} else {
-			// Entered from each reached neighbor that leaves towards it
-			for (uint8_t face = 0; face < CONNECTIVITY_FACE_COUNT; ++face) {
-				const Vector3i nrpos = rpos + get_face_step(face);
-				if (nrpos.x < 0 || nrpos.y < 0 || nrpos.z < 0 || nrpos.x >= _size.x || nrpos.y >= _size.y ||
-					nrpos.z >= _size.z) {
-					continue;
-				}
-				const unsigned int ni = get_index(nrpos);
-				const uint8_t neighbor_exit = face ^ 1;
-				if ((_masks[ni] & PRESENT_BIT) != 0 && (_entries[ni] & REACHED_BIT) != 0 &&
-					(_exits[ni] & (1 << neighbor_exit)) != 0 && can_exit(nrpos, neighbor_exit)) {
-					enter(rpos, i, face);
-				}
-			}
-		}
-		propagate();
-		// The flood reaches at least what a new flood would: if it does not reach the new block, neither would that
-		if (!_show_all && (_entries[i] & REACHED_BIT) == 0) {
+	if ((_entries[i] & REACHED_BIT) == 0) {
+		// Not reached: its connections do not matter. The flood reaches at least what a new flood would: if it does
+		// not reach a new block, neither would that.
+		if (is_new && !_show_all) {
 			set_culled(i, rpos, true);
 		}
 		return;
 	}
-
-	propagate();
+	if (is_new) {
+		++_reached_count;
+	}
+	if (is_seed(rpos)) {
+		// Seeds are left through every face anyway
+		return;
+	}
+	// A cell without a block had every connection
+	const uint16_t old_connections = old_mask & CONNECTIVITY_ALL;
+	if ((old_connections & ~new_connections) != 0) {
+		_stale = true;
+	}
+	if ((new_connections & ~old_connections) != 0) {
+		reopen(rpos, i);
+		propagate();
+	}
 }
 
 void MeshBlockVisibilityGrid::remove_block(const Vector3i bpos) {
 	if (!contains(bpos)) {
 		return;
 	}
-	const unsigned int i = get_index(bpos - _origin);
+	const Vector3i rpos = bpos - _origin;
+	const unsigned int i = get_index(rpos);
 	if ((_masks[i] & PRESENT_BIT) == 0) {
 		return;
 	}
-	_masks[i] = 0;
-	if ((_entries[i] & REACHED_BIT) != 0) {
-		_stale = true;
-		--_reached_count;
-	}
-	_entries[i] = 0;
-	_exits[i] = 0;
+	_masks[i] = CONNECTIVITY_ALL;
 	// The block is gone: nothing to show
 	_culled_count -= _culled[i];
 	_culled[i] = 0;
+
+	if ((_entries[i] & REACHED_BIT) != 0) {
+		--_reached_count;
+		reopen(rpos, i);
+		propagate();
+	}
+}
+
+bool MeshBlockVisibilityGrid::has_block(const Vector3i bpos) const {
+	return contains(bpos) && (_masks[get_index(bpos - _origin)] & PRESENT_BIT) != 0;
 }
 
 bool MeshBlockVisibilityGrid::is_reached(const Vector3i bpos) const {
-	return contains(bpos) && (_entries[get_index(bpos - _origin)] & REACHED_BIT) != 0;
+	return has_block(bpos) && (_entries[get_index(bpos - _origin)] & REACHED_BIT) != 0;
 }
 
 uint8_t MeshBlockVisibilityGrid::get_entry_faces(const Vector3i bpos) const {
-	return contains(bpos) ? (_entries[get_index(bpos - _origin)] & ~REACHED_BIT) : 0;
+	return has_block(bpos) ? (_entries[get_index(bpos - _origin)] & ~REACHED_BIT) : 0;
 }
 
 bool MeshBlockVisibilityGrid::is_culled(const Vector3i bpos) const {
@@ -251,8 +216,9 @@ bool MeshBlockVisibilityGrid::can_exit(const Vector3i rpos, const uint8_t exit_f
 
 void MeshBlockVisibilityGrid::enter_seed(const Vector3i rpos, const unsigned int index) {
 	// The camera is inside: seeds are left through every face, and entering them again adds nothing
-	if ((_entries[index] & REACHED_BIT) == 0) {
+	if ((_entries[index] & REACHED_BIT) == 0 && (_masks[index] & PRESENT_BIT) != 0) {
 		++_reached_count;
+		set_culled(index, rpos, false);
 	}
 	_entries[index] = REACHED_BIT | ALL_FACES;
 	const uint8_t exits = ALL_FACES & ~_exits[index];
@@ -260,12 +226,11 @@ void MeshBlockVisibilityGrid::enter_seed(const Vector3i rpos, const unsigned int
 	if (exits != 0) {
 		_queue.push_back({ rpos, exits });
 	}
-	set_culled(index, rpos, false);
 }
 
 void MeshBlockVisibilityGrid::enter(const Vector3i rpos, const unsigned int index, const uint8_t entry_face) {
 	uint8_t &entries = _entries[index];
-	if (entries == 0) {
+	if (entries == 0 && (_masks[index] & PRESENT_BIT) != 0) {
 		++_reached_count;
 		set_culled(index, rpos, false);
 	}
@@ -277,6 +242,22 @@ void MeshBlockVisibilityGrid::enter(const Vector3i rpos, const unsigned int inde
 	if (new_exits != 0) {
 		_exits[index] |= new_exits;
 		_queue.push_back({ rpos, new_exits });
+	}
+}
+
+void MeshBlockVisibilityGrid::reopen(const Vector3i rpos, const unsigned int index) {
+	// Faces the connections lead to from the faces it was entered through
+	const uint8_t entries = _entries[index] & ALL_FACES;
+	uint8_t exits = 0;
+	for (uint8_t face = 0; face < CONNECTIVITY_FACE_COUNT; ++face) {
+		if ((entries & (1 << face)) != 0) {
+			exits |= get_exits_from_entry(_masks[index], face);
+		}
+	}
+	exits &= ~_exits[index];
+	if (exits != 0) {
+		_exits[index] |= exits;
+		_queue.push_back({ rpos, exits });
 	}
 }
 
@@ -293,11 +274,7 @@ void MeshBlockVisibilityGrid::propagate() {
 			Vector3i npos = item.rpos;
 			npos[exit_face >> 1] += (exit_face & 1) != 0 ? 1 : -1;
 
-			const unsigned int ni = get_index(npos);
-			if ((_masks[ni] & PRESENT_BIT) == 0) {
-				continue;
-			}
-			enter(npos, ni, exit_face ^ 1);
+			enter(npos, get_index(npos), exit_face ^ 1);
 		}
 	}
 	_queue.clear();
@@ -325,8 +302,8 @@ unsigned int MeshBlockVisibilityGrid::flood(const Vector3i seed_min, const Vecto
 				}
 				const Vector3i rpos = pos - _origin;
 				const unsigned int i = get_index(rpos);
+				enter_seed(rpos, i);
 				if ((_masks[i] & PRESENT_BIT) != 0) {
-					enter_seed(rpos, i);
 					++seed_count;
 				}
 			}

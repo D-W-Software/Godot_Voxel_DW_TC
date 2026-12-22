@@ -621,11 +621,13 @@ void VoxelTerrain::set_all_mesh_blocks_occlusion_visible() {
 		}
 	});
 	_occlusion_culling_has_prev_camera_position = false;
+	_occlusion_culling_active = false;
 	// The grid's culled states no longer match
 	_occlusion_culling_dirty = true;
 }
 
-bool VoxelTerrain::get_occlusion_culling_camera_position(Vector3 &out_position) const {
+// Gets the point every view ray of the camera starts from. Returns false if there is none.
+bool VoxelTerrain::get_occlusion_culling_viewpoint(Vector3 &out_position) const {
 #ifdef TOOLS_ENABLED
 	if (Engine::get_singleton()->is_editor_hint()) {
 		// The editor renders the scene with its own cameras, which nodes of the edited scene cannot follow reliably
@@ -644,7 +646,13 @@ bool VoxelTerrain::get_occlusion_culling_camera_position(Vector3 &out_position) 
 	if (camera == nullptr || !camera->is_inside_tree()) {
 		return false;
 	}
-	out_position = camera->get_global_transform().origin;
+	const Camera3D::ProjectionType projection = camera->get_projection();
+	if (projection != Camera3D::PROJECTION_PERSPECTIVE && projection != Camera3D::PROJECTION_FRUSTUM) {
+		// The rays of an orthogonal camera are parallel
+		return false;
+	}
+	// Not the node's origin: the camera may have offsets
+	out_position = camera->get_camera_transform().origin;
 	return true;
 }
 
@@ -658,9 +666,9 @@ void VoxelTerrain::process_occlusion_culling() {
 	ProfilingClock profiling_clock;
 
 	Vector3 camera_position;
-	if (!is_inside_tree() || !get_occlusion_culling_camera_position(camera_position)) {
-		// No camera: show everything
-		if (_occlusion_culling_has_prev_camera_position) {
+	if (!is_inside_tree() || !get_occlusion_culling_viewpoint(camera_position)) {
+		// No usable camera: show everything
+		if (_occlusion_culling_active) {
 			set_all_mesh_blocks_occlusion_visible();
 		}
 		_stats.time_occlusion_culling = profiling_clock.restart();
@@ -681,6 +689,7 @@ void VoxelTerrain::process_occlusion_culling() {
 	}
 	_occlusion_culling_prev_camera_position = local_position;
 	_occlusion_culling_has_prev_camera_position = true;
+	_occlusion_culling_active = true;
 
 	const Vector3 margin3(margin, margin, margin);
 	const Vector3i seed_min = math::floor_to_int((local_position - margin3) / block_size);
@@ -744,8 +753,8 @@ void VoxelTerrain::process_occlusion_culling() {
 		flood = true;
 
 	} else if (grid.is_stale()) {
-		// Blocks were removed or lost connections since the last flood. New blocks and new connections are applied
-		// as they come (`update_block`); what can only hide more blocks waits, so that streaming (each new block
+		// Blocks were added or lost connections since the last flood. Removed blocks and new connections are applied
+		// as they come (the grid does it); what can only hide more blocks waits, so that streaming (each new block
 		// loses connections when it is first meshed) does not run a flood every frame: floods then take at most
 		// about 5% of the time, and run at least every `OCCLUSION_CULLING_STALE_FLOOD_INTERVAL_USEC`.
 		const uint64_t now = Time::get_singleton()->get_ticks_usec();
@@ -755,12 +764,18 @@ void VoxelTerrain::process_occlusion_culling() {
 		flood = now - _occlusion_culling_last_flood_usec >= interval;
 	}
 
+	// If the camera is not in a block (it may be outside of all of them), show everything
+	const bool show_all = !grid.has_block(math::floor_to_int(local_position / block_size));
+	if (show_all != _occlusion_culling_show_all) {
+		_occlusion_culling_show_all = show_all;
+		flood = true;
+	}
+
 	if (flood) {
 		_occlusion_culling_seed_min = seed_min;
 		_occlusion_culling_seed_max = seed_max;
 		const uint64_t flood_start = Time::get_singleton()->get_ticks_usec();
-		// If the camera is outside of the blocks, there is nothing to flood from: show everything
-		const bool show_all = grid.flood(seed_min, seed_max) == 0;
+		grid.flood(seed_min, seed_max);
 		grid.update_culling(show_all);
 		_occlusion_culling_last_flood_usec = Time::get_singleton()->get_ticks_usec();
 		_occlusion_culling_last_flood_duration_usec = _occlusion_culling_last_flood_usec - flood_start;

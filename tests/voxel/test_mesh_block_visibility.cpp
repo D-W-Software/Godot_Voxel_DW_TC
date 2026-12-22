@@ -131,8 +131,70 @@ void test_mesh_block_visibility_flood() {
 	}
 }
 
-void test_mesh_block_visibility_flood_bench() {
-	// A view distance of 256 voxels with 16-voxel blocks, all open: the worst case. Includes filling the grid.
+void test_mesh_block_visibility_missing_blocks() {
+	// Blocks across a gap: the flood goes through cells without a block, without counting them
+	{
+		MeshBlockVisibilityGrid grid;
+		grid.reset(Vector3i(0, 0, 0), Vector3i(6, 1, 1));
+		grid.set_block(Vector3i(0, 0, 0), CONNECTIVITY_ALL);
+		grid.set_block(Vector3i(4, 0, 0), CONNECTIVITY_ALL);
+		grid.set_block(Vector3i(5, 0, 0), CONNECTIVITY_ALL);
+		ZN_TEST_ASSERT(grid.flood(Vector3i(), Vector3i()) == 1);
+		grid.update_culling(false);
+		ZN_TEST_ASSERT(grid.is_reached(Vector3i(4, 0, 0)));
+		ZN_TEST_ASSERT(grid.is_reached(Vector3i(5, 0, 0)));
+		ZN_TEST_ASSERT(!grid.is_reached(Vector3i(2, 0, 0)));
+		ZN_TEST_ASSERT(!grid.has_block(Vector3i(2, 0, 0)));
+		ZN_TEST_ASSERT(grid.get_entry_faces(Vector3i(2, 0, 0)) == 0);
+		ZN_TEST_ASSERT(grid.get_reached_count() == 3);
+		ZN_TEST_ASSERT(grid.get_culled_count() == 0);
+
+		// An open block in the gap changes nothing behind it
+		grid.update_block(Vector3i(3, 0, 0), CONNECTIVITY_ALL);
+		ZN_TEST_ASSERT(!grid.is_stale());
+		ZN_TEST_ASSERT(grid.get_reached_count() == 4);
+
+		// A closed one hides what is behind it, from the next flood
+		grid.update_block(Vector3i(2, 0, 0), CONNECTIVITY_NONE);
+		ZN_TEST_ASSERT(grid.is_stale());
+		ZN_TEST_ASSERT(grid.get_culled_count() == 0);
+		grid.flood(Vector3i(), Vector3i());
+		grid.update_culling(false);
+		ZN_TEST_ASSERT(grid.get_reached_count() == 2);
+		ZN_TEST_ASSERT(grid.get_culled_count() == 3);
+
+		// Removing it shows them right away
+		grid.clear_changes();
+		grid.remove_block(Vector3i(2, 0, 0));
+		ZN_TEST_ASSERT(!grid.is_stale());
+		ZN_TEST_ASSERT(grid.get_reached_count() == 4);
+		ZN_TEST_ASSERT(grid.get_culled_count() == 0);
+		ZN_TEST_ASSERT(grid.get_changes().size() == 3);
+	}
+	// Behind the notch between two boxes: the blocks only touch along an edge
+	{
+		MeshBlockVisibilityGrid grid;
+		grid.reset(Vector3i(0, 0, 0), Vector3i(2, 2, 1));
+		grid.set_block(Vector3i(0, 0, 0), CONNECTIVITY_ALL);
+		grid.set_block(Vector3i(1, 1, 0), CONNECTIVITY_ALL);
+		grid.flood(Vector3i(), Vector3i());
+		ZN_TEST_ASSERT(grid.is_reached(Vector3i(1, 1, 0)));
+		ZN_TEST_ASSERT(grid.get_reached_count() == 2);
+	}
+	// Seed cells without a block are flooded from too
+	{
+		MeshBlockVisibilityGrid grid;
+		grid.reset(Vector3i(0, 0, 0), Vector3i(4, 1, 1));
+		grid.set_block(Vector3i(3, 0, 0), CONNECTIVITY_ALL);
+		ZN_TEST_ASSERT(grid.flood(Vector3i(), Vector3i()) == 0);
+		ZN_TEST_ASSERT(grid.is_reached(Vector3i(3, 0, 0)));
+	}
+}
+
+namespace {
+// Floods a view distance of 256 voxels with 16-voxel blocks, all open, with blocks in the layers from `min_y` to
+// `max_y` only. Includes filling the grid.
+void bench_flood(const int min_y, const int max_y) {
 	const int r = 17;
 	const Vector3i grid_origin(-r, -r, -r);
 	const Vector3i grid_size = Vector3iUtil::create(2 * r + 1);
@@ -144,7 +206,7 @@ void test_mesh_block_visibility_flood_bench() {
 		Vector3i pos;
 		for (pos.z = -r; pos.z <= r; ++pos.z) {
 			for (pos.x = -r; pos.x <= r; ++pos.x) {
-				for (pos.y = -r; pos.y <= r; ++pos.y) {
+				for (pos.y = min_y; pos.y <= max_y; ++pos.y) {
 					grid.set_block(pos, CONNECTIVITY_ALL);
 				}
 			}
@@ -152,10 +214,22 @@ void test_mesh_block_visibility_flood_bench() {
 		grid.flood(Vector3i(), Vector3i());
 	}
 	const uint64_t usec = clock.restart();
-	const int64_t block_count = static_cast<int64_t>(grid_size.x) * grid_size.y * grid_size.z;
+	const int64_t block_count = static_cast<int64_t>(grid_size.x) * (max_y - min_y + 1) * grid_size.z;
 	ZN_TEST_ASSERT(grid.get_reached_count() == block_count);
-	print_line(String("Mesh block visibility flood of {0} blocks: {1} us")
-					   .format(varray(block_count, static_cast<int64_t>(usec / iterations))));
+	print_line(String("Mesh block visibility flood of {0} blocks in {1} cells: {2} us")
+					   .format(
+							   varray(block_count,
+									  Vector3iUtil::get_volume_u64(grid_size),
+									  static_cast<int64_t>(usec / iterations))
+					   ));
+}
+} // namespace
+
+void test_mesh_block_visibility_flood_bench() {
+	// Every cell has a block
+	bench_flood(-17, 17);
+	// Mostly empty grid
+	bench_flood(0, 0);
 }
 
 void test_mesh_block_visibility_incremental() {
@@ -184,12 +258,14 @@ void test_mesh_block_visibility_incremental() {
 
 	for (int world_index = 0; world_index < 20; ++world_index) {
 		StdUnorderedMap<Vector3i, uint16_t> masks;
+		// Every other world is mostly empty
+		const bool sparse = (world_index & 1) != 0;
 		Vector3i pos;
 		for (pos.z = origin.z; pos.z < origin.z + size.z; ++pos.z) {
 			for (pos.x = origin.x; pos.x < origin.x + size.x; ++pos.x) {
 				for (pos.y = origin.y; pos.y < origin.y + size.y; ++pos.y) {
 					// Seed blocks always exist, so something is reached
-					if (rng() % 5 != 0 || (pos.y == 0 && pos.z == 0 && (pos.x == 0 || pos.x == 1))) {
+					if ((rng() % 5 != 0) != sparse || (pos.y == 0 && pos.z == 0 && (pos.x == 0 || pos.x == 1))) {
 						masks[pos] = random_mask();
 					}
 				}
@@ -207,7 +283,7 @@ void test_mesh_block_visibility_incremental() {
 			const Vector3i bpos = origin + Vector3i(rng() % size.x, rng() % size.y, rng() % size.z);
 			auto it = masks.find(bpos);
 			const bool is_seed = bpos.y == 0 && bpos.z == 0 && (bpos.x == 0 || bpos.x == 1);
-			if (it != masks.end() && !is_seed && rng() % 4 == 0) {
+			if (it != masks.end() && !is_seed && rng() % 4 < (sparse ? 3u : 1u)) {
 				masks.erase(it);
 				grid.remove_block(bpos);
 			} else {
@@ -222,6 +298,9 @@ void test_mesh_block_visibility_incremental() {
 				fresh.set_block(it2.first, it2.second);
 			}
 			fresh.flood(seed_min, seed_max);
+			if (!grid.is_stale()) {
+				ZN_TEST_ASSERT(grid.get_reached_count() == fresh.get_reached_count());
+			}
 
 			for (pos.z = origin.z; pos.z < origin.z + size.z; ++pos.z) {
 				for (pos.x = origin.x; pos.x < origin.x + size.x; ++pos.x) {

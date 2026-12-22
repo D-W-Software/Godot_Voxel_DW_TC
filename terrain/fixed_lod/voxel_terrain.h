@@ -287,7 +287,7 @@ private:
 
 	// Fork patch: occlusion culling
 	void process_occlusion_culling();
-	bool get_occlusion_culling_camera_position(Vector3 &out_position) const;
+	bool get_occlusion_culling_viewpoint(Vector3 &out_position) const;
 	void set_all_mesh_blocks_occlusion_visible();
 	void update_mesh_block_visibility(VoxelMeshBlockVT &block) const;
 	void update_occlusion_culling_block(const Vector3i bpos, const uint16_t connectivity_mask);
@@ -473,13 +473,17 @@ private:
 
 	// Fork patch: occlusion culling. The grid is rebuilt from the mesh blocks when marked dirty, moved when the camera
 	// enters other blocks, and kept up to date block by block otherwise (`update_occlusion_culling_block`). The flood
-	// runs again when the blocks around the camera change, or, when blocks were removed or lost connections, after
+	// runs again when the blocks around the camera change, or, when blocks were added or lost connections, after
 	// 20 times the duration of the last flood, and at most `OCCLUSION_CULLING_STALE_FLOOD_INTERVAL_USEC` later.
 	static constexpr uint64_t OCCLUSION_CULLING_STALE_FLOOD_INTERVAL_USEC = 250000;
 	bool _occlusion_culling_enabled = false;
 	bool _occlusion_culling_keep_shadows = true;
 	bool _occlusion_culling_dirty = true;
 	bool _occlusion_culling_has_prev_camera_position = false;
+	// Some mesh blocks may be hidden
+	bool _occlusion_culling_active = false;
+	// The camera is not in a mesh block, so every block is shown
+	bool _occlusion_culling_show_all = false;
 	NodePath _occlusion_culling_camera_path;
 	Vector3 _occlusion_culling_prev_camera_position;
 	Vector3i _occlusion_culling_seed_min;

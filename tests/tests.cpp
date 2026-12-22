@@ -165,6 +165,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_blocky_side_connections_mesh);
 	VOXEL_TEST(test_blocky_side_connections_rebake);
 	VOXEL_TEST(test_mesh_block_visibility_flood);
+	VOXEL_TEST(test_mesh_block_visibility_missing_blocks);
 	VOXEL_TEST(test_mesh_block_visibility_flood_bench);
 	VOXEL_TEST(test_mesh_block_visibility_incremental);
 	VOXEL_TEST(test_threaded_task_runner_misc);
