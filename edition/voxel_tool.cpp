@@ -663,6 +663,11 @@ void VoxelTool::_b_paste_masked(
 	paste_masked(pos, voxels, channels_mask, mask_channel, mask_value);
 }
 
+Vector2i VoxelTool::get_voxel_light(const Vector3i pos) const {
+	ERR_PRINT("Not implemented");
+	return Vector2i();
+}
+
 Variant VoxelTool::_b_get_voxel_metadata(Vector3i pos) const {
 	return get_voxel_metadata(pos);
 }
@@ -778,6 +783,8 @@ void VoxelTool::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_voxel_metadata", "pos", "meta"), &VoxelTool::_b_set_voxel_metadata);
 	ClassDB::bind_method(D_METHOD("get_voxel_metadata", "pos"), &VoxelTool::_b_get_voxel_metadata);
+	// Fork patch
+	ClassDB::bind_method(D_METHOD("get_voxel_light", "pos"), &VoxelTool::get_voxel_light);
 
 	ClassDB::bind_method(
 			D_METHOD("copy", "src_pos", "dst_buffer", "channels_mask", "with_metadata"),

@@ -110,8 +110,8 @@ void test_run_blocky_random_tick_with_params(const Box3i voxel_box, const int vo
 			0xffffffff,
 			&cb,
 			[](void *self, Vector3i pos, int64_t val) {
-				Callback *cb = (Callback *)self;
-				return cb->exec(pos, val);
+				Callback *callback = (Callback *)self;
+				return callback->exec(pos, val);
 			}
 	);
 

@@ -1,0 +1,87 @@
+{
+  "rules": [
+    "This PUBLIC repo is a standalone voxel tool that the PRIVATE TobyCraft game uses: never add TobyCraft-specific code, settings, assets, IDs, world-gen parameters, paths, docs or logs (not in code, comments, tests, commits, issues or pull requests). Plan and build generic, reusable APIs instead, and keep game-specific configuration in TobyCraft. Supervisors request changes on any pull request that leaks TobyCraft details. See CLAUDE.md.",
+    "Navigate the code through the shared graphify graph of origin/dev before grepping or reading whole files: `bash misc/graph.sh query \"<question>\"`, `explain` or `path`, then read only the lines it points to. For files you changed on your branch, trust the files over the graph.",
+    "Keep the graph current: right after `agent-flow supervisor merge` (or any other merge into dev) succeeds, the agent that merged runs `bash misc/graph.sh refresh`. Never edit or commit in the graph snapshot (<main checkout>.graph/).",
+    "This is a fork of Zylann/godot_voxel that regularly merges upstream: keep diffs to upstream files small and never reformat code you did not change. Pull requests are squash-merged, so a formatting-only change needs its own issue and pull request. Do not edit upstream's doc/source/changelog.md for fork changes.",
+    "The code builds both as a Godot module (SCsub) and as a GDExtension (SConstruct): never include Godot headers directly, use the wrappers in util/godot/, and use only APIs available to GDExtension.",
+    "Respect the folder layering in doc/source/development.md (\"Layers\"): util/ never depends on voxel code; storage/, generators/, meshers/ and streams/ never depend on terrain/ nodes; editor-only code stays in editor/.",
+    "Follow the code guidelines in doc/source/development.md: clang-format with the root .clang-format (tabs, 120 columns), no exceptions, no `auto` unless unavoidable, ZN_NEW/ZN_DELETE and ZN_ALLOC/ZN_FREE for non-Object types, containers from util/containers/ (StdVector...), `mutable` only for synchronization primitives, no leftover prints (ZN_PRINT_VERBOSE).",
+    "Optional features are guarded by their VOXEL_ENABLE_* macro (SCons flags voxel_*, see common.py); code must still compile with any feature turned off. Sources are globbed per folder in common.py get_sources: a new folder must be added there.",
+    "A new class exposed to Godot is registered in register_types.cpp, listed in config.py get_doc_classes and documented in doc/classes/<Class>.xml; regenerate the Markdown with `python build.py -a` from doc/tools/.",
+    "After editing shaders under shaders/, run `python text2cpp.py` from inside shaders/ and commit the regenerated C++ files with the change.",
+    "New tests are functions under tests/, declared in a header and listed in tests/tests.cpp with VOXEL_TEST(name).",
+    "Commit messages: short imperative summary line (upstream style), then what and why."
+  ],
+  "humans": [
+    "justabread",
+    "EsotericRyoushi"
+  ],
+  "checks": [
+    "CI jobs 'GDExtension / linux x86_64 editor single', 'GDExtension / linux x86_64 template_release single', 'GDExtension / linux arm64 editor single', 'GDExtension / linux arm64 template_release single', 'GDExtension / windows x86_64 editor single', 'GDExtension / windows x86_64 template_release single', 'GDExtension / android arm64 editor single', 'GDExtension / android arm64 template_release single', 'GDExtension / android x86_64 editor single', 'GDExtension / android x86_64 template_release single': GDExtension build with tests. Locally (needs SCons, MSVC or another C++ compiler, and GODOT_CPP_PATH set to a godot-cpp checkout at the commit pinned in .github/actions/godot-cpp/action.yml): scons platform=windows target=editor dev_build=yes voxel_tests=yes -j8",
+    "CI jobs 'GDExtension / test' (extension) and 'Linux Editor' (module): voxel tests. Locally (needs a Godot 4.4.1+ editor binary): godot --headless --path project res://tests/runner.tscn --quit-after 100   then check the output between the 'Voxel tests begin' and end lines has no errors; for one test, call VoxelEngine.run_tests({\"includes\": [\"<test name>\"]}). The module runs them with --run_voxel_tests",
+    "CI jobs 'Windows Editor', 'Windows Editor + Tracy', 'Windows Editor Float64', 'Windows Template', 'Linux Editor', 'Linux Editor Float64', 'Linux Template': engine module builds. Locally, if the change can affect the module build (needs a Godot source checkout with this repository at modules/voxel), from the Godot root: scons platform=windows target=editor warnings=extra voxel_werror=yes strict_checks=yes   (add precision=double for Float64, target=template_release for Template)",
+    "CI job 'Minimal': build with all optional features off. Locally, if the change touches optional features or common.py: build with the flag(s) turned off, as .github/workflows/extension_strip_checks.yml does",
+    "CI job 'Format': formatting of the changed lines only. Locally: git clang-format --diff --extensions c,h,cc,hh,cpp,hpp,cxx,hxx,inc origin/dev   (no output means clean; never reformat untouched code)"
+  ],
+  "release_checklist": [
+    "Pulled `dev`, built the GDExtension (and the Godot module build if it is used) on a real machine without errors",
+    "Ran project/tests/runner.tscn and the voxel tests printed no errors",
+    "Loaded the build in the game project that uses this fork and played a short session: terrain generates, meshes, edits and saves correctly",
+    "CI on the release pull request is green"
+  ],
+  "labels": {
+    "area:storage": [
+      "ededed",
+      "Voxel buffers, data maps and metadata (storage/)"
+    ],
+    "area:generators": [
+      "ededed",
+      "Procedural generators and the generator graph (generators/)"
+    ],
+    "area:meshers": [
+      "ededed",
+      "Blocky, cubes and Transvoxel meshers (meshers/)"
+    ],
+    "area:streams": [
+      "ededed",
+      "Saving and loading: region files, SQLite, .vox (streams/)"
+    ],
+    "area:engine": [
+      "ededed",
+      "VoxelEngine, task scheduling, GPU compute (engine/)"
+    ],
+    "area:terrain": [
+      "ededed",
+      "Terrain nodes, LOD, instancer, viewers (terrain/)"
+    ],
+    "area:edition": [
+      "ededed",
+      "VoxelTool, raycasts, mesh SDF, modifiers (edition/, modifiers/)"
+    ],
+    "area:editor": [
+      "ededed",
+      "Editor plugins and the graph editor (editor/)"
+    ],
+    "area:shaders": [
+      "ededed",
+      "Shaders and their generated C++ (shaders/)"
+    ],
+    "area:build": [
+      "ededed",
+      "SCons, CI workflows, module/GDExtension packaging"
+    ],
+    "area:docs": [
+      "ededed",
+      "Manual pages and class reference (doc/)"
+    ]
+  },
+  "manage": {
+    "parallel": 3,
+    "handoff_tokens": 200000
+  },
+  "release": {
+    "auto": true
+  },
+  "enabled_at": "2026-12-16T14:41:20Z"
+}

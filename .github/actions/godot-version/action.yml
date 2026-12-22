@@ -1,0 +1,54 @@
+name: Godot version
+description: >-
+  Resolves the newest stable Godot release (the highest version whose tag ends in "-stable" on godotengine/godot;
+  prereleases and drafts never count), or passes a pinned tag through unchanged.
+
+inputs:
+  pin:
+    description: Godot tag to use instead of the newest stable one (e.g. "4.6-stable"). Empty resolves the newest.
+    required: false
+    default: ""
+  token:
+    description: GitHub token for the API lookup (avoids anonymous rate limits).
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  tag:
+    description: Godot release tag, e.g. "4.7.2-stable".
+    value: ${{ steps.resolve.outputs.tag }}
+  version:
+    description: Godot version without the suffix, e.g. "4.7.2".
+    value: ${{ steps.resolve.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - id: resolve
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        PIN: ${{ inputs.pin }}
+      run: |
+        set -euo pipefail
+        if [ -n "$PIN" ]; then
+          tag="$PIN"
+          source="pinned"
+        else
+          if ! tags=$(gh api --paginate "repos/godotengine/godot/releases?per_page=100" \
+              --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'); then
+            echo "::error::Could not list the releases of godotengine/godot; not falling back to an old version."
+            exit 1
+          fi
+          tag=$(printf '%s\n' "$tags" | grep -E '^[0-9]+(\.[0-9]+)+-stable$' | sort -V | tail -n 1 || true)
+          if [ -z "$tag" ]; then
+            echo "::error::No stable release found on godotengine/godot; not falling back to an old version."
+            exit 1
+          fi
+          source="newest stable release"
+        fi
+        version="${tag%-stable}"
+        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "Godot: $tag ($source)"
+        echo "Godot version: \`$tag\` ($source)" >> "$GITHUB_STEP_SUMMARY"

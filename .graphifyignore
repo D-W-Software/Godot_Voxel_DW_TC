@@ -1,0 +1,13 @@
+# graphify: code-only graph (AST, no LLM cost). Docs are read directly when needed.
+thirdparty/
+doc/
+graphify-out/
+*.md
+*.xml
+*.svg
+*.png
+*.jpg
+*.webp
+project/addons/zylann.voxel/bin/
+shaders/dev/.godot/
+*.txt

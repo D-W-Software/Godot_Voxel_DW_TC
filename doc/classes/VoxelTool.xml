@@ -105,6 +105,15 @@
 				Gets data from voxel at [code]pos[/code] coordinates, interpreting it as a floating-point SDF value. This is recommended to query the [constant VoxelBuffer.CHANNEL_SDF] channel for smooth voxels.
 			</description>
 		</method>
+		<method name="get_voxel_light" qualifiers="const">
+			<return type="Vector2i" />
+			<param index="0" name="pos" type="Vector3i" />
+			<description>
+				Gets the light at a voxel: sky light in [code]x[/code] and block light in [code]y[/code], both from 0 to 15. Light is stored in [constant VoxelBuffer.CHANNEL_DATA5] (sky light in the high 4 bits, block light in the low 4 bits), whatever [member channel] is.
+				With [VoxelTerrain], this is the light computed when [member VoxelTerrain.light_enabled] is on, the same light the mesher bakes into the mesh. Unloaded voxels return [code]Vector2i(0, 0)[/code]. Light is computed on voxel threads after blocks load and after edits: until [signal VoxelTerrain.block_light_changed] is emitted for a block, its light may be missing or out of date, and while blocks around it are still loading, later lighting passes can refine it (each emits the signal again).
+				Implemented by [VoxelToolTerrain] and [VoxelToolBuffer].
+			</description>
+		</method>
 		<method name="get_voxel_metadata" qualifiers="const">
 			<return type="Variant" />
 			<param index="0" name="pos" type="Vector3i" />

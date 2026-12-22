@@ -34,23 +34,23 @@ void test_spatial_lock_misc() {
 	Thread thread;
 	thread.start(
 			[](void *userdata) {
-				SpatialLock3D &spatial_lock = *static_cast<SpatialLock3D *>(userdata);
+				SpatialLock3D &lock = *static_cast<SpatialLock3D *>(userdata);
 
 				// Try to lock a box overlapping the one locked by the main thread. It's for read too, it should succeed
 				const BoxBounds3i box2 = BoxBounds3i::from_min_max_included(Vector3i(0, 0, 0), Vector3i(3, 4, 5));
-				ZN_TEST_ASSERT(spatial_lock.try_lock_read(box2) == true);
+				ZN_TEST_ASSERT(lock.try_lock_read(box2) == true);
 
-				spatial_lock.unlock_read(box2);
+				lock.unlock_read(box2);
 
 				// Try to lock a box overlapping the one locked by the main thread. It's for write, should not succeed
 				const BoxBounds3i box3 = BoxBounds3i::from_position(Vector3i(0, 0, 0));
-				ZN_TEST_ASSERT(spatial_lock.try_lock_write(box3) == false);
+				ZN_TEST_ASSERT(lock.try_lock_write(box3) == false);
 
 				// Try to lock a box not overlapping the one locked by the main thread. It should succeed.
 				const BoxBounds3i box4 = BoxBounds3i::from_position(Vector3i(5, 0, 0));
-				ZN_TEST_ASSERT(spatial_lock.try_lock_write(box4) == true);
+				ZN_TEST_ASSERT(lock.try_lock_write(box4) == true);
 
-				spatial_lock.unlock_write(box4);
+				lock.unlock_write(box4);
 			},
 			&spatial_lock
 	);

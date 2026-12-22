@@ -1,7 +1,9 @@
 name: 🐺️ Fuzzer
+# Not a required check: the fuzzer is random, so it can find a problem that the pull request did not cause.
 on:
-  push:
   pull_request:
+    branches: [ dev, "release/*" ]
+  workflow_dispatch:
   schedule:
     - cron: '0 0 * * *'
 
@@ -9,24 +11,33 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Global Cache Settings
 env:
-  # TODO Poke qarmin to update Qarminer and stuff
-  GODOT_BASE_BRANCH: "4.2"
-  SCONS_CACHE_LIMIT: 4096
-  GODOT_BINARY_NAME: godot.linuxbsd.editor.dev.x86_64.san
+  GODOT_BINARY_NAME: godot.linuxbsd.editor.dev.x86_64.llvm.san
 
 jobs:
   module-compilation:
-    runs-on: "ubuntu-22.04"
-    name: Editor
+    runs-on: "ubuntu-24.04"
+    name: Fuzzer build
+    outputs:
+      godot_tag: ${{ steps.godot.outputs.tag }}
 
     steps:
+      # Only the godot-version action is needed before Godot is checked out (which replaces the workspace).
+      - name: Checkout the godot-version action
+        uses: actions/checkout@v4
+        with:
+          path: .voxel-actions
+          sparse-checkout: .github/actions
+
+      # Newest stable Godot release (see .github/actions/godot-version); also written to the run summary.
+      - id: godot
+        uses: ./.voxel-actions/.github/actions/godot-version
+
       # Clone Godot
       - uses: actions/checkout@v4
         with:
           repository: godotengine/godot
-          ref: ${{ env.GODOT_BASE_BRANCH }}
+          ref: ${{ steps.godot.outputs.tag }}
 
       # Clone our module under the correct directory
       - uses: actions/checkout@v4
@@ -40,72 +51,89 @@ jobs:
           sudo cp -f modules/voxel/misc/sources.list /etc/apt/sources.list
           sudo apt-get update
 
-      # Install all packages (except scons)
+      # Install all packages. SCons comes from pip: Ubuntu's package is older than recent Godot versions require,
+      # and recent Godot also needs the zstandard Python module to build.
       - name: Configure dependencies
         run: |
           sudo apt-get install build-essential pkg-config libx11-dev libxcursor-dev \
-            libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev yasm scons \
-            xvfb wget unzip
+            libxinerama-dev libgl1-mesa-dev libglu-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev yasm \
+            clang lld xvfb wget unzip
+          python3 -m pip install --user --break-system-packages scons zstandard
+          clang --version
+          scons --version
 
-      # Upload cache on completion and check it out now
+      # Restored here and saved after the build even if it failed, so a retry does not recompile everything.
       - name: Load .scons_cache directory
         id: fuzzer-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{github.workspace}}/.scons_cache/
-          key: ${{github.job}}-${{env.GODOT_BASE_BRANCH}}-${{github.ref}}-${{github.sha}}
+          key: ${{github.job}}-${{steps.godot.outputs.tag}}-${{github.ref}}-${{github.sha}}
           restore-keys: |
-            ${{github.job}}-${{env.GODOT_BASE_BRANCH}}-${{github.ref}}-${{github.sha}}
-            ${{github.job}}-${{env.GODOT_BASE_BRANCH}}-${{github.ref}}
-            ${{github.job}}-${{env.GODOT_BASE_BRANCH}}
+            ${{github.job}}-${{steps.godot.outputs.tag}}-${{github.ref}}-${{github.sha}}
+            ${{github.job}}-${{steps.godot.outputs.tag}}-${{github.ref}}
+            ${{github.job}}-${{steps.godot.outputs.tag}}
 
-      # Fix the issue of running out of disk space during Compilation stage
-      # Taken from here: https://github.com/orgs/community/discussions/26351#discussioncomment-3251595
+      # The sanitizer build needs more disk space than the runner has free by default.
+      # Removes the apt cache, Docker images (if any) and preinstalled SDKs the build does not use.
       - name: Free disk space
         run: |
-          sudo swapoff -a
-          sudo rm -f /swapfile
+          df -h
           sudo apt-get clean
-          docker rmi $(docker image ls -aq)
+          docker image prune -af || true
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h
 
-      # NO-PIE is for more detailed bactraces with line symbols
+      # Same compiler, linker and sanitizer options as Godot's own "Editor with clang sanitizers" CI build.
+      # GCC does not work here: with recent Godot versions, 32-bit relocations to its shared sanitizer runtimes
+      # overflow at link time ("relocation R_X86_64_PC32 out of range", or an internal error of gold).
+      # accesskit=no: the screen reader driver needs an SDK that is not installed here.
       - name: Compilation
-        env:
-          SCONS_CACHE: ${{github.workspace}}/.scons_cache/
         run: |
-          # Helpful to test later code without needing to compile entire editor
-          #wget https://downloads.tuxfamily.org/godotengine/4.0/beta3/Godot_v4.0-beta3_linux.x86_64.zip -O a.zip
-          #unzip a.zip
-          #mkdir bin/
-          #mv Godot_v4.0-beta3_linux.x86_64 bin/godot.linuxbsd.editor.dev.x86_64.san
+          scons target=editor use_llvm=yes linker=lld use_ubsan=yes use_asan=yes dev_build=yes accesskit=no "cache_path=${{github.workspace}}/.scons_cache/" cache_limit=4
+          ls -lh "bin/$GODOT_BINARY_NAME"
+          ASAN_OPTIONS=detect_leaks=0 "bin/$GODOT_BINARY_NAME" --version
 
-          scons target=editor use_ubsan=yes use_asan=yes linker=gold dev_build=yes CCFLAGS="-fpie" LINKFLAGS="-no-pie" "cache_path=${{github.workspace}}/.scons_cache/"
+      - name: Save .scons_cache directory
+        if: always() && steps.fuzzer-cache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{github.workspace}}/.scons_cache/
+          key: ${{github.job}}-${{steps.godot.outputs.tag}}-${{github.ref}}-${{github.sha}}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: godot-linux
-          path: |
-            bin/
+          name: godot-linux-${{ steps.godot.outputs.tag }}
+          path: bin/${{ env.GODOT_BINARY_NAME }}
+          if-no-files-found: error
+
+      - name: Summary
+        env:
+          TAG: ${{ steps.godot.outputs.tag }}
+        run: |
+          echo "Sanitizer editor of Godot \`$TAG\` uploaded as artifact \`godot-linux-$TAG\`." >> "$GITHUB_STEP_SUMMARY"
 
   # Different step, to be able to repeat it if needed
   fuzz-project:
-    runs-on: "ubuntu-22.04"
-    name: Fuzzer
+    runs-on: "ubuntu-24.04"
+    name: Fuzzer run
     needs: module-compilation
+    env:
+      # Ends Godot when it uses about 12 GB: a runner that is out of memory (16 GB) shuts down and loses all results.
+      ASAN_OPTIONS: hard_rss_limit_mb=12000
     steps:
 
       # Download binaries from
       - name: Download Executed project
         uses: actions/download-artifact@v4
         with:
-          name: godot-linux
+          name: godot-linux-${{ needs.module-compilation.outputs.godot_tag }}
           path: bin
 
       # Add execute bit to downloaded binary
       - name: Download Executed project
         run: |
-          chmod +x bin/godot.linuxbsd.editor.dev.x86_64.san
+          chmod +x bin/${{ env.GODOT_BINARY_NAME }}
 
       # Clone our module under the correct directory
       - uses: actions/checkout@v4
@@ -117,7 +145,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qarmin/Qarminer
-          # At the time of writing, qarmin did not put out later than 4.1 versions, but claims that it works with Godot versions up to 4.3+
+          # The 4.1 branch is the one for Godot 4 (its project targets 4.3) and runs on the current Godot.
+          # master is older (last commit in 2021) and still a Godot 3 project, which Godot 4 cannot run.
           # See https://github.com/qarmin/Qarminer/issues/32
           ref: 4.1
           path: fuzzer
@@ -125,16 +154,6 @@ jobs:
       - name: Copy fuzzer settings
         run: |
           cp modules/voxel/misc/fuzzer_config.txt fuzzer/settings.txt
-
-      # Download, unzip and setup SwiftShader library
-      # See https://github.com/godotengine/regression-test-project/releases/tag/_ci-deps for details
-      - name: Download SwiftShader
-        if: ${{ matrix.tests }}
-        run: |
-          wget https://github.com/godotengine/regression-test-project/releases/download/_ci-deps/swiftshader-ubuntu20.04-20211002.zip
-          unzip swiftshader-ubuntu20.04-20211002.zip
-          curr="$(pwd)/libvk_swiftshader.so"
-          sed -i "s|PATH_TO_CHANGE|$curr|" vk_swiftshader_icd.json
 
       # Download reproducer
       - name: Download reproducer
@@ -154,123 +173,102 @@ jobs:
 
       # HEADLESS
       - name: Run fuzzer Headless
+        id: fuzz-headless
         run: |
-          UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 960 xvfb-run bin/godot.linuxbsd.editor.dev.x86_64.san FunctionExecutor.tscn 600 --headless --path fuzzer 2>&1 | tee sanitizers_log.txt || true
-          tail -n 200 sanitizers_log.txt >> project_results.txt
-
-      - name: Copy results from fuzzer directory
-        run: |
+          UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 960 xvfb-run bin/${{ env.GODOT_BINARY_NAME }} FunctionExecutor.tscn 600 --headless --path fuzzer 2>&1 | tee sanitizers_log_headless.txt || true
+          echo "================================== Headless" | tee -a sanitizers_log_tails.txt results_connected.txt
+          grep -a ": runtime error: " sanitizers_log_headless.txt | sort -u >> sanitizers_log_tails.txt || true
+          tail -n 200 sanitizers_log_headless.txt >> sanitizers_log_tails.txt
+          python3 modules/voxel/misc/check_ci_log.py sanitizers_log_headless.txt || echo "problem=$?" >> "$GITHUB_OUTPUT"
           mv fuzzer/results.txt . || true
-          mv fuzzer/CRASH_FOUND . || true
-          mv fuzzer/crash_reproduce.gd results.txt || true
+          cat results.txt >> results_connected.txt || true
 
+      # Reduces the calls of the last round to the ones that cause the problem, and writes crash_reproduce.gd and
+      # CRASH_FOUND. If it fails, all calls are stored instead.
+      # Only for crashes, leaks and timeouts: it does not look for undefined behavior (57), and with GLES3 it also
+      # reports the rendering resources that Godot leaks in runs without a problem.
       - name: Run reproducer Headless
+        if: steps.fuzz-headless.outputs.problem != '' && steps.fuzz-headless.outputs.problem != '57'
         run: |
           echo "extends Node" > temp.txt
           echo "func _process(delta):" >> temp.txt
           if [ -f results.txt ]; then
-            cat temp.txt results.txt > fuzzer/Node.gd.test || true
-            UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/godot.linuxbsd.editor.dev.x86_64.san 60_50 fuzzer --headless
+            cat temp.txt results.txt > fuzzer/Node.gd.test
+            cp fuzzer/Node.gd.test fuzzer_calls.gd
+            UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/${{ env.GODOT_BINARY_NAME }} 60_50 fuzzer --headless || true
+            if [ ! -f crash_reproduce.gd ]; then cp fuzzer_calls.gd crash_reproduce.gd; fi
           fi
 
       - name: Store reproducer Headless
         uses: actions/upload-artifact@v4
         with:
-          name: reproducer_4_headless
+          name: fuzzer-reproducer-headless-${{ needs.module-compilation.outputs.godot_tag }}
           path: crash_reproduce.gd
           if-no-files-found: ignore
 
       - name: Clear data before next run
         run: |
-          echo "==================================" >> results_connected.txt || true
-          cat results.txt >> results_connected.txt || true
-          rm results.txt || true
-          rm crash_reproduce.gd || true
-
+          rm -f results.txt crash_reproduce.gd fuzzer_calls.gd
 
       # GLES 3
       - name: Run fuzzer GLES3
+        id: fuzz-gles3
         run: |
-          UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 960 xvfb-run bin/godot.linuxbsd.editor.dev.x86_64.san FunctionExecutor.tscn 600 --rendering-driver opengl3 --audio-driver Dummy --path fuzzer 2>&1 | tee sanitizers_log.txt || true
-          tail -n 200 sanitizers_log.txt >> project_results.txt
-
-      - name: Copy results from fuzzer directory
-        run: |
+          UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 960 xvfb-run bin/${{ env.GODOT_BINARY_NAME }} FunctionExecutor.tscn 600 --rendering-driver opengl3 --audio-driver Dummy --path fuzzer 2>&1 | tee sanitizers_log_gles3.txt || true
+          echo "================================== GLES3" | tee -a sanitizers_log_tails.txt results_connected.txt
+          grep -a ": runtime error: " sanitizers_log_gles3.txt | sort -u >> sanitizers_log_tails.txt || true
+          tail -n 200 sanitizers_log_gles3.txt >> sanitizers_log_tails.txt
+          python3 modules/voxel/misc/check_ci_log.py sanitizers_log_gles3.txt || echo "problem=$?" >> "$GITHUB_OUTPUT"
           mv fuzzer/results.txt . || true
-          mv fuzzer/CRASH_FOUND . || true
-          mv fuzzer/crash_reproduce.gd results.txt || true
+          cat results.txt >> results_connected.txt || true
 
+      # Reduces the calls of the last round to the ones that cause the problem, and writes crash_reproduce.gd and
+      # CRASH_FOUND. If it fails, all calls are stored instead.
+      # Only for crashes, leaks and timeouts: it does not look for undefined behavior (57), and with GLES3 it also
+      # reports the rendering resources that Godot leaks in runs without a problem.
       - name: Run reproducer GLES3
+        if: steps.fuzz-gles3.outputs.problem != '' && steps.fuzz-gles3.outputs.problem != '57'
         run: |
           echo "extends Node" > temp.txt
           echo "func _process(delta):" >> temp.txt
           if [ -f results.txt ]; then
-            cat temp.txt results.txt > fuzzer/Node.gd.test || true
-            UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/godot.linuxbsd.editor.dev.x86_64.san 60_50 fuzzer --rendering-driver opengl3 --audio-driver Dummy
+            cat temp.txt results.txt > fuzzer/Node.gd.test
+            cp fuzzer/Node.gd.test fuzzer_calls.gd
+            UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/${{ env.GODOT_BINARY_NAME }} 60_50 fuzzer --rendering-driver opengl3 --audio-driver Dummy || true
+            if [ ! -f crash_reproduce.gd ]; then cp fuzzer_calls.gd crash_reproduce.gd; fi
           fi
 
-      - name: Store reproducer Headless
+      - name: Store reproducer GLES3
         uses: actions/upload-artifact@v4
         with:
-          name: reproducer_4_gles3
+          name: fuzzer-reproducer-gles3-${{ needs.module-compilation.outputs.godot_tag }}
           path: crash_reproduce.gd
           if-no-files-found: ignore
 
-      - name: Clear data before next run
-        run: |
-          echo "==================================" >> results_connected.txt || true
-          cat results.txt >> results_connected.txt || true
-          rm results.txt || true
-          rm crash_reproduce.gd || true
-
-      # Vulkan
-      - name: Run fuzzer Vulkan
-        run: |
-          VK_ICD_FILENAMES=$(pwd)/vk_swiftshader_icd.json UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 960 xvfb-run bin/godot.linuxbsd.editor.dev.x86_64.san FunctionExecutor.tscn 600 --rendering-driver opengl3 --audio-driver Dummy  --path fuzzer 2>&1 | tee sanitizers_log.txt || true
-          tail -n 200 sanitizers_log.txt >> project_results.txt
-
-      - name: Copy results from fuzzer directory
-        run: |
-          mv fuzzer/results.txt . || true
-          mv fuzzer/CRASH_FOUND . || true
-          mv fuzzer/crash_reproduce.gd results.txt || true
-
-      - name: Run reproducer Vulkan
-        run: |
-          echo "extends Node" > temp.txt
-          echo "func _process(delta):" >> temp.txt
-          if [ -f results.txt ]; then
-            cat temp.txt results.txt > fuzzer/Node.gd.test || true
-            VK_ICD_FILENAMES=$(pwd)/vk_swiftshader_icd.json UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp DRI_PRIME=0 timeout -v 3600 ./reproducer bin/godot.linuxbsd.editor.dev.x86_64.san 60_50 fuzzer --rendering-driver opengl3 --audio-driver Dummy
-          fi
-
-      - name: Store reproducer Vulkan
+      # results_connected.txt: functions called in the last round of each run.
+      # sanitizers_log_tails.txt: all UBSan reports and the end of the log of each run.
+      - name: Store results
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: reproducer_4_vulkan
-          path: crash_reproduce.gd
-          if-no-files-found: ignore
+          name: fuzzer-results-${{ needs.module-compilation.outputs.godot_tag }}
+          path: |
+            results_connected.txt
+            sanitizers_log_tails.txt
 
-      - name: Clear data before next run
-        run: |
-          echo "==================================" >> results_connected.txt || true
-          cat results.txt >> results_connected.txt || true
-          rm results.txt || true
-          rm crash_reproduce.gd || true
-
-
-      - name: Store project results
-        uses: actions/upload-artifact@v4
-        with:
-          name: project-results
-          path: project_results.txt
-
-      - name: Store last run functions
-        uses: actions/upload-artifact@v4
-        with:
-          name: last-run-functions
-          path: results_connected.txt
-
+      # The steps above ignore failures to collect all results; this one decides if the job fails.
       - name: Check fuzzer output
+        if: ${{ !cancelled() }}
         run: |
-          modules/voxel/misc/check_ci_log.py sanitizers_log.txt
+          failed=0
+          for run in headless gles3; do
+            echo "== $run" | tee -a summary.txt
+            python3 modules/voxel/misc/check_ci_log.py "sanitizers_log_$run.txt" 2>&1 | tee -a summary.txt
+            if [ "${PIPESTATUS[0]}" -ne 0 ]; then failed=1; fi
+          done
+          if [ -f CRASH_FOUND ]; then
+            echo "ERROR: The reproducer found a crash" | tee -a summary.txt
+            failed=1
+          fi
+          { echo '```'; cat summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$failed"
