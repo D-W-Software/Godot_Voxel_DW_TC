@@ -117,8 +117,9 @@ void VoxelViewer::sync_view_distances() {
 	distances.vertical = _view_distance;
 
 	if (!Math::is_equal_approx(_view_distance_vertical_ratio, 1.f)) {
-		distances.vertical =
-				math::max(1, static_cast<int>(static_cast<float>(_view_distance) * _view_distance_vertical_ratio));
+		distances.vertical = math::max(
+				1, math::to_int32_saturated(static_cast<float>(_view_distance) * _view_distance_vertical_ratio)
+		);
 	}
 
 	VoxelEngine::get_singleton().set_viewer_distances(_viewer_id, distances);

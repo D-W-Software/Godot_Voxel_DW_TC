@@ -695,6 +695,8 @@ bool VoxelMesherBlocky::get_occlusion_enabled() const {
 }
 
 void VoxelMesherBlocky::set_shadow_occluder_side(Side side, bool enabled) {
+	// Scripts can pass any integer
+	ZN_ASSERT_RETURN_MSG(side >= 0 && side < SIDE_COUNT, "Invalid side");
 	RWLockWrite wlock(_parameters_lock);
 	if (enabled) {
 		_parameters.shadow_occluders_mask |= (1 << side);
@@ -704,6 +706,8 @@ void VoxelMesherBlocky::set_shadow_occluder_side(Side side, bool enabled) {
 }
 
 bool VoxelMesherBlocky::get_shadow_occluder_side(Side side) const {
+	// Scripts can pass any integer
+	ZN_ASSERT_RETURN_V_MSG(side >= 0 && side < SIDE_COUNT, false, "Invalid side");
 	RWLockRead rlock(_parameters_lock);
 	return (_parameters.shadow_occluders_mask & (1 << side)) != 0;
 }

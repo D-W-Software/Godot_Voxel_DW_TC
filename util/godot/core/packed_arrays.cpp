@@ -24,6 +24,10 @@ void copy_to(PackedVector3Array &dst, const Span<const Vector3f> src) {
 	}
 #else
 	static_assert(sizeof(Vector3) == sizeof(Vector3f));
+	// The pointers can be null when the array is empty, which `memcpy` doesn't allow even if the size is 0.
+	if (src.size() == 0) {
+		return;
+	}
 	memcpy(dst.ptrw(), reinterpret_cast<const Vector3 *>(src.data()), src.size() * sizeof(Vector3f));
 #endif
 }
@@ -43,6 +47,10 @@ void copy_to(PackedVector2Array &dst, const Span<const Vector2f> src) {
 	}
 #else
 	static_assert(sizeof(Vector2) == sizeof(Vector2f));
+	// The pointers can be null when the array is empty, which `memcpy` doesn't allow even if the size is 0.
+	if (src.size() == 0) {
+		return;
+	}
 	memcpy(dst.ptrw(), reinterpret_cast<const Vector2 *>(src.data()), src.size() * sizeof(Vector2f));
 #endif
 }
@@ -53,6 +61,10 @@ inline void copy_to_template(PackedVector_T &dst, Span<const T> src) {
 #ifdef DEBUG_ENABLED
 	ZN_ASSERT(size_t(dst.size()) == src.size());
 #endif
+	// The pointers can be null when the array is empty, which `memcpy` doesn't allow even if the size is 0.
+	if (src.size() == 0) {
+		return;
+	}
 	T *dst_data = dst.ptrw();
 	// static_assert(sizeof(dst_data) == sizeof(T));
 	memcpy(dst_data, src.data(), src.size() * sizeof(T));
@@ -81,6 +93,10 @@ void copy_to(PackedByteArray &dst, Span<const uint8_t> src) {
 void copy_to(Span<uint8_t> dst, const PackedByteArray &src) {
 	const size_t src_size = src.size();
 	ZN_ASSERT(dst.size() == src_size);
+	// The pointers can be null when the array is empty, which `memcpy` doesn't allow even if the size is 0.
+	if (src_size == 0) {
+		return;
+	}
 	const uint8_t *src_data = src.ptr();
 	ZN_ASSERT(src_data != nullptr);
 	memcpy(dst.data(), src_data, src_size);
@@ -89,6 +105,10 @@ void copy_to(Span<uint8_t> dst, const PackedByteArray &src) {
 void copy_to(Span<float> dst, const PackedFloat32Array &src) {
 	const size_t src_size = src.size();
 	ZN_ASSERT(dst.size() == src_size);
+	// The pointers can be null when the array is empty, which `memcpy` doesn't allow even if the size is 0.
+	if (src_size == 0) {
+		return;
+	}
 	const float *src_data = src.ptr();
 	ZN_ASSERT(src_data != nullptr);
 	memcpy(dst.data(), src_data, src_size * sizeof(float));

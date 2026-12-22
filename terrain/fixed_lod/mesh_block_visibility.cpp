@@ -311,19 +311,18 @@ unsigned int MeshBlockVisibilityGrid::flood(const Vector3i seed_min, const Vecto
 	_flooded = true;
 	_stale = false;
 
-	// Seed range relative to the grid
-	_rseed_min = seed_min - _origin;
-	_rseed_max = seed_max - _origin;
+	// Seed range relative to the grid, clipped to it: seeds can be anywhere, up to the limits of integers. If no seed
+	// is in the grid, the maximum is lower than the minimum on at least one axis. Clipping doesn't change where the
+	// flood can go (see `can_exit`).
+	const Vector3i one(1, 1, 1);
+	_rseed_min = math::clamp(seed_min, _origin, _origin + _size) - _origin;
+	_rseed_max = math::clamp(seed_max, _origin - one, _origin + _size - one) - _origin;
 
 	unsigned int seed_count = 0;
-	Vector3i pos;
-	for (pos.z = seed_min.z; pos.z <= seed_max.z; ++pos.z) {
-		for (pos.x = seed_min.x; pos.x <= seed_max.x; ++pos.x) {
-			for (pos.y = seed_min.y; pos.y <= seed_max.y; ++pos.y) {
-				if (!contains(pos)) {
-					continue;
-				}
-				const Vector3i rpos = pos - _origin;
+	Vector3i rpos;
+	for (rpos.z = _rseed_min.z; rpos.z <= _rseed_max.z; ++rpos.z) {
+		for (rpos.x = _rseed_min.x; rpos.x <= _rseed_max.x; ++rpos.x) {
+			for (rpos.y = _rseed_min.y; rpos.y <= _rseed_max.y; ++rpos.y) {
 				const unsigned int i = get_index(rpos);
 				if ((_masks[i] & PRESENT_BIT) != 0) {
 					enter_seed(rpos, i);
