@@ -29,6 +29,10 @@ int VoxelGenerator::get_used_channels_mask() const {
 	return 0;
 }
 
+bool VoxelGenerator::get_surface_heights(Vector2i origin, Vector2i size, Span<int32_t> out_heights) {
+	return false;
+}
+
 VoxelSingleValue VoxelGenerator::generate_single(Vector3i pos, unsigned int channel) {
 	VoxelSingleValue v;
 	v.i = 0;

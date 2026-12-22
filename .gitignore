@@ -21,3 +21,10 @@ shaders/dev/.godot/
 
 # graphify: the shared graph lives in <main checkout>.graph/ (see misc/graph.sh); ignore any local build here
 /graphify-out/
+
+# agent-flow: local files for agents, never committed
+/CLAUDE.local.md
+
+# Fork: godot-cpp sources for local extension builds (see FORK.md)
+/thirdparty/godot-cpp/
+/doc_data.gen.cpp

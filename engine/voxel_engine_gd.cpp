@@ -63,16 +63,18 @@ VoxelEngine::Config VoxelEngine::get_config_from_godot() {
 
 	add_custom_project_setting(Variant::BOOL, "voxel/shaders/shader_cache/enabled", PROPERTY_HINT_NONE, "Enable the shader cache, which stores compute shader binaries for faster loading.", true, false);
 
-	config.inner.main_thread_budget_usec = 1000 * int(ps.get("voxel/threads/main/time_budget_ms"));
+	config.inner.main_thread_budget_usec =
+			1000 * int(ps.get_setting_with_override("voxel/threads/main/time_budget_ms"));
 
-	config.inner.thread_count_minimum = math::max(1, int(ps.get("voxel/threads/count/minimum")));
+	config.inner.thread_count_minimum = math::max(1, int(ps.get_setting_with_override("voxel/threads/count/minimum")));
 
 	// How many threads below available count on the CPU should we set as limit
-	config.inner.thread_count_margin_below_max = math::max(1, int(ps.get("voxel/threads/count/margin_below_max")));
+	config.inner.thread_count_margin_below_max =
+			math::max(1, int(ps.get_setting_with_override("voxel/threads/count/margin_below_max")));
 
 	// Portion of available CPU threads to attempt using
 	config.inner.thread_count_ratio_over_max =
-			math::clamp(float(ps.get("voxel/threads/count/ratio_over_max")), 0.f, 1.f);
+			math::clamp(float(ps.get_setting_with_override("voxel/threads/count/ratio_over_max")), 0.f, 1.f);
 
 	config.ownership_checks = ps.get("voxel/ownership_checks");
 
@@ -195,6 +197,15 @@ void VoxelEngine::set_thread_count(int count) {
 	zylann::voxel::VoxelEngine::get_singleton().set_thread_count(static_cast<uint32_t>(count));
 }
 
+int VoxelEngine::get_main_thread_time_budget_usec() const {
+	return zylann::voxel::VoxelEngine::get_singleton().get_main_thread_time_budget_usec();
+}
+
+void VoxelEngine::set_main_thread_time_budget_usec(int usec) {
+	ERR_FAIL_COND_MSG(usec < 0, "Time budget must be positive or zero");
+	zylann::voxel::VoxelEngine::get_singleton().set_main_thread_time_budget_usec(static_cast<unsigned int>(usec));
+}
+
 void VoxelEngine::schedule_task(Ref<ZN_ThreadedTask> task) {
 	ERR_FAIL_COND(task.is_null());
 	ERR_FAIL_COND_MSG(task->is_scheduled(), "Cannot schedule again a task that is already scheduled");
@@ -255,6 +266,10 @@ void VoxelEngine::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_stats"), &VoxelEngine::get_stats);
 	ClassDB::bind_method(D_METHOD("get_thread_count"), &VoxelEngine::get_thread_count);
 	ClassDB::bind_method(D_METHOD("set_thread_count", "count"), &VoxelEngine::set_thread_count);
+	ClassDB::bind_method(D_METHOD("get_main_thread_time_budget_usec"), &VoxelEngine::get_main_thread_time_budget_usec);
+	ClassDB::bind_method(
+			D_METHOD("set_main_thread_time_budget_usec", "usec"), &VoxelEngine::set_main_thread_time_budget_usec
+	);
 
 	ClassDB::bind_method(
 			D_METHOD("get_threaded_graphics_resource_building_enabled"),

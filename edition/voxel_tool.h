@@ -130,6 +130,9 @@ public:
 	virtual void set_voxel_metadata(const Vector3i pos, const Variant &meta);
 	virtual Variant get_voxel_metadata(const Vector3i pos) const;
 
+	// Fork patch: sky light (x) and block light (y) at a voxel, from 0 to 15. See `storage/voxel_light.h`.
+	virtual Vector2i get_voxel_light(const Vector3i pos) const;
+
 	virtual VoxelFormat get_format() const;
 
 protected:

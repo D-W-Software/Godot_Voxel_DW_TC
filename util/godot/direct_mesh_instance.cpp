@@ -119,6 +119,14 @@ void DirectMeshInstance::set_render_layers_mask(int mask) {
 	vs.instance_set_layer_mask(_mesh_instance, mask);
 }
 
+void DirectMeshInstance::set_visibility_range_end(float end) {
+	ERR_FAIL_COND(!_mesh_instance.is_valid());
+	RenderingServer &vs = *RenderingServer::get_singleton();
+	vs.instance_geometry_set_visibility_range(
+			_mesh_instance, 0.f, end, 0.f, 0.f, RenderingServerEnums::VISIBILITY_RANGE_FADE_DISABLED
+	);
+}
+
 void DirectMeshInstance::set_interpolated(const bool enabled) {
 	// This was added in Godot 4.4, then moved to the SceneTree in 4.5
 	// See https://github.com/godotengine/godot/pull/104269
