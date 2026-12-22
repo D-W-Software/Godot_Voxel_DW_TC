@@ -3,7 +3,7 @@
 name: ✂ Extension Strip Checks
 on:
   push:
-    branches: [ dev, master, 'feat/77-**' ] # TODO temporary
+    branches: [ dev, master ]
   pull_request:
     branches: [ dev, 'release/**' ]
   workflow_dispatch:
