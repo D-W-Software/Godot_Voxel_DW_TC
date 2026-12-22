@@ -5,6 +5,7 @@
 #include "../engine/streaming_dependency.h"
 #include "../util/memory/memory.h"
 #include "../util/tasks/threaded_task.h"
+#include <atomic>
 
 namespace zylann {
 
@@ -14,7 +15,10 @@ namespace voxel {
 
 class SaveBlockDataTask : public IThreadedTask {
 public:
-	// For saving voxels only
+	// For saving voxels only.
+	// Several saves of the same block can be pending, and they may not run in the order they were scheduled. To prevent
+	// an old version from overwriting a newer one, they can share `p_written_version` (the last version written to the
+	// stream) and be given an increasing `p_version`. The version is returned with the result.
 	SaveBlockDataTask(
 			VolumeID p_volume_id,
 			Vector3i p_block_pos,
@@ -22,7 +26,9 @@ public:
 			std::shared_ptr<VoxelBuffer> p_voxels,
 			std::shared_ptr<StreamingDependency> p_stream_dependency,
 			std::shared_ptr<AsyncDependencyTracker> p_tracker,
-			bool flush_on_last_tracked_task
+			bool flush_on_last_tracked_task,
+			std::shared_ptr<std::atomic_uint64_t> p_written_version = nullptr,
+			uint64_t p_version = 0
 	);
 
 #ifdef VOXEL_ENABLE_INSTANCER
@@ -63,6 +69,10 @@ private:
 	bool _save_instances = false;
 	bool _save_voxels = false;
 	bool _flush_on_last_tracked_task = false;
+	bool _voxels_save_failed = false;
+	uint64_t _version = 0;
+	// Optional, can be null
+	std::shared_ptr<std::atomic_uint64_t> _written_version;
 	std::shared_ptr<StreamingDependency> _stream_dependency;
 	// Optional tracking, can be null
 	std::shared_ptr<AsyncDependencyTracker> _tracker;

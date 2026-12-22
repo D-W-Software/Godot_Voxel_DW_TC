@@ -36,6 +36,9 @@ expected_errors=(
 	'ERROR: Condition "!zylann::godot::try_get(d, "res", res)" is true.'
 	# test_voxel_stream_sqlite_transaction_recovery
 	"ERROR: cannot start a transaction within a transaction"
+	# test_voxel_terrain_failed_save_keeps_edit
+	'ERROR: Condition "_directory_path.is_empty()" is true.'
+	"ERROR: Could not save block (0, 0, 0)"
 )
 
 if [ "$status" -ne 0 ]; then
