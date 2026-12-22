@@ -64,6 +64,10 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	using namespace zylann::tests;
 
 	VOXEL_TEST(test_wrap);
+	VOXEL_TEST(test_to_int32_saturated);
+	VOXEL_TEST(test_float_vector_to_int_conversions);
+	VOXEL_TEST(test_arithmetic_lshift);
+	VOXEL_TEST(test_color8_from_color);
 	VOXEL_TEST(test_int32_to_string_base10);
 	VOXEL_TEST(test_string_base10_to_int32);
 	VOXEL_TEST(test_voxel_buffer_metadata);

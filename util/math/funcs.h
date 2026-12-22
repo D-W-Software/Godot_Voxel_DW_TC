@@ -12,6 +12,8 @@ using namespace godot;
 
 #include "constants.h"
 #include <cmath>
+#include <cstdint>
+#include <limits>
 #include <type_traits>
 
 namespace zylann::math {
@@ -495,6 +497,31 @@ inline constexpr int32_t arithmetic_rshift(int32_t a, unsigned int b) {
 	static_assert(-4 >> 1 == -2, "Signed right-shift is not arithmetic, patch needed to support current compiler.");
 
 	return a >> b;
+}
+
+// Shifting a negative number to the left is undefined until C++20. This function makes it behave like C++20: bits are
+// shifted as if the number was unsigned, which gives the same result as multiplying by a power of two if it fits.
+inline constexpr int32_t arithmetic_lshift(int32_t a, unsigned int b) {
+	return static_cast<int32_t>(static_cast<uint32_t>(a) << b);
+}
+
+// Converts to a 32-bit integer like `static_cast` does (truncates towards zero), but also accepts numbers that don't
+// fit, for which `static_cast` is undefined: they become the nearest integer that fits, and NaN becomes 0.
+template <typename T>
+inline constexpr int32_t to_int32_saturated(const T x) {
+	static_assert(std::is_floating_point<T>::value);
+	// Both bounds are powers of two, so they are exact with any floating point type (the maximum integer isn't).
+	// Numbers that fit are the common case, so they are tested first. NaN fails every comparison.
+	if (x >= T(-2147483648.0) && x < T(2147483648.0)) {
+		return static_cast<int32_t>(x);
+	}
+	if (x > T(0)) {
+		return std::numeric_limits<int32_t>::max();
+	}
+	if (x < T(0)) {
+		return std::numeric_limits<int32_t>::min();
+	}
+	return 0;
 }
 
 template <unsigned int NBits>
