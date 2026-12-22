@@ -36,6 +36,16 @@ expected_errors=(
 	'ERROR: Condition "!zylann::godot::try_get(d, "res", res)" is true.'
 	# test_voxel_stream_sqlite_transaction_recovery
 	"ERROR: cannot start a transaction within a transaction"
+	# test_voxel_buffer_sdf_3d_texture_invalid_arguments
+	"ERROR: Image format not supported."
+	"ERROR: Channel depth not supported."
+	"ERROR: Can't create a 3D texture from the SDF channel"
+	"ERROR: Can't update a 3D texture from the SDF channel"
+	# test_voxel_format_invalid_arguments
+	"ERROR: Invalid channel depth"
+	"ERROR: Invalid channel index"
+	# test_voxel_blocky_model_cube_invalid_side
+	"ERROR: Invalid cube side"
 )
 
 if [ "$status" -ne 0 ]; then
