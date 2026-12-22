@@ -193,6 +193,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_mesh_block_visibility_incremental);
 	VOXEL_TEST(test_threaded_task_runner_misc);
 	VOXEL_TEST(test_threaded_task_runner_debug_names);
+	VOXEL_TEST(test_threaded_task_runner_wake_up);
 	VOXEL_TEST(test_task_priority_values);
 #ifdef VOXEL_ENABLE_MESH_SDF
 	VOXEL_TEST(test_voxel_mesh_sdf_issue463);
