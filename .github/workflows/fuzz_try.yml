@@ -9,6 +9,8 @@ permissions:
 jobs:
   try:
     runs-on: ubuntu-24.04
+    env:
+      ASAN_OPTIONS: hard_rss_limit_mb=12000
     strategy:
       fail-fast: false
       matrix:
@@ -44,7 +46,7 @@ jobs:
         run: |
           wc log.txt
           echo "--- end"; grep "Ending test\|chosen classes\|choosed" log.txt | sort | uniq -c
-          echo "--- crashes"; grep -m3 -A14 "ERROR: AddressSan\|handle_crash" log.txt | cut -c1-200
+          echo "--- crashes"; grep -m3 -A14 "rss limit\|ERROR: AddressSan\|handle_crash" log.txt | cut -c1-200
           echo "--- script errors"; grep -A2 "SCRIPT ERROR" log.txt | sort | uniq -c | sort -rn | head -12
           echo "--- last calls"; grep "temp_variable" log.txt | tail -8 | cut -c1-200
           echo "--- classes"; grep -o "^######* [A-Za-z_0-9]* ###*" log.txt | sort | uniq -c | awk '{print $3":"$1}' | tr '\n' ' '

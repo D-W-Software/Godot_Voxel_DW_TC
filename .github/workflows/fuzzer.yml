@@ -116,6 +116,9 @@ jobs:
     runs-on: "ubuntu-24.04"
     name: Fuzzer
     needs: module-compilation
+    env:
+      # Ends Godot when it uses about 12 GB: a runner that is out of memory (16 GB) shuts down and loses all results.
+      ASAN_OPTIONS: hard_rss_limit_mb=12000
     steps:
 
       # Download binaries from
