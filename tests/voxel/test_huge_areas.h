@@ -1,0 +1,17 @@
+#ifndef VOXEL_TEST_HUGE_AREAS_H
+#define VOXEL_TEST_HUGE_AREAS_H
+
+namespace zylann::voxel::tests {
+
+void test_box3i_huge();
+void test_get_sdf_interpolated_huge_positions();
+void test_voxel_raycast_huge_distances();
+void test_voxel_metadata_in_huge_area();
+void test_blocky_random_tick_huge_area();
+#ifdef VOXEL_ENABLE_MODIFIERS
+void test_voxel_modifier_huge_area();
+#endif
+
+} // namespace zylann::voxel::tests
+
+#endif // VOXEL_TEST_HUGE_AREAS_H

@@ -618,6 +618,8 @@ void VoxelLodTerrain::post_edit_area(Box3i p_box, bool update_mesh) {
 }
 
 void VoxelLodTerrain::post_edit_modifiers(Box3i p_voxel_box) {
+	p_voxel_box.clip(_data->get_bounds());
+
 	// clear_cached_blocks_in_voxel_area(*_data, p_voxel_box);
 	_data->clear_cached_blocks_in_voxel_area(p_voxel_box);
 	// Not sure if it is worth re-caching these blocks. We may see about that in the future if performance is an issue.

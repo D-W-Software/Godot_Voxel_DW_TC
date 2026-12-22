@@ -381,7 +381,9 @@ void VoxelToolLodTerrain::stamp_sdf(
 
 	// Note, transform is local to the terrain
 	const AABB aabb = box_to_world.xform(local_aabb);
-	const Box3i voxel_box = Box3i::from_min_max(aabb.position.floor(), (aabb.position + aabb.size).ceil());
+	const Box3i voxel_box = Box3i::from_min_max_clamped(
+			math::floor_to_int(aabb.position), math::ceil_to_int(aabb.position + aabb.size)
+	);
 
 	// TODO Sometimes it will fail near unloaded blocks, even though the transformed box does not intersect them.
 	// This could be avoided with a box/transformed-box intersection algorithm. Might investigate if the use case
@@ -438,7 +440,7 @@ void VoxelToolLodTerrain::do_graph(Ref<VoxelGeneratorGraph> graph, Transform3D t
 
 	const Vector3 area_size = math::abs(transform.basis.xform(graph_base_size));
 
-	const Box3i box = Box3i::from_min_max(
+	const Box3i box = Box3i::from_min_max_clamped(
 							  math::floor_to_int(transform.origin - 0.5 * area_size),
 							  math::ceil_to_int(transform.origin + 0.5 * area_size)
 	)

@@ -9,6 +9,7 @@
 #include "../../util/containers/container_funcs.h"
 #include "../../util/dstack.h"
 #include "../../util/godot/classes/engine.h"
+#include "../../util/math/box3i_areas.h"
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
 #include "../../util/profiling_clock.h"
@@ -587,7 +588,7 @@ void process_changed_generated_areas(
 
 			RWLockRead rlock(lod.mesh_map_state.map_lock);
 
-			bbox.for_each_cell_zxy([&lod](const Vector3i bpos) {
+			for_each_key_in_box(lod.mesh_map_state.map, bbox, [&lod](const Vector3i bpos) {
 				auto block_it = lod.mesh_map_state.map.find(bpos);
 				if (block_it != lod.mesh_map_state.map.end()) {
 					VoxelLodTerrainUpdateTask::schedule_mesh_update(

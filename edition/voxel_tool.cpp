@@ -341,7 +341,7 @@ void VoxelTool::smooth_sphere(Vector3 sphere_center, float sphere_radius, int bl
 	ZN_ASSERT_RETURN(blur_radius >= 1 && blur_radius <= 64);
 	ZN_ASSERT_RETURN(sphere_radius >= 0.01f);
 
-	const Box3i voxel_box = Box3i::from_min_max(
+	const Box3i voxel_box = Box3i::from_min_max_clamped(
 			math::floor_to_int(sphere_center - Vector3(sphere_radius, sphere_radius, sphere_radius)),
 			math::ceil_to_int(sphere_center + Vector3(sphere_radius, sphere_radius, sphere_radius))
 	);
@@ -379,7 +379,7 @@ void VoxelTool::grow_sphere(Vector3 sphere_center, float sphere_radius, float st
 	ZN_PROFILE_SCOPE();
 	ZN_ASSERT_RETURN(sphere_radius >= 0.01f);
 
-	const Box3i voxel_box = Box3i::from_min_max(
+	const Box3i voxel_box = Box3i::from_min_max_clamped(
 			math::floor_to_int(sphere_center - Vector3(sphere_radius, sphere_radius, sphere_radius)),
 			math::ceil_to_int(sphere_center + Vector3(sphere_radius, sphere_radius, sphere_radius))
 	);
@@ -448,9 +448,14 @@ void VoxelTool::do_path_chunked(
 	// Compute total bounding box
 
 	const AABB total_aabb = get_path_aabb(positions, radii).grow(margin);
-	const Box3i total_voxel_box = Box3i::from_min_max(
-			to_vec3i(math::floor(total_aabb.position)), to_vec3i(math::ceil(total_aabb.position + total_aabb.size))
-	);
+	const Box3i total_voxel_box =
+			Box3i::from_min_max_clamped(
+					math::floor_to_int(total_aabb.position), math::ceil_to_int(total_aabb.position + total_aabb.size)
+			)
+					.clipped(vdata.get_bounds());
+	if (total_voxel_box.is_empty()) {
+		return;
+	}
 
 	if (!is_area_editable(total_voxel_box)) {
 		ZN_PRINT_WARNING("Area not editable");
@@ -487,7 +492,7 @@ void VoxelTool::do_path_chunked(
 			op.shape.cone.r2 = r1;
 			op.shape.cone.update();
 			op.shape.sdf_scale = get_sdf_scale();
-			op.box = op.shape.get_box().padded(margin);
+			op.box = op.shape.get_box().padded(margin).clipped(vdata.get_bounds());
 			op.mode = ops::Mode(get_mode());
 			op.texture_params = _texture_params;
 			op.blocky_value = _value;
@@ -546,7 +551,8 @@ void VoxelTool::do_mesh_chunked(
 	// Note, transform is local to the terrain
 	const AABB aabb = box_to_world.xform(local_aabb);
 	const Box3i voxel_box =
-			Box3i::from_min_max(aabb.position.floor(), (aabb.position + aabb.size).ceil()).clipped(vdata.get_bounds());
+			Box3i::from_min_max_clamped(math::floor_to_int(aabb.position), math::ceil_to_int(aabb.position + aabb.size))
+					.clipped(vdata.get_bounds());
 
 	// TODO Sometimes it will fail near unloaded blocks, even though the transformed box does not intersect them.
 	// This could be avoided with a box/transformed-box intersection algorithm. Might investigate if the use case
@@ -679,7 +685,7 @@ void VoxelTool::_b_set_voxel_metadata(Vector3i pos, Variant meta) {
 bool VoxelTool::_b_is_area_editable(AABB box) const {
 	const Vector3i minp = math::floor_to_int(box.position);
 	const Vector3i maxp = math::ceil_to_int(box.position + box.size);
-	const Box3i ibox = Box3i::from_min_max(minp, maxp);
+	const Box3i ibox = Box3i::from_min_max_clamped(minp, maxp);
 #ifdef DEBUG_ENABLED
 	if (Vector3iUtil::is_empty_size(ibox.size)) {
 		ZN_PRINT_WARNING_ONCE(format("Box passed to `is_area_editable` is null-sized: {} => {}", box, ibox));

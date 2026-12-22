@@ -13,6 +13,7 @@
 #include "../util/math/sdf.h"
 #include "../util/math/vector3.h"
 #include "../util/profiling.h"
+#include <limits>
 
 ZN_GODOT_FORWARD_DECLARE(class Callable);
 ZN_GODOT_FORWARD_DECLARE(class RandomPCG);
@@ -48,7 +49,9 @@ inline float interpolate_trilinear(Span<const float> grid, const Vector3i res, c
 
 template <typename Volume_F>
 float get_sdf_interpolated(const Volume_F &f, Vector3 pos) {
-	const Vector3i c = math::floor_to_int(pos);
+	// The largest integer has no next cell
+	const int max_c = std::numeric_limits<int32_t>::max() - 1;
+	const Vector3i c = math::min(math::floor_to_int(pos), Vector3i(max_c, max_c, max_c));
 
 	const float s000 = f(Vector3i(c.x, c.y, c.z));
 	const float s100 = f(Vector3i(c.x + 1, c.y, c.z));
@@ -302,7 +305,7 @@ struct BlockySetOperation {
 };
 
 inline Box3i get_sdf_sphere_box(Vector3f center, float radius) {
-	return Box3i::from_min_max( //
+	return Box3i::from_min_max_clamped( //
 				   math::floor_to_int(center - Vector3f(radius, radius, radius)),
 				   math::ceil_to_int(center + Vector3f(radius, radius, radius))
 	)
@@ -412,7 +415,7 @@ struct SdfAxisAlignedBox {
 	}
 
 	inline Box3i get_box() {
-		return Box3i::from_min_max( //
+		return Box3i::from_min_max_clamped( //
 					   math::floor_to_int(center - half_size),
 					   math::ceil_to_int(center + half_size)
 		)

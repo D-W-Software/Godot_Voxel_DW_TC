@@ -51,6 +51,16 @@ bool voxel_raycast(
 
 	const float g_infinite = 9999999;
 
+	// Positions are integers, and must remain far from their limits when stepping
+	const real_t max_origin = static_cast<real_t>(1 << 30);
+	if (Math::abs(ray_origin.x) > max_origin || Math::abs(ray_origin.y) > max_origin ||
+		Math::abs(ray_origin.z) > max_origin) {
+		return false;
+	}
+	// Axes the ray does not follow are crossed at `g_infinite`, so the ray can not go that far. Beyond, distances also
+	// become too imprecise to advance by one cell, and the loop would not end.
+	max_distance = math::min(max_distance, static_cast<real_t>(g_infinite - 1.f));
+
 	// Equation : p + v*t
 	// p : ray start position (ray.pos)
 	// v : ray orientation vector (ray.dir)
