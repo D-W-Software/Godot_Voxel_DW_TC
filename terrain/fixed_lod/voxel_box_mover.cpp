@@ -4,6 +4,7 @@
 #include "../../storage/voxel_buffer.h"
 #include "../../storage/voxel_data.h"
 #include "../../util/containers/std_vector.h"
+#include "../../util/math/conv.h"
 #include "../../util/profiling.h"
 // #include "../../util/string/format.h"
 #include "../variable_lod/voxel_lod_terrain.h"
@@ -275,8 +276,17 @@ void collect_boxes(
 ) {
 	ZN_PROFILE_SCOPE();
 
-	const Vector3i minp = math::floor_to_int(query_box.position);
-	const Vector3i maxp = math::ceil_to_int(query_box.position + query_box.size);
+	const Vector3 minf = query_box.position;
+	const Vector3 maxf = query_box.position + query_box.size;
+	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+		if (!math::fits_in_int32(minf[axis]) || !math::fits_in_int32(maxf[axis])) {
+			// Too far away or infinite. Searching every voxel up to the limits of integers would take forever.
+			return;
+		}
+	}
+
+	const Vector3i minp = math::floor_to_int(minf);
+	const Vector3i maxp = math::ceil_to_int(maxf);
 
 	const VoxelMesherBlocky *mesher_blocky = Object::cast_to<VoxelMesherBlocky>(&mesher);
 	if (mesher_blocky != nullptr) {

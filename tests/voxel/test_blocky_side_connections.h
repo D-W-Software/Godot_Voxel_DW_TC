@@ -8,6 +8,8 @@ void test_blocky_side_connections_cube();
 void test_blocky_side_connections_rotated_cube();
 void test_blocky_side_connections_low_cube();
 void test_blocky_side_connections_mesh();
+void test_blocky_side_connections_rotated_mesh();
+void test_blocky_side_connections_two_surfaces();
 void test_blocky_side_connections_rebake();
 
 } // namespace zylann::voxel::tests

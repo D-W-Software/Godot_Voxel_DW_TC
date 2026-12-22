@@ -34,6 +34,7 @@
 #include "../../util/string/format.h"
 #include "../../util/tasks/async_dependency_tracker.h"
 #include "../../util/tasks/threaded_task.h"
+#include "../viewer_position.h"
 #include "../voxel_data_block_enter_info.h"
 #include "../voxel_save_completion_tracker.h"
 #include "voxel_terrain_multiplayer_synchronizer.h"
@@ -683,17 +684,22 @@ void VoxelTerrain::process_occlusion_culling() {
 	_occlusion_culling_has_prev_camera_position = true;
 
 	const Vector3 margin3(margin, margin, margin);
-	const Vector3i seed_min = math::floor_to_int((local_position - margin3) / block_size);
-	const Vector3i seed_max = math::floor_to_int((local_position + margin3) / block_size);
+	// If the camera is too far away, seeds are moved closer, but still outside of any volume, so that the grid can be
+	// computed around them without overflowing
+	const Vector3i max_seed = Vector3iUtil::create(constants::MAX_VOLUME_EXTENT);
+	const Vector3i seed_min =
+			math::clamp(math::floor_to_int((local_position - margin3) / block_size), -max_seed, max_seed);
+	const Vector3i seed_max =
+			math::clamp(math::floor_to_int((local_position + margin3) / block_size), -max_seed, max_seed);
 
 	// The grid covers the blocks the camera can see at most (within the view distance, and the visibility range if
 	// there is one), clipped to the terrain's bounds: blocks outside of it are not culled
-	int view_distance_voxels = static_cast<int>(_max_view_distance_voxels);
+	int64_t view_distance_voxels = _max_view_distance_voxels;
 	if (_mesh_visibility_range > 0) {
 		view_distance_voxels =
-				math::min(view_distance_voxels, static_cast<int>(_mesh_visibility_range) * block_size + block_size);
+				math::min(view_distance_voxels, static_cast<int64_t>(_mesh_visibility_range) * block_size + block_size);
 	}
-	const int radius = (view_distance_voxels + block_size - 1) / block_size + 1;
+	const int radius = static_cast<int>((view_distance_voxels + block_size - 1) / block_size + 1);
 	const Vector3i grid_origin = seed_min - Vector3iUtil::create(radius);
 	Box3i grid_box(grid_origin, seed_max + Vector3iUtil::create(radius + 1) - grid_origin);
 	grid_box = grid_box.clipped(_data->get_bounds().downscaled(block_size));
@@ -2174,7 +2180,7 @@ void VoxelTerrain::notify_data_block_enter(const VoxelDataBlock &block, Vector3i
 
 	if (_multiplayer_synchronizer != nullptr && !Engine::get_singleton()->is_editor_hint() &&
 		network_peer_id != MultiplayerPeer::TARGET_PEER_SERVER && _multiplayer_synchronizer->is_server()) {
-		_multiplayer_synchronizer->send_block(network_peer_id, block, bpos);
+		_multiplayer_synchronizer->send_block(network_peer_id, bpos);
 	}
 }
 
@@ -2299,10 +2305,10 @@ void VoxelTerrain::process_viewers() {
 				paired_viewer.prev_state = paired_viewer.state;
 				PairedViewer::State &state = paired_viewer.state;
 
-				const unsigned int view_distance_voxels_h = static_cast<unsigned int>(
+				const unsigned int view_distance_voxels_h = math::to_int32_saturated(
 						static_cast<float>(viewer.view_distances.horizontal) * view_distance_scale
 				);
-				const unsigned int view_distance_voxels_v = static_cast<unsigned int>(
+				const unsigned int view_distance_voxels_v = math::to_int32_saturated(
 						static_cast<float>(viewer.view_distances.vertical) * view_distance_scale
 				);
 
@@ -2312,7 +2318,7 @@ void VoxelTerrain::process_viewers() {
 						math::min(view_distance_voxels_h, self._max_view_distance_voxels);
 				state.vertical_view_distance_voxels = math::min(view_distance_voxels_v, self._max_view_distance_voxels);
 
-				state.local_position_voxels = math::floor_to_int(local_position);
+				state.local_position_voxels = get_viewer_position_in_voxels(local_position);
 				state.requires_collisions = VoxelEngine::get_singleton().is_viewer_requiring_collisions(viewer_id);
 				state.requires_meshes =
 						VoxelEngine::get_singleton().is_viewer_requiring_visuals(viewer_id) && self._mesher.is_valid();

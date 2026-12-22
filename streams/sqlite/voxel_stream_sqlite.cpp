@@ -219,11 +219,14 @@ void VoxelStreamSQLite::load_voxel_blocks(Span<VoxelStream::VoxelQueryData> p_bl
 
 		StdVector<uint8_t> &temp_block_data = get_tls_temp_block_data();
 
-		const ResultCode res = con->load_block(loc, temp_block_data, sqlite::Connection::VOXELS);
+		ResultCode res = con->load_block(loc, temp_block_data, sqlite::Connection::VOXELS);
 
 		if (res == RESULT_BLOCK_FOUND) {
 			// TODO Not sure if we should actually expect non-null. There can be legit not found blocks.
-			BlockSerializer::decompress_and_deserialize(to_span_const(temp_block_data), q.voxel_buffer);
+			if (!BlockSerializer::decompress_and_deserialize(to_span_const(temp_block_data), q.voxel_buffer)) {
+				ZN_PRINT_ERROR(format("Failed to deserialize voxel block at {} lod {}", loc.position, loc.lod));
+				res = RESULT_ERROR;
+			}
 		}
 
 		q.result = res;
