@@ -13,6 +13,7 @@
 #include "../../util/containers/container_funcs.h"
 #include "../../util/godot/core/string.h"
 #include "../../util/profiling.h"
+#include "blocky_connected_textures.h"
 #include "blocky_connectivity.h"
 #include "blocky_fluids_meshing_impl.h"
 #include "blocky_lod_skirts.h"
@@ -544,6 +545,21 @@ void generate_mesh(
 							}
 
 							collision_surface_index_offset += vertex_count;
+						}
+
+						// Fork patch: connected textures. Cutouts of the side don't connect.
+						if ((voxel.connectable_sides_mask & (1 << side)) != 0 && index_count > 0 &&
+							side_surfaces == &((*model_sides_surfaces)[side])) {
+							index_offset += apply_connected_quarter_tiles(
+									arrays,
+									index_offset,
+									voxel,
+									side,
+									side_surface,
+									get_connected_quarter_tiles(
+											library, voxel, side, type_buffer, voxel_index, side_neighbor_lut
+									)
+							);
 						}
 
 						index_offset += vertex_count;

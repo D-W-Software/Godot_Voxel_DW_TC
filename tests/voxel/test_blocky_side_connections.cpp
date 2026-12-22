@@ -314,6 +314,46 @@ void test_blocky_side_connections_mesh() {
 	}
 }
 
+void test_blocky_side_connections_rotated_mesh() {
+	const Array arrays = make_cube_mesh_arrays();
+	for (int rotation_index = 0; rotation_index < math::ORTHOGONAL_BASIS_COUNT; ++rotation_index) {
+		const math::OrthoBasis basis = math::get_ortho_basis_from_index(rotation_index);
+		Ref<VoxelBlockyModelMesh> mesh_model = make_connected_mesh_model(arrays);
+		mesh_model->set_mesh_ortho_rotation_index(rotation_index);
+		Ref<VoxelBlockyLibrary> library = make_library(mesh_model);
+		const BakedModel &model = get_baked_model(library);
+		ZN_TEST_ASSERT(model.connectable_sides_mask == ALL_SIDES_MASK);
+		for (const ExpectedSide &expected : g_cube_sides) {
+			ZN_TEST_ASSERT(has_uv_directions(
+					model, basis.xform(expected.side), basis.xform(expected.right), basis.xform(expected.up)
+			));
+		}
+	}
+}
+
+void test_blocky_side_connections_two_surfaces() {
+	// The first surface has all sides but the last, the second one has the last two sides. So the last side is a quad
+	// from the second surface only, and the side before it has two quads.
+	const Array arrays = make_cube_mesh_arrays();
+	const PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
+	const unsigned int indices_per_side = 6;
+	ZN_TEST_ASSERT(indices.size() == indices_per_side * Cube::SIDE_COUNT);
+	const unsigned int doubled_side = Cube::SIDE_COUNT - 2;
+
+	Array arrays_0 = arrays.duplicate();
+	arrays_0[Mesh::ARRAY_INDEX] = indices.slice(0, indices_per_side * (Cube::SIDE_COUNT - 1));
+	Array arrays_1 = arrays.duplicate();
+	arrays_1[Mesh::ARRAY_INDEX] = indices.slice(indices_per_side * doubled_side, indices.size());
+
+	Ref<VoxelBlockyModelMesh> mesh_model = make_connected_mesh_model(arrays_0);
+	Ref<ArrayMesh> mesh = mesh_model->get_mesh();
+	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays_1);
+	Ref<VoxelBlockyLibrary> library = make_library(mesh_model);
+	const BakedModel &model = get_baked_model(library);
+	ZN_TEST_ASSERT(model.model.surface_count == 2);
+	ZN_TEST_ASSERT(model.connectable_sides_mask == (ALL_SIDES_MASK & ~(1 << doubled_side)));
+}
+
 void test_blocky_side_connections_rebake() {
 	Ref<VoxelBlockyModelCube> cube = make_connected_cube();
 	Ref<VoxelBlockyLibrary> library = make_library(cube);
