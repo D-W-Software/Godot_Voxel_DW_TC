@@ -254,6 +254,14 @@ jobs:
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "Multiplayer blocks test passed" multiplayer_blocks.log
 
+      - name: Check connected textures after edits
+        shell: bash
+        run: |
+          # Fork addition: edits at mesh block borders give the same meshes as meshing from scratch (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/connected_textures_edits.gd 2>&1 | tee connected_textures.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Connected textures edits test passed" connected_textures.log
+
       - name: Upload test logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4
