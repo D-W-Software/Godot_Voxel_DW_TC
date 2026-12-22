@@ -179,7 +179,7 @@ func _test_queue_drains(what: String) -> void:
 		previous = current
 	_check(previous == 0, "%s: all mesh blocks are freed (%d of %d left)" % [what, previous, meshes])
 	_check(frames_with_less > 1, "%s: freeing is spread over several frames" % what)
-	print("%s: %d meshes freed in %d frames" % [what, meshes, frames])
+	print("%s: %d meshes freed in %d frames" % [what, meshes - previous, frames])
 
 	await _settle()
 	if _handler_delay_usec > 0:
