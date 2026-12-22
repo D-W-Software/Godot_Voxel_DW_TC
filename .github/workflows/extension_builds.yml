@@ -246,6 +246,14 @@ jobs:
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "Light updates test passed" light_updates.log
 
+      - name: Check multiplayer replication
+        shell: bash
+        run: |
+          # Fork addition: clients get the edits done while blocks are queued for them (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/multiplayer_blocks.gd 2>&1 | tee multiplayer_blocks.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Multiplayer blocks test passed" multiplayer_blocks.log
+
       - name: Upload test logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4

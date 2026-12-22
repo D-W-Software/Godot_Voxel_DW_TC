@@ -53,18 +53,41 @@ inline uint8_t get_synchronized_channels_mask(const VoxelTerrain &terrain) {
 }
 } // namespace
 
-void VoxelTerrainMultiplayerSynchronizer::send_block(
-		int viewer_peer_id,
-		const VoxelDataBlock &data_block,
-		Vector3i bpos
-) {
+void VoxelTerrainMultiplayerSynchronizer::send_block(int viewer_peer_id, Vector3i bpos) {
+	// Instead of sending it right away, defer it until the terrain finished processing. Sending individual blocks with
+	// the RPC system is too slow.
+	// Fork patch: it is also serialized then. `send_area` sends at once, so an edit done before `process()` reaches the
+	// client before the block and is ignored there: the block must include it.
+	_deferred_blocks_per_peer[viewer_peer_id].push_back(bpos);
+}
+
+bool VoxelTerrainMultiplayerSynchronizer::is_block_needed_by_peer(Vector3i bpos, int peer_id) const {
+	StdVector<ViewerID> viewers;
+	const int block_size = _terrain->get_data_block_size();
+	_terrain->get_viewers_in_area(viewers, Box3i(bpos * block_size, Vector3iUtil::create(block_size)));
+
+	for (const ViewerID viewer_id : viewers) {
+		// The viewer might have been removed since the terrain last processed
+		if (VoxelEngine::get_singleton().viewer_exists(viewer_id) &&
+			VoxelEngine::get_singleton().get_viewer_network_peer_id(viewer_id) == peer_id) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool VoxelTerrainMultiplayerSynchronizer::serialize_block(Vector3i bpos, PackedByteArray &out_message_data) const {
 	ZN_PROFILE_SCOPE();
 
-	ZN_ASSERT_RETURN(_terrain != nullptr);
+	const std::shared_ptr<VoxelBuffer> block_voxels = _terrain->get_storage().try_get_block_voxels(bpos);
+	if (block_voxels == nullptr) {
+		// Unloaded since it was queued
+		return false;
+	}
 
 	// Fork patch: light is not sent, clients compute it. Lighting tasks may be writing it at the same time, so the
 	// block is copied without it, and under a lock.
-	const VoxelBuffer *voxels = &data_block.get_voxels_const();
+	const VoxelBuffer *voxels = block_voxels.get();
 	VoxelBuffer voxels_without_light(VoxelBuffer::ALLOCATOR_POOL);
 	if (_terrain->is_light_enabled()) {
 		SpatialLock3D::Read srlock(_terrain->get_storage().get_spatial_lock(0), BoxBounds3i::from_position(bpos));
@@ -74,27 +97,24 @@ void VoxelTerrainMultiplayerSynchronizer::send_block(
 
 	BlockSerializer::SerializeResult result =
 			BlockSerializer::serialize_and_compress(*voxels, CompressedData::COMPRESSION_LZ4);
-	ZN_ASSERT_RETURN(result.success);
+	ZN_ASSERT_RETURN_V(result.success, false);
+	ZN_ASSERT_RETURN_V(result.data.size() <= 65535, false);
 
-	PackedByteArray message_data;
-	message_data.resize(4 * sizeof(int16_t) + result.data.size());
+	out_message_data.resize(4 * sizeof(int16_t) + result.data.size());
 
-	ByteSpanWithPosition mw_span(Span<uint8_t>(message_data.ptrw(), message_data.size()), 0);
+	ByteSpanWithPosition mw_span(Span<uint8_t>(out_message_data.ptrw(), out_message_data.size()), 0);
 	MemoryWriterExistingBuffer mw(mw_span, ENDIANNESS_LITTLE_ENDIAN);
 
 	mw.store_16(bpos.x);
 	mw.store_16(bpos.y);
 	mw.store_16(bpos.z);
-	ZN_ASSERT_RETURN(result.data.size() <= 65535);
 	mw.store_16(result.data.size());
 	mw.store_buffer(to_span(result.data));
 
 	// print_line(String("Server: send block {0}").format(varray(bpos)));
 
 	// rpc_id(viewer_peer_id, VoxelStringNames::get_singleton().receive_block, data);
-	// Instead of sending it right away, defer it until the terrain finished processing. Sending individual blocks with
-	// the RPC system is too slow.
-	_deferred_block_messages_per_peer[viewer_peer_id].push_back(DeferredBlockMessage{ message_data });
+	return true;
 }
 
 // TODO Have a way to implement ghost edits?
@@ -168,8 +188,24 @@ void VoxelTerrainMultiplayerSynchronizer::_notification(int p_what) {
 void VoxelTerrainMultiplayerSynchronizer::process() {
 	ZN_PROFILE_SCOPE();
 
-	for (auto it = _deferred_block_messages_per_peer.begin(); it != _deferred_block_messages_per_peer.end(); ++it) {
-		StdVector<DeferredBlockMessage> &messages = it->second;
+	if (_terrain == nullptr) {
+		return;
+	}
+
+	StdVector<PackedByteArray> messages;
+
+	for (auto it = _deferred_blocks_per_peer.begin(); it != _deferred_blocks_per_peer.end(); ++it) {
+		const int peer_id = it->first;
+		StdVector<Vector3i> &block_positions = it->second;
+
+		messages.clear();
+		for (const Vector3i bpos : block_positions) {
+			PackedByteArray message_data;
+			if (is_block_needed_by_peer(bpos, peer_id) && serialize_block(bpos, message_data)) {
+				messages.push_back(message_data);
+			}
+		}
+		block_positions.clear();
 
 		if (messages.size() == 0) {
 			continue;
@@ -181,8 +217,8 @@ void VoxelTerrainMultiplayerSynchronizer::process() {
 		// the high-level features...
 
 		unsigned int size = 0;
-		for (const DeferredBlockMessage &message : messages) {
-			size += message.data.size();
+		for (const PackedByteArray &message : messages) {
+			size += message.size();
 		}
 
 		pba.resize(1 * sizeof(uint32_t) + size);
@@ -191,14 +227,11 @@ void VoxelTerrainMultiplayerSynchronizer::process() {
 		MemoryWriterExistingBuffer mw(mw_span, ENDIANNESS_LITTLE_ENDIAN);
 		mw.store_32(messages.size());
 
-		for (const DeferredBlockMessage &message : messages) {
-			mw.store_buffer(Span<const uint8_t>(message.data.ptr(), message.data.size()));
+		for (const PackedByteArray &message : messages) {
+			mw.store_buffer(Span<const uint8_t>(message.ptr(), message.size()));
 		}
 		ZN_ASSERT(mw.data.size() == mw.data.pos);
 
-		messages.clear();
-
-		const int peer_id = it->first;
 		ZN_PRINT_VERBOSE(format("Sending {} bytes of block data to peer {}", pba.size(), peer_id));
 		// print_data_hex(Span<const uint8_t>(pba.ptr(), pba.size()));
 		rpc_id(peer_id, VoxelStringNames::get_singleton()._rpc_receive_blocks, pba);
