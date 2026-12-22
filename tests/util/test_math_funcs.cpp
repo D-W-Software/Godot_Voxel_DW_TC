@@ -111,10 +111,15 @@ void test_spot_noise_range_far_away() {
 	const Interval close(1.f, 2.f);
 	// Cells that don't fit in integers: these must end, and the result is unknown
 	const Interval far_intervals[] = {
-		Interval(1e12f, 2e12f),		  Interval::from_single_value(1e12f), Interval::from_single_value(-1e12f),
-		Interval(infinity, infinity), Interval(-infinity, infinity),	  Interval(-1e12f, 1e12f),
+		Interval(1e12f, 2e12f),
+		Interval::from_single_value(1e12f),
+		Interval::from_single_value(-1e12f),
+		Interval(infinity, infinity),
+		Interval(-infinity, infinity),
+		Interval(-1e12f, 1e12f),
 		// Cells that fit in integers, but are too many to check. Some counts don't fit in 32 bits.
-		Interval(0.f, 1e10f),		  Interval(-2e10f, 2e10f)
+		Interval(0.f, 1e10f),
+		Interval(-2e10f, 2e10f)
 	};
 	for (const Interval &a : far_intervals) {
 		const Interval results[] = {
