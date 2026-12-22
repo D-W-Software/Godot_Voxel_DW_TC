@@ -12,14 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { id: headless-a, ref: '4.1', args: '--headless', secs: 600, supp: true }
-          - { id: headless-b, ref: '4.1', args: '--headless', secs: 600, supp: true }
-          - { id: gles3-a, ref: '4.1', args: '--rendering-driver opengl3 --audio-driver Dummy', secs: 600, supp: true }
-          - { id: gles3-b, ref: '4.1', args: '--rendering-driver opengl3 --audio-driver Dummy', secs: 600, supp: true }
-          - { id: nosupp, ref: '4.1', args: '--headless', secs: 600, supp: false }
-          - { id: master, ref: 'master', args: '--headless', secs: 60, supp: true }
-    name: ${{ matrix.id }}
+        shard: [0, 1, 2, 3, 4, 5]
+    name: shard ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: qarmin/Qarminer
-          ref: ${{ matrix.ref }}
+          ref: '4.1'
           path: fuzzer
       - uses: actions/download-artifact@v4
         with:
@@ -36,24 +30,11 @@ jobs:
           run-id: 50936012963
           github-token: ${{ github.token }}
       - run: |
-          sudo apt-get update -qq; sudo apt-get install -y -qq xvfb >/dev/null
-          chmod +x bin/*
-          cp modules/voxel/misc/fuzzer_config.txt fuzzer/settings.txt
-          if ${{ matrix.supp }}; then export UBSAN_OPTIONS=suppressions=../modules/voxel/misc/suppressions.supp; fi
-          DRI_PRIME=0 timeout -v 960 xvfb-run bin/godot.linuxbsd.editor.dev.x86_64.llvm.san FunctionExecutor.tscn ${{ matrix.secs }} ${{ matrix.args }} --path fuzzer > log.txt 2>&1; echo "exit $?"
-      - if: always()
-        run: |
-          wc log.txt
-          echo "--- end"; grep "Ending test\|chosen classes\|choosed" log.txt | sort | uniq -c
-          echo "--- crashes"; grep -m3 -A14 "ERROR: AddressSan\|handle_crash" log.txt | cut -c1-200
-          echo "--- script errors"; grep -A2 "SCRIPT ERROR" log.txt | sort | uniq -c | sort -rn | head -12
-          echo "--- last calls"; grep "temp_variable" log.txt | tail -8 | cut -c1-200
-          echo "--- classes"; grep -o "^######* [A-Za-z_0-9]* ###*" log.txt | sort | uniq -c | awk '{print $3":"$1}' | tr '\n' ' '
-          echo; echo "--- thirdparty reports"; grep -o "undefined-behavior .*thirdparty/[^:]*" log.txt | sed 's/.* //' | sort | uniq -c | sort -rn | head -60
-          echo "--- thirdparty kinds"; grep "^thirdparty.*runtime error\|/thirdparty/.*runtime error" log.txt | sed 's/:[0-9]*:[0-9]*: runtime error:/ /' | cut -c1-110 | sort | uniq -c | sort -rn | head -40
-          echo "--- head"; head -c 1500 log.txt
-      - if: always()
-        uses: actions/upload-artifact@v4
+          sudo apt-get update -qq; sudo apt-get install -y -qq xvfb >/dev/null; chmod +x bin/*
+          bash modules/voxel/.github/fuzz_try.sh ${{ matrix.shard }} 6 | tee found.txt
+      - uses: actions/upload-artifact@v4
         with:
-          name: try-${{ matrix.id }}
-          path: log.txt
+          name: try-${{ matrix.shard }}
+          path: |
+            found.txt
+            *.log
