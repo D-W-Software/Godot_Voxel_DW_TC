@@ -134,8 +134,7 @@ void VoxelToolTerrain::do_box(Vector3i begin, Vector3i end) {
 	}
 
 	ops::DoShapeChunked<ops::SdfAxisAlignedBox, ops::VoxelDataGridAccess> op;
-	op.shape.center = to_vec3f(begin + end) * 0.5f;
-	op.shape.half_size = to_vec3f(end - begin) * 0.5f;
+	op.shape.set_corners(begin, end);
 	op.shape.sdf_scale = get_sdf_scale();
 	op.box = op.shape.get_box().clipped(_terrain->get_bounds());
 	op.mode = ops::Mode(get_mode());

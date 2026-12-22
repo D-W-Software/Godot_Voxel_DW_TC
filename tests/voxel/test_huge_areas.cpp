@@ -1,22 +1,32 @@
 #include "test_huge_areas.h"
 #include "../../edition/funcs.h"
+#include "../../edition/raycast.h"
+#include "../../edition/voxel_raycast_result.h"
 #include "../../edition/voxel_tool.h"
+#include "../../edition/voxel_tool_buffer.h"
 #include "../../meshers/blocky/voxel_blocky_library.h"
 #include "../../meshers/blocky/voxel_blocky_model_cube.h"
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
+#include "../../meshers/cubes/voxel_mesher_cubes.h"
 #include "../../storage/voxel_buffer_gd.h"
 #include "../../storage/voxel_data.h"
 #include "../../terrain/fixed_lod/voxel_terrain.h"
+#include "../../terrain/variable_lod/voxel_lod_terrain.h"
 #include "../../util/containers/std_unordered_map.h"
 #include "../../util/godot/core/random_pcg.h"
 #include "../../util/math/box3i_areas.h"
 #include "../../util/testing/test_macros.h"
 #include "../../util/voxel_raycast.h"
+#include <algorithm>
 #include <limits>
 
 #ifdef VOXEL_ENABLE_MODIFIERS
 #include "../../modifiers/godot/voxel_modifier_sphere_gd.h"
-#include "../../terrain/variable_lod/voxel_lod_terrain.h"
+#endif
+
+#ifdef VOXEL_ENABLE_MESH_SDF
+#include "../../edition/voxel_mesh_sdf_gd.h"
+#include "../../util/godot/core/packed_arrays.h"
 #endif
 
 // Areas and positions far beyond the limits of volumes must not overflow, nor loop over every cell they contain.
@@ -94,6 +104,21 @@ void test_box3i_huge() {
 	unsigned int count = 0;
 	for_each_key_in_box(map, everything, [&count](const Vector3i pos) { ++count; });
 	ZN_TEST_ASSERT(count == map.size());
+
+	// Keys removed by the action are not visited
+	for (const Box3i &box : { keys_box, everything }) {
+		StdUnorderedMap<Vector3i, int> shrinking_map = map;
+		StdVector<Vector3i> visited;
+		for_each_key_in_box(shrinking_map, box, [&visited, &shrinking_map, &expected](const Vector3i pos) {
+			visited.push_back(pos);
+			shrinking_map.erase(pos);
+			shrinking_map.erase(expected[1]);
+			shrinking_map.erase(expected.back());
+		});
+		ZN_TEST_ASSERT(visited.size() == (box == keys_box ? expected.size() - 2 : map.size() - 2));
+		ZN_TEST_ASSERT(std::find(visited.begin(), visited.end(), expected[1]) == visited.end());
+		ZN_TEST_ASSERT(std::find(visited.begin(), visited.end(), expected.back()) == visited.end());
+	}
 }
 
 void test_get_sdf_interpolated_huge_positions() {
@@ -166,6 +191,181 @@ void test_voxel_raycast_huge_distances() {
 	ZN_TEST_ASSERT(L::raycast(Vector3(0.5, 0.5, 0.5), REAL_INF, 1000, steps));
 	ZN_TEST_ASSERT(steps == 1000);
 }
+
+void test_raycast_generic_world_huge_distances() {
+	Ref<VoxelMesherCubes> mesher;
+	mesher.instantiate();
+
+	VoxelData data;
+	data.set_bounds(Box3i(-100, -100, -100, 200, 200, 200));
+	std::shared_ptr<VoxelBuffer> voxels = make_block_voxels(data.get_block_size());
+	const Vector3i voxel_position(5, 6, 7);
+	voxels->set_voxel(1, voxel_position, VoxelBuffer::CHANNEL_COLOR);
+	ZN_TEST_ASSERT(data.try_set_block(Vector3i(), VoxelDataBlock(voxels, 0)));
+
+	const auto raycast = [&data, &mesher](const Transform3D &to_world, const Vector3 dir, const float max_distance) {
+		return raycast_generic_world(
+				data, mesher, to_world, to_world.xform(Vector3(5.5, 10, 7.5)), dir, max_distance, 0xffffffff, 0, true
+		);
+	};
+
+	const Vector3 down(0, -1, 0);
+	const float inf = std::numeric_limits<float>::infinity();
+
+	for (const float scale : { 0.5f, 1.f, 2.f }) {
+		const Transform3D to_world(Basis::from_scale(Vector3(scale, scale, scale)), Vector3(10, -20, 30));
+		Ref<VoxelRaycastResult> usual_hit = raycast(to_world, down, 10.f);
+		ZN_TEST_ASSERT(usual_hit.is_valid());
+		for (const float max_distance : { 1e7f, 1e10f, 1e30f, std::numeric_limits<float>::max(), inf }) {
+			Ref<VoxelRaycastResult> hit = raycast(to_world, down, max_distance);
+			ZN_TEST_ASSERT(hit.is_valid());
+			ZN_TEST_ASSERT(hit->position == voxel_position);
+			ZN_TEST_ASSERT(Math::abs(hit->distance_along_ray - 3.f * scale) < 0.001f);
+			ZN_TEST_ASSERT(hit->normal.is_equal_approx(usual_hit->normal));
+		}
+		ZN_TEST_ASSERT(raycast(to_world, down, 2.f * scale).is_null());
+	}
+
+	// Negative distances go backwards
+	ZN_TEST_ASSERT(raycast(Transform3D(), -down, -10.f).is_valid());
+	ZN_TEST_ASSERT(raycast(Transform3D(), -down, -inf).is_valid());
+}
+
+void test_voxel_tool_do_box_huge() {
+	const Vector3i lowest = Vector3iUtil::create(INT_LOWEST);
+	const Vector3i highest = Vector3iUtil::create(INT_HIGHEST);
+
+	// Usual corners
+	{
+		ops::SdfAxisAlignedBox box;
+		box.set_corners(Vector3i(-3, 2, 5), Vector3i(4, 8, 5));
+		ZN_TEST_ASSERT(box.center == Vector3f(0.5f, 5.f, 5.f));
+		ZN_TEST_ASSERT(box.half_size == Vector3f(3.5f, 3.f, 0.f));
+	}
+
+	for (const VoxelBuffer::ChannelId channel : { VoxelBuffer::CHANNEL_SDF, VoxelBuffer::CHANNEL_TYPE }) {
+		const auto is_inside = [channel](const VoxelBuffer &voxels, const Vector3i pos) {
+			return channel == VoxelBuffer::CHANNEL_SDF ? voxels.get_voxel_f(pos, channel) < 0.f
+													   : voxels.get_voxel(pos, channel) == 1;
+		};
+
+		// Buffer
+		{
+			const int size = 8;
+			const auto do_box = [channel, size](const Vector3i begin, const Vector3i end) {
+				Ref<godot::VoxelBuffer> buffer;
+				buffer.instantiate();
+				buffer->create(size, size, size);
+				Ref<VoxelToolBuffer> tool(memnew(VoxelToolBuffer(buffer)));
+				tool->set_channel(channel);
+				tool->set_value(1);
+				tool->do_box(begin, end);
+				return buffer;
+			};
+			const Vector3i last = Vector3iUtil::create(size - 1);
+
+			Ref<godot::VoxelBuffer> everything = do_box(lowest, highest);
+			ZN_TEST_ASSERT(is_inside(everything->get_buffer(), Vector3i()));
+			ZN_TEST_ASSERT(is_inside(everything->get_buffer(), last));
+
+			// SDF boxes use 32-bit floats, which are too imprecise to have one side here and the other that far
+			if (channel != VoxelBuffer::CHANNEL_SDF) {
+				Ref<godot::VoxelBuffer> upper = do_box(Vector3iUtil::create(4), highest);
+				ZN_TEST_ASSERT(!is_inside(upper->get_buffer(), Vector3iUtil::create(2)));
+				ZN_TEST_ASSERT(is_inside(upper->get_buffer(), last));
+			}
+
+			Ref<godot::VoxelBuffer> outside = do_box(highest - Vector3i(5, 5, 5), highest);
+			ZN_TEST_ASSERT(!is_inside(outside->get_buffer(), last));
+
+			Ref<godot::VoxelBuffer> usual = do_box(Vector3iUtil::create(2), Vector3iUtil::create(5));
+			ZN_TEST_ASSERT(!is_inside(usual->get_buffer(), Vector3iUtil::create(1)));
+			ZN_TEST_ASSERT(is_inside(usual->get_buffer(), Vector3iUtil::create(3)));
+			ZN_TEST_ASSERT(!is_inside(usual->get_buffer(), Vector3iUtil::create(6)));
+		}
+
+		// Terrain
+		{
+			VoxelTerrain *terrain = memnew(VoxelTerrain);
+			VoxelData &data = terrain->get_storage();
+			const int block_size = data.get_block_size();
+			data.set_bounds(Box3i(Vector3i(), Vector3iUtil::create(block_size)));
+			data.set_streaming_enabled(false);
+			data.set_full_load_completed(true);
+			std::shared_ptr<VoxelBuffer> voxels = make_block_voxels(block_size);
+			ZN_TEST_ASSERT(data.try_set_block(Vector3i(), VoxelDataBlock(voxels, 0)));
+			{
+				Ref<VoxelTool> tool = terrain->get_voxel_tool();
+				tool->set_channel(channel);
+				tool->set_value(1);
+				tool->do_box(lowest, highest);
+			}
+			ZN_TEST_ASSERT(is_inside(*voxels, Vector3i()));
+			ZN_TEST_ASSERT(is_inside(*voxels, Vector3iUtil::create(block_size - 1)));
+			memdelete(terrain);
+		}
+	}
+}
+
+#ifdef VOXEL_ENABLE_MESH_SDF
+
+void test_stamp_sdf_huge() {
+	Ref<VoxelMeshSDF> mesh_sdf;
+	mesh_sdf.instantiate();
+	{
+		const int res = 4;
+		PackedFloat32Array sdf;
+		for (int i = 0; i < res * res * res; ++i) {
+			// Not all the same, otherwise the buffer could count as uniform
+			sdf.push_back(i == 0 ? -2.f : -1.f);
+		}
+		Dictionary d;
+		d["res"] = Vector3i(res, res, res);
+		d["sdf_f32"] = sdf;
+		d["min_pos"] = Vector3(-1, -1, -1);
+		d["max_pos"] = Vector3(1, 1, 1);
+		mesh_sdf->call("_set_data", d);
+		ZN_TEST_ASSERT(mesh_sdf->is_baked());
+	}
+
+	VoxelLodTerrain *terrain = memnew(VoxelLodTerrain);
+	VoxelData &data = terrain->get_storage();
+	const int block_size = data.get_block_size();
+	data.set_bounds(Box3i(Vector3i(), Vector3iUtil::create(block_size)));
+	data.set_streaming_enabled(false);
+	data.set_full_load_completed(true);
+	std::shared_ptr<VoxelBuffer> voxels = make_block_voxels(block_size);
+	ZN_TEST_ASSERT(data.try_set_block(Vector3i(), VoxelDataBlock(voxels, 0)));
+
+	const Vector3i center = Vector3iUtil::create(block_size / 2);
+	const Vector3i corner = Vector3iUtil::create(1);
+	const auto stamp = [&terrain, &mesh_sdf](const Vector3 origin, const real_t scale) {
+		Ref<VoxelTool> tool = terrain->get_voxel_tool();
+		tool->call(
+				"stamp_sdf", mesh_sdf, Transform3D(Basis::from_scale(Vector3(scale, scale, scale)), origin), 0.f, 1.f
+		);
+	};
+	const auto is_inside = [&voxels](const Vector3i pos) {
+		return voxels->get_voxel_f(pos, VoxelBuffer::CHANNEL_SDF) < 0.f;
+	};
+
+	// Outside of the bounds
+	stamp(Vector3(1000, 1000, 1000), 4.f);
+	ZN_TEST_ASSERT(!is_inside(center));
+
+	// Usual size
+	stamp(to_vec3(center), 4.f);
+	ZN_TEST_ASSERT(is_inside(center));
+	ZN_TEST_ASSERT(!is_inside(corner));
+
+	// Much larger than the volume. This has to return in a reasonable time
+	stamp(to_vec3(center), 1e6f);
+	ZN_TEST_ASSERT(is_inside(corner));
+
+	memdelete(terrain);
+}
+
+#endif
 
 void test_voxel_metadata_in_huge_area() {
 	VoxelTerrain *terrain = memnew(VoxelTerrain);

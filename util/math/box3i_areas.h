@@ -45,7 +45,7 @@ inline bool has_more_cells_than(const Box3i &box, const uint64_t count) {
 
 // Calls `action(Vector3i)` for every cell of the box that is a key of the map, in ZYX order.
 // The time it takes is limited by the size of the map, no matter how large the box is.
-// The action must not add or remove keys.
+// The action may remove keys of the map. Keys removed before they are reached are skipped.
 template <typename Map_T, typename Action_T>
 void for_each_key_in_box(const Map_T &map, const Box3i &box, Action_T action) {
 	if (!has_more_cells_than(box, map.size())) {
@@ -73,7 +73,10 @@ void for_each_key_in_box(const Map_T &map, const Box3i &box, Action_T action) {
 		return a.x < b.x;
 	});
 	for (const Vector3i &pos : positions) {
-		action(pos);
+		// Previous actions could have removed it
+		if (map.find(pos) != map.end()) {
+			action(pos);
+		}
 	}
 }
 

@@ -406,6 +406,16 @@ struct SdfAxisAlignedBox {
 	Vector3f half_size;
 	float sdf_scale;
 
+	inline void set_corners(const Vector3i begin, const Vector3i end) {
+		for (unsigned int axis = 0; axis < 3; ++axis) {
+			// The sum and the difference of large integers do not fit in 32 bits
+			const int64_t b = begin[axis];
+			const int64_t e = end[axis];
+			center[axis] = static_cast<float>(b + e) * 0.5f;
+			half_size[axis] = static_cast<float>(e - b) * 0.5f;
+		}
+	}
+
 	inline float operator()(Vector3f pos) const {
 		return sdf_scale * math::sdf_box(pos - center, half_size);
 	}

@@ -254,6 +254,14 @@ jobs:
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "Multiplayer blocks test passed" multiplayer_blocks.log
 
+      - name: Check raycasts with huge distances
+        shell: bash
+        run: |
+          # Fork addition: VoxelTool.raycast finds the same voxel with an infinite distance (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/huge_raycasts.gd 2>&1 | tee huge_raycasts.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Huge raycasts test passed" huge_raycasts.log
+
       - name: Upload test logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4

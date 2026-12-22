@@ -2408,7 +2408,8 @@ void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &
 			const Layer &layer = get_layer(layer_id);
 			const StdVector<UniquePtr<Block>> &blocks = _blocks;
 
-			// Iterate blocks intersecting the area
+			// Iterate blocks intersecting the area. The operation can run user code which removes blocks, so blocks are
+			// looked up again each time.
 			for_each_key_in_box(layer.blocks, render_blocks_box, [&](const Vector3i block_pos) {
 				Block &block = *blocks[layer.blocks.find(block_pos)->second];
 				const IAreaOperation::Result result = op.execute(block);

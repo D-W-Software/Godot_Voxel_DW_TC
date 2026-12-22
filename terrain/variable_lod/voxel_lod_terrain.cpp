@@ -618,7 +618,12 @@ void VoxelLodTerrain::post_edit_area(Box3i p_box, bool update_mesh) {
 }
 
 void VoxelLodTerrain::post_edit_modifiers(Box3i p_voxel_box) {
-	p_voxel_box.clip(_data->get_bounds());
+	const Box3i bounds = _data->get_bounds();
+	// Meshes also depend on voxels next to them, so a box touching the bounds from outside still affects meshes
+	if (!p_voxel_box.padded(1).intersects(bounds)) {
+		return;
+	}
+	p_voxel_box.clip(bounds);
 
 	// clear_cached_blocks_in_voxel_area(*_data, p_voxel_box);
 	_data->clear_cached_blocks_in_voxel_area(p_voxel_box);
