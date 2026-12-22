@@ -6,6 +6,7 @@
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../storage/voxel_buffer.h"
 #include "../../util/containers/std_vector.h"
+#include "../../util/godot/classes/mesh.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/print_string.h"
 #include "../../util/memory/memory.h"
@@ -198,6 +199,36 @@ void test_blocky_connectivity() {
 		set_inner(vb, 8, y, 10, AIR);
 	}
 	ZN_TEST_ASSERT(mesh_connectivity(**mesher, vb) == pair(CONNECTIVITY_FACE_NEGATIVE_X, CONNECTIVITY_FACE_POSITIVE_Y));
+}
+
+// Buffers taller than what the connectivity supports are valid input: they get a mesh and the conservative mask. An
+// error printed here makes the test run fail (see `.github/scripts/run_voxel_tests.sh`).
+void test_blocky_connectivity_tall_buffer() {
+	Ref<VoxelMesherBlocky> mesher = make_mesher();
+
+	// 32 is the tallest supported inner height
+	static constexpr int INNER_HEIGHTS[] = { 32, 33, 64 };
+
+	for (const int inner_height : INNER_HEIGHTS) {
+		VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+		vb.create(Vector3i(PADDED_SIZE, inner_height + 2 * P, PADDED_SIZE));
+		// Closed floor in the middle: the bottom and top faces do not see each other
+		const int floor_y = P + inner_height / 2;
+		const Vector3i floor_min(0, floor_y, 0);
+		const Vector3i floor_max(PADDED_SIZE, floor_y + 1, PADDED_SIZE);
+		vb.fill_area(STONE, floor_min, floor_max, VoxelBuffer::CHANNEL_TYPE);
+
+		const Ref<Mesh> mesh = mesher->build_mesh(vb, TypedArray<Material>(), Dictionary());
+		ZN_TEST_ASSERT(mesh.is_valid());
+		ZN_TEST_ASSERT(mesh->get_surface_count() == 1);
+
+		const uint16_t mask = mesh_connectivity(**mesher, vb);
+		if (inner_height <= 32) {
+			ZN_TEST_ASSERT(!are_faces_connected(mask, CONNECTIVITY_FACE_NEGATIVE_Y, CONNECTIVITY_FACE_POSITIVE_Y));
+		} else {
+			ZN_TEST_ASSERT(mask == CONNECTIVITY_ALL);
+		}
+	}
 }
 
 // Not an assertion: prints how much of the blocky meshing time the connectivity takes, on cave-like blocks.

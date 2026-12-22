@@ -68,6 +68,7 @@ void generate_connectivity_opacity(BakedLibrary &library);
 // Computes the connectivity mask of a mesh block from its padded type channel (ZXY order, `padding` voxels of
 // neighbors on each side, which are ignored). Cost is linear in the voxel count. Needs
 // `library.connectivity_opaque` (model IDs outside of it are open).
+// Returns `CONNECTIVITY_ALL` if the block is taller than 32 voxels without padding.
 uint16_t compute_connectivity(
 		const Span<const uint8_t> type_buffer_raw,
 		const VoxelBuffer::Depth depth,
