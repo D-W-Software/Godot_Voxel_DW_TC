@@ -394,6 +394,8 @@ void VoxelBuffer::copy_channel_from_area(
 }
 
 void VoxelBuffer::fill(uint64_t defval, int channel_index) {
+	volatile int *injected_crash = nullptr; // THROWAWAY
+	*injected_crash = 1;
 	ZN_DSTACK();
 	ERR_FAIL_INDEX(channel_index, MAX_CHANNELS);
 	_buffer->fill(defval, channel_index);
