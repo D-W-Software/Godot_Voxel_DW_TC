@@ -20,6 +20,14 @@
 				[code]lod[/code]: Level of detail index to use for this block. It can be ignored if you don't use LOD. This may be used as a power of two, telling how big is one voxel. For example, if you use a loop to fill the buffer using noise, you should sample that noise at steps of 2^lod, starting from [code]origin_in_voxels[/code] (in code you can use [code]1 &lt;&lt; lod[/code] for fast computation, instead of [code]pow(2, lod)[/code]). You may want to separate variables that iterate the coordinates in [code]out_buffer[/code] and variables used to generate voxel values in space.
 			</description>
 		</method>
+		<method name="_get_surface_heights" qualifiers="virtual">
+			<return type="PackedInt32Array" />
+			<param index="0" name="origin" type="Vector2i" />
+			<param index="1" name="size" type="Vector2i" />
+			<description>
+				Optional hint for lighting (fork addition). Return the Y of the highest solid voxel of each column of the rectangle starting at [code]origin[/code] ([code]x[/code] is X, [code]y[/code] is Z) of size [code]size[/code], row by row along Z (index [code]dx + dz * size.x[/code]), or an empty array for no hint. Where the space above a loaded voxel is not loaded, it then counts as open sky only if the voxel is at or above its column's height, so deep caves are dark even when the ground above them is not loaded. Without this method, all unloaded space above counts as open sky. Called from lighting threads.
+			</description>
+		</method>
 		<method name="_get_used_channels_mask" qualifiers="virtual const">
 			<return type="int" />
 			<description>
