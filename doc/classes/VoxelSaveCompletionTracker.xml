@@ -4,6 +4,22 @@
 		Object returned by some asynchronous functions to track progress and completion.
 	</brief_description>
 	<description>
+		Returned by [method VoxelNode.save_modified_blocks]. To know if everything is written before quitting, stop editing the terrain, wait for the tracker, then flush the stream:
+		[codeblock]
+		func save_world(terrain: VoxelNode) -&gt; bool:
+			var tracker := terrain.save_modified_blocks()
+			while not (tracker.is_complete() or tracker.is_aborted()):
+				await get_tree().process_frame
+			# Blocks unloaded earlier can still be waiting to be saved, and are not tracked
+			while VoxelEngine.get_stats().tasks.streaming &gt; 0:
+				await get_tree().process_frame
+			# Also writes what the stream cached from earlier saves
+			var flushed: bool = terrain.stream != null and terrain.stream.try_flush()
+			return flushed and not tracker.has_failed()
+		[/codeblock]
+		If this returns [code]false[/code], some changes are not written, so the game can tell the player instead of quitting. What calling it again can do depends on what failed:
+		- Data that the stream accepted but could not flush, for example because another program locks the file, stays in the cache of the stream. Calling it again tries to write it again.
+		- Blocks that the stream did not accept are not saved again until they are modified again. Calling it again does not help, and keeps returning [code]false[/code]. So don't repeat it until it works: let the player choose to quit anyway.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -18,14 +34,24 @@
 			<description>
 			</description>
 		</method>
+		<method name="has_failed" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if some of the tracked blocks could not be saved, if the stream could not be flushed after saving them, if the terrain has no stream, or if saving was aborted. Check it once [method is_complete] or [method is_aborted] returns [code]true[/code].
+				Also returns [code]true[/code] as long as any other block of the terrain is not saved because its last save failed, for example when it was unloaded earlier. This ends when the block is saved again, which only happens after it is modified again. Saves in progress don't count as failures, and neither does output of the generator that could not be saved (see [member VoxelStream.save_generator_output]), because it can be generated again. Assigning another stream to the terrain starts over, while trackers created before still tell about the previous stream.
+				Not all streams can tell that a block was not saved: [VoxelStreamSQLite] and [VoxelStreamRegionFiles] do, [VoxelStreamScript] does not. If the stream does not support instances, those of a [VoxelInstancer] are not saved, but this is not reported as a failure.
+			</description>
+		</method>
 		<method name="is_aborted" qualifiers="const">
 			<return type="bool" />
 			<description>
+				Returns [code]true[/code] if a tracked task was aborted because of an internal error. In this case [method is_complete] may never return [code]true[/code].
 			</description>
 		</method>
 		<method name="is_complete" qualifiers="const">
 			<return type="bool" />
 			<description>
+				Returns [code]true[/code] when all the tracked tasks have run, even if some could not save their block. See [method has_failed].
 			</description>
 		</method>
 	</methods>

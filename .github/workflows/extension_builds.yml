@@ -59,7 +59,8 @@ jobs:
         float-precision: ${{ fromJson(inputs.float-precisions) }}
 
         include:
-          # Fork: library for debug exports on Android phones (no editor code)
+          # Fork: library for debug exports on Android arm64 (no editor code): "android.debug.arm64" in
+          # voxel.gdextension-release. The Android editor loads the "editor" one ("android.debug.editor.arm64").
           - target: { platform: android, arch: arm64, os: ubuntu-22.04 }
             target-type: template_debug
             float-precision: single
@@ -142,7 +143,7 @@ jobs:
         if: ${{ matrix.target.platform == 'windows' }}
         shell: pwsh
         run: |
-          Remove-Item project/addons/zylann.voxel/bin/* -Include *.exp,*.lib,*.pdb -Force
+          Remove-Item project/addons/zylann.voxel/bin/* -Include *.exp,*.lib,*.a,*.pdb -Force
 
       - name: Print
         shell: bash
@@ -224,6 +225,15 @@ jobs:
             timeout 900 "$GODOT" --headless --path project res://tests/runner.tscn --quit-after 100 -- \
             --exclude=test_normalmap_render_gpu
 
+      - name: Check connected textures after edits
+        shell: bash
+        run: |
+          # Fork addition: edits at mesh block borders give the same meshes as meshing from scratch (see FORK.md).
+          timeout 900 "$GODOT" --headless --path project -s res://tests/connected_textures_edits.gd 2>&1 | tee connected_textures.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Connected textures edits test passed" connected_textures.log
+          if grep "SCRIPT ERROR" connected_textures.log; then exit 1; fi
+
       - name: Run the occlusion culling scene test
         shell: bash
         run: |
@@ -287,6 +297,14 @@ jobs:
           "$GODOT" --headless --path project -s res://tests/light_surface_heights.gd 2>&1 | tee light_surface_heights.log
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "Light surface heights test passed" light_surface_heights.log
+
+      - name: Check saves that fail
+        shell: bash
+        run: |
+          # Fork addition: failed saves are reported, and instances that are not saved are kept (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/failed_saves.gd 2>&1 | tee failed_saves.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Failed saves test passed" failed_saves.log
 
       - name: Upload test logs
         if: ${{ failure() }}

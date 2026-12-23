@@ -97,8 +97,8 @@ public:
 		bool initial_load;
 		bool had_instances;
 		bool had_voxels;
-		// With TYPE_SAVED, version given to the saving task. 0 if it had none.
-		uint64_t saved_version = 0;
+		// With TYPE_SAVED, see `SaveBlockDataTask::get_save_id`
+		uint64_t save_id = 0;
 	};
 
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING

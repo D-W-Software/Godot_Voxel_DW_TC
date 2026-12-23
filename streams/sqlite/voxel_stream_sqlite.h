@@ -51,7 +51,7 @@ public:
 
 	int get_used_channels_mask() const override;
 
-	void flush() override;
+	bool flush() override;
 	// Returns false if some blocks could not be written to the database. Those blocks stay in the cache: they can still
 	// be loaded, and the next flush tries to write them again.
 	bool flush_cache();

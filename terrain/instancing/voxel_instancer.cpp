@@ -116,6 +116,17 @@ void VoxelInstancer::clear_layers() {
 	_layers.clear();
 }
 
+void VoxelInstancer::discard_unsaved_blocks() {
+	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
+		Lod &lod = _lods[lod_index];
+		lod.modified_blocks.clear();
+		// Loading tasks can still be using the previous cache
+		lod.quick_reload_cache = nullptr;
+	}
+	// Tasks that are still loading blocks of the previous stream keep the previous queue, which nobody reads
+	_loading_results = make_shared_instance<InstancerTaskOutputQueue>();
+}
+
 void VoxelInstancer::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_WORLD:
@@ -156,6 +167,7 @@ void VoxelInstancer::_notification(int p_what) {
 
 		case NOTIFICATION_UNPARENTED:
 			clear_blocks();
+			discard_unsaved_blocks();
 			if (_parent != nullptr) {
 				VoxelLodTerrain *vlt = Object::cast_to<VoxelLodTerrain>(_parent);
 				if (vlt != nullptr) {
@@ -1409,7 +1421,8 @@ void VoxelInstancer::save_all_modified_blocks(
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
 		for (auto it = lod.modified_blocks.begin(); it != lod.modified_blocks.end(); ++it) {
-			SaveBlockDataTask *task = save_block(*it, lod_index, tracker, with_flush, false);
+			// Cached too, because the save can fail, and the block can unload before we know
+			SaveBlockDataTask *task = save_block(*it, lod_index, tracker, with_flush, true);
 			if (task != nullptr) {
 				tasks.push_io_task(task);
 			}
@@ -2026,24 +2039,28 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 	std::shared_ptr<StreamingDependency> stream_dependency = _parent->get_streaming_dependency();
 	ZN_ASSERT(stream_dependency != nullptr);
 
+	UniquePtr<InstanceBlockData> saving_cache;
 	if (cache_while_saving) {
-		Lod &lod_mutable = _lods[lod_index];
 		// Keep data in memory in case it quickly gets reloaded
 		// TODO Making a pre-emptive copy isn't very efficient, we could keep a shared_ptr instead?
-		UniquePtr<InstanceBlockData> saving_cache = make_unique_instance<InstanceBlockData>();
+		saving_cache = make_unique_instance<InstanceBlockData>();
 		block_data->copy_to(*saving_cache);
-		if (lod_mutable.quick_reload_cache == nullptr) {
-			lod_mutable.quick_reload_cache = make_shared_instance<InstancerQuickReloadingCache>();
-		}
-		{
-			MutexLock mlock(lod_mutable.quick_reload_cache->mutex);
-			lod_mutable.quick_reload_cache->map[data_grid_pos] = std::move(saving_cache);
-		}
 	}
 
 	SaveBlockDataTask *task = ZN_NEW(SaveBlockDataTask(
 			volume_id, data_grid_pos, lod_index, std::move(block_data), stream_dependency, tracker, with_flush
 	));
+
+	if (cache_while_saving) {
+		Lod &lod_mutable = _lods[lod_index];
+		if (lod_mutable.quick_reload_cache == nullptr) {
+			lod_mutable.quick_reload_cache = make_shared_instance<InstancerQuickReloadingCache>();
+		}
+		{
+			MutexLock mlock(lod_mutable.quick_reload_cache->mutex);
+			lod_mutable.quick_reload_cache->map[data_grid_pos] = { std::move(saving_cache), task->get_save_id() };
+		}
+	}
 
 	return task;
 }
@@ -2984,14 +3001,18 @@ void VoxelInstancer::on_scene_instance_modified(Vector3i data_block_position, un
 	lod.modified_blocks.insert(data_block_position);
 }
 
-void VoxelInstancer::on_data_block_saved(Vector3i data_grid_position, unsigned int lod_index) {
+void VoxelInstancer::on_data_block_saved(Vector3i data_grid_position, unsigned int lod_index, uint64_t save_id) {
 	if (lod_index >= _lods.size()) {
 		return;
 	}
 	Lod &lod = _lods[lod_index];
 	if (lod.quick_reload_cache != nullptr) {
 		MutexLock mlock(lod.quick_reload_cache->mutex);
-		lod.quick_reload_cache->map.erase(data_grid_position);
+		// Keep the block if a newer version is still waiting to be saved, or could not be saved
+		auto it = lod.quick_reload_cache->map.find(data_grid_position);
+		if (it != lod.quick_reload_cache->map.end() && it->second.save_id == save_id) {
+			lod.quick_reload_cache->map.erase(it);
+		}
 	}
 }
 

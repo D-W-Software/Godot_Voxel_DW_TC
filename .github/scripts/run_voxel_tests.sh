@@ -46,6 +46,8 @@ expected_errors=(
 	"ERROR: VoxelStreamSQLite: failed to commit flush transaction, keeping cached blocks"
 	"ERROR: VoxelStreamSQLite: some blocks could not be written, keeping them in the cache"
 	"ERROR: VoxelStreamSQLite: failed to save cached data to the previous database before changing the path"
+	# test_voxel_terrain_failed_flush_is_reported
+	"ERROR: VoxelStreamSQLite: flush did not complete"
 	# test_blocky_side_connections_properties
 	"ERROR: connect_uv_offsets must have exactly 4 entries"
 	# test_voxel_buffer_sdf_3d_texture_invalid_arguments
@@ -61,6 +63,8 @@ expected_errors=(
 	# test_voxel_terrain_failed_save_keeps_edit
 	'ERROR: Condition "_directory_path.is_empty()" is true.'
 	"ERROR: Could not save block (0, 0, 0)"
+	# test_voxel_terrain_save_without_voxels_fails
+	"ERROR: Voxels to save shouldn't be null"
 )
 
 if [ "$status" -ne 0 ]; then

@@ -86,6 +86,7 @@ public:
 
 	static void send_block_save_requests(
 			const VolumeID volume_id,
+			VoxelLodTerrainUpdateData::State &state,
 			const Span<VoxelData::BlockToSave> blocks_to_save,
 			const std::shared_ptr<StreamingDependency> &stream_dependency,
 			BufferedTaskScheduler &task_scheduler,

@@ -127,15 +127,18 @@ void request_block_load(
 
 	VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
 	{
-		std::shared_ptr<VoxelBuffer> voxels;
+		std::shared_ptr<VoxelBuffer> saving_voxels;
 		{
 			MutexLock mlock(lod.unloaded_saving_blocks_mutex);
 			auto saving_it = lod.unloaded_saving_blocks.find(block_pos);
 			if (saving_it != lod.unloaded_saving_blocks.end()) {
-				voxels = saving_it->second;
+				saving_voxels = saving_it->second.voxels;
 			}
 		}
-		if (voxels != nullptr) {
+		if (saving_voxels != nullptr) {
+			// Fork patch: a copy, so the version being saved doesn't get altered by upcoming modifications
+			std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
+			saving_voxels->copy_to(*voxels, true);
 			lod.quick_reloading_blocks.push_back(VoxelLodTerrainUpdateData::QuickReloadingBlock{ voxels, block_pos });
 			return;
 		}
@@ -316,6 +319,7 @@ void forget_dropped_loading_blocks(
 
 void request_voxel_block_save(
 		const VolumeID volume_id,
+		VoxelLodTerrainUpdateData::State &state,
 		const std::shared_ptr<VoxelBuffer> &voxels,
 		const Vector3i block_pos,
 		const int lod_index,
@@ -329,6 +333,13 @@ void request_voxel_block_save(
 
 	SaveBlockDataTask *task =
 			ZN_NEW(SaveBlockDataTask(volume_id, block_pos, lod_index, voxels, stream_dependency, tracker, with_flush));
+
+	if (voxels != nullptr) {
+		// Fork patch: remember this version until it is saved
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+		MutexLock mlock(lod.unloaded_saving_blocks_mutex);
+		lod.unloaded_saving_blocks[block_pos] = { voxels, task->get_save_id() };
+	}
 
 	// No priority data, saving doesn't need sorting.
 
@@ -654,6 +665,7 @@ void process_changed_generated_areas(
 
 void VoxelLodTerrainUpdateTask::send_block_save_requests(
 		const VolumeID volume_id,
+		VoxelLodTerrainUpdateData::State &state,
 		const Span<VoxelData::BlockToSave> blocks_to_save,
 		const std::shared_ptr<StreamingDependency> &stream_dependency,
 		BufferedTaskScheduler &task_scheduler,
@@ -664,7 +676,15 @@ void VoxelLodTerrainUpdateTask::send_block_save_requests(
 		const VoxelData::BlockToSave &b = blocks_to_save[i];
 		ZN_PRINT_VERBOSE(format("Requesting save of block {} lod {}", b.position, b.lod_index));
 		request_voxel_block_save(
-				volume_id, b.voxels, b.position, b.lod_index, stream_dependency, task_scheduler, tracker, with_flush
+				volume_id,
+				state,
+				b.voxels,
+				b.position,
+				b.lod_index,
+				stream_dependency,
+				task_scheduler,
+				tracker,
+				with_flush
 		);
 	}
 }
@@ -915,7 +935,7 @@ void add_unloaded_saving_blocks(VoxelLodTerrainUpdateData::Lod &lod, Span<const 
 	ZN_PROFILE_SCOPE();
 	MutexLock mlock(lod.unloaded_saving_blocks_mutex);
 	for (const VoxelData::BlockToSave &bts : src) {
-		lod.unloaded_saving_blocks[bts.position] = bts.voxels;
+		lod.unloaded_saving_blocks[bts.position] = { bts.voxels, 0 };
 	}
 }
 
@@ -1065,7 +1085,13 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 
 			if (data_blocks_to_save != nullptr) {
 				send_block_save_requests(
-						_volume_id, to_span(*data_blocks_to_save), _streaming_dependency, task_scheduler, nullptr, false
+						_volume_id,
+						state,
+						to_span(*data_blocks_to_save),
+						_streaming_dependency,
+						task_scheduler,
+						nullptr,
+						false
 				);
 			}
 		}

@@ -31,6 +31,9 @@ struct VoxelRaycastState {
 	float distance;
 };
 
+// Rays stop before this distance, in cells, even if a larger maximum distance is given
+constexpr float VOXEL_RAYCAST_DISTANCE_LIMIT = 9999999.f;
+
 // Runs the DDA algorithms in 3D.
 template <typename Vec3f_T, typename Predicate_F> // f(VoxelRaycastState) -> bool
 bool voxel_raycast(
@@ -49,7 +52,7 @@ bool voxel_raycast(
 	ZN_ASSERT_RETURN_V(!math::has_nan(ray_direction), false);
 	ZN_ASSERT_RETURN_V(!math::is_nan(max_distance), false);
 
-	const float g_infinite = 9999999;
+	const float g_infinite = VOXEL_RAYCAST_DISTANCE_LIMIT;
 
 	// Positions are integers, and must remain far from their limits when stepping
 	const real_t max_origin = static_cast<real_t>(1 << 30);

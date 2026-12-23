@@ -22,7 +22,9 @@ linux.release.arm64 = "./bin/libvoxel.linux.template_release.arm64.so"
 
 android.debug.x86_64 = "./bin/libvoxel.android.editor.x86_64.so"
 android.release.x86_64 = "./bin/libvoxel.android.template_release.x86_64.so"
-android.debug.arm64 = "./bin/libvoxel.android.editor.arm64.so"
+; The Android editor also has the "debug" tag: the entry with the most matching tags wins.
+android.debug.editor.arm64 = "./bin/libvoxel.android.editor.arm64.so"
+android.debug.arm64 = "./bin/libvoxel.android.template_debug.arm64.so"
 android.release.arm64 = "./bin/libvoxel.android.template_release.arm64.so"
 
 [icons]

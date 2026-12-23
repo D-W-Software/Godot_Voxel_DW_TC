@@ -45,7 +45,7 @@ Path to the database file. `res://` and `user://` should work, however `res://` 
 
 Saving a block when no path is set is an error, and the block is not saved.
 
-Before the path changes, blocks waiting in memory are written to the previous database. Those that cannot be written are lost, and an error is printed.
+Before the path changes, blocks waiting in memory are written to the previous database. Those that cannot be written are lost, and an error is printed. Terrains using the stream can still keep blocks that could not be saved, and use them when these blocks load again: to open another world, assign a new stream to the terrain instead of changing the path.
 
 ### [CoordinateFormat](VoxelStreamSQLite.md#enumerations)<span id="i_preferred_coordinate_format"></span> **preferred_coordinate_format** = COORDINATE_FORMAT_STRING_CSD (2)
 

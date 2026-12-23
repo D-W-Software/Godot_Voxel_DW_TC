@@ -7,6 +7,7 @@
 #include "../util/godot/classes/ref_counted.h"
 #include "../util/profiling.h"
 #include "../util/voxel_raycast.h"
+#include "../util/voxel_raycast_box.h"
 #include "funcs.h"
 #include "voxel_raycast_result.h"
 
@@ -199,11 +200,12 @@ Ref<VoxelRaycastResult> raycast_sdf(
 	// `voxel_raycast` operates on a discrete grid of cubic voxels, so to account for the smooth interpolation,
 	// we may offset the ray so that cubes act as if they were centered on the filtered result.
 	const Vector3 offset(0.5, 0.5, 0.5);
-	if (voxel_raycast(
+	if (voxel_raycast_until_exit(
 				ray_origin + offset,
 				ray_dir,
 				predicate,
 				max_distance,
+				VoxelRaycastBoxExit(voxel_data.get_bounds(), ray_dir),
 				hit_pos,
 				prev_pos,
 				hit_distance,
@@ -332,11 +334,20 @@ Ref<VoxelRaycastResult> raycast_blocky(
 	Vector3i hit_voxel_pos;
 	Vector3i prev_voxel_pos;
 
-	if (zylann::voxel_raycast(
+	// Voxels outside of the bounds have the value 0. That is usually air, but its model can have collision boxes too.
+	const blocky::BakedLibrary &baked_data = predicate.baked_data;
+	const bool can_hit_outside = baked_data.has_model(0) &&
+			(baked_data.models[0].box_collision_mask & p_collision_mask) != 0 &&
+			baked_data.models[0].box_collision_aabbs.size() > 0;
+	const VoxelRaycastBoxExit box_exit =
+			can_hit_outside ? VoxelRaycastBoxExit() : VoxelRaycastBoxExit(voxel_data.get_bounds(), ray_dir);
+
+	if (zylann::voxel_raycast_until_exit(
 				ray_origin,
 				ray_dir,
 				predicate,
 				max_distance,
+				box_exit,
 				hit_voxel_pos,
 				prev_voxel_pos,
 				hit_distance,
@@ -384,8 +395,16 @@ Ref<VoxelRaycastResult> raycast_nonzero(
 	Vector3i hit_pos;
 	Vector3i prev_pos;
 
-	if (zylann::voxel_raycast(
-				ray_origin, ray_dir, predicate, max_distance, hit_pos, prev_pos, hit_distance, hit_distance_prev
+	if (zylann::voxel_raycast_until_exit(
+				ray_origin,
+				ray_dir,
+				predicate,
+				max_distance,
+				VoxelRaycastBoxExit(voxel_data.get_bounds(), ray_dir),
+				hit_pos,
+				prev_pos,
+				hit_distance,
+				hit_distance_prev
 		)) {
 		res.instantiate();
 		res->position = hit_pos;
@@ -449,7 +468,7 @@ Ref<VoxelRaycastResult> raycast_generic_world(
 	// TODO Switch to "from/to" parameters instead of "from/dir/distance"
 
 	// `voxel_raycast` does not go further. Larger distances could overflow in calculations below, or become NaN.
-	const float distance_limit = 9999999.f;
+	const float distance_limit = VOXEL_RAYCAST_DISTANCE_LIMIT;
 	float distance_world = max_distance_world;
 	if (distance_world > distance_limit) {
 		distance_world = distance_limit;
