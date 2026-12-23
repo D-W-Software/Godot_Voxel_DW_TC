@@ -1,7 +1,7 @@
 #include "voxel_node.h"
+#include "voxel_save_completion_tracker.h"
 #include "../constants/voxel_string_names.h"
 #include "../edition/voxel_tool.h"
-#include "../engine/streaming_dependency.h"
 #include "../generators/graph/voxel_generator_graph.h"
 #include "../generators/voxel_generator.h"
 #include "../meshers/blocky/voxel_mesher_blocky.h"
@@ -10,7 +10,6 @@
 #include "../streams/voxel_stream.h"
 #include "../util/godot/classes/script.h"
 #include "../util/godot/core/string.h"
-#include "voxel_save_completion_tracker.h"
 
 #ifdef ZN_GODOT
 #include "../util/godot/core/callable_mp.h"

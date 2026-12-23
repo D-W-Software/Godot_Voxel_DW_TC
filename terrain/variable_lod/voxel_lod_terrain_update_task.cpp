@@ -126,17 +126,18 @@ void request_block_load(
 
 	VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
 	{
-		std::shared_ptr<VoxelBuffer> voxels;
+		std::shared_ptr<VoxelBuffer> saving_voxels;
 		{
 			MutexLock mlock(lod.unloaded_saving_blocks_mutex);
 			auto saving_it = lod.unloaded_saving_blocks.find(block_pos);
-			if (saving_it != lod.unloaded_saving_blocks.end() && saving_it->second.voxels != nullptr) {
-				// Fork patch: a copy, so the version being saved doesn't get altered by upcoming modifications
-				voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
-				saving_it->second.voxels->copy_to(*voxels, true);
+			if (saving_it != lod.unloaded_saving_blocks.end()) {
+				saving_voxels = saving_it->second.voxels;
 			}
 		}
-		if (voxels != nullptr) {
+		if (saving_voxels != nullptr) {
+			// Fork patch: a copy, so the version being saved doesn't get altered by upcoming modifications
+			std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
+			saving_voxels->copy_to(*voxels, true);
 			lod.quick_reloading_blocks.push_back(VoxelLodTerrainUpdateData::QuickReloadingBlock{ voxels, block_pos });
 			return;
 		}

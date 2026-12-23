@@ -1655,7 +1655,9 @@ void VoxelLodTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob
 
 		} else if (ob.had_voxels) {
 			VoxelLodTerrainUpdateData::Lod &lod = _update_data->state.lods[ob.lod_index];
-			{
+			// Fork patch: generated blocks have no save ID, they must not be mixed up with blocks of which the save is
+			// not requested yet
+			if (ob.save_id != 0) {
 				// TODO We could avoid locking if we defer this with a list, which we consume when the threaded update
 				// completes?
 				MutexLock mlock(lod.unloaded_saving_blocks_mutex);
