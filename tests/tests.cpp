@@ -17,6 +17,7 @@
 #include "voxel/test_block_serializer.h"
 #include "voxel/test_blocky_connected_textures.h"
 #include "voxel/test_blocky_connectivity.h"
+#include "voxel/test_blocky_face_sorter.h"
 #include "voxel/test_blocky_side_connections.h"
 #include "voxel/test_blocky_tangents.h"
 #include "voxel/test_curve_range.h"
@@ -181,6 +182,17 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_blocky_connectivity);
 	VOXEL_TEST(test_blocky_connectivity_tall_buffer);
 	VOXEL_TEST(test_blocky_connectivity_bench);
+	VOXEL_TEST(test_blocky_face_sorter_reference);
+	VOXEL_TEST(test_blocky_face_sorter_not_needed);
+	VOXEL_TEST(test_blocky_face_sorter_planes);
+	VOXEL_TEST(test_blocky_face_sorter_cubes);
+	VOXEL_TEST(test_blocky_face_sorter_models);
+	VOXEL_TEST(test_blocky_face_sorter_parallel_faces);
+	VOXEL_TEST(test_blocky_face_sorter_overlays);
+	VOXEL_TEST(test_blocky_face_sorter_inseparable_faces);
+	VOXEL_TEST(test_blocky_face_sorter_unsortable);
+	VOXEL_TEST(test_blocky_face_sorter_mesher);
+	VOXEL_TEST(test_blocky_face_sorter_bench);
 	VOXEL_TEST(test_blocky_side_connections_properties);
 	VOXEL_TEST(test_blocky_side_connections_cube);
 	VOXEL_TEST(test_blocky_side_connections_rotated_cube);
