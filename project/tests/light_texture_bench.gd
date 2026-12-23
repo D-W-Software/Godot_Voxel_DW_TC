@@ -385,10 +385,11 @@ func _measure_way(way: String, area: String) -> void:
 			_percentile(script_medians, 0.5),
 		])
 
-	await _check_content(area)
+	var checked: bool = await _check_content(area)
 	_free_way()
 	await _wait_frames(4)
-	_finished += 1
+	if checked:
+		_finished += 1
 
 
 ## Runs one scenario and returns arrays with one time for each frame that uploaded. Times of whole frames are only
@@ -807,7 +808,8 @@ func _make_expected_data() -> PackedByteArray:
 	return data
 
 
-func _check_content(area: String) -> void:
+## Returns true when all checks ran, whatever they found (a script error makes it return false).
+func _check_content(area: String) -> bool:
 	var wrong_checks := 0
 	if _self_test:
 		# Pretend that a block which is drawn below should have changed
@@ -873,6 +875,7 @@ func _check_content(area: String) -> void:
 
 	if (wrong_checks > 0) != _self_test:
 		_failed = true
+	return true
 
 
 ## Returns an image with the first two channels and, if there are more, another with the other two.
