@@ -32,6 +32,9 @@ public:
 
 		VoxelBuffer voxels;
 #ifdef VOXEL_ENABLE_INSTANCER
+		// False if instances have not been saved into this entry, so stored ones should be left untouched. If true,
+		// `instances` can still be null, which means stored ones must be removed.
+		bool has_instances = false;
 		UniquePtr<InstanceBlockData> instances;
 #endif
 

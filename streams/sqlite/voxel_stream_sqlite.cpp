@@ -102,8 +102,10 @@ void VoxelStreamSQLite::set_database_path(String path) {
 		// Since Godot helpfully sets the property for every character typed in the inspector.
 		// So there can be lots of errors in the editor if you type it.
 		if (con.open(_globalized_connection_path.data(), to_internal_coordinate_format(_preferred_coordinate_format))) {
-			// The connection is local and destroyed right after, so there is nothing to recover if this fails
-			flush_cache_to_connection(&con);
+			// The connection is local and destroyed right after, so there is nothing to recover if this fails.
+			// Repeat because other threads can finish saving blocks into the cache during the flush.
+			while (flush_cache_to_connection(&con) && _cache.get_indicative_block_count() > 0) {
+			}
 		}
 		const unsigned int remaining_count = _cache.get_indicative_block_count();
 		if (remaining_count > 0) {
@@ -566,8 +568,8 @@ bool VoxelStreamSQLite::flush_cache_to_connection(sqlite::Connection *p_connecti
 
 #ifdef VOXEL_ENABLE_INSTANCER
 	StdVector<uint8_t> &temp_data = get_tls_temp_block_data();
-#endif
 	StdVector<uint8_t> &temp_compressed_data = get_tls_temp_compressed_block_data();
+#endif
 
 	const BlockLocation::CoordinateFormat coordinate_format = p_connection->get_meta().coordinate_format;
 	const Box3i coordinate_range = BlockLocation::get_coordinate_range(coordinate_format);
@@ -582,8 +584,8 @@ bool VoxelStreamSQLite::flush_cache_to_connection(sqlite::Connection *p_connecti
 	_cache.for_each_block([p_connection,
 #ifdef VOXEL_ENABLE_INSTANCER
 						   &temp_data,
-#endif
 						   &temp_compressed_data,
+#endif
 						   &written_blocks,
 						   &all_blocks_written,
 						   &transaction_lost,
@@ -617,26 +619,30 @@ bool VoxelStreamSQLite::flush_cache_to_connection(sqlite::Connection *p_connecti
 			}
 		}
 
-		// Save instances
-		temp_compressed_data.clear();
 #ifdef VOXEL_ENABLE_INSTANCER
-		if (block.instances != nullptr) {
-			temp_data.clear();
+		// Save instances
+		if (block.has_instances) {
+			temp_compressed_data.clear();
 
-			ERR_FAIL_COND_V(!serialize_instance_block_data(*block.instances, temp_data), true);
+			if (block.instances != nullptr) {
+				temp_data.clear();
 
-			ERR_FAIL_COND_V(
-					!CompressedData::compress(
-							to_span_const(temp_data), temp_compressed_data, CompressedData::COMPRESSION_NONE
-					),
-					true
-			);
+				ERR_FAIL_COND_V(!serialize_instance_block_data(*block.instances, temp_data), true);
+
+				ERR_FAIL_COND_V(
+						!CompressedData::compress(
+								to_span_const(temp_data), temp_compressed_data, CompressedData::COMPRESSION_NONE
+						),
+						true
+				);
+			}
+
+			if (!p_connection->save_block(loc, to_span(temp_compressed_data), sqlite::Connection::INSTANCES)) {
+				transaction_lost = !p_connection->can_continue_transaction();
+				return !transaction_lost;
+			}
 		}
 #endif
-		if (!p_connection->save_block(loc, to_span(temp_compressed_data), sqlite::Connection::INSTANCES)) {
-			transaction_lost = !p_connection->can_continue_transaction();
-			return !transaction_lost;
-		}
 
 		// TODO Optimization: add a version of the query that can update both at once
 
@@ -660,6 +666,7 @@ bool VoxelStreamSQLite::flush_cache_to_connection(sqlite::Connection *p_connecti
 	if (all_blocks_written) {
 		_auto_flush_threshold = CACHE_SIZE;
 	} else {
+		_auto_flush_threshold = _cache.get_indicative_block_count() + CACHE_SIZE;
 		ZN_PRINT_ERROR("VoxelStreamSQLite: some blocks could not be written, keeping them in the cache");
 	}
 	return all_blocks_written;

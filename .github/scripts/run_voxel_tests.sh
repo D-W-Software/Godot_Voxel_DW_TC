@@ -39,7 +39,7 @@ expected_errors=(
 	# test_voxel_stream_sqlite_transaction_recovery
 	"ERROR: cannot start a transaction within a transaction"
 	# test_voxel_stream_sqlite_flush_failure, test_voxel_stream_sqlite_flush_block_failure,
-	# test_voxel_stream_sqlite_change_path_after_flush_failure
+	# test_voxel_stream_sqlite_change_path_after_flush_failure, test_voxel_stream_sqlite_instances_after_flush_failure
 	"ERROR: database is locked"
 	"ERROR: test_block_failure"
 	"ERROR: VoxelStreamSQLite: flush transaction was aborted, keeping cached blocks"

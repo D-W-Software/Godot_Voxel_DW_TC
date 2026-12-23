@@ -13,6 +13,11 @@ void test_voxel_stream_sqlite_flush_block_failure();
 void test_voxel_stream_sqlite_change_path_after_flush_failure();
 void test_voxel_stream_sqlite_no_database_path();
 void test_voxel_stream_cache_erase_blocks();
+#ifdef VOXEL_ENABLE_INSTANCER
+void test_voxel_stream_sqlite_instances_kept_when_saving_voxels();
+void test_voxel_stream_sqlite_save_empty_instances();
+void test_voxel_stream_sqlite_instances_after_flush_failure();
+#endif
 
 } // namespace zylann::voxel::tests
 

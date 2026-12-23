@@ -78,6 +78,11 @@ bool VoxelStreamCache::load_instance_block(
 		lod.rw_lock.read_unlock();
 		return false;
 
+	} else if (!it->second.has_instances) {
+		// Has a block in cache but instances were not saved with it
+		lod.rw_lock.read_unlock();
+		return false;
+
 	} else {
 		// In cache, serve it
 
@@ -110,6 +115,7 @@ void VoxelStreamCache::save_instance_block(
 		b.position = position;
 		b.lod = lod_index;
 		b.instances = std::move(instances);
+		b.has_instances = true;
 		b.version = ++_last_version;
 		lod.blocks.insert(std::make_pair(position, std::move(b)));
 		++_count;
@@ -117,6 +123,7 @@ void VoxelStreamCache::save_instance_block(
 	} else {
 		// Cached already, overwrite
 		it->second.instances = std::move(instances);
+		it->second.has_instances = true;
 		it->second.version = ++_last_version;
 	}
 }

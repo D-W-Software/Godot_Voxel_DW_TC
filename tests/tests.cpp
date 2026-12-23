@@ -226,6 +226,11 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_sqlite_change_path_after_flush_failure);
 	VOXEL_TEST(test_voxel_stream_sqlite_no_database_path);
 	VOXEL_TEST(test_voxel_stream_cache_erase_blocks);
+#ifdef VOXEL_ENABLE_INSTANCER
+	VOXEL_TEST(test_voxel_stream_sqlite_instances_kept_when_saving_voxels);
+	VOXEL_TEST(test_voxel_stream_sqlite_save_empty_instances);
+	VOXEL_TEST(test_voxel_stream_sqlite_instances_after_flush_failure);
+#endif
 #endif
 	VOXEL_TEST(test_sdf_hemisphere);
 	VOXEL_TEST(test_fnl_range);

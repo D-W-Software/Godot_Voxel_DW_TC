@@ -4,6 +4,7 @@
 		Saves voxel data into a single SQLite database file.
 	</brief_description>
 	<description>
+		Saved blocks are first kept in memory, and written to the database in groups or when [method VoxelStream.flush] is called. Blocks that cannot be written (for example because the disk is full) stay in memory, where they can still be loaded, and the next flush tries to write them again.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -25,6 +26,8 @@
 	<members>
 		<member name="database_path" type="String" setter="set_database_path" getter="get_database_path" default="&quot;&quot;">
 			Path to the database file. [code]res://[/code] and [code]user://[/code] should work, however [code]res://[/code] will not work after export (see [url=https://docs.godotengine.org/en/stable/tutorials/io/data_paths.html#accessing-persistent-user-data-user] why here[/url]). The path can be relative to the game's executable. Directories in the path must exist. If the file does not exist, it will be created.
+			Saving a block when no path is set is an error, and the block is not saved.
+			Before the path changes, blocks waiting in memory are written to the previous database. Those that cannot be written are lost, and an error is printed.
 		</member>
 		<member name="preferred_coordinate_format" type="int" setter="set_preferred_coordinate_format" getter="get_preferred_coordinate_format" enum="VoxelStreamSQLite.CoordinateFormat" default="2">
 			Sets which block coordinate format will be used when creating new databases. This affects the range of supported coordinates and how quickly SQLite can execute queries (to a minor extent). When opening existing databases, this setting will be ignored, and the format of the database will be used instead. Changing the format of an existing database is currently not possible, and may require using a script to load individual blocks from one stream and save them to a new one.
