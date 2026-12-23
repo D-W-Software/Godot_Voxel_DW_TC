@@ -1,11 +1,20 @@
 #include "test_voxel_terrain_saving.h"
 #include "../../edition/voxel_tool.h"
 #include "../../engine/voxel_engine.h"
+#include "../../meshers/blocky/voxel_blocky_library.h"
+#include "../../meshers/blocky/voxel_blocky_model_empty.h"
+#include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../storage/voxel_buffer.h"
 #include "../../storage/voxel_data.h"
+#include "../../storage/voxel_light.h"
+#include "../../streams/block_save_tracker.h"
+#include "../../streams/instance_data.h"
 #include "../../streams/region/voxel_stream_region_files.h"
+#include "../../streams/save_block_data_task.h"
 #include "../../streams/voxel_stream_memory.h"
 #include "../../terrain/fixed_lod/voxel_terrain.h"
+#include "../../terrain/variable_lod/voxel_lod_terrain.h"
+#include "../../terrain/voxel_save_completion_tracker.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/engine.h"
 #include "../../util/godot/classes/os.h"
@@ -14,11 +23,19 @@
 #include "../../util/io/log.h"
 #include "../../util/memory/memory.h"
 #include "../../util/tasks/threaded_task.h"
+#include "../../util/testing/test_directory.h"
 #include "../../util/testing/test_macros.h"
 #include "../../util/thread/thread.h"
 #include <atomic>
 
-// Fork patch: edits must not be lost when several saves of the same block are pending in `VoxelTerrain`
+#ifdef VOXEL_ENABLE_SQLITE
+#include "../../streams/sqlite/block_location.h"
+#include "../../streams/sqlite/connection.h"
+#include "../../streams/sqlite/voxel_stream_sqlite.h"
+#include "../../util/godot/core/string.h"
+#endif
+
+// Fork patch: edits must not be lost when several saves of the same block are pending
 
 namespace zylann::voxel::tests {
 
@@ -27,18 +44,19 @@ namespace {
 const VoxelBuffer::ChannelId CHANNEL = VoxelBuffer::CHANNEL_TYPE;
 const Vector3i EDIT_POSITION(1, 2, 3);
 
-// Occupies the serial group of I/O tasks until it is released, like a very slow stream would
-class IOBlockerTask : public IThreadedTask {
+// Occupies a thread until it is released. As an I/O task, it also occupies their serial group, like a very slow stream
+// would.
+class BlockerTask : public IThreadedTask {
 public:
 	struct State {
-		std::atomic_bool started = { false };
+		std::atomic_uint32_t started_count = { 0 };
 		std::atomic_bool released = { false };
 	};
 
-	IOBlockerTask(std::shared_ptr<State> state) : _state(state) {}
+	BlockerTask(std::shared_ptr<State> state) : _state(state) {}
 
 	void run(ThreadedTaskContext &ctx) override {
-		_state->started = true;
+		++_state->started_count;
 		while (!_state->released) {
 			Thread::sleep_usec(500);
 		}
@@ -48,12 +66,102 @@ private:
 	std::shared_ptr<State> _state;
 };
 
-// Terrain of a single block, which is loaded or unloaded by moving a viewer
-class TerrainTester {
+class IOTester {
 public:
-	TerrainTester(SceneTree &tree, Ref<VoxelStream> stream) {
+	virtual ~IOTester() {
+		release_threads();
+		release_io();
+	}
+
+	virtual void process() {
+		VoxelEngine::get_singleton().process();
+	}
+
+	// Pending and new I/O tasks won't run until `release_io` is called
+	void block_io() {
+		ZN_TEST_ASSERT(_io_blocker == nullptr);
+		_io_blocker = make_shared_instance<BlockerTask::State>();
+		VoxelEngine::get_singleton().push_async_io_task(ZN_NEW(BlockerTask(_io_blocker)));
+		wait_for_blockers(*_io_blocker, 1);
+	}
+
+	// No task of any kind will run until `release_threads` and `release_io` are called
+	void block_all_threads() {
+		block_io();
+		ZN_TEST_ASSERT(_thread_blocker == nullptr);
+		_thread_blocker = make_shared_instance<BlockerTask::State>();
+		// I/O tasks run in the same threads, so one of them is already blocked
+		const unsigned int count = VoxelEngine::get_singleton().get_thread_count() - 1;
+		StdVector<IThreadedTask *> tasks;
+		for (unsigned int i = 0; i < count; ++i) {
+			tasks.push_back(ZN_NEW(BlockerTask(_thread_blocker)));
+		}
+		// All at once: a thread that wakes up while another task is being pushed can miss it and go back to sleep
+		VoxelEngine::get_singleton().push_async_tasks(to_span(tasks));
+		wait_for_blockers(*_thread_blocker, count);
+	}
+
+	void release_threads() {
+		if (_thread_blocker != nullptr) {
+			_thread_blocker->released = true;
+			_thread_blocker = nullptr;
+		}
+	}
+
+	void release_io() {
+		if (_io_blocker != nullptr) {
+			_io_blocker->released = true;
+			_io_blocker = nullptr;
+		}
+	}
+
+	void wait_for_io() {
+		wait_until([]() { return VoxelEngine::get_singleton().get_stats().streaming_tasks == 0; });
+	}
+
+protected:
+	static constexpr unsigned int MAX_WAIT_MSEC = 10'000;
+
+	template <typename F>
+	void wait_until(F condition) {
+		for (unsigned int i = 0; i < MAX_WAIT_MSEC && !condition(); ++i) {
+			process();
+			Thread::sleep_usec(1000);
+		}
+		ZN_TEST_ASSERT(condition());
+	}
+
+private:
+	// Not processing here, so the results of previous tasks don't get applied yet
+	static void wait_for_blockers(const BlockerTask::State &state, const unsigned int count) {
+		for (unsigned int i = 0; i < MAX_WAIT_MSEC && state.started_count < count; ++i) {
+			Thread::sleep_usec(1000);
+		}
+		ZN_TEST_ASSERT(state.started_count == count);
+	}
+
+	std::shared_ptr<BlockerTask::State> _io_blocker;
+	std::shared_ptr<BlockerTask::State> _thread_blocker;
+};
+
+std::shared_ptr<VoxelBuffer> create_block(const int value) {
+	std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_DEFAULT);
+	voxels->create(Vector3iUtil::create(1 << constants::DEFAULT_BLOCK_SIZE_PO2));
+	voxels->set_voxel(value, EDIT_POSITION, CHANNEL);
+	return voxels;
+}
+
+// Terrain of a single block, which is loaded or unloaded by moving a viewer
+class TerrainTester : public IOTester {
+public:
+	// Lighting is enabled if there is a mesher
+	TerrainTester(SceneTree &tree, Ref<VoxelStream> stream, Ref<VoxelMesher> mesher = Ref<VoxelMesher>()) {
 		_terrain = memnew(VoxelTerrain);
 		_terrain->set_stream(stream);
+		if (mesher.is_valid()) {
+			_terrain->set_mesher(mesher);
+			_terrain->set_light_enabled(true);
+		}
 		_terrain->set_bounds(Box3i(Vector3i(), Vector3iUtil::create(_terrain->get_data_block_size())));
 		tree.get_root()->add_child(_terrain);
 
@@ -63,14 +171,15 @@ public:
 		load_block();
 	}
 
-	~TerrainTester() {
+	~TerrainTester() override {
+		release_threads();
 		release_io();
 		VoxelEngine::get_singleton().remove_viewer(_viewer_id);
 		_terrain->get_parent()->remove_child(_terrain);
 		memdelete(_terrain);
 	}
 
-	void process() {
+	void process() override {
 		// The terrain goes first, so results of tasks that are already done arrive after it loaded or unloaded blocks
 		_terrain->notification(Node::NOTIFICATION_PROCESS);
 		VoxelEngine::get_singleton().process();
@@ -105,48 +214,205 @@ public:
 		return _terrain->get_storage().get_voxel(EDIT_POSITION, CHANNEL, defval).i;
 	}
 
+	void set_metadata(const Variant &metadata) {
+		Ref<VoxelTool> tool = _terrain->get_voxel_tool();
+		tool->set_voxel_metadata(EDIT_POSITION, metadata);
+	}
+
+	Variant get_metadata() const {
+		return _terrain->get_storage().get_voxel_metadata(EDIT_POSITION);
+	}
+
+	uint8_t get_light(const Vector3i pos) const {
+		VoxelSingleValue defval;
+		defval.i = 0;
+		return _terrain->get_storage().get_voxel(pos, light::CHANNEL, defval).i;
+	}
+
+	void wait_for_light() {
+		wait_until([this]() {
+			const Dictionary stats = _terrain->call("get_statistics");
+			return int(stats["light_queued_blocks"]) == 0 && int(stats["light_unlit_blocks"]) == 0 &&
+					int(stats["light_tasks_running"]) == 0;
+		});
+	}
+
 	void save_modified_blocks() {
 		_terrain->call("save_modified_blocks");
 	}
 
-	// Pending and new I/O tasks won't run until `release_io` is called
-	void block_io() {
-		ZN_TEST_ASSERT(_io_blocker == nullptr);
-		_io_blocker = make_shared_instance<IOBlockerTask::State>();
-		VoxelEngine::get_singleton().push_async_io_task(ZN_NEW(IOBlockerTask(_io_blocker)));
-		// Not processing here, so the results of previous tasks don't get applied yet
-		for (unsigned int i = 0; i < MAX_WAIT_MSEC && !_io_blocker->started; ++i) {
-			Thread::sleep_usec(1000);
-		}
-		ZN_TEST_ASSERT(_io_blocker->started);
+	Ref<VoxelSaveCompletionTracker> save_modified_blocks_with_tracker(const int expected_tasks) {
+		Ref<VoxelSaveCompletionTracker> tracker = _terrain->call("save_modified_blocks");
+		ZN_TEST_ASSERT(tracker.is_valid());
+		ZN_TEST_ASSERT(tracker->get_total_tasks() == expected_tasks);
+		return tracker;
 	}
 
-	void release_io() {
-		if (_io_blocker != nullptr) {
-			_io_blocker->released = true;
-			_io_blocker = nullptr;
-		}
+	void wait_for_tracker(const VoxelSaveCompletionTracker &tracker) {
+		wait_until([&tracker]() { return tracker.is_complete(); });
 	}
 
-	void wait_for_io() {
-		wait_until([]() { return VoxelEngine::get_singleton().get_stats().streaming_tasks == 0; });
+	Ref<VoxelSaveCompletionTracker> save_modified_blocks_and_wait(const int expected_tasks = 1) {
+		Ref<VoxelSaveCompletionTracker> tracker = save_modified_blocks_with_tracker(expected_tasks);
+		wait_for_tracker(**tracker);
+		return tracker;
+	}
+
+	void set_stream(Ref<VoxelStream> stream) {
+		_terrain->set_stream(stream);
+	}
+
+	void restart_stream() {
+		_terrain->restart_stream();
+	}
+
+	// The save is scheduled now, but doesn't run until the task is pushed
+	SaveBlockDataTask *create_save_task(const std::shared_ptr<VoxelBuffer> voxels, const bool is_generator_output) {
+		return ZN_NEW(SaveBlockDataTask(
+				_terrain->get_volume_id(),
+				Vector3i(),
+				0,
+				voxels,
+				_terrain->get_streaming_dependency(),
+				nullptr,
+				false,
+				is_generator_output
+		));
+	}
+
+	void save_generator_output(const int value) {
+		VoxelEngine::get_singleton().push_async_io_task(create_save_task(create_block(value), true));
 	}
 
 private:
-	static constexpr unsigned int MAX_WAIT_MSEC = 10'000;
-
-	template <typename F>
-	void wait_until(F condition) {
-		for (unsigned int i = 0; i < MAX_WAIT_MSEC && !condition(); ++i) {
-			process();
-			Thread::sleep_usec(1000);
-		}
-		ZN_TEST_ASSERT(condition());
-	}
-
 	VoxelTerrain *_terrain = nullptr;
 	ViewerID _viewer_id;
-	std::shared_ptr<IOBlockerTask::State> _io_blocker;
+};
+
+// Terrain with automatic loading turned off: blocks are added by hand, like those a game receives from elsewhere
+class ManualLoadingTester : public IOTester {
+public:
+	ManualLoadingTester(SceneTree &tree, Ref<VoxelStream> stream) {
+		_terrain = memnew(VoxelTerrain);
+		_terrain->set_automatic_loading_enabled(false);
+		_terrain->set_stream(stream);
+		tree.get_root()->add_child(_terrain);
+
+		VoxelEngine &engine = VoxelEngine::get_singleton();
+		_viewer_id = engine.add_viewer();
+		engine.set_viewer_distances(_viewer_id, VoxelEngine::Viewer::Distances{ 32, 32 });
+		view_blocks();
+	}
+
+	~ManualLoadingTester() override {
+		release_threads();
+		release_io();
+		VoxelEngine::get_singleton().remove_viewer(_viewer_id);
+		_terrain->get_parent()->remove_child(_terrain);
+		memdelete(_terrain);
+	}
+
+	void process() override {
+		_terrain->notification(Node::NOTIFICATION_PROCESS);
+		VoxelEngine::get_singleton().process();
+	}
+
+	void view_blocks() {
+		VoxelEngine::get_singleton().set_viewer_position(_viewer_id, Vector3(8, 8, 8));
+		process();
+	}
+
+	void unload_blocks() {
+		VoxelEngine::get_singleton().set_viewer_position(_viewer_id, Vector3(10000, 0, 0));
+		process();
+	}
+
+	void add_block(const Vector3i bpos) {
+		std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
+		voxels->create(Vector3iUtil::create(_terrain->get_data_block_size()));
+		ZN_TEST_ASSERT(_terrain->try_set_block_data(bpos, voxels));
+		_added_buffers.push_back(voxels);
+	}
+
+	void edit(const Vector3i bpos, const int value) {
+		Ref<VoxelTool> tool = _terrain->get_voxel_tool();
+		tool->set_channel(CHANNEL);
+		tool->set_voxel(bpos * _terrain->get_data_block_size() + EDIT_POSITION, value);
+	}
+
+	bool has_block(const Vector3i bpos) const {
+		return _terrain->has_data_block(bpos);
+	}
+
+	void wait_until_added_buffers_are_freed() {
+		wait_until([this]() {
+			for (const std::weak_ptr<VoxelBuffer> &buffer : _added_buffers) {
+				if (!buffer.expired()) {
+					return false;
+				}
+			}
+			return true;
+		});
+		_added_buffers.clear();
+	}
+
+	// With nothing left to save, this only tells about earlier saves
+	bool has_failed_saves() {
+		Ref<VoxelSaveCompletionTracker> tracker = _terrain->call("save_modified_blocks");
+		ZN_TEST_ASSERT(tracker.is_valid());
+		ZN_TEST_ASSERT(tracker->get_total_tasks() == 0);
+		return tracker->has_failed();
+	}
+
+private:
+	VoxelTerrain *_terrain = nullptr;
+	ViewerID _viewer_id;
+	StdVector<std::weak_ptr<VoxelBuffer>> _added_buffers;
+};
+
+class LodTerrainTester : public IOTester {
+public:
+	LodTerrainTester(SceneTree &tree, Ref<VoxelStream> stream) {
+		_terrain = memnew(VoxelLodTerrain);
+		_terrain->set_stream(stream);
+		_terrain->set_lod_count(1);
+		_terrain->set_voxel_bounds(Box3i(Vector3i(), Vector3iUtil::create(1 << constants::DEFAULT_BLOCK_SIZE_PO2)));
+		tree.get_root()->add_child(_terrain);
+
+		VoxelEngine &engine = VoxelEngine::get_singleton();
+		_viewer_id = engine.add_viewer();
+		engine.set_viewer_distances(_viewer_id, VoxelEngine::Viewer::Distances{ 32, 32 });
+		engine.set_viewer_position(_viewer_id, Vector3(8, 8, 8));
+		// Otherwise loading tasks can still see the previous viewers, and be dropped because those are too far
+		engine.sync_viewers_task_priority_data();
+		wait_until([this]() { return _terrain->get_storage().has_block(Vector3i(), 0); });
+	}
+
+	~LodTerrainTester() override {
+		release_threads();
+		release_io();
+		VoxelEngine::get_singleton().remove_viewer(_viewer_id);
+		_terrain->get_parent()->remove_child(_terrain);
+		memdelete(_terrain);
+	}
+
+	void process() override {
+		_terrain->notification(Node::NOTIFICATION_PROCESS);
+		VoxelEngine::get_singleton().process();
+	}
+
+	void edit_and_save(const int value) {
+		Ref<VoxelTool> tool = _terrain->get_voxel_tool();
+		tool->set_channel(CHANNEL);
+		tool->set_voxel(EDIT_POSITION, value);
+		Ref<VoxelSaveCompletionTracker> tracker = _terrain->call("save_modified_blocks");
+		ZN_TEST_ASSERT(tracker.is_valid());
+		ZN_TEST_ASSERT(tracker->get_total_tasks() == 1);
+	}
+
+private:
+	VoxelLodTerrain *_terrain = nullptr;
+	ViewerID _viewer_id;
 };
 
 int get_saved_voxel(VoxelStream &stream, const Vector3i bpos = Vector3i()) {
@@ -279,20 +545,9 @@ void test_voxel_terrain_save_unloaded_blocks_without_automatic_loading() {
 	if (tree == nullptr) {
 		return;
 	}
-
 	Ref<VoxelStreamMemory> stream;
 	stream.instantiate();
-
-	VoxelTerrain *terrain = memnew(VoxelTerrain);
-	terrain->set_automatic_loading_enabled(false);
-	terrain->set_stream(stream);
-	tree->get_root()->add_child(terrain);
-
-	const int block_size = terrain->get_data_block_size();
-
-	VoxelEngine &engine = VoxelEngine::get_singleton();
-	const ViewerID viewer_id = engine.add_viewer();
-	engine.set_viewer_distances(viewer_id, VoxelEngine::Viewer::Distances{ 32, 32 });
+	ManualLoadingTester tester(*tree, stream);
 
 	const Vector3i unedited_block_position(0, 1, 0);
 	StdVector<Vector3i> edited_block_positions;
@@ -302,56 +557,438 @@ void test_voxel_terrain_save_unloaded_blocks_without_automatic_loading() {
 
 	// The second time, blocks are already in the stream
 	for (int value = 1; value <= 2; ++value) {
-		engine.set_viewer_position(viewer_id, Vector3(8, 8, 8));
-		terrain->notification(Node::NOTIFICATION_PROCESS);
-
-		StdVector<std::weak_ptr<VoxelBuffer>> weak_buffers;
-
-		const auto add_block = [terrain, block_size, &weak_buffers](const Vector3i bpos) {
-			std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
-			voxels->create(Vector3iUtil::create(block_size));
-			ZN_TEST_ASSERT(terrain->try_set_block_data(bpos, voxels));
-			weak_buffers.push_back(voxels);
-		};
-
-		add_block(unedited_block_position);
-		Ref<VoxelTool> tool = terrain->get_voxel_tool();
-		tool->set_channel(CHANNEL);
+		tester.view_blocks();
+		tester.add_block(unedited_block_position);
 		for (const Vector3i bpos : edited_block_positions) {
-			add_block(bpos);
-			tool->set_voxel(bpos * block_size + EDIT_POSITION, value);
+			tester.add_block(bpos);
+			tester.edit(bpos, value);
 		}
 
-		engine.set_viewer_position(viewer_id, Vector3(10000, 0, 0));
-		terrain->notification(Node::NOTIFICATION_PROCESS);
+		tester.unload_blocks();
 		for (const Vector3i bpos : edited_block_positions) {
-			ZN_TEST_ASSERT(!terrain->has_data_block(bpos));
+			ZN_TEST_ASSERT(!tester.has_block(bpos));
 		}
-
-		const auto are_buffers_freed = [&weak_buffers]() {
-			for (const std::weak_ptr<VoxelBuffer> &buffer : weak_buffers) {
-				if (!buffer.expired()) {
-					return false;
-				}
-			}
-			return true;
-		};
-		for (unsigned int i = 0; i < 10'000 && !are_buffers_freed(); ++i) {
-			engine.process();
-			terrain->notification(Node::NOTIFICATION_PROCESS);
-			Thread::sleep_usec(1000);
-		}
-		ZN_TEST_ASSERT(are_buffers_freed());
+		tester.wait_until_added_buffers_are_freed();
 
 		for (const Vector3i bpos : edited_block_positions) {
 			ZN_TEST_ASSERT(get_saved_voxel(**stream, bpos) == value);
 		}
 		ZN_TEST_ASSERT(get_saved_voxel(**stream, unedited_block_position) == -1);
+		ZN_TEST_ASSERT(!tester.has_failed_saves());
 	}
+}
 
-	engine.remove_viewer(viewer_id);
-	tree->get_root()->remove_child(terrain);
-	memdelete(terrain);
+// Saves done when unloading are tracked like any other: their failure is reported until the block is saved
+void test_voxel_terrain_failed_save_without_automatic_loading_is_reported() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	// Every save fails because there is no directory to write to
+	Ref<VoxelStreamRegionFiles> stream;
+	stream.instantiate();
+	ManualLoadingTester tester(*tree, stream);
+
+	tester.add_block(Vector3i());
+	tester.edit(Vector3i(), 1);
+	tester.unload_blocks();
+	tester.wait_for_io();
+	ZN_TEST_ASSERT(tester.has_failed_saves());
+
+	stream->set_directory(test_dir.get_path());
+	tester.view_blocks();
+	tester.add_block(Vector3i());
+	tester.edit(Vector3i(), 2);
+	tester.unload_blocks();
+	tester.wait_for_io();
+	ZN_TEST_ASSERT(get_saved_voxel(**stream) == 2);
+	ZN_TEST_ASSERT(!tester.has_failed_saves());
+}
+
+void test_block_save_tracker() {
+	const BlockSaveTracker::Block block{ Vector3i(1, 2, 3), 0, false };
+	const BlockSaveTracker::Block block_instances{ block.position, block.lod_index, true };
+	const BlockSaveTracker::Block block_lod1{ block.position, 1, false };
+	BlockSaveTracker tracker;
+
+	// A save in progress is not a failure
+	uint64_t id = tracker.begin_save(block);
+	ZN_TEST_ASSERT(!tracker.has_failures());
+	tracker.end_save(block, id, false);
+	ZN_TEST_ASSERT(tracker.has_failures());
+
+	// Other saves at the same position don't count for this one
+	tracker.end_save(block_instances, tracker.begin_save(block_instances), true);
+	tracker.end_save(block_lod1, tracker.begin_save(block_lod1), true);
+	ZN_TEST_ASSERT(tracker.has_failures());
+
+	id = tracker.begin_save(block);
+	ZN_TEST_ASSERT(!tracker.has_failures());
+	tracker.end_save(block, id, true);
+	ZN_TEST_ASSERT(!tracker.has_failures());
+
+	// Saves may not run in the order they were scheduled: only the newest one counts
+	uint64_t older_id = tracker.begin_save(block);
+	id = tracker.begin_save(block);
+	tracker.end_save(block, id, false);
+	// The older version is better than nothing
+	ZN_TEST_ASSERT(!tracker.is_newer_save_written(block, older_id));
+	tracker.end_save(block, older_id, true);
+	ZN_TEST_ASSERT(tracker.has_failures());
+
+	older_id = tracker.begin_save(block);
+	id = tracker.begin_save(block);
+	tracker.end_save(block, older_id, false);
+	ZN_TEST_ASSERT(!tracker.has_failures());
+	tracker.end_save(block, id, true);
+	ZN_TEST_ASSERT(!tracker.has_failures());
+
+	// An older save must be skipped once a newer one is written
+	older_id = tracker.begin_save(block);
+	id = tracker.begin_save(block);
+	const uint64_t instances_id = tracker.begin_save(block_instances);
+	ZN_TEST_ASSERT(!tracker.is_newer_save_written(block, older_id));
+	tracker.end_save(block, id, true);
+	ZN_TEST_ASSERT(tracker.is_newer_save_written(block, older_id));
+	ZN_TEST_ASSERT(!tracker.is_newer_save_written(block, tracker.begin_save(block)));
+	ZN_TEST_ASSERT(!tracker.is_newer_save_written(block_instances, instances_id));
+}
+
+void test_block_save_tracker_forgets_saved_blocks() {
+	BlockSaveTracker tracker;
+	for (int i = 0; i < 100; ++i) {
+		const BlockSaveTracker::Block block{ Vector3i(i, 0, 0), 0, false };
+		const uint64_t older_id = tracker.begin_save(block);
+		const uint64_t id = tracker.begin_save(block);
+		tracker.end_save(block, id, true);
+		ZN_TEST_ASSERT(tracker.debug_get_block_count() == 1);
+		tracker.end_save(block, older_id, true);
+		ZN_TEST_ASSERT(tracker.debug_get_block_count() == 0);
+	}
+}
+
+// A second call of `save_modified_blocks` has nothing to save, but must not look like a success
+void test_voxel_terrain_failed_save_is_reported_until_saved() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	// Every save fails because there is no directory to write to
+	Ref<VoxelStreamRegionFiles> stream;
+	stream.instantiate();
+	TerrainTester tester(*tree, stream);
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
+
+	// The save done when unloading is not tracked
+	tester.edit(1);
+	tester.unload_block();
+	tester.wait_for_io();
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait(0)->has_failed());
+
+	tester.load_block();
+	tester.edit(2);
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait(0)->has_failed());
+
+	// Saves would work now, but the block is still not saved
+	stream->set_directory(test_dir.get_path());
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait(0)->has_failed());
+	tester.restart_stream();
+	tester.load_block();
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait(0)->has_failed());
+
+	// A save in progress is not a failure
+	tester.edit(3);
+	tester.block_io();
+	Ref<VoxelSaveCompletionTracker> tracker = tester.save_modified_blocks_with_tracker(1);
+	ZN_TEST_ASSERT(!tracker->has_failed());
+	tester.release_io();
+	tester.wait_for_tracker(**tracker);
+	ZN_TEST_ASSERT(!tracker->has_failed());
+	ZN_TEST_ASSERT(get_saved_voxel(**stream) == 3);
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
+
+	// Failures don't follow the terrain to another stream
+	Ref<VoxelStreamRegionFiles> failing_stream;
+	failing_stream.instantiate();
+	tester.set_stream(failing_stream);
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
+	tester.load_block();
+	tester.edit(4);
+	tracker = tester.save_modified_blocks_and_wait();
+	ZN_TEST_ASSERT(tracker->has_failed());
+	Ref<VoxelStreamMemory> other_stream;
+	other_stream.instantiate();
+	tester.set_stream(other_stream);
+	ZN_TEST_ASSERT(tracker->has_failed());
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
+}
+
+// Restarting the terrain does not cancel its pending saves
+void test_voxel_terrain_older_save_after_restart_does_not_overwrite_newer() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	Ref<VoxelStreamMemory> stream;
+	stream.instantiate();
+	TerrainTester tester(*tree, stream);
+
+	SaveBlockDataTask *older_save = tester.create_save_task(create_block(1), false);
+	tester.restart_stream();
+	tester.load_block();
+	tester.edit(2);
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait()->has_failed());
+	ZN_TEST_ASSERT(get_saved_voxel(**stream) == 2);
+
+	VoxelEngine::get_singleton().push_async_io_task(older_save);
+	tester.wait_for_io();
+	ZN_TEST_ASSERT(get_saved_voxel(**stream) == 2);
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
+}
+
+void test_voxel_terrain_generator_output_does_not_overwrite_edit() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const int generated_value = 7;
+	Ref<VoxelStreamMemory> stream;
+	stream.instantiate();
+	{
+		TerrainTester tester(*tree, stream);
+
+		// It is saved if there is nothing else
+		tester.save_generator_output(generated_value);
+		tester.wait_for_io();
+		ZN_TEST_ASSERT(get_saved_voxel(**stream) == generated_value);
+	}
+	// In any order. An edit can be pending when the block is generated, if the terrain restarted meanwhile.
+	for (int edit_first = 0; edit_first < 2; ++edit_first) {
+		stream.instantiate();
+		TerrainTester tester(*tree, stream);
+		tester.edit(1);
+		tester.block_io();
+		if (edit_first == 1) {
+			tester.save_modified_blocks();
+			tester.save_generator_output(generated_value);
+		} else {
+			tester.save_generator_output(generated_value);
+			tester.save_modified_blocks();
+		}
+		tester.release_io();
+		tester.wait_for_io();
+		ZN_TEST_ASSERT(get_saved_voxel(**stream) == 1);
+
+		// The edit was saved between the attempt to load the block and the end of its generation
+		tester.save_generator_output(generated_value);
+		tester.wait_for_io();
+		ZN_TEST_ASSERT(get_saved_voxel(**stream) == 1);
+	}
+}
+
+void test_voxel_terrain_generator_output_does_not_change_failures() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const int generated_value = 7;
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	// Every save fails because there is no directory to write to
+	Ref<VoxelStreamRegionFiles> stream;
+	stream.instantiate();
+	TerrainTester tester(*tree, stream);
+
+	// It can be generated again, so nothing is lost
+	tester.save_generator_output(generated_value);
+	tester.wait_for_io();
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
+
+	// Saving it does not save an edit that failed before
+	tester.edit(1);
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+	stream->set_directory(test_dir.get_path());
+	tester.save_generator_output(generated_value);
+	tester.wait_for_io();
+	ZN_TEST_ASSERT(get_saved_voxel(**stream) == generated_value);
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait(0)->has_failed());
+}
+
+void test_voxel_terrain_save_without_voxels_fails() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	Ref<VoxelStreamMemory> stream;
+	stream.instantiate();
+	TerrainTester tester(*tree, stream);
+
+	VoxelEngine::get_singleton().push_async_io_task(tester.create_save_task(nullptr, false));
+	tester.wait_for_io();
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait(0)->has_failed());
+}
+
+void test_voxel_lod_terrain_older_save_does_not_overwrite_newer() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	Ref<VoxelStreamMemory> stream;
+	stream.instantiate();
+	LodTerrainTester tester(*tree, stream);
+
+	tester.block_io();
+	const int last_version = 5;
+	for (int version = 1; version <= last_version; ++version) {
+		tester.edit_and_save(version);
+	}
+	tester.release_io();
+	tester.wait_for_io();
+	ZN_TEST_ASSERT(get_saved_voxel(**stream) == last_version);
+}
+
+#ifdef VOXEL_ENABLE_INSTANCER
+
+void test_older_instances_save_does_not_overwrite_newer() {
+	Ref<VoxelStreamMemory> stream;
+	stream.instantiate();
+	std::shared_ptr<StreamingDependency> streaming_dependency;
+	StreamingDependency::reset(streaming_dependency, stream, Ref<VoxelGenerator>());
+	IOTester tester;
+
+	tester.block_io();
+	const unsigned int last_version = 5;
+	for (unsigned int version = 1; version <= last_version; ++version) {
+		UniquePtr<InstanceBlockData> instances = make_unique_instance<InstanceBlockData>();
+		instances->position_range = 16;
+		// The number of layers tells which version it is
+		instances->layers.resize(version);
+		VoxelEngine::get_singleton().push_async_io_task(ZN_NEW(
+				SaveBlockDataTask(VolumeID(), Vector3i(), 0, std::move(instances), streaming_dependency, nullptr, false)
+		));
+	}
+	tester.release_io();
+	tester.wait_for_io();
+
+	VoxelStream::InstancesQueryData q{ nullptr, Vector3i(), 0, VoxelStream::RESULT_ERROR };
+	stream->load_instance_blocks(Span<VoxelStream::InstancesQueryData>(&q, 1));
+	ZN_TEST_ASSERT(q.data != nullptr);
+	ZN_TEST_ASSERT(q.data->layers.size() == last_version);
+	ZN_TEST_ASSERT(!streaming_dependency->save_tracker->has_failures());
+}
+
+#endif // VOXEL_ENABLE_INSTANCER
+
+#ifdef VOXEL_ENABLE_SQLITE
+
+void test_voxel_terrain_failed_flush_is_reported() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String database_path = test_dir.get_path().path_join("database.sqlite");
+
+	Ref<VoxelStreamSQLite> stream;
+	stream.instantiate();
+	stream->set_database_path(database_path);
+	TerrainTester tester(*tree, stream);
+
+	// The block goes in the cache of the stream, but the database can't be written while another connection locks it
+	sqlite::Connection other_connection;
+	const StdString std_database_path = zylann::godot::to_std_string(database_path);
+	ZN_TEST_ASSERT(other_connection.open(std_database_path.c_str(), sqlite::BlockLocation::FORMAT_STRING_CSD));
+	ZN_TEST_ASSERT(other_connection.begin_transaction());
+	const uint8_t other_data[1] = { 42 };
+	ZN_TEST_ASSERT(other_connection.save_block(
+			sqlite::BlockLocation{ Vector3i(1000, 0, 0), 0 },
+			Span<const uint8_t>(other_data, 1),
+			sqlite::Connection::VOXELS
+	));
+
+	tester.edit(1);
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+	ZN_TEST_ASSERT(bool(stream->call("try_flush")) == false);
+
+	// The block is still in the cache, so it is written when the stream flushes again
+	ZN_TEST_ASSERT(other_connection.rollback_transaction());
+	ZN_TEST_ASSERT(bool(stream->call("try_flush")));
+
+	// Read the database while the first stream still exists, so its destructor can't be what wrote the block
+	Ref<VoxelStreamSQLite> stream2;
+	stream2.instantiate();
+	stream2->set_database_path(database_path);
+	ZN_TEST_ASSERT(get_saved_voxel(**stream2) == 1);
+
+	tester.edit(2);
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait()->has_failed());
+	ZN_TEST_ASSERT(get_saved_voxel(**stream2) == 2);
+}
+
+#endif // VOXEL_ENABLE_SQLITE
+
+// The light of a block being saved may still be written by a lighting task, so it must not be copied when the block is
+// loaded again. The block must be lit again instead.
+void test_voxel_terrain_reload_while_saving_with_light() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const uint8_t lamp_level = 14;
+	Ref<VoxelBlockyLibrary> library;
+	library.instantiate();
+	Ref<VoxelBlockyModelEmpty> air;
+	air.instantiate();
+	library->add_model(air);
+	Ref<VoxelBlockyModelEmpty> lamp;
+	lamp.instantiate();
+	lamp->set_light_emission(lamp_level);
+	const int lamp_id = library->add_model(lamp);
+	library->bake();
+	Ref<VoxelMesherBlocky> mesher;
+	mesher.instantiate();
+	mesher->set_library(library);
+
+	Ref<VoxelStreamMemory> stream;
+	stream.instantiate();
+	TerrainTester tester(*tree, stream, mesher);
+
+	const Vector3i near_position = EDIT_POSITION + Vector3i(3, 0, 0);
+	const Vector3i far_position = EDIT_POSITION + Vector3i(9, 9, 9);
+	const uint8_t near_light = light::pack(light::MAX_LEVEL, lamp_level - 3);
+	const uint8_t far_light = light::pack(light::MAX_LEVEL, 0);
+	const String metadata = "metadata";
+
+	tester.edit(lamp_id);
+	tester.set_metadata(metadata);
+	tester.wait_for_light();
+	ZN_TEST_ASSERT(tester.get_light(near_position) == near_light);
+	ZN_TEST_ASSERT(tester.get_light(far_position) == far_light);
+
+	// The block can only come from the pending save, and can't be lit until threads are released
+	tester.block_all_threads();
+	tester.unload_block();
+	tester.request_block();
+	tester.load_block();
+	ZN_TEST_ASSERT(get_saved_voxel(**stream) == -1);
+	ZN_TEST_ASSERT(tester.get_voxel() == lamp_id);
+	ZN_TEST_ASSERT(tester.get_metadata() == Variant(metadata));
+	ZN_TEST_ASSERT(tester.get_light(near_position) == 0);
+	ZN_TEST_ASSERT(tester.get_light(far_position) == 0);
+
+	tester.release_threads();
+	tester.release_io();
+	tester.wait_for_light();
+	ZN_TEST_ASSERT(tester.get_voxel() == lamp_id);
+	ZN_TEST_ASSERT(tester.get_metadata() == Variant(metadata));
+	ZN_TEST_ASSERT(tester.get_light(near_position) == near_light);
+	ZN_TEST_ASSERT(tester.get_light(far_position) == far_light);
 }
 
 } // namespace zylann::voxel::tests

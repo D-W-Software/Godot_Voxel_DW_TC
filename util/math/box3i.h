@@ -31,6 +31,16 @@ public:
 		return Box3i(p_min, p_max - p_min);
 	}
 
+	// Boxes made with `from_min_max_clamped` stay within this distance of the origin on every axis. It is larger than
+	// any volume, and leaves room to pad the box and to compute its size and end without overflow.
+	static constexpr int MAX_CLAMPED_COORDINATE = (1 << 30) - 1024;
+
+	// Same as `from_min_max`, for coordinates that can be anywhere in the range of integers. max is exclusive
+	static inline Box3i from_min_max_clamped(Vector3i p_min, Vector3i p_max) {
+		const Vector3i lim(MAX_CLAMPED_COORDINATE, MAX_CLAMPED_COORDINATE, MAX_CLAMPED_COORDINATE);
+		return from_min_max(math::clamp(p_min, -lim, lim), math::clamp(p_max, -lim, lim));
+	}
+
 	static inline Box3i get_bounding_box(Box3i a, Box3i b) {
 		Box3i box;
 
@@ -299,11 +309,13 @@ public:
 	}
 
 	static inline void clip_range(int &pos, int &size, int lim_pos, int lim_size) {
-		int max_pos = pos + size;
-		int lim_max_pos = lim_pos + lim_size;
+		const int lim_max_pos = lim_pos + lim_size;
+		// The end of large ranges does not fit in 32 bits
+		const int64_t end = static_cast<int64_t>(pos) + static_cast<int64_t>(size);
 
 		pos = math::clamp(pos, lim_pos, lim_max_pos);
-		max_pos = math::clamp(max_pos, lim_pos, lim_max_pos);
+		const int max_pos =
+				static_cast<int>(math::clamp(end, static_cast<int64_t>(lim_pos), static_cast<int64_t>(lim_max_pos)));
 
 		size = max_pos - pos;
 		if (size < 0) {

@@ -17,7 +17,6 @@
 #include "mesh_block_visibility.h"
 #include "voxel_mesh_block_vt.h"
 #include "voxel_terrain_multiplayer_synchronizer.h"
-#include <atomic>
 
 #ifdef TOOLS_ENABLED
 #include "../../util/godot/debug_renderer.h"
@@ -106,9 +105,14 @@ public:
 	void set_automatic_loading_enabled(bool enable);
 	bool is_automatic_loading_enabled() const;
 
+	// Fork patch: whether light uses the surface heights of the generator (see `VoxelGenerator::get_surface_heights`).
+	void set_light_surface_heights_enabled(bool enable);
+	bool is_light_surface_heights_enabled() const;
+
 	// Fork patch: block light and sky light, computed on voxel threads (see storage/voxel_light.h).
 	void set_light_enabled(bool enable);
 	bool is_light_enabled() const;
+	bool may_light_be_written() const;
 
 	// Fork patch: hides mesh blocks the camera cannot see through open space (see mesh_block_visibility.h).
 	void set_occlusion_culling_enabled(bool enable);
@@ -270,6 +274,7 @@ private:
 	void unload_mesh_block(Vector3i bpos);
 	// Fork patch: unloads queued by viewer box changes, processed under a time budget
 	void process_queued_unloads();
+	void emit_queued_mesh_block_exited_signals();
 	void flush_queued_data_block_unloaded(Vector3i bpos);
 	// void make_data_block_dirty(Vector3i bpos);
 	void try_schedule_mesh_update(VoxelMeshBlockVT &block);
@@ -291,7 +296,7 @@ private:
 
 	// Fork patch: occlusion culling
 	void process_occlusion_culling();
-	bool get_occlusion_culling_camera_position(Vector3 &out_position) const;
+	bool get_occlusion_culling_viewpoint(Vector3 &out_position) const;
 	void set_all_mesh_blocks_occlusion_visible();
 	void update_mesh_block_visibility(VoxelMeshBlockVT &block) const;
 	void update_occlusion_culling_block(const Vector3i bpos, const uint16_t connectivity_mask);
@@ -403,6 +408,9 @@ private:
 	// away, and their mesh, collider and block are freed from here, unless they are viewed again first.
 	StdVector<Vector3i> _mesh_blocks_to_unload;
 	unsigned int _mesh_blocks_to_unload_begin = 0;
+	// Loaded mesh blocks that lost their last viewer in the current update of viewers. `mesh_block_exited` is emitted
+	// at the end of that update, because handlers could change what it iterates.
+	StdVector<Vector3i> _mesh_blocks_exited_signals;
 	// Data blocks unloaded whose `block_unloaded` signal is not emitted yet. The set holds the positions still due, so
 	// a block loaded again first gets its `block_unloaded` before its `block_loaded`.
 	StdVector<Vector3i> _data_blocks_unloaded_signals;
@@ -417,12 +425,9 @@ private:
 	// If saving fails, they stay here so the newest version is not lost as long as the terrain exists.
 	struct SavingBlock {
 		std::shared_ptr<VoxelBuffer> voxels;
-		// Shared with the saving tasks of the block
-		std::shared_ptr<std::atomic_uint64_t> written_version;
-		uint64_t version = 0;
+		uint64_t save_id = 0;
 	};
 	StdUnorderedMap<Vector3i, SavingBlock> _saving_blocks;
-	uint64_t _last_saving_version = 0;
 	// List of data blocks that will be used to simulate a loading response on the next process call.
 	struct QuickReloadingBlock {
 		std::shared_ptr<VoxelBuffer> voxels;
@@ -470,6 +475,7 @@ private:
 		Box3i footprint;
 		StdVector<uint32_t> edits_to_mesh;
 	};
+	bool _light_surface_heights_enabled = true;
 	bool _light_enabled = false;
 	// Light properties of the library's models, and the bake they come from (see `blocky::BakedLibrary::bake_id`)
 	light::LightTable _light_table;
@@ -485,13 +491,17 @@ private:
 
 	// Fork patch: occlusion culling. The grid is rebuilt from the mesh blocks when marked dirty, moved when the camera
 	// enters other blocks, and kept up to date block by block otherwise (`update_occlusion_culling_block`). The flood
-	// runs again when the blocks around the camera change, or, when blocks were removed or lost connections, after
+	// runs again when the blocks around the camera change, or, when blocks were added or lost connections, after
 	// 20 times the duration of the last flood, and at most `OCCLUSION_CULLING_STALE_FLOOD_INTERVAL_USEC` later.
 	static constexpr uint64_t OCCLUSION_CULLING_STALE_FLOOD_INTERVAL_USEC = 250000;
 	bool _occlusion_culling_enabled = false;
 	bool _occlusion_culling_keep_shadows = true;
 	bool _occlusion_culling_dirty = true;
 	bool _occlusion_culling_has_prev_camera_position = false;
+	// Some mesh blocks may be hidden
+	bool _occlusion_culling_active = false;
+	// The camera is not in a mesh block, so every block is shown
+	bool _occlusion_culling_show_all = false;
 	NodePath _occlusion_culling_camera_path;
 	Vector3 _occlusion_culling_prev_camera_position;
 	Vector3i _occlusion_culling_seed_min;

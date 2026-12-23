@@ -5,7 +5,6 @@
 #include "../engine/streaming_dependency.h"
 #include "../util/memory/memory.h"
 #include "../util/tasks/threaded_task.h"
-#include <atomic>
 
 namespace zylann {
 
@@ -16,9 +15,10 @@ namespace voxel {
 class SaveBlockDataTask : public IThreadedTask {
 public:
 	// For saving voxels only.
-	// Several saves of the same block can be pending, and they may not run in the order they were scheduled. To prevent
-	// an old version from overwriting a newer one, they can share `p_written_version` (the last version written to the
-	// stream) and be given an increasing `p_version`. The version is returned with the result.
+	// Several saves of the same block can be pending, and they may not run in the order they were scheduled. An older
+	// one does not overwrite a newer one, see `BlockSaveTracker`. Newer means that this constructor was called later.
+	// Output of a generator never overwrites a block that is already in the stream, and failing to save it is not
+	// reported as a failure of the terrain, because it can be generated again.
 	SaveBlockDataTask(
 			VolumeID p_volume_id,
 			Vector3i p_block_pos,
@@ -27,8 +27,7 @@ public:
 			std::shared_ptr<StreamingDependency> p_stream_dependency,
 			std::shared_ptr<AsyncDependencyTracker> p_tracker,
 			bool flush_on_last_tracked_task,
-			std::shared_ptr<std::atomic_uint64_t> p_written_version = nullptr,
-			uint64_t p_version = 0
+			bool p_is_generator_output = false
 	);
 
 #ifdef VOXEL_ENABLE_INSTANCER
@@ -55,9 +54,16 @@ public:
 	bool is_cancelled() override;
 	void apply_result() override;
 
+	// Identifies this save, and is returned with the result. It is 0 for the output of a generator.
+	uint64_t get_save_id() const {
+		return _save_id;
+	}
+
 	static int debug_get_running_count();
 
 private:
+	bool should_write(VoxelStream &stream);
+
 	std::shared_ptr<VoxelBuffer> _voxels;
 #ifdef VOXEL_ENABLE_INSTANCER
 	UniquePtr<InstanceBlockData> _instances;
@@ -69,10 +75,10 @@ private:
 	bool _save_instances = false;
 	bool _save_voxels = false;
 	bool _flush_on_last_tracked_task = false;
-	bool _voxels_save_failed = false;
-	uint64_t _version = 0;
-	// Optional, can be null
-	std::shared_ptr<std::atomic_uint64_t> _written_version;
+	bool _save_failed = false;
+	bool _is_generator_output = false;
+	// Given by `BlockSaveTracker`
+	uint64_t _save_id = 0;
 	std::shared_ptr<StreamingDependency> _stream_dependency;
 	// Optional tracking, can be null
 	std::shared_ptr<AsyncDependencyTracker> _tracker;

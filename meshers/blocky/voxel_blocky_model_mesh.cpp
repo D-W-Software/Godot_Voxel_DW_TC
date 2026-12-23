@@ -13,6 +13,7 @@
 #include "../../util/string/format.h"
 #include "blocky_material_indexer.h"
 #include "blocky_model_baking_context.h"
+#include "blocky_tangents.h"
 #include "voxel_blocky_library.h"
 #include "voxel_blocky_model_empty.h"
 
@@ -37,47 +38,57 @@ void VoxelBlockyModelMesh::set_mesh(Ref<Mesh> mesh) {
 
 namespace {
 
-#ifdef TOOLS_ENABLED
-// Generate tangents based on UVs (won't be as good as properly imported tangents)
-PackedFloat32Array generate_tangents_from_uvs(
+PackedFloat32Array generate_packed_tangents(
 		const PackedVector3Array &positions,
 		const PackedVector3Array &normals,
 		const PackedVector2Array &uvs,
 		const PackedInt32Array &indices
 ) {
-	PackedFloat32Array tangents;
-	tangents.resize(positions.size() * 4);
-
-	FixedArray<Vector3f, 3> tri_positions;
-
-	for (int i = 0; i < indices.size(); i += 3) {
-		tri_positions[0] = to_vec3f(positions[indices[i]]);
-		tri_positions[1] = to_vec3f(positions[indices[i + 1]]);
-		tri_positions[2] = to_vec3f(positions[indices[i + 2]]);
-
-		FixedArray<float, 4> tangent;
-
-		const Vector2f delta_uv1 = to_vec2f(uvs[indices[i + 1]] - uvs[indices[i]]);
-		const Vector2f delta_uv2 = to_vec2f(uvs[indices[i + 2]] - uvs[indices[i]]);
-		const Vector3f delta_pos1 = tri_positions[1] - tri_positions[0];
-		const Vector3f delta_pos2 = tri_positions[2] - tri_positions[0];
-		const float r = 1.0f / (delta_uv1[0] * delta_uv2[1] - delta_uv1[1] * delta_uv2[0]);
-		const Vector3f t = (delta_pos1 * delta_uv2[1] - delta_pos2 * delta_uv1[1]) * r;
-		const Vector3f bt = (delta_pos2 * delta_uv1[0] - delta_pos1 * delta_uv2[0]) * r;
-		tangent[0] = t[0];
-		tangent[1] = t[1];
-		tangent[2] = t[2];
-		tangent[3] = (math::dot(bt, math::cross(to_vec3f(normals[indices[i]]), t))) < 0 ? -1.0f : 1.0f;
-
-		tangents.append(tangent[0]);
-		tangents.append(tangent[1]);
-		tangents.append(tangent[2]);
-		tangents.append(tangent[3]);
+	StdVector<Vector3f> positions_f;
+	StdVector<Vector3f> normals_f;
+	StdVector<Vector2f> uvs_f;
+	for (const Vector3 position : to_span(positions)) {
+		positions_f.push_back(to_vec3f(position));
+	}
+	for (const Vector3 normal : to_span(normals)) {
+		normals_f.push_back(to_vec3f(normal));
+	}
+	for (const Vector2 uv : to_span(uvs)) {
+		uvs_f.push_back(to_vec2f(uv));
 	}
 
-	return tangents;
+	StdVector<float> tangents;
+	blocky::generate_tangents_from_uvs(
+			to_span_const(positions_f), to_span_const(normals_f), to_span_const(uvs_f), to_span(indices), tangents
+	);
+
+	PackedFloat32Array packed_tangents;
+	zylann::godot::copy_to(packed_tangents, to_span_const(tangents));
+	return packed_tangents;
 }
-#endif
+
+// When a mesh is created with normals but no tangents, Godot 4.3 and later add placeholder tangents that only depend on
+// the normal and don't follow UVs. This tells if tangents are those. Not recognized: placeholders of Godot 4.2, which
+// used another formula, and those that were rotated or merged with other tangents afterwards.
+bool are_placeholder_tangents(Span<const Vector3> normals, Span<const float> tangents) {
+	if (tangents.size() != normals.size() * 4) {
+		return false;
+	}
+	for (unsigned int i = 0; i < normals.size(); ++i) {
+		const Vector3f normal = math::normalized(to_vec3f(normals[i]));
+		// Same formula as in the `RenderingServer` of Godot 4.3 and later
+		const Vector3f cross = math::cross(Vector3f(normal.z, -normal.x, normal.y), normal);
+		if (math::length_squared(cross) < 0.0025f) {
+			// Not precise enough to tell, because meshes store normals and tangents with a low precision
+			continue;
+		}
+		const Vector3f tangent(tangents[i * 4], tangents[i * 4 + 1], tangents[i * 4 + 2]);
+		if (tangents[i * 4 + 3] < 0.f || math::distance_squared(tangent, math::normalized(cross)) > 0.0001f) {
+			return false;
+		}
+	}
+	return true;
+}
 
 void add(Span<Vector3> vectors, Vector3 rhs) {
 	for (Vector3 &v : vectors) {
@@ -275,6 +286,11 @@ void bake_mesh_geometry(
 		// ZN_ASSERT_CONTINUE(positions.size() == uvs.size());
 		// ZN_ASSERT_CONTINUE(positions.size() == tangents.size() * 4);
 
+		// Generate tangents instead of using placeholders. Not possible without UVs, any direction is fine then.
+		if (bake_tangents && uvs.size() != 0 && are_placeholder_tangents(to_span(normals), to_span(tangents))) {
+			tangents = PackedFloat32Array();
+		}
+
 		if (ortho_rotation != math::ORTHOGONAL_BASIS_IDENTITY_INDEX) {
 			// Move mesh to origin for easier rotation, since the baked mesh spans 0..1 instead of -0.5..0.5
 			// Note: the source mesh won't be modified due to CoW
@@ -319,7 +335,6 @@ void bake_mesh_geometry(
 			}
 		};
 
-#ifdef TOOLS_ENABLED
 		const bool tangents_empty = (tangents.size() == 0);
 		if (tangents_empty && bake_tangents) {
 			if (uvs.size() == 0) {
@@ -332,16 +347,16 @@ void bake_mesh_geometry(
 				);
 				continue;
 			}
-			ZN_PRINT_WARNING(
-					format("Voxel model does not have tangents. They will be generated."
+			ZN_PRINT_VERBOSE(
+					format("Voxel model does not have tangents. They will be generated. "
 						   "You should consider providing a mesh with tangents, or at least UVs and normals, "
 						   "or turn off tangents baking in {}.",
 						   ZN_CLASS_NAME_C(VoxelBlockyLibrary))
 			);
 
-			tangents = generate_tangents_from_uvs(positions, normals, uvs, indices);
+			ZN_ASSERT_CONTINUE(uvs.size() == positions.size());
+			tangents = generate_packed_tangents(positions, normals, uvs, indices);
 		}
-#endif
 
 		if (uvs.size() == 0) {
 			// TODO Properly generate UVs if there arent any

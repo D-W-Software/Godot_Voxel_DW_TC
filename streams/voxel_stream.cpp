@@ -88,8 +88,9 @@ Box3i VoxelStream::get_supported_block_range() const {
 	);
 }
 
-void VoxelStream::flush() {
+bool VoxelStream::flush() {
 	// Can be implemented in subclasses
+	return true;
 }
 
 void VoxelStream::set_compression_mode(const godot::VoxelBlockSerializer::Compression mode) {
@@ -135,6 +136,11 @@ Vector3 VoxelStream::_b_get_block_size() const {
 	return Vector3iUtil::create(1 << get_block_size_po2());
 }
 
+// `flush` keeps returning nothing in the script API, so scripts that have a method with this name still compile
+void VoxelStream::_b_flush() {
+	flush();
+}
+
 void VoxelStream::_bind_methods() {
 	ClassDB::bind_method(
 			D_METHOD("load_voxel_block", "out_buffer", "block_position", "lod_index"), &VoxelStream::_b_load_voxel_block
@@ -149,7 +155,8 @@ void VoxelStream::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("get_block_size"), &VoxelStream::_b_get_block_size);
 
-	ClassDB::bind_method(D_METHOD("flush"), &VoxelStream::flush);
+	ClassDB::bind_method(D_METHOD("flush"), &VoxelStream::_b_flush);
+	ClassDB::bind_method(D_METHOD("try_flush"), &VoxelStream::flush);
 
 	ClassDB::bind_method(D_METHOD("get_compression_mode"), &VoxelStream::get_compression_mode);
 	ClassDB::bind_method(D_METHOD("set_compression_mode", "mode"), &VoxelStream::set_compression_mode);

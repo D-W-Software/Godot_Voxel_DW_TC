@@ -169,10 +169,11 @@ struct TransactionScope {
 // How long a connection waits for a lock held by another connection before giving up with SQLITE_BUSY.
 // Several connections of the same stream can be open on the same file at once (see VoxelStreamSQLite's connection
 // pool), so they do contend: a background streaming thread loading blocks, and a `flush()` called from game code,
-// for example. Transactions here are bounded (a cache flush writes at most VoxelStreamSQLite::CACHE_SIZE blocks), so
-// realistic waits are much shorter than this; the timeout is a safety net rather than an expected cost. It is kept
-// modest because `flush()` is callable from the main thread, where a long block would be a visible freeze, and
-// because exceeding it is no longer fatal: callers recover the connection with `rollback_transaction`.
+// for example. Transactions here are short (a cache flush usually writes about VoxelStreamSQLite::CACHE_SIZE blocks,
+// and more only after previous flushes failed), so realistic waits are much shorter than this; the timeout is a safety
+// net rather than an expected cost. It is kept modest because `flush()` is callable from the main thread, where a long
+// block would be a visible freeze, and because exceeding it is no longer fatal: callers recover the connection with
+// `rollback_transaction`.
 const int TRANSACTION_BUSY_TIMEOUT_MS = 1000;
 
 static bool prepare(sqlite3 *db, sqlite3_stmt **s, const char *sql) {
@@ -461,6 +462,10 @@ bool Connection::rollback_transaction() {
 	return true;
 }
 
+bool Connection::can_continue_transaction() const {
+	return sqlite3_get_autocommit(_db) == 0 && sqlite3_errcode(_db) != SQLITE_BUSY;
+}
+
 bool Connection::save_block(const BlockLocation loc, const Span<const uint8_t> block_data, const BlockType type) {
 	ZN_PROFILE_SCOPE();
 
@@ -504,6 +509,8 @@ bool Connection::save_block(const BlockLocation loc, const Span<const uint8_t> b
 	rc = sqlite3_step(update_block_statement);
 	if (rc != SQLITE_DONE) {
 		ERR_PRINT(sqlite3_errmsg(db));
+		// Otherwise the reset before saving the next block would report this error again, and that block would fail
+		sqlite3_reset(update_block_statement);
 		return false;
 	}
 

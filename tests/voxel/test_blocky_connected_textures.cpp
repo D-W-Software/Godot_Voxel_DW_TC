@@ -7,6 +7,7 @@
 #include "../../storage/voxel_buffer.h"
 #include "../../storage/voxel_light.h"
 #include "../../util/godot/classes/array_mesh.h"
+#include "../../util/godot/classes/standard_material_3d.h"
 #include "../../util/godot/core/packed_arrays.h"
 #include "../../util/math/conv.h"
 #include "../../util/math/ortho_basis.h"
@@ -179,7 +180,7 @@ bool has_same_shading(const Sample &a, const Sample &b) {
 			math::distance_squared(a.tangent, b.tangent) < 0.0001f && is_near(a.tangent_sign, b.tangent_sign);
 }
 
-// Mesh with all its surfaces merged, with triangles grouped by voxel side
+// Mesh with its surfaces merged, with triangles grouped by voxel side
 struct TestMesh {
 	struct Vertex {
 		Vector3f position;
@@ -252,12 +253,21 @@ struct TestMesh {
 	}
 };
 
-TestMesh make_test_mesh(const VoxelMesher::Output &output, const Vector3i padded_size) {
+constexpr int ALL_MATERIALS = -1;
+
+TestMesh make_test_mesh(
+		const VoxelMesher::Output &output,
+		const Vector3i padded_size,
+		const int material_index = ALL_MATERIALS
+) {
 	TestMesh mesh;
 	mesh.size = padded_size - Vector3i(2, 2, 2);
 	mesh.sides.resize(Vector3iUtil::get_volume_u64(mesh.size) * Cube::SIDE_COUNT);
 
 	for (const VoxelMesher::Output::Surface &surface : output.surfaces) {
+		if (material_index != ALL_MATERIALS && int(surface.material_index) != material_index) {
+			continue;
+		}
 		const PackedVector3Array positions = surface.arrays[Mesh::ARRAY_VERTEX];
 		const PackedVector3Array normals = surface.arrays[Mesh::ARRAY_NORMAL];
 		const PackedVector2Array uvs = surface.arrays[Mesh::ARRAY_TEX_UV];
@@ -409,20 +419,13 @@ struct TestLibraries {
 	}
 };
 
-// Builds a mesh and checks all of its sides. All voxels must be full cubes. Returns how many sides were split.
-unsigned int check_mesh(const VoxelBuffer &voxels, const TestLibraries &libraries, const MeshingOptions options) {
-	VoxelMesher::Output output;
-	build_mesh(output, voxels, libraries.library, options);
-	VoxelMesher::Output reference_output;
-	build_mesh(reference_output, voxels, libraries.reference_library, options);
-
-	ZN_TEST_ASSERT(output.collision_surface.positions.size() > 0);
-	ZN_TEST_ASSERT(output.collision_surface.positions == reference_output.collision_surface.positions);
-	ZN_TEST_ASSERT(output.collision_surface.indices == reference_output.collision_surface.indices);
-
-	const TestMesh mesh = make_test_mesh(output, voxels.get_size());
-	const TestMesh reference_mesh = make_test_mesh(reference_output, voxels.get_size());
-
+// Checks all sides of a mesh. All voxels must be full cubes. Returns how many sides were split.
+unsigned int check_mesh_sides(
+		const TestMesh &mesh,
+		const TestMesh &reference_mesh,
+		const VoxelBuffer &voxels,
+		const TestLibraries &libraries
+) {
 	unsigned int split_count = 0;
 	Vector3i pos;
 	for (pos.z = 0; pos.z < mesh.size.z; ++pos.z) {
@@ -461,6 +464,22 @@ unsigned int check_mesh(const VoxelBuffer &voxels, const TestLibraries &librarie
 		}
 	}
 	return split_count;
+}
+
+// Builds a mesh and checks all of its sides. All voxels must be full cubes. Returns how many sides were split.
+unsigned int check_mesh(const VoxelBuffer &voxels, const TestLibraries &libraries, const MeshingOptions options) {
+	VoxelMesher::Output output;
+	build_mesh(output, voxels, libraries.library, options);
+	VoxelMesher::Output reference_output;
+	build_mesh(reference_output, voxels, libraries.reference_library, options);
+
+	ZN_TEST_ASSERT(output.collision_surface.positions.size() > 0);
+	ZN_TEST_ASSERT(output.collision_surface.positions == reference_output.collision_surface.positions);
+	ZN_TEST_ASSERT(output.collision_surface.indices == reference_output.collision_surface.indices);
+
+	const TestMesh mesh = make_test_mesh(output, voxels.get_size());
+	const TestMesh reference_mesh = make_test_mesh(reference_output, voxels.get_size());
+	return check_mesh_sides(mesh, reference_mesh, voxels, libraries);
 }
 
 struct Pattern {
@@ -662,6 +681,55 @@ Ref<ArrayMesh> make_shuffled_cube_mesh() {
 	return mesh;
 }
 
+// Full cube with a base in its first surface and an overlay in the second one, in the same planes, with other tiles.
+// The base can have no geometry on one side.
+Ref<VoxelBlockyModelMesh> make_overlay_model(
+		const Ref<Material> &base_material,
+		const Ref<Material> &overlay_material,
+		const int side_without_base
+) {
+	Array base_arrays = make_cube(Vector2i(0, 0), 0)->get_preview_mesh()->surface_get_arrays(0);
+	const Array overlay_arrays = make_cube(Vector2i(0, 8), 0)->get_preview_mesh()->surface_get_arrays(0);
+
+	const PackedInt32Array indices = base_arrays[Mesh::ARRAY_INDEX];
+	ZN_TEST_ASSERT(indices.size() == 6 * Cube::SIDE_COUNT);
+	PackedInt32Array base_indices;
+	for (int i = 0; i < indices.size(); ++i) {
+		if (i / 6 != side_without_base) {
+			base_indices.push_back(indices[i]);
+		}
+	}
+	base_arrays[Mesh::ARRAY_INDEX] = base_indices;
+
+	Ref<ArrayMesh> mesh;
+	mesh.instantiate();
+	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, base_arrays);
+	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, overlay_arrays);
+	mesh->surface_set_material(0, base_material);
+	mesh->surface_set_material(1, overlay_material);
+
+	Ref<VoxelBlockyModelMesh> model;
+	model.instantiate();
+	model->set_mesh(mesh);
+	set_connections(**model, GROUP_A);
+	return model;
+}
+
+// Sides of two surfaces in the same plane must be made of the same triangles, otherwise they could flicker
+bool has_same_triangles(const TestMesh &a, const TestMesh &b, const Vector3i pos, const unsigned int side) {
+	const StdVector<int> &indices_a = a.get_side(pos, side);
+	const StdVector<int> &indices_b = b.get_side(pos, side);
+	if (indices_a.size() != indices_b.size()) {
+		return false;
+	}
+	for (unsigned int i = 0; i < indices_a.size(); ++i) {
+		if (a.vertices[indices_a[i]].position != b.vertices[indices_b[i]].position) {
+			return false;
+		}
+	}
+	return true;
+}
+
 } // namespace
 
 void test_blocky_connected_textures_patterns() {
@@ -799,6 +867,99 @@ void test_blocky_connected_textures_mesh_models() {
 		options.occlusion = true;
 		options.light = true;
 		ZN_TEST_ASSERT(check_mesh(voxels, TestLibraries(models), options) > 0);
+	}
+}
+
+void test_blocky_connected_textures_overlay() {
+	const int side_without_base = Cube::SIDE_POSITIVE_Y;
+	const Vector3i center(1, 1, 1);
+	const Vector3i padded_center(2, 2, 2);
+
+	Ref<StandardMaterial3D> base_material;
+	base_material.instantiate();
+	Ref<StandardMaterial3D> overlay_material;
+	overlay_material.instantiate();
+
+	StdVector<Ref<VoxelBlockyModel>> models = make_test_models();
+	models[CUBE_A] = make_overlay_model(base_material, overlay_material, -1);
+	models[OTHER_CUBE_A] = make_overlay_model(base_material, overlay_material, side_without_base);
+	const TestLibraries libraries(models);
+
+	const blocky::BakedLibrary &baked_library = libraries.library->get_baked_data();
+	const blocky::BakedModel::Model &baked_model = baked_library.models[CUBE_A].model;
+	ZN_TEST_ASSERT(baked_model.surface_count == 2);
+	const int base_index = baked_model.surfaces[0].material_id;
+	const int overlay_index = baked_model.surfaces[1].material_id;
+	ZN_TEST_ASSERT(base_index != overlay_index);
+
+	// Both models, alone and with a neighbor to join. Triangle counts are the ones of the top side.
+	for (const unsigned int id : { CUBE_A, OTHER_CUBE_A }) {
+		for (const bool joined : { false, true }) {
+			VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+			create_voxels(voxels, Vector3i(5, 5, 5), VoxelBuffer::DEPTH_8_BIT);
+			voxels.set_voxel(id, padded_center, VoxelBuffer::CHANNEL_TYPE);
+			if (joined) {
+				voxels.set_voxel(id, padded_center + Vector3i(1, 0, 0), VoxelBuffer::CHANNEL_TYPE);
+			}
+			VoxelMesher::Output output;
+			build_mesh(output, voxels, libraries.library, MeshingOptions());
+			const TestMesh base_mesh = make_test_mesh(output, voxels.get_size(), base_index);
+			const TestMesh overlay_mesh = make_test_mesh(output, voxels.get_size(), overlay_index);
+			const unsigned int top = Cube::SIDE_POSITIVE_Y;
+			const unsigned int expected_count = joined ? 8 : 2;
+			ZN_TEST_ASSERT(overlay_mesh.get_triangle_count(center, top) == expected_count);
+			ZN_TEST_ASSERT(base_mesh.get_triangle_count(center, top) == (id == CUBE_A ? expected_count : 0));
+		}
+	}
+
+	// Check tiles and shading of each surface in various arrangements
+	for (unsigned int options_index = 0; options_index < 4; ++options_index) {
+		VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+		create_voxels(voxels, Vector3i(8, 8, 8), VoxelBuffer::DEPTH_8_BIT);
+		fill_types(voxels, options_index);
+		fill_light(voxels);
+		MeshingOptions options;
+		options.occlusion = (options_index & 1) != 0;
+		options.light = (options_index & 2) != 0;
+
+		VoxelMesher::Output output;
+		build_mesh(output, voxels, libraries.library, options);
+		VoxelMesher::Output reference_output;
+		build_mesh(reference_output, voxels, libraries.reference_library, options);
+		ZN_TEST_ASSERT(output.collision_surface.positions == reference_output.collision_surface.positions);
+		ZN_TEST_ASSERT(output.collision_surface.indices == reference_output.collision_surface.indices);
+
+		const TestMesh base_mesh = make_test_mesh(output, voxels.get_size(), base_index);
+		const TestMesh overlay_mesh = make_test_mesh(output, voxels.get_size(), overlay_index);
+		const TestMesh reference_base_mesh = make_test_mesh(reference_output, voxels.get_size(), base_index);
+		const TestMesh reference_overlay_mesh = make_test_mesh(reference_output, voxels.get_size(), overlay_index);
+		ZN_TEST_ASSERT(check_mesh_sides(base_mesh, reference_base_mesh, voxels, libraries) > 0);
+		ZN_TEST_ASSERT(check_mesh_sides(overlay_mesh, reference_overlay_mesh, voxels, libraries) > 0);
+
+		// How many sides have both surfaces, indexed by side, then whether they are split
+		unsigned int counts[Cube::SIDE_COUNT][2] = {};
+		unsigned int overlay_only_count = 0;
+		Vector3i pos;
+		for (pos.z = 0; pos.z < base_mesh.size.z; ++pos.z) {
+			for (pos.x = 0; pos.x < base_mesh.size.x; ++pos.x) {
+				for (pos.y = 0; pos.y < base_mesh.size.y; ++pos.y) {
+					for (unsigned int side = 0; side < Cube::SIDE_COUNT; ++side) {
+						if (base_mesh.get_triangle_count(pos, side) > 0) {
+							ZN_TEST_ASSERT(has_same_triangles(base_mesh, overlay_mesh, pos, side));
+							++counts[side][base_mesh.get_triangle_count(pos, side) > 2 ? 1 : 0];
+						} else if (overlay_mesh.get_triangle_count(pos, side) > 0) {
+							ZN_TEST_ASSERT(int(side) == side_without_base);
+							++overlay_only_count;
+						}
+					}
+				}
+			}
+		}
+		for (const unsigned int (&side_counts)[2] : counts) {
+			ZN_TEST_ASSERT(side_counts[0] > 0);
+			ZN_TEST_ASSERT(side_counts[1] > 0);
+		}
+		ZN_TEST_ASSERT(overlay_only_count > 0);
 	}
 }
 

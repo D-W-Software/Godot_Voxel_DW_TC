@@ -545,7 +545,7 @@ struct GeneratorSurfaceHint : SurfaceHint {
 	VoxelGenerator *generator = nullptr;
 
 	bool get_surface_heights(Vector2i origin, Vector2i size, Span<int32_t> out_heights) override {
-		return generator->get_surface_heights(origin, size, out_heights);
+		return generator->get_surface_heights(origin, size, 1, out_heights);
 	}
 };
 

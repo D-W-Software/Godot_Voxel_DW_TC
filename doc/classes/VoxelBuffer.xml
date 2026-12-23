@@ -13,7 +13,7 @@
 		<method name="clear">
 			<return type="void" />
 			<description>
-				Erases all contents of the buffer and resets its size to zero. Channel depths and default values are preserved.
+				Erases all contents of the buffer, including metadata, and resets its size to zero. Channel depths and default values are preserved.
 			</description>
 		</method>
 		<method name="clear_voxel_metadata">
@@ -77,7 +77,7 @@
 			<param index="1" name="sy" type="int" />
 			<param index="2" name="sz" type="int" />
 			<description>
-				Clears the buffer and gives it the specified size.
+				Clears the buffer, including metadata, and gives it the specified size.
 			</description>
 		</method>
 		<method name="create_3d_texture_from_sdf_zxy" qualifiers="const">
@@ -350,6 +350,7 @@
 			<description>
 				Sets arbitrary data on this buffer. Old data is replaced. Note, this is separate storage from per-voxel metadata.
 				If this [VoxelBuffer] is saved, this metadata will also be saved along voxels, so make sure the data supports serialization (i.e you can't put nodes or arbitrary objects in it).
+				Set it after calling [method create], [method clear], [method VoxelFormat.configure_buffer] or [method VoxelTool.copy] on this buffer, because they clear it.
 			</description>
 		</method>
 		<method name="set_channel_depth">

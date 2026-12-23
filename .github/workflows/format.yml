@@ -26,7 +26,7 @@ jobs:
 
       - name: Install clang-format
         run: |
-          python3 -m pip install --user "clang-format==${CLANG_FORMAT_VERSION}"
+          bash .github/actions/retry.sh python3 -m pip install --user "clang-format==${CLANG_FORMAT_VERSION}"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Find the base commit
