@@ -224,6 +224,15 @@ jobs:
             timeout 900 "$GODOT" --headless --path project res://tests/runner.tscn --quit-after 100 -- \
             --exclude=test_normalmap_render_gpu
 
+      - name: Check connected textures after edits
+        shell: bash
+        run: |
+          # Fork addition: edits at mesh block borders give the same meshes as meshing from scratch (see FORK.md).
+          timeout 900 "$GODOT" --headless --path project -s res://tests/connected_textures_edits.gd 2>&1 | tee connected_textures.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Connected textures edits test passed" connected_textures.log
+          if grep "SCRIPT ERROR" connected_textures.log; then exit 1; fi
+
       - name: Run the occlusion culling scene test
         shell: bash
         run: |
