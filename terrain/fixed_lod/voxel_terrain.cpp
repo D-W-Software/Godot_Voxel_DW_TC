@@ -6,6 +6,7 @@
 #include "../../engine/voxel_engine.h"
 #include "../../engine/voxel_engine_updater.h"
 #include "../../generators/generate_block_task.h"
+#include "../../meshers/blocky/blocky_connectivity.h"
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../meshers/mesh_block_task.h"
 #include "../../storage/voxel_buffer_gd.h"
@@ -726,6 +727,31 @@ bool VoxelTerrain::get_occlusion_culling_viewpoint(Vector3 &out_position) const 
 	return true;
 }
 
+namespace {
+// Connections of a mesh block as seen by occlusion culling. A block no viewer draws (only its collision is used, or it
+// waits to be freed) cannot hide anything.
+inline uint16_t get_occlusion_culling_connectivity(const VoxelMeshBlockVT &block) {
+	return block.mesh_viewers.get() > 0 ? block.connectivity_mask : blocky::CONNECTIVITY_ALL;
+}
+} // namespace
+
+// Gets the box around the mesh blocks requested by viewers. All drawn mesh blocks are in it.
+Box3i VoxelTerrain::get_viewers_mesh_box() const {
+	Box3i box;
+	for (const PairedViewer &viewer : _paired_viewers) {
+		const Box3i &mesh_box = viewer.state.mesh_box;
+		if (mesh_box.is_empty()) {
+			continue;
+		}
+		if (box.is_empty()) {
+			box = mesh_box;
+		} else {
+			box.merge_with(mesh_box);
+		}
+	}
+	return box;
+}
+
 void VoxelTerrain::process_occlusion_culling() {
 	ZN_PROFILE_SCOPE();
 
@@ -771,7 +797,8 @@ void VoxelTerrain::process_occlusion_culling() {
 			math::clamp(math::floor_to_int((local_position + margin3) / block_size), -max_seed, max_seed);
 
 	// The grid covers the blocks the camera can see at most (within the view distance, and the visibility range if
-	// there is one), clipped to the terrain's bounds: blocks outside of it are not culled
+	// there is one), clipped to the box of the viewers: blocks outside of it are not culled. A straight line between
+	// two points of a box stays in it, so the search misses nothing by staying in the box the camera is in.
 	int64_t view_distance_voxels = _max_view_distance_voxels;
 	if (_mesh_visibility_range > 0) {
 		view_distance_voxels =
@@ -780,7 +807,7 @@ void VoxelTerrain::process_occlusion_culling() {
 	const int radius = static_cast<int>((view_distance_voxels + block_size - 1) / block_size + 1);
 	const Vector3i grid_origin = seed_min - Vector3iUtil::create(radius);
 	Box3i grid_box(grid_origin, seed_max + Vector3iUtil::create(radius + 1) - grid_origin);
-	grid_box = grid_box.clipped(_data->get_bounds().downscaled(block_size));
+	grid_box = grid_box.clipped(get_viewers_mesh_box());
 
 	MeshBlockVisibilityGrid &grid = _occlusion_culling_grid;
 	bool flood = false;
@@ -791,7 +818,7 @@ void VoxelTerrain::process_occlusion_culling() {
 		grid.reset(grid_box.position, grid_box.size);
 		_mesh_map.for_each_block([this, &grid](VoxelMeshBlockVT &block) {
 			if (grid.contains(block.position)) {
-				grid.set_block(block.position, block.connectivity_mask, !block.occlusion_visible);
+				grid.set_block(block.position, get_occlusion_culling_connectivity(block), !block.occlusion_visible);
 			} else if (!block.occlusion_visible) {
 				block.occlusion_visible = true;
 				update_mesh_block_visibility(block);
@@ -800,7 +827,7 @@ void VoxelTerrain::process_occlusion_culling() {
 		flood = true;
 
 	} else if (grid_box.position != grid.get_origin() || grid_box.size != grid.get_size()) {
-		// The camera moved to other blocks: move the grid, and fill the cells it did not cover
+		// The camera or a viewer moved to other blocks: move the grid, and fill the cells it did not cover
 		const Box3i prev_box(grid.get_origin(), grid.get_size());
 		grid.reframe(grid_box.position, grid_box.size);
 		if (Vector3iUtil::get_volume_u64(grid_box.size) -
@@ -808,7 +835,7 @@ void VoxelTerrain::process_occlusion_culling() {
 			_mesh_map.get_block_count()) {
 			_mesh_map.for_each_block([&grid, &prev_box](const VoxelMeshBlockVT &block) {
 				if (!prev_box.contains(block.position)) {
-					grid.set_block(block.position, block.connectivity_mask);
+					grid.set_block(block.position, get_occlusion_culling_connectivity(block));
 				}
 			});
 		} else {
@@ -817,7 +844,7 @@ void VoxelTerrain::process_occlusion_culling() {
 					const VoxelMeshBlockVT *block = _mesh_map.get_block(bpos);
 					if (block != nullptr) {
 						// Blocks outside of the grid are never culled
-						grid.set_block(bpos, block->connectivity_mask);
+						grid.set_block(bpos, get_occlusion_culling_connectivity(*block));
 					}
 				});
 			});
@@ -847,12 +874,16 @@ void VoxelTerrain::process_occlusion_culling() {
 		flood = true;
 	}
 
-	if (flood) {
+	if (show_all) {
+		// The result of a search would not be used. One runs when this ends, since `show_all` changes then.
+		grid.update_culling(true);
+
+	} else if (flood) {
 		_occlusion_culling_seed_min = seed_min;
 		_occlusion_culling_seed_max = seed_max;
 		const uint64_t flood_start = Time::get_singleton()->get_ticks_usec();
 		grid.flood(seed_min, seed_max);
-		grid.update_culling(show_all);
+		grid.update_culling(false);
 		_occlusion_culling_last_flood_usec = Time::get_singleton()->get_ticks_usec();
 		_occlusion_culling_last_flood_duration_usec = _occlusion_culling_last_flood_usec - flood_start;
 	}
@@ -875,9 +906,9 @@ void VoxelTerrain::process_occlusion_culling() {
 }
 
 // Fork patch: occlusion culling. Keeps the grid up to date with mesh block changes between floods.
-void VoxelTerrain::update_occlusion_culling_block(const Vector3i bpos, const uint16_t connectivity_mask) {
+void VoxelTerrain::update_occlusion_culling_block(const VoxelMeshBlockVT &block) {
 	if (_occlusion_culling_enabled && !_occlusion_culling_dirty) {
-		_occlusion_culling_grid.update_block(bpos, connectivity_mask);
+		_occlusion_culling_grid.update_block(block.position, get_occlusion_culling_connectivity(block));
 	}
 }
 
@@ -1353,12 +1384,16 @@ void VoxelTerrain::view_mesh_block(Vector3i bpos, bool mesh_flag, bool collision
 		block->set_world(get_world_3d());
 		_mesh_map.set_block(bpos, block);
 		// Fork patch: occlusion culling
-		update_occlusion_culling_block(bpos, block->connectivity_mask);
+		update_occlusion_culling_block(*block);
 	}
 	CRASH_COND(block == nullptr);
 
 	if (mesh_flag) {
 		block->mesh_viewers.add();
+		if (block->mesh_viewers.get() == 1) {
+			// Fork patch: occlusion culling. It can hide other blocks from now on
+			update_occlusion_culling_block(*block);
+		}
 	}
 	if (collision_flag) {
 		if (block->collision_viewers.get() == 0 && _generate_collisions && !block->is_collision_enabled()) {
@@ -1396,6 +1431,8 @@ void VoxelTerrain::unview_mesh_block(Vector3i bpos, bool mesh_flag, bool collisi
 			// Mesh no longer required
 			block->set_visible(false);
 			queue = true;
+			// Fork patch: occlusion culling. It no longer hides other blocks
+			update_occlusion_culling_block(*block);
 #ifdef VOXEL_ENABLE_INSTANCER
 			// Instances go with the visual mesh
 			if (_instancer != nullptr) {
@@ -1672,6 +1709,8 @@ Dictionary VoxelTerrain::_b_get_statistics() const {
 	d["time_request_blocks_to_update"] = _stats.time_request_blocks_to_update;
 	// Fork patch: occlusion culling
 	d["time_occlusion_culling"] = _stats.time_occlusion_culling;
+	d["occlusion_culling_cells"] =
+			_occlusion_culling_active ? Vector3iUtil::get_volume_u64(_occlusion_culling_grid.get_size()) : 0;
 	// Fork patch: lighting
 	d["time_process_light"] = _stats.time_process_light;
 	d["light_tasks"] = _stats.light_tasks;
@@ -3127,7 +3166,7 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 	if (block->connectivity_mask != ob.surfaces.connectivity_mask) {
 		block->connectivity_mask = ob.surfaces.connectivity_mask;
 		// Fork patch: occlusion culling
-		update_occlusion_culling_block(block->position, block->connectivity_mask);
+		update_occlusion_culling_block(*block);
 	}
 
 	Ref<ArrayMesh> mesh;
