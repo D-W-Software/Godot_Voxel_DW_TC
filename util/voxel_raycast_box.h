@@ -40,8 +40,8 @@ struct VoxelRaycastBoxExit {
 	}
 };
 
-// Same as `voxel_raycast`, but returns false as soon as the ray exits a box. The predicate must not accept cells outside
-// of the box, otherwise the result can be different.
+// Same as `voxel_raycast`, but returns false as soon as the ray exits a box. The predicate must not accept cells
+// outside of the box, otherwise the result can be different.
 template <typename Vec3f_T, typename Predicate_F> // f(VoxelRaycastState) -> bool
 bool voxel_raycast_until_exit(
 		const Vec3f_T ray_origin,
