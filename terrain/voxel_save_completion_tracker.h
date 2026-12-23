@@ -1,6 +1,7 @@
 #ifndef VOXEL_SAVE_COMPLETION_TRACKER_H
 #define VOXEL_SAVE_COMPLETION_TRACKER_H
 
+#include "../streams/save_failure_tracker.h"
 #include "../util/godot/classes/ref_counted.h"
 #include "../util/tasks/async_dependency_tracker.h"
 #include <memory>
@@ -12,7 +13,10 @@ namespace zylann::voxel {
 class VoxelSaveCompletionTracker : public RefCounted {
 	GDCLASS(VoxelSaveCompletionTracker, RefCounted)
 public:
-	static Ref<VoxelSaveCompletionTracker> create(std::shared_ptr<AsyncDependencyTracker> tracker);
+	static Ref<VoxelSaveCompletionTracker> create(
+			std::shared_ptr<AsyncDependencyTracker> tracker,
+			std::shared_ptr<SaveFailureTracker> save_failures
+	);
 
 	bool is_complete() const;
 	bool is_aborted() const;
@@ -24,6 +28,8 @@ private:
 	static void _bind_methods();
 
 	std::shared_ptr<AsyncDependencyTracker> _tracker;
+	// Also knows about failed saves of the terrain that are not tracked by `_tracker`
+	std::shared_ptr<SaveFailureTracker> _save_failures;
 	unsigned int _total_tasks = 0;
 };
 

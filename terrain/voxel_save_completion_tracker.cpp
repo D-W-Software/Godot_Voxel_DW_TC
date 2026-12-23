@@ -6,10 +6,14 @@
 
 namespace zylann::voxel {
 
-Ref<VoxelSaveCompletionTracker> VoxelSaveCompletionTracker::create(std::shared_ptr<AsyncDependencyTracker> tracker) {
+Ref<VoxelSaveCompletionTracker> VoxelSaveCompletionTracker::create(
+		std::shared_ptr<AsyncDependencyTracker> tracker,
+		std::shared_ptr<SaveFailureTracker> save_failures
+) {
 	Ref<VoxelSaveCompletionTracker> self;
 	self.instantiate();
 	self->_tracker = tracker;
+	self->_save_failures = save_failures;
 	self->_total_tasks = tracker->get_remaining_count();
 	return self;
 }
@@ -26,7 +30,8 @@ bool VoxelSaveCompletionTracker::is_aborted() const {
 
 bool VoxelSaveCompletionTracker::has_failed() const {
 	ZN_ASSERT_RETURN_V(_tracker != nullptr, true);
-	return _tracker->has_failed() || _tracker->is_aborted();
+	return _tracker->has_failed() || _tracker->is_aborted() ||
+			(_save_failures != nullptr && _save_failures->has_failures());
 }
 
 int VoxelSaveCompletionTracker::get_total_tasks() const {

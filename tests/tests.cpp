@@ -127,6 +127,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_terrain_older_save_does_not_overwrite_newer);
 	VOXEL_TEST(test_voxel_terrain_reload_block_saved_while_loaded);
 	VOXEL_TEST(test_voxel_terrain_failed_save_keeps_edit);
+	VOXEL_TEST(test_save_failure_tracker);
+	VOXEL_TEST(test_voxel_terrain_failed_save_is_reported_until_saved);
 #ifdef VOXEL_ENABLE_SQLITE
 	VOXEL_TEST(test_voxel_terrain_failed_flush_is_reported);
 #endif

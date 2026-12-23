@@ -115,11 +115,15 @@ void VoxelInstancer::clear_layers() {
 	_layers.clear();
 }
 
-void VoxelInstancer::clear_quick_reload_caches() {
+void VoxelInstancer::discard_unsaved_blocks() {
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
+		Lod &lod = _lods[lod_index];
+		lod.modified_blocks.clear();
 		// Loading tasks can still be using the previous cache
-		_lods[lod_index].quick_reload_cache = nullptr;
+		lod.quick_reload_cache = nullptr;
 	}
+	// Tasks that are still loading blocks of the previous stream keep the previous queue, which nobody reads
+	_loading_results = make_shared_instance<InstancerTaskOutputQueue>();
 }
 
 void VoxelInstancer::_notification(int p_what) {
@@ -162,7 +166,7 @@ void VoxelInstancer::_notification(int p_what) {
 
 		case NOTIFICATION_UNPARENTED:
 			clear_blocks();
-			clear_quick_reload_caches();
+			discard_unsaved_blocks();
 			if (_parent != nullptr) {
 				VoxelLodTerrain *vlt = Object::cast_to<VoxelLodTerrain>(_parent);
 				if (vlt != nullptr) {
@@ -2985,11 +2989,7 @@ void VoxelInstancer::on_scene_instance_modified(Vector3i data_block_position, un
 	lod.modified_blocks.insert(data_block_position);
 }
 
-void VoxelInstancer::on_data_block_saved(
-		Vector3i data_grid_position,
-		unsigned int lod_index,
-		uint64_t saved_version
-) {
+void VoxelInstancer::on_data_block_saved(Vector3i data_grid_position, unsigned int lod_index, uint64_t saved_version) {
 	if (lod_index >= _lods.size()) {
 		return;
 	}

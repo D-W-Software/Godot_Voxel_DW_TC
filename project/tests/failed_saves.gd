@@ -1,7 +1,8 @@
 extends SceneTree
 ## Test of saves that fail (fork addition, see FORK.md): instances that could not be saved are still there when their
-## block loads again, VoxelSaveCompletionTracker.has_failed reports it, and script streams still work. Errors about
-## blocks that can't be saved are expected. Exits with 1 if anything is wrong.
+## block loads again but don't go to another stream, VoxelSaveCompletionTracker.has_failed reports failures until the
+## blocks are saved, and script streams still work. Tested with VoxelTerrain and VoxelLodTerrain. Errors about blocks
+## that can't be saved are expected. Exits with 1 if anything is wrong.
 ##   godot --headless --path project -s res://tests/failed_saves.gd
 
 const AIR := 0
@@ -9,6 +10,7 @@ const STONE := 1
 const GROUND_HEIGHT := 8
 const PROP_GROUP := "test_props"
 const DATABASE_PATH := "user://failed_saves_test.sqlite"
+const OTHER_DATABASE_PATH := "user://failed_saves_test_other.sqlite"
 const NEARBY := Vector3(8, 8, 8)
 const FAR_AWAY := Vector3(10000, 0, 0)
 const TIMEOUT_FRAMES := 1500
@@ -16,7 +18,7 @@ const TOTAL_TIMEOUT_FRAMES := 20000
 
 var _failed := false
 var _frames := 0
-var _terrain: VoxelTerrain
+var _terrain: VoxelNode
 var _viewer: VoxelViewer
 
 
@@ -63,10 +65,18 @@ func _process(_delta: float) -> bool:
 func _run() -> void:
 	Engine.max_fps = 60
 	var finished := 0
-	for test: Callable in [_test_instances, _test_script_stream, _test_no_stream]:
+	var tests: Array[Callable] = [
+		_test_instances.bind(false),
+		_test_instances.bind(true),
+		_test_voxels.bind(false),
+		_test_voxels.bind(true),
+		_test_script_stream,
+		_test_no_stream,
+	]
+	for test in tests:
 		if await test.call():
 			finished += 1
-	_check(finished == 3, "all tests ran to their end")
+	_check(finished == tests.size(), "all tests ran to their end")
 	print("Failed saves test ", "FAILED" if _failed else "passed")
 	quit(1 if _failed else 0)
 
@@ -87,24 +97,39 @@ func _wait_until(condition: Callable, what: String) -> bool:
 	return false
 
 
-## A terrain of a single block of flat ground
-func _create_terrain(stream: VoxelStream) -> void:
+func _create_generator() -> VoxelGenerator:
 	var generator := VoxelGeneratorFlat.new()
 	generator.channel = VoxelBuffer.CHANNEL_TYPE
 	generator.voxel_type = STONE
 	generator.height = GROUND_HEIGHT
+	return generator
+
+
+## A terrain of flat ground, of a single block or the smallest one that has two LODs
+func _create_terrain(stream: VoxelStream, with_lods := false) -> void:
 	var library := VoxelBlockyLibrary.new()
 	library.models = [VoxelBlockyModelEmpty.new(), VoxelBlockyModelCube.new()]
 	library.bake()
 	var mesher := VoxelMesherBlocky.new()
 	mesher.library = library
-	_terrain = VoxelTerrain.new()
+	var bounds := AABB(Vector3(), Vector3(16, 16, 16))
+	if with_lods:
+		var terrain := VoxelLodTerrain.new()
+		# Blocks of the last LOD don't unload
+		terrain.lod_count = 2
+		terrain.view_distance = 32
+		terrain.generate_collisions = false
+		terrain.voxel_bounds = bounds
+		_terrain = terrain
+	else:
+		var terrain := VoxelTerrain.new()
+		terrain.max_view_distance = 32
+		terrain.generate_collisions = false
+		terrain.bounds = bounds
+		_terrain = terrain
 	_terrain.mesher = mesher
-	_terrain.generator = generator
+	_terrain.generator = _create_generator()
 	_terrain.stream = stream
-	_terrain.max_view_distance = 32
-	_terrain.generate_collisions = false
-	_terrain.bounds = AABB(Vector3(), Vector3(16, 16, 16))
 	_viewer = VoxelViewer.new()
 	_viewer.view_distance = 32
 	_viewer.position = NEARBY
@@ -116,14 +141,21 @@ func _free_terrain() -> void:
 	await process_frame
 
 
+func _is_loaded() -> bool:
+	if _terrain is VoxelLodTerrain:
+		# 0 is not loaded, 1 is loading
+		return _terrain.debug_get_data_block_info(Vector3i(), 0).loading_state == 2
+	return _terrain.has_data_block(Vector3i())
+
+
 func _unload() -> void:
 	_viewer.position = FAR_AWAY
-	await _wait_until(func() -> bool: return not _terrain.has_data_block(Vector3i()), "the block is unloaded")
+	await _wait_until(func() -> bool: return not _is_loaded(), "the block is unloaded")
 
 
 func _load() -> void:
 	_viewer.position = NEARBY
-	await _wait_until(func() -> bool: return _terrain.has_data_block(Vector3i()), "the block is loaded")
+	await _wait_until(_is_loaded, "the block is loaded")
 
 
 func _wait_for_io() -> void:
@@ -137,17 +169,67 @@ func _save() -> bool:
 	return tracker.has_failed()
 
 
+## Same as `_save`, but no frame is processed meanwhile, so the terrain does not know the result yet
+func _save_in_this_frame() -> bool:
+	var tracker := _terrain.save_modified_blocks()
+	for i in 10000:
+		if tracker.is_complete():
+			return tracker.has_failed()
+		OS.delay_msec(1)
+	_check(false, "timed out saving blocks in one frame")
+	return true
+
+
+func _create_database_stream(path: String) -> VoxelStreamSQLite:
+	var stream := VoxelStreamSQLite.new()
+	stream.database_path = path
+	return stream
+
+
+## They can still be open for a moment after the previous test
+func _remove_databases() -> void:
+	for path: String in [DATABASE_PATH, OTHER_DATABASE_PATH]:
+		await _wait_until(
+			func() -> bool: return not FileAccess.file_exists(path) or DirAccess.remove_absolute(path) == OK,
+			"the previous database is removed"
+		)
+
+
 func _get_props() -> Array[Node]:
 	return get_nodes_in_group(PROP_GROUP).filter(func(n: Node) -> bool: return not n.is_queued_for_deletion())
 
 
+## Always from the same block, so its saves follow each other
+func _get_first_prop() -> Node3D:
+	for prop: Node3D in _get_props():
+		if AABB(Vector3.ONE, Vector3.ONE * 14).has_point(prop.global_position):
+			return prop
+	_check(false, "there is a prop to remove")
+	return null
+
+
 func _remove_prop() -> void:
-	_get_props()[0].queue_free()
+	_get_first_prop().queue_free()
 	await process_frame
 
 
 func _check_prop_count(expected: int, what: String) -> void:
 	await _wait_until(func() -> bool: return _get_props().size() == expected, "there are %d props (%s)" % [expected, what])
+
+
+## With several blocks, props don't appear all at once
+func _count_generated_props() -> int:
+	var count := 0
+	var stable_frames := 0
+	for i in TIMEOUT_FRAMES:
+		await process_frame
+		var new_count := _get_props().size()
+		stable_frames = stable_frames + 1 if new_count == count else 0
+		count = new_count
+		if count > 0 and stable_frames == 60:
+			return count
+	_check(false, "timed out waiting until props are generated")
+	return count
 
 
 func _reload_props(expected: int, what: String) -> void:
@@ -158,7 +240,8 @@ func _reload_props(expected: int, what: String) -> void:
 
 
 ## Returns true if it ran to the end (a script error stops it)
-func _test_instances() -> bool:
+func _test_instances(with_lods: bool) -> bool:
+	await _remove_databases()
 	var prop := Node3D.new()
 	prop.add_to_group(PROP_GROUP, true)
 	var scene := PackedScene.new()
@@ -177,13 +260,11 @@ func _test_instances() -> bool:
 
 	# Every save fails because there is no database to write to
 	var stream := VoxelStreamSQLite.new()
-	_create_terrain(stream)
+	_create_terrain(stream, with_lods)
 	_terrain.add_child(instancer)
 	root.add_child(_terrain)
 	root.add_child(_viewer)
-	if not await _wait_until(func() -> bool: return _get_props().size() > 0, "props are generated"):
-		return false
-	var generated_count := _get_props().size()
+	var generated_count := await _count_generated_props()
 	var count := generated_count
 	_check(count > 8, "enough props to remove some")
 
@@ -193,6 +274,7 @@ func _test_instances() -> bool:
 	await _wait_for_io()
 	await _load()
 	await _check_prop_count(count, "failed save when unloading")
+	_check(await _save(), "a save with nothing new reports the instances that are still not saved")
 
 	await _remove_prop()
 	count -= 1
@@ -202,7 +284,7 @@ func _test_instances() -> bool:
 	# The save of the first change is pending when the block has another change to save
 	await _remove_prop()
 	_terrain.save_modified_blocks()
-	_get_props()[0].free()
+	_get_first_prop().free()
 	count -= 2
 	await _unload()
 	await _wait_for_io()
@@ -215,8 +297,6 @@ func _test_instances() -> bool:
 	await _check_prop_count(generated_count, "other stream")
 	count = generated_count
 
-	if FileAccess.file_exists(DATABASE_PATH):
-		DirAccess.remove_absolute(DATABASE_PATH)
 	stream.database_path = DATABASE_PATH
 	await _remove_prop()
 	count -= 1
@@ -224,12 +304,79 @@ func _test_instances() -> bool:
 	_check(stream.try_flush(), "the flush reports success")
 	await _reload_props(count, "saved")
 
-	# From the database only
-	var stream2 := VoxelStreamSQLite.new()
-	stream2.database_path = DATABASE_PATH
-	_terrain.stream = stream2
-	await _check_prop_count(count, "read from the database")
+	# The terrain is told in the same frame that an older save worked, and that a newer one failed
+	await _remove_prop()
+	count -= 1
+	_check(not _save_in_this_frame(), "the older save works")
+	var saved_count := count
+	stream.database_path = ""
+	_get_first_prop().free()
+	count -= 1
+	_check(_save_in_this_frame(), "the newer save fails")
+	await _reload_props(count, "older save done, newer one failed")
 
+	# From the database only
+	_terrain.stream = _create_database_stream(DATABASE_PATH)
+	await _check_prop_count(saved_count, "read from the database")
+
+	# Changes that nobody asked to save don't go to another stream either
+	await _remove_prop()
+	_terrain.stream = _create_database_stream(OTHER_DATABASE_PATH)
+	await _check_prop_count(generated_count, "other database")
+	await _wait_for_io()
+	_check(not await _save(), "nothing failed with the other database")
+	stream = _create_database_stream(OTHER_DATABASE_PATH)
+	_terrain.stream = stream
+	await _check_prop_count(generated_count, "nothing was written to the other database")
+
+	# The terrain restarts before it is told that instances are saved. It must not keep its copy of them forever: they
+	# would still be there after the path changes.
+	await _remove_prop()
+	count = generated_count - 1
+	_check(not _save_in_this_frame(), "the save before the restart works")
+	_terrain.generator = _create_generator()
+	await _check_prop_count(count, "restarted")
+	await _wait_for_io()
+	stream.database_path = ""
+	await _reload_props(generated_count, "no copy is left after the restart")
+
+	await _free_terrain()
+	return true
+
+
+## Calling `save_modified_blocks` again does not save blocks that failed, so it must not look like a success
+func _test_voxels(with_lods: bool) -> bool:
+	await _remove_databases()
+	var stream := VoxelStreamSQLite.new()
+	_create_terrain(stream, with_lods)
+	root.add_child(_terrain)
+	root.add_child(_viewer)
+	await _load()
+	var edited_position := Vector3i(1, 2, 3)
+	var tool := _terrain.get_voxel_tool()
+	tool.channel = VoxelBuffer.CHANNEL_TYPE
+	_check(not await _save(), "there is nothing to save")
+
+	tool.set_voxel(edited_position, AIR)
+	_check(await _save(), "the tracker reports voxels that were not saved")
+	_check(await _save(), "a second save reports them too")
+	stream.database_path = DATABASE_PATH
+	_check(await _save(), "they are still not saved when saving works again")
+	tool.set_voxel(edited_position, STONE)
+	tool.set_voxel(edited_position, AIR)
+	_check(not await _save(), "they are saved after another edit")
+	_check(not await _save(), "no failure is left")
+
+	_terrain.stream = _create_database_stream(DATABASE_PATH)
+	await _load()
+	_check(tool.get_voxel(edited_position) == AIR, "voxels are read from the database")
+
+	# Saves done when unloading are not tracked
+	_terrain.stream.database_path = ""
+	tool.set_voxel(edited_position, STONE)
+	await _unload()
+	await _wait_for_io()
+	_check(await _save(), "a save reports voxels that failed to save when unloading")
 	await _free_terrain()
 	return true
 

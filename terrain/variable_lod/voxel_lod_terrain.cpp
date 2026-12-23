@@ -312,7 +312,7 @@ void VoxelLodTerrain::set_stream(Ref<VoxelStream> p_stream) {
 
 #ifdef VOXEL_ENABLE_INSTANCER
 	if (_instancer != nullptr) {
-		_instancer->clear_quick_reload_caches();
+		_instancer->discard_unsaved_blocks();
 	}
 #endif
 

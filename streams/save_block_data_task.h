@@ -72,6 +72,8 @@ private:
 	bool _flush_on_last_tracked_task = false;
 	bool _save_failed = false;
 	uint64_t _version = 0;
+	// Given by `SaveFailureTracker`
+	uint64_t _save_id = 0;
 	// Optional, can be null
 	std::shared_ptr<std::atomic_uint64_t> _written_version;
 	std::shared_ptr<StreamingDependency> _stream_dependency;

@@ -62,6 +62,7 @@
 		</member>
 		<member name="stream" type="VoxelStream" setter="set_stream" getter="get_stream">
 			Primary source of persistent voxel data. If left unassigned, the whole volume will use the generator.
+			Assigning another stream reloads the terrain. Changes that were not saved are lost, both voxels and instances, so call [method save_modified_blocks] first to keep them.
 		</member>
 	</members>
 	<constants>

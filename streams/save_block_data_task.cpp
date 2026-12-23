@@ -36,7 +36,7 @@ SaveBlockDataTask::SaveBlockDataTask(
 		_written_version(p_written_version),
 		_stream_dependency(p_stream_dependency),
 		_tracker(p_tracker) {
-	//
+	_save_id = _stream_dependency->save_failures->begin_save({ _position, _lod, _save_instances });
 	++g_debug_save_block_tasks_count;
 }
 
@@ -62,7 +62,7 @@ SaveBlockDataTask::SaveBlockDataTask(
 		_version(p_version),
 		_stream_dependency(p_stream_dependency),
 		_tracker(p_tracker) {
-	//
+	_save_id = _stream_dependency->save_failures->begin_save({ _position, _lod, _save_instances });
 	++g_debug_save_block_tasks_count;
 }
 
@@ -140,6 +140,9 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 	}
 #endif
 
+	// Before completing the tracker, so they agree
+	_stream_dependency->save_failures->end_save({ _position, _lod, _save_instances }, _save_id, !_save_failed);
+
 	if (_tracker != nullptr) {
 		if (_save_failed) {
 			_tracker->set_failed();
@@ -169,7 +172,9 @@ bool SaveBlockDataTask::is_cancelled() {
 
 void SaveBlockDataTask::apply_result() {
 	if (VoxelEngine::get_singleton().is_volume_valid(_volume_id)) {
-		if (_stream_dependency->valid) {
+		// Fork patch: the instancer keeps a copy of instances until it knows they are saved, also when the terrain
+		// restarts meanwhile. Versions prevent it from mixing up saves.
+		if (_stream_dependency->valid || _save_instances) {
 			// TODO Perhaps separate save and load callbacks?
 			VoxelEngine::BlockDataOutput o;
 			o.position = _position;

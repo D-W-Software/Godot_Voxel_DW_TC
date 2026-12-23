@@ -1,7 +1,7 @@
 #include "voxel_node.h"
-#include "voxel_save_completion_tracker.h"
 #include "../constants/voxel_string_names.h"
 #include "../edition/voxel_tool.h"
+#include "../engine/streaming_dependency.h"
 #include "../generators/graph/voxel_generator_graph.h"
 #include "../generators/voxel_generator.h"
 #include "../meshers/blocky/voxel_mesher_blocky.h"
@@ -10,6 +10,7 @@
 #include "../streams/voxel_stream.h"
 #include "../util/godot/classes/script.h"
 #include "../util/godot/core/string.h"
+#include "voxel_save_completion_tracker.h"
 
 #ifdef ZN_GODOT
 #include "../util/godot/core/callable_mp.h"
@@ -131,7 +132,9 @@ Ref<VoxelSaveCompletionTracker> VoxelNode::_b_save_modified_blocks() {
 	}
 	save_all_modified_blocks(true, tracker);
 	ZN_ASSERT_RETURN_V(tracker != nullptr, Ref<VoxelSaveCompletionTracker>());
-	return VoxelSaveCompletionTracker::create(tracker);
+	std::shared_ptr<StreamingDependency> streaming_dependency = get_streaming_dependency();
+	ZN_ASSERT_RETURN_V(streaming_dependency != nullptr, Ref<VoxelSaveCompletionTracker>());
+	return VoxelSaveCompletionTracker::create(tracker, streaming_dependency->save_failures);
 }
 
 Node3D *VoxelNode::convert_to_nodes(const BitField<NodeConversionFlags> flags) const {

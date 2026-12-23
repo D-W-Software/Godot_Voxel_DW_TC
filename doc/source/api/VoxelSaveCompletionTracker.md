@@ -19,7 +19,11 @@ func save_world(terrain: VoxelNode) -> bool:
 	return flushed and not tracker.has_failed()
 ```
 
-If this returns `false`, some changes are not written, so the game can tell the player and try again instead of quitting. Data that could only not be flushed stays in the cache of the stream, and [VoxelStream.try_flush](VoxelStream.md#i_try_flush) tries to write it again. Blocks that the stream did not accept are not saved again until they are modified again. Failed saves of blocks that were unloaded earlier are only printed as errors.
+If this returns `false`, some changes are not written, so the game can tell the player instead of quitting. What calling it again can do depends on what failed:
+
+- Data that the stream accepted but could not flush, for example because another program locks the file, stays in the cache of the stream. Calling it again tries to write it again.
+
+- Blocks that the stream did not accept are not saved again until they are modified again. Calling it again does not help, and keeps returning `false`. So don't repeat it until it works: let the player choose to quit anyway.
 
 ## Methods: 
 
@@ -45,9 +49,11 @@ Return                                                                  | Signat
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_has_failed"></span> **has_failed**( ) 
 
-Returns `true` if some of the tracked blocks could not be saved, if the stream could not be flushed after saving them, if the terrain has no stream, or if saving was aborted. The result is final once [is_complete](#i_is_complete) or [is_aborted](#i_is_aborted) returns `true`.
+Returns `true` if some of the tracked blocks could not be saved, if the stream could not be flushed after saving them, if the terrain has no stream, or if saving was aborted. Check it once [is_complete](#i_is_complete) or [is_aborted](#i_is_aborted) returns `true`.
 
-Not all streams can tell that a block was not saved: [VoxelStreamSQLite](VoxelStreamSQLite.md) and [VoxelStreamRegionFiles](VoxelStreamRegionFiles.md) do, [VoxelStreamScript](VoxelStreamScript.md) does not.
+Also returns `true` as long as any other block of the terrain is not saved because its last save failed, for example when it was unloaded earlier. This ends when the block is saved again, which only happens after it is modified again. Saves in progress don't count as failures. Assigning another stream to the terrain starts over, while trackers created before still tell about the previous stream.
+
+Not all streams can tell that a block was not saved: [VoxelStreamSQLite](VoxelStreamSQLite.md) and [VoxelStreamRegionFiles](VoxelStreamRegionFiles.md) do, [VoxelStreamScript](VoxelStreamScript.md) does not. If the stream does not support instances, those of a [VoxelInstancer](VoxelInstancer.md) are not saved, but this is not reported as a failure.
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_is_aborted"></span> **is_aborted**( ) 
 

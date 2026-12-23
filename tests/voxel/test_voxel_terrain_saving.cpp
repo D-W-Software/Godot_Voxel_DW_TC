@@ -4,6 +4,7 @@
 #include "../../storage/voxel_buffer.h"
 #include "../../storage/voxel_data.h"
 #include "../../streams/region/voxel_stream_region_files.h"
+#include "../../streams/save_failure_tracker.h"
 #include "../../streams/voxel_stream_memory.h"
 #include "../../terrain/fixed_lod/voxel_terrain.h"
 #include "../../terrain/voxel_save_completion_tracker.h"
@@ -14,6 +15,7 @@
 #include "../../util/io/log.h"
 #include "../../util/memory/memory.h"
 #include "../../util/tasks/threaded_task.h"
+#include "../../util/testing/test_directory.h"
 #include "../../util/testing/test_macros.h"
 #include "../../util/thread/thread.h"
 #include <atomic>
@@ -23,7 +25,6 @@
 #include "../../streams/sqlite/connection.h"
 #include "../../streams/sqlite/voxel_stream_sqlite.h"
 #include "../../util/godot/core/string.h"
-#include "../../util/testing/test_directory.h"
 #endif
 
 // Fork patch: edits must not be lost when several saves of the same block are pending in `VoxelTerrain`
@@ -117,12 +118,29 @@ public:
 		_terrain->call("save_modified_blocks");
 	}
 
-	Ref<VoxelSaveCompletionTracker> save_modified_blocks_and_wait() {
+	Ref<VoxelSaveCompletionTracker> save_modified_blocks_with_tracker(const int expected_tasks) {
 		Ref<VoxelSaveCompletionTracker> tracker = _terrain->call("save_modified_blocks");
 		ZN_TEST_ASSERT(tracker.is_valid());
-		ZN_TEST_ASSERT(tracker->get_total_tasks() == 1);
-		wait_until([&tracker]() { return tracker->is_complete(); });
+		ZN_TEST_ASSERT(tracker->get_total_tasks() == expected_tasks);
 		return tracker;
+	}
+
+	void wait_for_tracker(const VoxelSaveCompletionTracker &tracker) {
+		wait_until([&tracker]() { return tracker.is_complete(); });
+	}
+
+	Ref<VoxelSaveCompletionTracker> save_modified_blocks_and_wait(const int expected_tasks = 1) {
+		Ref<VoxelSaveCompletionTracker> tracker = save_modified_blocks_with_tracker(expected_tasks);
+		wait_for_tracker(**tracker);
+		return tracker;
+	}
+
+	void set_stream(Ref<VoxelStream> stream) {
+		_terrain->set_stream(stream);
+	}
+
+	void restart_stream() {
+		_terrain->restart_stream();
 	}
 
 	// Pending and new I/O tasks won't run until `release_io` is called
@@ -289,6 +307,102 @@ void test_voxel_terrain_failed_save_keeps_edit() {
 	ZN_TEST_ASSERT(tester.get_voxel() == 2);
 }
 
+void test_save_failure_tracker() {
+	const SaveFailureTracker::Block block{ Vector3i(1, 2, 3), 0, false };
+	const SaveFailureTracker::Block block_instances{ block.position, block.lod_index, true };
+	const SaveFailureTracker::Block block_lod1{ block.position, 1, false };
+	SaveFailureTracker failures;
+
+	// A save in progress is not a failure
+	uint64_t id = failures.begin_save(block);
+	ZN_TEST_ASSERT(!failures.has_failures());
+	failures.end_save(block, id, false);
+	ZN_TEST_ASSERT(failures.has_failures());
+
+	// Other saves at the same position don't count for this one
+	failures.end_save(block_instances, failures.begin_save(block_instances), true);
+	failures.end_save(block_lod1, failures.begin_save(block_lod1), true);
+	ZN_TEST_ASSERT(failures.has_failures());
+
+	id = failures.begin_save(block);
+	ZN_TEST_ASSERT(!failures.has_failures());
+	failures.end_save(block, id, true);
+	ZN_TEST_ASSERT(!failures.has_failures());
+
+	// Saves may not run in the order they were scheduled: only the newest one counts
+	uint64_t older_id = failures.begin_save(block);
+	id = failures.begin_save(block);
+	failures.end_save(block, id, false);
+	failures.end_save(block, older_id, true);
+	ZN_TEST_ASSERT(failures.has_failures());
+
+	older_id = failures.begin_save(block);
+	id = failures.begin_save(block);
+	failures.end_save(block, older_id, false);
+	ZN_TEST_ASSERT(!failures.has_failures());
+	failures.end_save(block, id, true);
+	ZN_TEST_ASSERT(!failures.has_failures());
+}
+
+// A second call of `save_modified_blocks` has nothing to save, but must not look like a success
+void test_voxel_terrain_failed_save_is_reported_until_saved() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	// Every save fails because there is no directory to write to
+	Ref<VoxelStreamRegionFiles> stream;
+	stream.instantiate();
+	TerrainTester tester(*tree, stream);
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
+
+	// The save done when unloading is not tracked
+	tester.edit(1);
+	tester.unload_block();
+	tester.wait_for_io();
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait(0)->has_failed());
+
+	tester.load_block();
+	tester.edit(2);
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait(0)->has_failed());
+
+	// Saves would work now, but the block is still not saved
+	stream->set_directory(test_dir.get_path());
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait(0)->has_failed());
+	tester.restart_stream();
+	tester.load_block();
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait(0)->has_failed());
+
+	// A save in progress is not a failure
+	tester.edit(3);
+	tester.block_io();
+	Ref<VoxelSaveCompletionTracker> tracker = tester.save_modified_blocks_with_tracker(1);
+	ZN_TEST_ASSERT(!tracker->has_failed());
+	tester.release_io();
+	tester.wait_for_tracker(**tracker);
+	ZN_TEST_ASSERT(!tracker->has_failed());
+	ZN_TEST_ASSERT(get_saved_voxel(**stream) == 3);
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
+
+	// Failures don't follow the terrain to another stream
+	Ref<VoxelStreamRegionFiles> failing_stream;
+	failing_stream.instantiate();
+	tester.set_stream(failing_stream);
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
+	tester.load_block();
+	tester.edit(4);
+	tracker = tester.save_modified_blocks_and_wait();
+	ZN_TEST_ASSERT(tracker->has_failed());
+	Ref<VoxelStreamMemory> other_stream;
+	other_stream.instantiate();
+	tester.set_stream(other_stream);
+	ZN_TEST_ASSERT(tracker->has_failed());
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
+}
+
 #ifdef VOXEL_ENABLE_SQLITE
 
 void test_voxel_terrain_failed_flush_is_reported() {
@@ -312,7 +426,9 @@ void test_voxel_terrain_failed_flush_is_reported() {
 	ZN_TEST_ASSERT(other_connection.begin_transaction());
 	const uint8_t other_data[1] = { 42 };
 	ZN_TEST_ASSERT(other_connection.save_block(
-			sqlite::BlockLocation{ Vector3i(1000, 0, 0), 0 }, Span<const uint8_t>(other_data, 1), sqlite::Connection::VOXELS
+			sqlite::BlockLocation{ Vector3i(1000, 0, 0), 0 },
+			Span<const uint8_t>(other_data, 1),
+			sqlite::Connection::VOXELS
 	));
 
 	tester.edit(1);
