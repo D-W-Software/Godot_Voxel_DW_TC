@@ -26,8 +26,8 @@ public:
 	enum PeerRole {
 		// Not connected (yet, or anymore), so the peer can't tell
 		PEER_ROLE_UNKNOWN,
-		PEER_ROLE_OFFLINE,
-		PEER_ROLE_SERVER,
+		// Server, or offline
+		PEER_ROLE_OWNER,
 		PEER_ROLE_CLIENT
 	};
 	PeerRole get_peer_role() const;

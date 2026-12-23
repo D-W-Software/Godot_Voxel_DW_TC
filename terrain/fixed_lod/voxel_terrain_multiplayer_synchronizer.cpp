@@ -58,10 +58,8 @@ VoxelTerrainMultiplayerSynchronizer::PeerRole VoxelTerrainMultiplayerSynchronize
 	if (peer.is_null() || peer->get_connection_status() != MultiplayerPeer::CONNECTION_CONNECTED) {
 		return PEER_ROLE_UNKNOWN;
 	}
-	if (peer->is_class("OfflineMultiplayerPeer")) {
-		return PEER_ROLE_OFFLINE;
-	}
-	return peer->get_unique_id() == MultiplayerPeer::TARGET_PEER_SERVER ? PEER_ROLE_SERVER : PEER_ROLE_CLIENT;
+	// `OfflineMultiplayerPeer` is always connected with the ID of a server
+	return peer->get_unique_id() == MultiplayerPeer::TARGET_PEER_SERVER ? PEER_ROLE_OWNER : PEER_ROLE_CLIENT;
 }
 
 namespace {

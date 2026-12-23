@@ -120,7 +120,7 @@ at the same time in separate processes. The CI test job runs it:
 ### Multiplayer blocks test
 
 `project/tests/multiplayer_blocks.gd` replicates a `VoxelTerrain` between two peers on localhost (UDP ports 29572 to
-29579) and checks that the client gets an edit done between the moment blocks are queued for it and the moment they
+29583) and checks that the client gets an edit done between the moment blocks are queued for it and the moment they
 are sent, is not sent queued blocks it no longer needs, and does not save edited blocks it unloads, even with a stream or
 after losing its connection. A server still saves them after closing its peer, and edits are saved or discarded as
 documented when a peer changes roles. The CI test job runs it:

@@ -1749,6 +1749,9 @@ void VoxelTerrain::reset_map() {
 	// No need to care about refcounts, we drop everything anyways. Will pair it back on next process.
 	_paired_viewers.clear();
 
+	// Fork patch: no blocks of a server are left. If this is still a client, `update_multiplayer_role` sets it again.
+	_is_multiplayer_client = false;
+
 	Ref<VoxelGenerator> generator = get_generator();
 	if (generator.is_valid()) {
 		generator->clear_cache();
@@ -3178,7 +3181,7 @@ void VoxelTerrain::update_multiplayer_role() {
 	typedef VoxelTerrainMultiplayerSynchronizer Synchronizer;
 
 	const Synchronizer::PeerRole role = _multiplayer_synchronizer == nullptr
-			? Synchronizer::PEER_ROLE_OFFLINE
+			? Synchronizer::PEER_ROLE_OWNER
 			: _multiplayer_synchronizer->get_peer_role();
 
 	if (role == Synchronizer::PEER_ROLE_UNKNOWN) {
@@ -3198,12 +3201,11 @@ void VoxelTerrain::update_multiplayer_role() {
 		if (get_stream().is_valid()) {
 			_data->consume_all_modifications(_blocks_to_save, true);
 		}
-	} else if (role == Synchronizer::PEER_ROLE_OFFLINE) {
-		// The client left. Edits so far belong to the server, only the next ones have to be saved.
+	} else {
+		// The client went offline or hosts. Edits so far belong to the server, only the next ones have to be saved.
 		StdVector<VoxelData::BlockToSave> discarded_blocks;
 		_data->consume_all_modifications(discarded_blocks, false);
 	}
-	// If a client becomes a server, it takes over the blocks and saves their edits
 }
 
 bool VoxelTerrain::is_area_meshed(const Box3i &box_in_voxels) const {

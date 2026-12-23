@@ -69,7 +69,11 @@ func _run() -> void:
 	await _test_server_saves_after_closing(PORT + 5, false)
 	await _test_server_saves_after_closing(PORT + 6, true)
 	await _test_client_changes_role(PORT + 7)
-	_check(_finished_tests == 7, "a test stopped before its end")
+	# Hosts on the next port
+	await _test_client_becomes_owner(PORT + 8, _host.bind(PORT + 9))
+	await _test_client_becomes_owner(PORT + 10, func() -> void: _client.get_node("Synchronizer").free())
+	await _test_reload_after_losing_connection(PORT + 11)
+	_check(_finished_tests == 10, "a test stopped before its end")
 	print("Multiplayer blocks test ", "FAILED" if _failed else "passed")
 	quit(1 if _failed else 0)
 
@@ -255,11 +259,7 @@ func _test_client_does_not_save_unloaded_blocks(port: int, lose_connection: bool
 	await _wait_until(func() -> bool: return _is_saved(stream, saved_block), "block saved on request")
 
 	if lose_connection:
-		var client_peer := _client_root.multiplayer.multiplayer_peer
-		_server_root.multiplayer.multiplayer_peer.close()
-		var is_disconnected := func() -> bool:
-			return client_peer.get_connection_status() == MultiplayerPeer.CONNECTION_DISCONNECTED
-		await _wait_until(is_disconnected, "client losing its connection")
+		await _lose_connection()
 
 	await _unload_all()
 	# Unloaded edits are not included
@@ -313,6 +313,83 @@ func _test_client_changes_role(port: int) -> void:
 	_check(not _is_saved(stream, client_block), "edits made as client are not saved after going offline")
 	await _stop()
 	_finished_tests += 1
+
+
+## A client hosts or loses its synchronizer, with the same blocks loaded: only its next edits are saved.
+func _test_client_becomes_owner(port: int, change_role: Callable) -> void:
+	await _start(FlatStone.new(), port)
+	var stream := VoxelStreamMemory.new()
+	_client.stream = stream
+	_server.add_child(_make_remote_viewer())
+	await _wait_until(func() -> bool: return _is_loaded(_client), "client terrain")
+
+	var client_block := Vector3i.ZERO
+	var owner_block := Vector3i(-1, 0, 0)
+	_edit_block(_client, client_block)
+	change_role.call()
+	for i in 2:
+		await process_frame
+	_check(_client.has_data_block(owner_block), "blocks stay loaded when the role changes")
+	_edit_block(_client, owner_block)
+
+	await _unload_all()
+	await _save_and_wait(_client)
+	_check(_is_saved(stream, owner_block), "edits are saved after the client became an owner")
+	_check(not _is_saved(stream, client_block), "edits made as client are not saved after it became an owner")
+	await _stop()
+	_finished_tests += 1
+
+
+func _host(port: int) -> void:
+	_client_root.multiplayer.multiplayer_peer.close()
+	var peer := ENetMultiplayerPeer.new()
+	peer.set_bind_ip("127.0.0.1")
+	_check(peer.create_server(port) == OK, "client becoming a server")
+	_client_root.multiplayer.multiplayer_peer = peer
+
+
+## Reloading drops the blocks of the server, so the terrain is no longer a client.
+func _test_reload_after_losing_connection(port: int) -> void:
+	await _start(FlatStone.new(), port)
+	var old_stream := VoxelStreamMemory.new()
+	_client.stream = old_stream
+	for i in 2:
+		await process_frame
+	_add_block(_client, Vector3i.ZERO)
+	_edit_block(_client, Vector3i.ZERO)
+	await _lose_connection()
+	for new_stream: VoxelStreamMemory in [old_stream, VoxelStreamMemory.new()]:
+		_check(_client.has_data_block(Vector3i.ZERO), "block loaded before reloading")
+		_client.stream = null
+		_client.stream = new_stream
+		_check(not _client.has_data_block(Vector3i.ZERO), "blocks are dropped when reloading")
+		# Let the terrain find its viewers again
+		for i in 2:
+			await process_frame
+		_add_block(_client, Vector3i.ZERO)
+
+	_edit_block(_client, Vector3i.ZERO)
+	await _unload_all()
+	await _save_and_wait(_client)
+	_check(_is_saved(_client.stream, Vector3i.ZERO), "edits are saved after reloading")
+	_check(not _is_saved(old_stream, Vector3i.ZERO), "edits from before reloading are not saved")
+	await _stop()
+	_finished_tests += 1
+
+
+func _add_block(terrain: VoxelTerrain, block: Vector3i) -> void:
+	var buffer := VoxelBuffer.new()
+	var size := terrain.get_data_block_size()
+	buffer.create(size, size, size)
+	_check(terrain.try_set_block_data(block, buffer), "adding a block")
+
+
+func _lose_connection() -> void:
+	var client_peer := _client_root.multiplayer.multiplayer_peer
+	_server_root.multiplayer.multiplayer_peer.close()
+	var is_disconnected := func() -> bool:
+		return client_peer.get_connection_status() == MultiplayerPeer.CONNECTION_DISCONNECTED
+	await _wait_until(is_disconnected, "client losing its connection")
 
 
 func _edit_block(terrain: VoxelTerrain, block: Vector3i) -> void:
