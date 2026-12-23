@@ -17,6 +17,7 @@
 #include "mesh_block_visibility.h"
 #include "voxel_mesh_block_vt.h"
 #include "voxel_terrain_multiplayer_synchronizer.h"
+#include <atomic>
 
 #ifdef TOOLS_ENABLED
 #include "../../util/godot/debug_renderer.h"
@@ -72,6 +73,7 @@ public:
 	void set_mesh_block_size(unsigned int p_block_size);
 
 	void post_edit_voxel(Vector3i pos);
+	// `update_mesh` is false if the edit cannot change meshes nor light (voxel metadata)
 	void post_edit_area(Box3i box_in_voxels, bool update_mesh);
 
 	void set_generate_collisions(bool enabled);
@@ -274,7 +276,7 @@ private:
 	// Fork patch: lighting
 	void queue_light_block(Vector3i bpos);
 	void unqueue_light_block(Vector3i bpos);
-	void queue_light_box(Box3i box_in_voxels, bool update_mesh);
+	void queue_light_box(Box3i box_in_voxels);
 	void update_light_table();
 	void relight_all_blocks();
 	void mesh_late_light_edits();
@@ -407,10 +409,18 @@ private:
 	// Blocks that should be saved on the next process call.
 	// The order in that list does not matter.
 	StdVector<VoxelData::BlockToSave> _blocks_to_save;
-	// Data blocks that have been unloaded and needed saving. They are temporarily stored here until saving completes,
-	// and is checked first before loading new blocks. This is in case players leave an area and come back to it faster
-	// than saving, because otherwise loading from stream would return an outdated version.
-	StdUnorderedMap<Vector3i, std::shared_ptr<VoxelBuffer>> _unloaded_saving_blocks;
+	// Data blocks being saved. They are temporarily stored here until their newest version is saved, and are checked
+	// first before loading new blocks. This is in case players leave an area and come back to it faster than saving,
+	// because otherwise loading from stream would return an outdated version.
+	// If saving fails, they stay here so the newest version is not lost as long as the terrain exists.
+	struct SavingBlock {
+		std::shared_ptr<VoxelBuffer> voxels;
+		// Shared with the saving tasks of the block
+		std::shared_ptr<std::atomic_uint64_t> written_version;
+		uint64_t version = 0;
+	};
+	StdUnorderedMap<Vector3i, SavingBlock> _saving_blocks;
+	uint64_t _last_saving_version = 0;
 	// List of data blocks that will be used to simulate a loading response on the next process call.
 	struct QuickReloadingBlock {
 		std::shared_ptr<VoxelBuffer> voxels;

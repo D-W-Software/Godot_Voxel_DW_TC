@@ -833,17 +833,16 @@ void VoxelTerrain::unqueue_light_block(Vector3i bpos) {
 	}
 }
 
-void VoxelTerrain::queue_light_box(Box3i box_in_voxels, bool update_mesh) {
+// Relights an edited box, then updates its meshes.
+void VoxelTerrain::queue_light_box(Box3i box_in_voxels) {
 	const Vector3i bpos = box_in_voxels.position >> get_data_block_size_pow2();
 	LightRegionQueue &queue = _light_queues[get_light_region_key(bpos)];
 	queue.boxes.push_back(box_in_voxels);
 	++_light_queued_count;
-	if (update_mesh) {
-		const uint32_t id = _light_next_edit_id++;
-		queue.edits_to_mesh.push_back(id);
-		_light_edits_to_mesh[id] =
-				LightEditToMesh{ box_in_voxels, Time::get_singleton()->get_ticks_usec() + LIGHT_EDIT_MESH_DELAY_USEC };
-	}
+	const uint32_t id = _light_next_edit_id++;
+	queue.edits_to_mesh.push_back(id);
+	_light_edits_to_mesh[id] =
+			LightEditToMesh{ box_in_voxels, Time::get_singleton()->get_ticks_usec() + LIGHT_EDIT_MESH_DELAY_USEC };
 }
 
 // Lights everything again if the light properties of the models changed (library baked or replaced).
@@ -979,6 +978,8 @@ void VoxelTerrain::process_light_results() {
 	if (_mesher.is_valid()) {
 		const int bs = get_data_block_size();
 		const int mesh_bs = get_mesh_block_size();
+		// If meshes don't show light, only those that were waiting for it need an update
+		const bool light_in_meshes = (_mesher->get_used_channels_mask() & (1 << light::CHANNEL)) != 0;
 		StdVector<Vector3i> mesh_positions;
 		for (const Vector3i bpos : blocks) {
 			Box3i(bpos * bs, Vector3iUtil::create(bs))
@@ -990,7 +991,7 @@ void VoxelTerrain::process_light_results() {
 		mesh_positions.erase(std::unique(mesh_positions.begin(), mesh_positions.end()), mesh_positions.end());
 		for (const Vector3i mpos : mesh_positions) {
 			VoxelMeshBlockVT *block = _mesh_map.get_block(mpos);
-			if (block != nullptr) {
+			if (block != nullptr && (light_in_meshes || block->is_waiting_for_light)) {
 				try_schedule_mesh_update(*block);
 			}
 		}
@@ -1240,6 +1241,7 @@ void VoxelTerrain::try_schedule_mesh_update(VoxelMeshBlockVT &mesh_block) {
 
 	if (data_available && _light_enabled && is_light_pending_in_area(data_box)) {
 		// Fork patch: mesh once the light is computed. The lighting task schedules it when done.
+		mesh_block.is_waiting_for_light = true;
 		return;
 	}
 
@@ -1247,6 +1249,7 @@ void VoxelTerrain::try_schedule_mesh_update(VoxelMeshBlockVT &mesh_block) {
 		// Regardless of if the updater is updating the block already,
 		// the block could have been modified again so we schedule another update
 		mesh_block.is_in_update_list = true;
+		mesh_block.is_waiting_for_light = false;
 		_blocks_pending_update.push_back(mesh_block.position);
 	}
 }
@@ -1690,7 +1693,7 @@ void VoxelTerrain::stop_streamer() {
 	_loading_blocks.clear();
 	_blocks_pending_load.clear();
 	_quick_reloading_blocks.clear();
-	_unloaded_saving_blocks.clear();
+	_saving_blocks.clear();
 }
 
 void VoxelTerrain::clear_mesh_map() {
@@ -1780,8 +1783,8 @@ void VoxelTerrain::post_edit_area(Box3i box_in_voxels, bool update_mesh) {
 
 	box_in_voxels.clip(_data->get_bounds());
 
-	if (_light_enabled && !box_in_voxels.is_empty()) {
-		queue_light_box(box_in_voxels, update_mesh);
+	if (_light_enabled && update_mesh && !box_in_voxels.is_empty()) {
+		queue_light_box(box_in_voxels);
 	}
 
 	// TODO Maybe remove this in preference for multiplayer synchronizer virtual functions?
@@ -2026,8 +2029,8 @@ void VoxelTerrain::send_data_load_requests() {
 				loading_block_it->second.load_request_pending = false;
 			}
 
-			auto saving_block_it = _unloaded_saving_blocks.find(block_pos);
-			const bool quick_reloading = saving_block_it != _unloaded_saving_blocks.end();
+			auto saving_block_it = _saving_blocks.find(block_pos);
+			const bool quick_reloading = saving_block_it != _saving_blocks.end();
 
 			if (quick_reloading) {
 				ZN_PROFILE_SCOPE_NAMED("Quick reloading");
@@ -2038,10 +2041,10 @@ void VoxelTerrain::send_data_load_requests() {
 				std::shared_ptr<VoxelBuffer> voxel_data =
 						make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
 				// Duplicating to make sure the saving version doesn't get altered by possible upcoming modifications.
-				saving_block_it->second->copy_to(*voxel_data, true);
+				saving_block_it->second.voxels->copy_to(*voxel_data, true);
 				_quick_reloading_blocks.push_back(QuickReloadingBlock{ voxel_data, block_pos });
 				// Don't erase it just yet, we may only do this once we know it is saved
-				// _unloaded_saving_blocks.erase(saving_block_it);
+				// _saving_blocks.erase(saving_block_it);
 
 				// Notes:
 				// Could we change the design so that saving tasks actually save a box of VoxelData?
@@ -2092,8 +2095,29 @@ void VoxelTerrain::consume_block_data_save_requests(
 				voxels = copy;
 			}
 
+			// Remember the block until this version is saved, in case it gets unloaded and requested again before that
+			const uint64_t version = ++_last_saving_version;
+			std::shared_ptr<std::atomic_uint64_t> written_version;
+			if (b.voxels != nullptr) {
+				SavingBlock &saving_block = _saving_blocks[b.position];
+				if (saving_block.written_version == nullptr) {
+					saving_block.written_version = make_shared_instance<std::atomic_uint64_t>(0);
+				}
+				saving_block.voxels = b.voxels;
+				saving_block.version = version;
+				written_version = saving_block.written_version;
+			}
+
 			SaveBlockDataTask *task = ZN_NEW(SaveBlockDataTask(
-					_volume_id, b.position, 0, voxels, _streaming_dependency, saving_tracker, with_flush
+					_volume_id,
+					b.position,
+					0,
+					voxels,
+					_streaming_dependency,
+					saving_tracker,
+					with_flush,
+					written_version,
+					version
 			));
 
 			// No priority data, saving doesn't need sorting.
@@ -2483,9 +2507,10 @@ void VoxelTerrain::process_viewers() {
 
 	// It's possible the user didn't set a stream yet, or it is turned off
 	if (can_load_blocks) {
-		send_data_load_requests();
+		// Saving first, because loading has to know which blocks are being saved
 		BufferedTaskScheduler &task_scheduler = BufferedTaskScheduler::get_for_current_thread();
 		consume_block_data_save_requests(task_scheduler, nullptr, false);
+		send_data_load_requests();
 		task_scheduler.flush();
 	}
 
@@ -2519,8 +2544,6 @@ void VoxelTerrain::process_viewer_data_box_change(
 		tls_missing_blocks.clear();
 		tls_found_blocks_positions.clear();
 
-		const unsigned int to_save_index0 = _blocks_to_save.size();
-
 		// Decrement refcounts from loaded blocks, and unload them
 		prev_data_box.difference(new_data_box, [this, may_save](Box3i out_of_range_box) {
 			// ZN_PRINT_VERBOSE(format("Unview data box {}", out_of_range_box));
@@ -2532,12 +2555,6 @@ void VoxelTerrain::process_viewer_data_box_change(
 					may_save ? &_blocks_to_save : nullptr
 			);
 		});
-
-		// Temporarily store unloaded blocks in a map until saving completes
-		for (unsigned int i = to_save_index0; i < _blocks_to_save.size(); ++i) {
-			const VoxelData::BlockToSave &bts = _blocks_to_save[i];
-			_unloaded_saving_blocks[bts.position] = bts.voxels;
-		}
 
 		{
 			ZN_PROFILE_SCOPE_NAMED("Unload signals");
@@ -2655,11 +2672,11 @@ void VoxelTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob) {
 			ERR_PRINT(String("Could not save block {0}").format(varray(ob.position)));
 
 		} else if (ob.had_voxels) {
-			// TODO What if the version that was saved is older than the one we cached here?
-			// For that to be a problem, you'd have to edit a chunk, move away, move back in, edit it again, move away,
-			// and have the first save complete before the second.
-			// But we may consider adding version numbers, which requires adding block metadata
-			_unloaded_saving_blocks.erase(ob.position);
+			// Keep the block if a newer version is still waiting to be saved
+			auto saving_block_it = _saving_blocks.find(ob.position);
+			if (saving_block_it != _saving_blocks.end() && saving_block_it->second.version == ob.saved_version) {
+				_saving_blocks.erase(saving_block_it);
+			}
 
 		}
 #ifdef VOXEL_ENABLE_INSTANCER
@@ -2825,10 +2842,17 @@ bool VoxelTerrain::try_set_block_data(Vector3i position, std::shared_ptr<VoxelBu
 	block.viewers = refcount;
 
 	// Create or update block data
-	_data->try_set_block(position, block, [](VoxelDataBlock &existing_block, const VoxelDataBlock &incoming_block) {
-		existing_block.set_voxels(incoming_block.get_voxels_shared());
-		existing_block.set_edited(incoming_block.is_edited());
-	});
+	const bool is_new = _data->try_set_block(
+			position, block, [](VoxelDataBlock &existing_block, const VoxelDataBlock &incoming_block) {
+				existing_block.set_voxels(incoming_block.get_voxels_shared());
+				existing_block.set_edited(incoming_block.is_edited());
+			}
+	);
+
+	// Fork patch: also sends the block's queued `block_unloaded` first, if any
+	if (is_new) {
+		emit_data_block_loaded(position);
+	}
 
 	if (_light_enabled) {
 		queue_light_block(position);
