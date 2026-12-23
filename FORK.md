@@ -111,10 +111,11 @@ removes it, and checks what `VoxelTool.get_voxel_light` reads around it after `V
 
 `project/tests/light_updates.gd` checks that light follows library and mesher changes, that edits are not meshed before
 their light is computed, that edits which change no visible light (and voxel metadata) mesh nothing else, that light
-is not sent to multiplayer clients (two peers on localhost, UDP ports 29571 and 29574), that colored light mixes across block borders and can be
-switched while blocks load, that blocks with colored light are saved to region files, and that mesh blocks hidden by
-occlusion culling keep casting shadows. `-- --only=library,edit,unchanged,colored,multiplayer,shadows` picks parts,
-which can run at the same time in separate processes. The CI test job runs it:
+is not sent to multiplayer clients (two peers on localhost, UDP ports 29571 and 29574), that colored light mixes across
+block borders and can be switched while blocks load, that blocks with colored light are saved to region files, and that
+mesh blocks hidden by occlusion culling keep casting shadows.
+`-- --only=library,edit,unchanged,colored,multiplayer,shadows` picks parts, which can run at the same time in separate
+processes. The CI test job runs it:
 
 ```sh
 "<godot.exe>" --headless --path project -s res://tests/light_updates.gd   # prints "Light updates test passed", exit code 0
