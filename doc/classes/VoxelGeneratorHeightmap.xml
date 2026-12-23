@@ -4,7 +4,7 @@
 		Base class for several basic height-based generators.
 	</brief_description>
 	<description>
-		If [member channel] is [constant VoxelBuffer.CHANNEL_TYPE], this generator tells lighting where the ground is (fork addition, see [member VoxelTerrain.light_enabled]): caves are dark even when the ground above them is not loaded. It assumes that the ground blocks light, and that heights stay between [member height_start] and [member height_start] + [member height_range].
+		If [member channel] is [constant VoxelBuffer.CHANNEL_TYPE], this generator tells lighting where the ground is (fork addition, see [member VoxelTerrain.light_surface_heights_enabled]): caves are dark even when the ground above them is not loaded. It assumes that the ground blocks light, and that heights stay between [member height_start] and [member height_start] + [member height_range]. With a negative [member height_range], or an image or curve outside 0 to 1, it takes the ground for higher than it is, so open ground can be dark while the blocks above it are not loaded.
 	</description>
 	<tutorials>
 	</tutorials>

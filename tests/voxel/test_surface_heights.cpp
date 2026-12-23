@@ -33,9 +33,15 @@ enum HeightCheck {
 	CHECK_NOT_LOWER
 };
 
-// Compares surface heights with voxels generated in every level of detail, in a few columns of blocks. The ground must
-// be between `min_y` and `max_y`.
-void check_generated_heights(VoxelGenerator &generator, int min_y, int max_y, HeightCheck check) {
+// Compares surface heights with voxels generated in every level of detail, in a few columns of blocks starting at
+// `center` (in blocks of the largest size). The ground must be between `min_y` and `max_y`.
+void check_generated_heights(
+		VoxelGenerator &generator,
+		int min_y,
+		int max_y,
+		HeightCheck check,
+		Vector2i center = Vector2i()
+) {
 	const Vector2i column_positions[] = { Vector2i(0, 0), Vector2i(-1, -1), Vector2i(3, -2) };
 
 	for (unsigned int lod_index = 0; lod_index < LOD_COUNT; ++lod_index) {
@@ -45,7 +51,7 @@ void check_generated_heights(VoxelGenerator &generator, int min_y, int max_y, He
 		const int max_block_y = math::floordiv(max_y, block_size_lod0) + 1;
 
 		for (const Vector2i column_position : column_positions) {
-			const Vector2i origin = column_position * block_size_lod0;
+			const Vector2i origin = center * (BLOCK_SIZE << (LOD_COUNT - 1)) + column_position * block_size_lod0;
 
 			StdVector<int32_t> heights;
 			heights.resize(BLOCK_SIZE * BLOCK_SIZE);
@@ -113,6 +119,16 @@ void test_surface_heights_flat() {
 		generator->set_height(std::nextafter(top, -1000.f));
 		check_generated_heights(**generator, top, top, CHECK_ROUNDING);
 	}
+
+	// Large heights, up to where floats cannot tell voxels apart
+	for (const float height : { 1000000.3f, -1000000.3f, 1048575.94f, -1048576.06f }) {
+		generator->set_height(height);
+		check_generated_heights(**generator, std::floor(height), std::ceil(height), CHECK_ROUNDING);
+	}
+	for (const float height : { 16777217.f, -16777217.f, 100000003.f, -100000003.f }) {
+		generator->set_height(height);
+		check_generated_heights(**generator, height, height, CHECK_NOT_LOWER);
+	}
 }
 
 void test_surface_heights_waves() {
@@ -127,9 +143,16 @@ void test_surface_heights_waves() {
 	generator->set_offset(Vector2i(-13, 7));
 	check_generated_heights(**generator, -38, 39, CHECK_EXACT);
 
+	// Far from the origin
+	check_generated_heights(**generator, -38, 39, CHECK_EXACT, Vector2i(3000, -3000));
+	check_generated_heights(**generator, -38, 39, CHECK_EXACT, Vector2i(-4000000, 4000000));
+
 	// Ground entirely at negative heights
 	generator->set_height_start(-300.f);
 	check_generated_heights(**generator, -300, -224, CHECK_EXACT);
+
+	generator->set_height_start(1000000.f);
+	check_generated_heights(**generator, 1000000, 1000076, CHECK_ROUNDING);
 
 	// Upside down: the ground goes below the start of the range, where whole blocks are solid
 	generator->set_height_start(20.f);
@@ -185,6 +208,21 @@ void test_surface_heights_image() {
 	image->fill(Color(-2, 0, 0));
 	generator->set_image(image);
 	check_generated_heights(**generator, -176, -20, CHECK_NOT_LOWER);
+
+	// Above the range, generators cut the ground at the first block above the end of the range, which depends on the
+	// size of blocks. Heights don't, they are too high.
+	image = image->duplicate();
+	image->fill(Color(2, 0, 0));
+	generator->set_image(image);
+	generator->set_offset(Vector2i());
+	generator->set_height_start(0.f);
+	generator->set_height_range(20.f);
+	check_generated_heights(**generator, 0, 40, CHECK_NOT_LOWER);
+	int32_t height = 0;
+	ZN_TEST_ASSERT(generator->get_surface_heights(Vector2i(), Vector2i(1, 1), 1, Span<int32_t>(&height, 1)));
+	ZN_TEST_ASSERT(height == 39);
+	ZN_TEST_ASSERT(generator->generate_single(Vector3i(0, 20, 0), VoxelBuffer::CHANNEL_TYPE).i != 0);
+	ZN_TEST_ASSERT(generator->generate_single(Vector3i(0, 21, 0), VoxelBuffer::CHANNEL_TYPE).i == 0);
 }
 
 // Generators that don't generate voxel types give no heights
@@ -263,6 +301,39 @@ void test_surface_heights_light() {
 	waves->set_height_range(10.f);
 	ZN_TEST_ASSERT(L::get_sky_light(waves, 0) == 0);
 	ZN_TEST_ASSERT(L::get_sky_light(waves, 1) == light::MAX_LEVEL);
+}
+
+// A shaft dug down from the ground is dark while the blocks at its top are not loaded, and lit once they are
+void test_surface_heights_light_load_above() {
+	Ref<VoxelGeneratorFlat> flat;
+	flat.instantiate();
+	flat->set_channel(VoxelBuffer::CHANNEL_TYPE);
+	flat->set_height(41.f);
+
+	VoxelData data;
+	data.set_generator(flat);
+	light::LightTable table;
+	table.emission = { 0, 0 };
+	table.opacity = { 0, light::MAX_LEVEL };
+
+	std::shared_ptr<VoxelBuffer> bottom;
+	// The ground is in block 2
+	for (int block_y = 0; block_y < 3; ++block_y) {
+		std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_DEFAULT);
+		voxels->create(Vector3iUtil::create(BLOCK_SIZE));
+		const Vector3i origin(0, block_y * BLOCK_SIZE, 0);
+		flat->generate_block(VoxelGenerator::VoxelQueryData{ *voxels, origin, 0 });
+		voxels->fill_area(0, Vector3i(4, 0, 4), Vector3i(8, BLOCK_SIZE, 8), VoxelBuffer::CHANNEL_TYPE);
+		if (block_y == 0) {
+			bottom = voxels;
+		}
+		VoxelDataBlock block(voxels, 0);
+		ZN_TEST_ASSERT(data.try_set_block(Vector3i(0, block_y, 0), block));
+		StdVector<Vector3i> changed_blocks;
+		light::relight_box(data, Box3i(origin, Vector3iUtil::create(BLOCK_SIZE)), table, 0, changed_blocks);
+		const int expected_light = block_y < 2 ? 0 : light::MAX_LEVEL;
+		ZN_TEST_ASSERT(light::get_sky(bottom->get_voxel(Vector3i(5, 2, 5), light::CHANNEL)) == expected_light);
+	}
 }
 
 // Only as an extension: the module runs the tests before scripts can be used

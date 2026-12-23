@@ -4,7 +4,7 @@
 		Voxel generator producing an infinite flat ground.
 	</brief_description>
 	<description>
-		If [member channel] is [constant VoxelBuffer.CHANNEL_TYPE], this generator tells lighting where the ground is (fork addition, see [member VoxelTerrain.light_enabled]): caves are dark even when the ground above them is not loaded. It assumes that the ground blocks light, and gives no heights if [member voxel_type] is 0.
+		If [member channel] is [constant VoxelBuffer.CHANNEL_TYPE], this generator tells lighting where the ground is (fork addition, see [member VoxelTerrain.light_surface_heights_enabled]): caves are dark even when the ground above them is not loaded. It assumes that the ground blocks light, and gives no heights if [member voxel_type] is 0.
 	</description>
 	<tutorials>
 	</tutorials>

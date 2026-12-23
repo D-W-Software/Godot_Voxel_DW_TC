@@ -25,7 +25,7 @@
 			<param index="0" name="origin" type="Vector2i" />
 			<param index="1" name="size" type="Vector2i" />
 			<description>
-				Optional hint for lighting (fork addition). Return the Y of the highest solid voxel of each column of the rectangle starting at [code]origin[/code] ([code]x[/code] is X, [code]y[/code] is Z) of size [code]size[/code], row by row along Z (index [code]dx + dz * size.x[/code]), or an empty array for no hint. Where the space above a loaded voxel is not loaded, it then counts as open sky only if the voxel is at or above its column's height, so deep caves are dark even when the ground above them is not loaded. Without this method, all unloaded space above counts as open sky. Called from lighting threads.
+				Optional hint for lighting (fork addition). Return the Y of the highest solid voxel of each column of the rectangle starting at [code]origin[/code] ([code]x[/code] is X, [code]y[/code] is Z) of size [code]size[/code], row by row along Z (index [code]dx + dz * size.x[/code]), or an empty array for no hint. Where the space above a loaded voxel is not loaded, it then counts as open sky only if the voxel is at or above its column's height, so deep caves are dark even when the ground above them is not loaded. Without this method, all unloaded space above counts as open sky. Called from lighting threads. Lighting ignores it if [member VoxelTerrain.light_surface_heights_enabled] is off.
 				[param size] can be anything, including a single column.
 			</description>
 		</method>

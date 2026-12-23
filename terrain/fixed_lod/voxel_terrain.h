@@ -106,6 +106,10 @@ public:
 	void set_automatic_loading_enabled(bool enable);
 	bool is_automatic_loading_enabled() const;
 
+	// Fork patch: whether light uses the surface heights of the generator (see `VoxelGenerator::get_surface_heights`).
+	void set_light_surface_heights_enabled(bool enable);
+	bool is_light_surface_heights_enabled() const;
+
 	// Fork patch: block light and sky light, computed on voxel threads (see storage/voxel_light.h).
 	void set_light_enabled(bool enable);
 	bool is_light_enabled() const;
@@ -468,6 +472,7 @@ private:
 		Box3i footprint;
 		StdVector<uint32_t> edits_to_mesh;
 	};
+	bool _light_surface_heights_enabled = true;
 	bool _light_enabled = false;
 	// Light properties of the library's models, and the bake they come from (see `blocky::BakedLibrary::bake_id`)
 	light::LightTable _light_table;

@@ -111,6 +111,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_surface_heights_image);
 	VOXEL_TEST(test_surface_heights_none);
 	VOXEL_TEST(test_surface_heights_light);
+	VOXEL_TEST(test_surface_heights_light_load_above);
 #ifdef ZN_GODOT_EXTENSION
 	VOXEL_TEST(test_surface_heights_script);
 #endif

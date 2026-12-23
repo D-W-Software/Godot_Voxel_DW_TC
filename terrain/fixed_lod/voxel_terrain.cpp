@@ -62,10 +62,45 @@ struct VoxelTerrainLightTaskOutput {
 
 namespace {
 
+// Surface heights of the generator for one lighting task. Blocks of a column, and those around it, need the same
+// heights, so they are kept.
+class LightTaskSurfaceHint : public light::SurfaceHint {
+public:
+	// Null: no heights, all unloaded space above loaded blocks counts as open sky
+	Ref<VoxelGenerator> generator;
+
+	// `size` is always the size of a block
+	bool get_surface_heights(Vector2i origin, Vector2i size, Span<int32_t> out_heights) override {
+		if (generator.is_null()) {
+			return false;
+		}
+		auto it = _columns.find(origin);
+		if (it == _columns.end()) {
+			StdVector<int32_t> heights;
+			heights.resize(out_heights.size());
+			if (!generator->get_surface_heights(origin, size, 1, to_span(heights))) {
+				heights.clear();
+			}
+			it = _columns.insert({ origin, std::move(heights) }).first;
+		}
+		const StdVector<int32_t> &heights = it->second;
+		if (heights.size() != out_heights.size()) {
+			return false;
+		}
+		to_span(heights).copy_to(out_heights);
+		return true;
+	}
+
+private:
+	// Empty if the generator gave no heights
+	StdUnorderedMap<Vector2i, StdVector<int32_t>> _columns;
+};
+
 class VoxelTerrainLightTask : public IThreadedTask {
 public:
 	std::shared_ptr<VoxelData> data;
 	light::LightTable table;
+	bool use_surface_heights = true;
 	StdVector<Vector3i> blocks;
 	StdVector<Box3i> boxes;
 	// Blocks around not lit yet (see `light::relight_box`), including those of this task
@@ -79,6 +114,10 @@ public:
 		}
 		ProfilingClock clock;
 		StdVector<Vector3i> changed_blocks;
+		LightTaskSurfaceHint surface_hint;
+		if (use_surface_heights) {
+			surface_hint.generator = data->get_generator();
+		}
 		int min_block_y = 0;
 		if (light::get_min_loaded_block_y(*data, min_block_y)) {
 			const int bs = data->get_block_size();
@@ -93,14 +132,15 @@ public:
 						table,
 						min_block_y,
 						changed_blocks,
-						&unlit_blocks
+						&unlit_blocks,
+						&surface_hint
 				);
 			}
 			for (const Box3i &box : boxes) {
 				if (output->cancelled) {
 					return;
 				}
-				light::relight_box(*data, box, table, min_block_y, changed_blocks, &unlit_blocks);
+				light::relight_box(*data, box, table, min_block_y, changed_blocks, &unlit_blocks, &surface_hint);
 			}
 		}
 		std::sort(changed_blocks.begin(), changed_blocks.end(), [](const Vector3i &a, const Vector3i &b) {
@@ -532,6 +572,20 @@ void VoxelTerrain::set_automatic_loading_enabled(bool enable) {
 
 bool VoxelTerrain::is_automatic_loading_enabled() const {
 	return _automatic_loading_enabled;
+}
+
+void VoxelTerrain::set_light_surface_heights_enabled(bool enable) {
+	if (enable == _light_surface_heights_enabled) {
+		return;
+	}
+	_light_surface_heights_enabled = enable;
+	if (_light_enabled) {
+		relight_all_blocks();
+	}
+}
+
+bool VoxelTerrain::is_light_surface_heights_enabled() const {
+	return _light_surface_heights_enabled;
 }
 
 void VoxelTerrain::set_light_enabled(bool enable) {
@@ -1141,6 +1195,7 @@ void VoxelTerrain::start_light_tasks() {
 		VoxelTerrainLightTask *task = ZN_NEW(VoxelTerrainLightTask);
 		task->data = _data;
 		task->table = _light_table;
+		task->use_surface_heights = _light_surface_heights_enabled;
 		// Taken blocks leave the queue, each queued copy of them (a block queued twice is lit twice, as the count in
 		// `_light_unlit_blocks` goes down once per lighting)
 		for (size_t i = 0; i < queue.blocks.size();) {
@@ -3469,6 +3524,10 @@ void VoxelTerrain::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("save_block", "position"), &Self::_b_save_block);
 
 	ClassDB::bind_method(D_METHOD("set_automatic_loading_enabled", "enable"), &Self::set_automatic_loading_enabled);
+	ClassDB::bind_method(
+			D_METHOD("set_light_surface_heights_enabled", "enabled"), &VoxelTerrain::set_light_surface_heights_enabled
+	);
+	ClassDB::bind_method(D_METHOD("is_light_surface_heights_enabled"), &VoxelTerrain::is_light_surface_heights_enabled);
 	ClassDB::bind_method(D_METHOD("set_light_enabled", "enabled"), &VoxelTerrain::set_light_enabled);
 	ClassDB::bind_method(D_METHOD("is_light_enabled"), &VoxelTerrain::is_light_enabled);
 
@@ -3593,6 +3652,11 @@ void VoxelTerrain::_bind_methods() {
 			PropertyInfo(Variant::BOOL, "occlusion_culling_enabled"),
 			"set_occlusion_culling_enabled",
 			"is_occlusion_culling_enabled"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::BOOL, "light_surface_heights_enabled"),
+			"set_light_surface_heights_enabled",
+			"is_light_surface_heights_enabled"
 	);
 	ADD_PROPERTY(
 			PropertyInfo(Variant::BOOL, "occlusion_culling_keep_shadows"),

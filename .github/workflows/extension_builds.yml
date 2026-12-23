@@ -262,6 +262,14 @@ jobs:
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "Multiplayer blocks test passed" multiplayer_blocks.log
 
+      - name: Check light under generated ground
+        shell: bash
+        run: |
+          # Fork addition: VoxelTerrain.light_surface_heights_enabled (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/light_surface_heights.gd 2>&1 | tee light_surface_heights.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Light surface heights test passed" light_surface_heights.log
+
       - name: Upload test logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4
