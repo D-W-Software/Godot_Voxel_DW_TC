@@ -2841,10 +2841,17 @@ bool VoxelTerrain::try_set_block_data(Vector3i position, std::shared_ptr<VoxelBu
 	block.viewers = refcount;
 
 	// Create or update block data
-	_data->try_set_block(position, block, [](VoxelDataBlock &existing_block, const VoxelDataBlock &incoming_block) {
-		existing_block.set_voxels(incoming_block.get_voxels_shared());
-		existing_block.set_edited(incoming_block.is_edited());
-	});
+	const bool is_new = _data->try_set_block(
+			position, block, [](VoxelDataBlock &existing_block, const VoxelDataBlock &incoming_block) {
+				existing_block.set_voxels(incoming_block.get_voxels_shared());
+				existing_block.set_edited(incoming_block.is_edited());
+			}
+	);
+
+	// Fork patch: also sends the block's queued `block_unloaded` first, if any
+	if (is_new) {
+		emit_data_block_loaded(position);
+	}
 
 	if (_light_enabled) {
 		queue_light_block(position);
