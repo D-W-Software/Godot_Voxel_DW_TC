@@ -321,6 +321,11 @@ with `--rendering-method`, `--rendering-driver` and `--render-thread separate`.
 x86_64, Linux x86_64 and arm64, Android arm64 and x86_64, plus `template_debug` for Android
 arm64, with the unit tests compiled in, then runs the tests.
 
+On Android arm64, `voxel.gdextension-release` gives debug exports the `template_debug` library, which has no editor code
+(`android.debug.arm64`), and the Android editor the `editor` one (`android.debug.editor.arm64`). Both have the `debug`
+feature tag, and Godot picks the entry with the most matching tags. On the other platforms, Android x86_64 included, debug
+exports use the `editor` library. macOS and iOS have entries from upstream, but this fork does not build their libraries.
+
 The `test` job waits for the build matrix but needs only the Linux editor build: it
 runs even when another build failed, and fails if the `libvoxel-linux-x86_64-single-editor` artifact is missing.
 The `merge` job (the `libvoxel` artifact) needs every build of the run.
