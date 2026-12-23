@@ -364,7 +364,10 @@ Color VoxelBlockyModel::get_light_color() const {
 }
 
 uint16_t VoxelBlockyModel::get_light_emission_rgb() const {
-	const FixedArray<float, 3> channels = { _light_color.r, _light_color.g, _light_color.b };
+	FixedArray<float, 3> channels;
+	channels[0] = _light_color.r;
+	channels[1] = _light_color.g;
+	channels[2] = _light_color.b;
 	const float strongest = math::max(channels[0], channels[1], channels[2]);
 	if (_light_emission == 0 || !(strongest > 0.f)) {
 		return 0;

@@ -8,7 +8,9 @@
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../storage/voxel_data.h"
 #include "../../storage/voxel_light.h"
+#include "../../util/containers/std_unordered_set.h"
 #include "../../util/godot/classes/rendering_server.h"
+#include "../../util/godot/core/random_pcg.h"
 #include "../../util/io/log.h"
 #include "../../util/memory/memory.h"
 #include "../../util/string/format.h"
@@ -128,11 +130,16 @@ struct TestWorld {
 		relight(Box3i(pos, Vector3i(1, 1, 1)));
 	}
 
-	uint8_t get_light(Vector3i pos) const {
+	light::Levels get_levels(Vector3i pos) const {
 		Vector3i rpos;
 		const VoxelBuffer *buffer = get_buffer(pos, rpos);
-		ZN_TEST_ASSERT_V(buffer != nullptr, 0);
-		return buffer->get_voxel(rpos, light::CHANNEL);
+		ZN_TEST_ASSERT_V(buffer != nullptr, light::Levels());
+		return light::get_levels(*buffer, rpos);
+	}
+
+	uint8_t get_light(Vector3i pos) const {
+		const light::Levels levels = get_levels(pos);
+		return light::pack(levels.sky, levels.get_block());
 	}
 
 	uint8_t sky(Vector3i pos) const {
@@ -220,7 +227,9 @@ struct TestWorld {
 		const Vector3i dirs[6] = { Vector3i(1, 0, 0),  Vector3i(-1, 0, 0), Vector3i(0, 1, 0),
 								   Vector3i(0, -1, 0), Vector3i(0, 0, 1),  Vector3i(0, 0, -1) };
 
-		for (unsigned int kind = 0; kind < 2; ++kind) {
+		// Sky light, then block light or its three colors
+		const unsigned int kind_count = table.colored ? 4 : 2;
+		for (unsigned int kind = 0; kind < kind_count; ++kind) {
 			const bool is_sky = kind == 0;
 			StdVector<uint8_t> levels;
 			levels.resize(volume, 0);
@@ -241,7 +250,8 @@ struct TestWorld {
 							v = propagate(15, opacity, true);
 						}
 					} else {
-						v = table.get_emission(types[i]);
+						v = table.colored ? (table.get_color(types[i]) >> (4 * (3 - kind))) & 0xf
+										  : table.get_emission(types[i]);
 					}
 					for (const Vector3i d : dirs) {
 						unsigned int ni;
@@ -263,7 +273,11 @@ struct TestWorld {
 				if (!index_of(pos, i)) {
 					return;
 				}
-				const uint8_t actual = is_sky ? sky(pos) : block(pos);
+				const light::Levels actual_levels = get_levels(pos);
+				const uint8_t kind_levels[] = {
+					actual_levels.sky, actual_levels.red, actual_levels.green, actual_levels.blue
+				};
+				const uint8_t actual = kind_levels[kind];
 				if (actual != levels[i]) {
 					ZN_PRINT_ERROR(
 							format("{} light at {} is {}, expected {}",
@@ -725,6 +739,409 @@ void test_voxel_mesher_blocky_light_disabled() {
 	};
 	for (const Mesh::ArrayType array_index : compared_arrays) {
 		ZN_TEST_ASSERT(arrays_on[array_index] == arrays_off[array_index]);
+	}
+}
+
+namespace {
+
+// Types that emit light of several colors, some of them two or three at once
+enum ColoredTestType {
+	RED_LAMP = 4,
+	BLUE_LAMP = 5,
+	WARM_LAMP = 6,
+	COLORED_TYPE_COUNT = 7,
+};
+
+light::LightTable make_colored_light_table() {
+	light::LightTable table;
+	table.colored = true;
+	table.emission = { 0, 0, 14, 0, 13, 15, 12 };
+	table.opacity = { 0, 15, 0, 3, 0, 1, 15 };
+	table.color = { 0,
+					0,
+					light::pack_rgb(14, 14, 14),
+					0,
+					light::pack_rgb(13, 0, 0),
+					light::pack_rgb(0, 2, 15),
+					light::pack_rgb(12, 7, 1) };
+	return table;
+}
+
+int get_random_type(RandomPCG &random, int type_count) {
+	// Mostly walls and air, so light goes around corners
+	const uint32_t r = random.rand() % 100;
+	if (r < 50) {
+		return AIR;
+	}
+	return r < 92 ? STONE : 2 + random.rand() % (type_count - 2);
+}
+
+void randomize_world(TestWorld &world, RandomPCG &random, int type_count) {
+	for (const auto &p : world.blocks) {
+		Box3i(Vector3i(), p.second->get_size()).for_each_cell([&p, &random, type_count](Vector3i pos) {
+			p.second->set_voxel(get_random_type(random, type_count), pos, VoxelBuffer::CHANNEL_TYPE);
+		});
+	}
+}
+
+void copy_types(const TestWorld &src, TestWorld &dst) {
+	ZN_TEST_ASSERT(src.blocks.size() == dst.blocks.size());
+	for (unsigned int i = 0; i < src.blocks.size(); ++i) {
+		dst.blocks[i].second->copy_channel_from(*src.blocks[i].second, VoxelBuffer::CHANNEL_TYPE);
+	}
+}
+
+// Changes a box of voxels, up to 5 along each axis, in the 32x32x32 voxels of a 2x2x2 world
+Box3i get_random_box(RandomPCG &random) {
+	const Vector3i size(1 + random.rand() % 5, 1 + random.rand() % 5, 1 + random.rand() % 5);
+	return Box3i(
+			Vector3i(random.rand() % (33 - size.x), random.rand() % (33 - size.y), random.rand() % (33 - size.z)), size
+	);
+}
+
+bool has_same_levels(const VoxelBuffer &a, const VoxelBuffer &b) {
+	bool same = true;
+	Box3i(Vector3i(), a.get_size()).for_each_cell([&a, &b, &same](Vector3i pos) {
+		const light::Levels la = light::get_levels(a, pos);
+		const light::Levels lb = light::get_levels(b, pos);
+		same = same && la.sky == lb.sky && la.red == lb.red && la.green == lb.green && la.blue == lb.blue;
+	});
+	return same;
+}
+
+void check_same_levels(const TestWorld &a, const TestWorld &b) {
+	ZN_TEST_ASSERT(a.blocks.size() == b.blocks.size());
+	for (unsigned int i = 0; i < a.blocks.size(); ++i) {
+		ZN_TEST_ASSERT(has_same_levels(*a.blocks[i].second, *b.blocks[i].second));
+	}
+}
+
+void check_light_depth(const TestWorld &world, VoxelBuffer::Depth depth) {
+	for (const auto &p : world.blocks) {
+		ZN_TEST_ASSERT(p.second->get_channel_depth(light::CHANNEL) == depth);
+	}
+}
+
+// Lights every block again, like a terrain does after its option is switched: blocks not done yet count as missing.
+void relight_all_blocks(TestWorld &world) {
+	int min_y = 0;
+	ZN_TEST_ASSERT(light::get_min_loaded_block_y(world.data, min_y));
+	StdUnorderedSet<Vector3i> unlit_blocks;
+	for (const auto &p : world.blocks) {
+		unlit_blocks.insert(p.first);
+	}
+	const int bs = world.block_size();
+	world.changed_blocks.clear();
+	for (const auto &p : world.blocks) {
+		unlit_blocks.erase(p.first);
+		light::relight_box(
+				world.data,
+				Box3i(p.first * bs, Vector3iUtil::create(bs)),
+				world.table,
+				min_y,
+				world.changed_blocks,
+				&unlit_blocks,
+				world.surface_hint
+		);
+	}
+}
+
+} // namespace
+
+// White light in the colored format must have the levels of uncolored light, whatever happens.
+void test_voxel_light_colored_white() {
+	RandomPCG random;
+	random.seed(173);
+	for (unsigned int world_index = 0; world_index < 3; ++world_index) {
+		TestWorld uncolored;
+		make_2x2x2_world(uncolored, AIR);
+		randomize_world(uncolored, random, 4);
+		TestWorld white;
+		make_2x2x2_world(white, AIR);
+		copy_types(uncolored, white);
+		white.table.colored = true;
+		if (world_index != 0) {
+			// Without colors in the table, all types emit white light. With them, the result must be the same.
+			white.table.color = { 0, 0, light::pack_rgb(TORCH_LEVEL, TORCH_LEVEL, TORCH_LEVEL), 0 };
+		}
+		light_2x2x2_world(uncolored);
+		light_2x2x2_world(white);
+		check_light_depth(uncolored, light::UNCOLORED_DEPTH);
+		check_light_depth(white, light::COLORED_DEPTH);
+		check_same_levels(uncolored, white);
+		uncolored.check_against_reference();
+
+		for (unsigned int i = 0; i < 60; ++i) {
+			const Box3i box = get_random_box(random);
+			const int type = get_random_type(random, 4);
+			for (TestWorld *world : { &uncolored, &white }) {
+				world->fill_box(box, type);
+				world->relight(box);
+			}
+			check_same_levels(uncolored, white);
+			ZN_TEST_ASSERT(uncolored.changed_blocks == white.changed_blocks);
+		}
+		uncolored.check_against_reference();
+		white.check_against_reference();
+	}
+}
+
+void test_voxel_light_colored_mix() {
+	// Two lamps of different colors in a closed room across 8 blocks
+	const Vector3i red_lamp(12, 12, 12);
+	const Vector3i blue_lamp(19, 14, 17);
+	const auto setup = [](TestWorld &world) {
+		world.table = make_colored_light_table();
+		make_2x2x2_world(world, AIR);
+		make_room(world, Vector3i(2, 2, 2), Vector3i(29, 29, 29));
+		light_2x2x2_world(world);
+	};
+	TestWorld both;
+	setup(both);
+	both.edit(red_lamp, RED_LAMP);
+	both.edit(blue_lamp, BLUE_LAMP);
+	both.check_against_reference();
+
+	// 4 voxels away from the red lamp, 10 from the blue one
+	const light::Levels mixed = both.get_levels(Vector3i(14, 13, 13));
+	ZN_TEST_ASSERT(mixed.red == 9 && mixed.green == 0 && mixed.blue == 5 && mixed.sky == 0);
+	ZN_TEST_ASSERT(mixed.get_block() == 9);
+
+	TestWorld only_red;
+	setup(only_red);
+	only_red.edit(red_lamp, RED_LAMP);
+	TestWorld only_blue;
+	setup(only_blue);
+	only_blue.edit(blue_lamp, BLUE_LAMP);
+
+	both.edit(blue_lamp, AIR);
+	check_same_levels(both, only_red);
+	both.edit(blue_lamp, BLUE_LAMP);
+	both.edit(red_lamp, AIR);
+	check_same_levels(both, only_blue);
+	both.edit(blue_lamp, AIR);
+	ZN_TEST_ASSERT(both.get_levels(Vector3i(14, 13, 13)).get_block() == 0);
+	both.check_against_reference();
+}
+
+void test_voxel_light_colored_random_edits() {
+	RandomPCG random;
+	random.seed(1731);
+	for (unsigned int world_index = 0; world_index < 3; ++world_index) {
+		TestWorld world;
+		world.table = make_colored_light_table();
+		make_2x2x2_world(world, AIR);
+		randomize_world(world, random, COLORED_TYPE_COUNT);
+		light_2x2x2_world(world);
+		world.check_against_reference();
+
+		for (unsigned int i = 0; i < 60; ++i) {
+			const Box3i box = get_random_box(random);
+			world.fill_box(box, get_random_type(random, COLORED_TYPE_COUNT));
+			world.relight(box);
+			if (i % 20 == 19) {
+				world.check_against_reference();
+			}
+		}
+
+		TestWorld from_scratch;
+		from_scratch.table = world.table;
+		make_2x2x2_world(from_scratch, AIR);
+		copy_types(world, from_scratch);
+		light_2x2x2_world(from_scratch);
+		check_same_levels(world, from_scratch);
+	}
+}
+
+// Blocks can come with a light channel of any depth, and all of them are lit again when colored light is switched.
+void test_voxel_light_other_formats() {
+	RandomPCG random;
+	random.seed(1732);
+	const VoxelBuffer::Depth depths[] = { VoxelBuffer::DEPTH_8_BIT,
+										  VoxelBuffer::DEPTH_16_BIT,
+										  VoxelBuffer::DEPTH_32_BIT };
+	for (const bool colored : { false, true }) {
+		TestWorld world;
+		world.table = make_colored_light_table();
+		world.table.colored = colored;
+		make_2x2x2_world(world, AIR);
+		randomize_world(world, random, COLORED_TYPE_COUNT);
+		for (unsigned int i = 0; i < world.blocks.size(); ++i) {
+			VoxelBuffer &buffer = *world.blocks[i].second;
+			buffer.set_channel_depth(light::CHANNEL, depths[i % 3]);
+			// Light that does not belong there, uniform or not
+			buffer.fill(0x77, light::CHANNEL);
+			if (i % 2 == 0) {
+				buffer.set_voxel(0x5a, Vector3i(3, 4, 5), light::CHANNEL);
+			}
+		}
+		relight_all_blocks(world);
+		check_light_depth(world, colored ? light::COLORED_DEPTH : light::UNCOLORED_DEPTH);
+		world.check_against_reference();
+
+		// Switch twice, with an edit in between
+		for (unsigned int i = 0; i < 2; ++i) {
+			world.table.colored = !world.table.colored;
+			relight_all_blocks(world);
+			check_light_depth(world, world.table.colored ? light::COLORED_DEPTH : light::UNCOLORED_DEPTH);
+			world.check_against_reference();
+			world.edit(Vector3i(15, 16, 15), i == 0 ? BLUE_LAMP : WARM_LAMP);
+			world.check_against_reference();
+		}
+	}
+
+	// Dark blocks change format too, but their light does not change
+	TestWorld dark;
+	dark.table = make_colored_light_table();
+	dark.add_block(Vector3i(), STONE);
+	relight_all_blocks(dark);
+	check_light_depth(dark, light::COLORED_DEPTH);
+	ZN_TEST_ASSERT(dark.changed_blocks.empty());
+	ZN_TEST_ASSERT(dark.blocks[0].second->is_uniform(light::CHANNEL));
+}
+
+// Copying an area where some blocks have colored light and others not
+void test_voxel_light_copy_mixed_formats() {
+	for (const bool uniform : { false, true }) {
+		TestWorld world;
+		make_2x2x2_world(world, AIR);
+		const auto get_expected = [uniform](Vector3i pos) {
+			light::Levels levels;
+			const Vector3i p = uniform ? pos >> 4 : pos;
+			const Vector3i bpos = pos >> 4;
+			levels.sky = (p.x + 2 * p.y + 1) & 0xf;
+			levels.red = (p.y + 3 * p.z + 2) & 0xf;
+			levels.green = levels.red;
+			levels.blue = levels.red;
+			if (((bpos.x + bpos.y + bpos.z) & 1) != 0) {
+				levels.green = (p.x + p.z + 3) & 0xf;
+				levels.blue = (5 * p.x + 4) & 0xf;
+			}
+			return levels;
+		};
+		for (const auto &p : world.blocks) {
+			const bool colored = ((p.first.x + p.first.y + p.first.z) & 1) != 0;
+			VoxelBuffer &buffer = *p.second;
+			buffer.set_channel_depth(light::CHANNEL, colored ? light::COLORED_DEPTH : light::UNCOLORED_DEPTH);
+			const Vector3i origin = p.first * world.block_size();
+			Box3i(Vector3i(), buffer.get_size()).for_each_cell([&](Vector3i pos) {
+				const light::Levels levels = get_expected(origin + pos);
+				buffer.set_voxel(
+						colored ? light::pack_colored(
+										  levels.sky, light::pack_rgb(levels.red, levels.green, levels.blue)
+								  )
+								: light::pack(levels.sky, levels.red),
+						pos,
+						light::CHANNEL
+				);
+			});
+			if (uniform) {
+				buffer.compress_uniform_channels();
+				ZN_TEST_ASSERT(buffer.is_uniform(light::CHANNEL));
+			}
+		}
+
+		// Starts in blocks of either kind, or stays inside of one
+		const Box3i boxes[] = {
+			Box3i(Vector3i(5, 6, 7), Vector3i(20, 18, 16)), //
+			Box3i(Vector3i(17, 3, 2), Vector3i(15, 28, 30)), //
+			Box3i(Vector3i(1, 2, 3), Vector3i(9, 10, 11)), //
+			Box3i(Vector3i(18, 2, 3), Vector3i(9, 10, 11)), //
+		};
+		for (const Box3i &box : boxes) {
+			VoxelBuffer dst(VoxelBuffer::ALLOCATOR_DEFAULT);
+			dst.create(box.size);
+			world.data.copy(box.position, dst, 1 << light::CHANNEL, false);
+			box.for_each_cell([&](Vector3i pos) {
+				const light::Levels actual = light::get_levels(dst, pos - box.position);
+				const light::Levels expected = get_expected(pos);
+				ZN_TEST_ASSERT(actual.sky == expected.sky);
+				ZN_TEST_ASSERT(actual.red == expected.red);
+				ZN_TEST_ASSERT(actual.green == expected.green);
+				ZN_TEST_ASSERT(actual.blue == expected.blue);
+				const light::Levels in_world = light::get_levels(world.data, pos);
+				ZN_TEST_ASSERT(in_world.sky == expected.sky && in_world.blue == expected.blue);
+			});
+		}
+		ZN_TEST_ASSERT(light::get_levels(world.data, Vector3i(-1, 0, 0)).sky == 0);
+	}
+}
+
+void test_voxel_light_copy_without_light() {
+	for (const VoxelBuffer::Depth depth : { light::UNCOLORED_DEPTH, light::COLORED_DEPTH }) {
+		VoxelBuffer src(VoxelBuffer::ALLOCATOR_DEFAULT);
+		src.create(Vector3i(16, 16, 16));
+		src.set_channel_depth(VoxelBuffer::CHANNEL_SDF, VoxelBuffer::DEPTH_32_BIT);
+		src.set_channel_depth(light::CHANNEL, depth);
+		src.set_voxel(STONE, Vector3i(1, 2, 3), VoxelBuffer::CHANNEL_TYPE);
+		src.set_voxel_f(0.25f, Vector3i(4, 5, 6), VoxelBuffer::CHANNEL_SDF);
+		src.set_voxel(0x5a, Vector3i(7, 8, 9), light::CHANNEL);
+
+		VoxelBuffer dst(VoxelBuffer::ALLOCATOR_DEFAULT);
+		light::copy_without_light(src, dst);
+		// Region files only accept blocks whose channels have the depths of the file
+		ZN_TEST_ASSERT(dst.get_channel_depth(light::CHANNEL) == VoxelBuffer::DEFAULT_CHANNEL_DEPTH);
+		ZN_TEST_ASSERT(dst.is_uniform(light::CHANNEL));
+		ZN_TEST_ASSERT(dst.get_voxel(Vector3i(7, 8, 9), light::CHANNEL) == 0);
+
+		src.clear_channel(light::CHANNEL, 0);
+		src.set_channel_depth(light::CHANNEL, VoxelBuffer::DEFAULT_CHANNEL_DEPTH);
+		ZN_TEST_ASSERT(dst.equals(src));
+	}
+}
+
+void test_voxel_light_model_color() {
+	Ref<VoxelBlockyModelCube> model;
+	model.instantiate();
+	const auto get_levels = [&model](int emission, Color color) {
+		model->set_light_emission(emission);
+		model->set_light_color(color);
+		return model->get_light_emission_rgb();
+	};
+	// White by default
+	ZN_TEST_ASSERT(model->get_light_color() == Color(1, 1, 1));
+	model->set_light_emission(14);
+	ZN_TEST_ASSERT(model->get_light_emission_rgb() == light::pack_rgb(14, 14, 14));
+
+	ZN_TEST_ASSERT(get_levels(15, Color(1, 0.5, 0)) == light::pack_rgb(15, 8, 0));
+	ZN_TEST_ASSERT(get_levels(14, Color(0.25, 0.1, 0.03)) == light::pack_rgb(4, 1, 0));
+	// Colors brighter than white stay within the levels, negative ones too
+	ZN_TEST_ASSERT(get_levels(10, Color(3, 1.2, -1)) == light::pack_rgb(15, 12, 0));
+	// The strongest color does not go out by rounding, the others can
+	ZN_TEST_ASSERT(get_levels(1, Color(0.2, 0.1, 0)) == light::pack_rgb(1, 0, 0));
+	ZN_TEST_ASSERT(get_levels(2, Color(0.1, 0.1, 0.05)) == light::pack_rgb(1, 1, 0));
+	// No light at all
+	ZN_TEST_ASSERT(get_levels(0, Color(1, 1, 1)) == 0);
+	ZN_TEST_ASSERT(get_levels(15, Color(0, 0, 0)) == 0);
+}
+
+// Until meshes hold colors, colored light gives them the light its strongest color would give without color.
+void test_voxel_mesher_blocky_colored_light() {
+	for (const bool uniform : { false, true }) {
+		BlockyLightMeshTest uncolored;
+		BlockyLightMeshTest colored;
+		colored.buffer.clear_channel(light::CHANNEL, 0);
+		colored.buffer.set_channel_depth(light::CHANNEL, light::COLORED_DEPTH);
+		if (uniform) {
+			uncolored.buffer.fill(light::pack(9, 6), light::CHANNEL);
+			colored.buffer.fill(light::pack_colored(9, light::pack_rgb(2, 6, 0)), light::CHANNEL);
+		} else {
+			Box3i(Vector3i(), colored.buffer.get_size()).for_each_cell([&uncolored, &colored](Vector3i pos) {
+				const uint8_t v = uncolored.buffer.get_voxel(pos, light::CHANNEL);
+				const uint8_t level = light::get_block(v);
+				const uint16_t rgb = light::pack_rgb(level / 2, pos.x == 0 ? level : 0, level);
+				colored.buffer.set_voxel(light::pack_colored(light::get_sky(v), rgb), pos, light::CHANNEL);
+			});
+		}
+		VoxelMesher::Output outputs[2];
+		uncolored.mesher->set_light_enabled(true);
+		uncolored.build(outputs[0]);
+		colored.mesher->set_light_enabled(true);
+		colored.build(outputs[1]);
+		const PackedFloat32Array expected = outputs[0].surfaces[0].arrays[Mesh::ARRAY_CUSTOM0];
+		const PackedFloat32Array actual = outputs[1].surfaces[0].arrays[Mesh::ARRAY_CUSTOM0];
+		ZN_TEST_ASSERT(actual.size() > 0);
+		ZN_TEST_ASSERT(actual == expected);
 	}
 }
 

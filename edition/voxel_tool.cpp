@@ -675,7 +675,8 @@ Color VoxelTool::get_voxel_light_color(const Vector3i pos) const {
 }
 
 Color VoxelTool::get_block_light_color(const light::Levels &levels) {
-	return Color(levels.red, levels.green, levels.blue) / light::MAX_LEVEL;
+	const float scale = 1.f / light::MAX_LEVEL;
+	return Color(levels.red * scale, levels.green * scale, levels.blue * scale);
 }
 
 Variant VoxelTool::_b_get_voxel_metadata(Vector3i pos) const {

@@ -102,6 +102,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_light_surface_hint_none);
 	VOXEL_TEST(test_voxel_mesher_blocky_light);
 	VOXEL_TEST(test_voxel_mesher_blocky_light_disabled);
+	VOXEL_TEST(test_voxel_mesher_blocky_colored_light);
+	VOXEL_TEST(test_voxel_light_colored_white);
+	VOXEL_TEST(test_voxel_light_colored_mix);
+	VOXEL_TEST(test_voxel_light_colored_random_edits);
+	VOXEL_TEST(test_voxel_light_other_formats);
+	VOXEL_TEST(test_voxel_light_copy_mixed_formats);
+	VOXEL_TEST(test_voxel_light_copy_without_light);
+	VOXEL_TEST(test_voxel_light_model_color);
 	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);
 	VOXEL_TEST(test_voxel_mesh_block_visibility_range);
 	VOXEL_TEST(test_voxel_terrain_older_save_completes_before_reload);

@@ -144,6 +144,11 @@
 		</member>
 		<member name="collision_mask" type="int" setter="set_collision_mask" getter="get_collision_mask" default="1">
 		</member>
+		<member name="colored_light_enabled" type="bool" setter="set_colored_light_enabled" getter="is_colored_light_enabled" default="false">
+			If enabled together with [member light_enabled], block light has a color, given by [member VoxelBlockyModel.light_color]. Red, green and blue light spread separately, each like block light without color, so light of different colors mixes.
+			The light channel then has 16 bits per voxel instead of 8: from the high to the low bits, 4 bits each for sky light, red, green and blue, all from 0 to 15. This takes twice the memory, and lighting takes longer. Read it with [method VoxelTool.get_voxel_light] and [method VoxelTool.get_voxel_light_color], which handle both formats.
+			This can be changed at any time: every loaded block is then lit again, and keeps its previous light, in the previous format, until its turn comes. [VoxelMesherBlocky] writes the strongest of the three colors as block light.
+		</member>
 		<member name="debug_draw_enabled" type="bool" setter="debug_set_draw_enabled" getter="debug_is_draw_enabled" default="false">
 		</member>
 		<member name="debug_draw_shadow_occluders" type="bool" setter="debug_set_draw_shadow_occluders" getter="debug_get_draw_shadow_occluders" default="false">
@@ -160,11 +165,11 @@
 			Note 2: If you need simple Minecraft/AABB physics, you can use [VoxelBoxMover] which may perform better in blocky worlds.
 		</member>
 		<member name="light_enabled" type="bool" setter="set_light_enabled" getter="is_light_enabled" default="false">
-			If enabled, block light and sky light are computed for every loaded block, on voxel threads, and stored in [constant VoxelBuffer.CHANNEL_DATA5]: sky light in the high 4 bits and block light in the low 4 bits of each voxel, both from 0 to 15.
+			If enabled, block light and sky light are computed for every loaded block, on voxel threads, and stored in [constant VoxelBuffer.CHANNEL_DATA5]: sky light in the high 4 bits and block light in the low 4 bits of each voxel, both from 0 to 15. With [member colored_light_enabled], the format is different.
 			Block light comes from voxels whose model has a [member VoxelBlockyModel.light_emission]. Sky light comes from unloaded space above loaded blocks (the open sky), and goes straight down at full strength through voxels of [member VoxelBlockyModel.light_opacity] 0. Both spread to neighbor voxels, losing levels according to [member VoxelBlockyModel.light_opacity]. Emission and opacity come from the library of the [VoxelMesherBlocky] used by the terrain.
-			A block is lit after it is loaded and before it is meshed. Edits relight only the area they can affect (including blocks below, for sky light), and the blocks whose light changed are meshed again if the mesher shows light (see [member VoxelMesherBlocky.light_enabled]). Voxel metadata does not affect light. Light is not saved: blocks are saved without it and lit again when loaded.
+			A block is lit after it is loaded and before it is meshed. Edits relight only the area they can affect (including blocks below, for sky light), and the blocks whose light changed are meshed again if the mesher shows light (see [member VoxelMesherBlocky.light_enabled]). Voxel metadata does not affect light. Light is not saved: blocks are saved without it and lit again when loaded. The paste methods of [VoxelTool] skip the light channel.
 			Lighting runs as several tasks at once, over columns of blocks far enough apart not to affect each other, nearest to the viewers first (edits before loads). A block waits for the block above it if that one is still loading or waiting for light, so columns are lit from the top down. Relighting works on copies of the blocks it touches, so it holds no lock while light spreads and main-thread reads of voxels do not wait for it.
-			An edit is meshed when its light is computed, usually a frame or two later, or after 100 milliseconds if lighting is busy. If the library is baked again, or the mesher replaced, with other emissions or opacities, every loaded block is lit again. [VoxelTerrainMultiplayerSynchronizer] does not send light: turn this on for each peer that needs it.
+			An edit is meshed when its light is computed, usually a frame or two later, or after 100 milliseconds if lighting is busy. If the library is baked again, or the mesher replaced, with other emissions, colors or opacities, every loaded block is lit again. [VoxelTerrainMultiplayerSynchronizer] does not send light: turn this on for each peer that needs it.
 		</member>
 		<member name="material_override" type="Material" setter="set_material_override" getter="get_material_override">
 		</member>
