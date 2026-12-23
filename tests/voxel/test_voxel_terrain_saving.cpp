@@ -224,9 +224,12 @@ public:
 	}
 
 	uint8_t get_light(const Vector3i pos) const {
-		VoxelSingleValue defval;
-		defval.i = 0;
-		return _terrain->get_storage().get_voxel(pos, light::CHANNEL, defval).i;
+		const light::Levels levels = light::get_levels(_terrain->get_storage(), pos);
+		return light::pack(levels.sky, levels.get_block());
+	}
+
+	void enable_colored_light() {
+		_terrain->set_colored_light_enabled(true);
 	}
 
 	void wait_for_light() {
@@ -935,7 +938,7 @@ void test_voxel_terrain_failed_flush_is_reported() {
 
 // The light of a block being saved may still be written by a lighting task, so it must not be copied when the block is
 // loaded again. The block must be lit again instead.
-void test_voxel_terrain_reload_while_saving_with_light() {
+static void test_reload_while_saving_with_light(const bool colored) {
 	SceneTree *tree = get_scene_tree();
 	if (tree == nullptr) {
 		return;
@@ -958,6 +961,9 @@ void test_voxel_terrain_reload_while_saving_with_light() {
 	Ref<VoxelStreamMemory> stream;
 	stream.instantiate();
 	TerrainTester tester(*tree, stream, mesher);
+	if (colored) {
+		tester.enable_colored_light();
+	}
 
 	const Vector3i near_position = EDIT_POSITION + Vector3i(3, 0, 0);
 	const Vector3i far_position = EDIT_POSITION + Vector3i(9, 9, 9);
@@ -989,6 +995,11 @@ void test_voxel_terrain_reload_while_saving_with_light() {
 	ZN_TEST_ASSERT(tester.get_metadata() == Variant(metadata));
 	ZN_TEST_ASSERT(tester.get_light(near_position) == near_light);
 	ZN_TEST_ASSERT(tester.get_light(far_position) == far_light);
+}
+
+void test_voxel_terrain_reload_while_saving_with_light() {
+	test_reload_while_saving_with_light(false);
+	test_reload_while_saving_with_light(true);
 }
 
 } // namespace zylann::voxel::tests

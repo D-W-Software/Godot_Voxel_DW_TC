@@ -112,7 +112,15 @@ public:
 	// Fork patch: block light and sky light, computed on voxel threads (see storage/voxel_light.h).
 	void set_light_enabled(bool enable);
 	bool is_light_enabled() const;
+	// Whether the light channel belongs to lighting: it must then be neither copied, saved, sent nor pasted.
 	bool may_light_be_written() const;
+
+	// Fork patch: colored block light, used together with `light_enabled`.
+	void set_colored_light_enabled(bool enable);
+	bool is_colored_light_enabled() const;
+
+	// Takes the light channel out of a mask of channels if `may_light_be_written`.
+	uint8_t exclude_computed_light(uint8_t channels_mask) const;
 
 	// Fork patch: hides mesh blocks the camera cannot see through open space (see mesh_block_visibility.h).
 	void set_occlusion_culling_enabled(bool enable);
@@ -478,6 +486,9 @@ private:
 	};
 	bool _light_surface_heights_enabled = true;
 	bool _light_enabled = false;
+	bool _colored_light_enabled = false;
+	// Blocks may still hold colored light after light is turned off. Region files would refuse to save them.
+	bool _colored_light_was_computed = false;
 	// Light properties of the library's models, and the bake they come from (see `blocky::BakedLibrary::bake_id`)
 	light::LightTable _light_table;
 	uint32_t _light_table_bake_id = 0;

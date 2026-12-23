@@ -28,7 +28,7 @@
 			Library of models that will be used by this mesher. If you are using a mesher without a terrain, make sure you call [method VoxelBlockyLibraryBase.bake] before building meshes, otherwise results will be empty or out-of-date.
 		</member>
 		<member name="light_enabled" type="bool" setter="set_light_enabled" getter="is_light_enabled" default="false">
-			If enabled, the mesher reads block light and sky light from [constant VoxelBuffer.CHANNEL_DATA5] (see [member VoxelTerrain.light_enabled], which computes it) and writes them to the [code]CUSTOM0[/code] vertex attribute, as 2 floats per vertex ([constant Mesh.ARRAY_CUSTOM_RG_FLOAT]): [code]CUSTOM0.r[/code] is sky light and [code]CUSTOM0.g[/code] is block light, both from 0 (dark) to 1 (level 15). [code]COLOR[/code] is unchanged (model color times ambient occlusion), so materials that ignore light keep working.
+			If enabled, the mesher reads block light and sky light from [constant VoxelBuffer.CHANNEL_DATA5] (see [member VoxelTerrain.light_enabled], which computes it) and writes them to the [code]CUSTOM0[/code] vertex attribute, as 2 floats per vertex ([constant Mesh.ARRAY_CUSTOM_RG_FLOAT]): [code]CUSTOM0.r[/code] is sky light and [code]CUSTOM0.g[/code] is block light, both from 0 (dark) to 1 (level 15). If the light has a color (see [member VoxelTerrain.colored_light_enabled]), block light is the level of its strongest color channel. [code]COLOR[/code] is unchanged (model color times ambient occlusion), so materials that ignore light keep working.
 			Light is smoothed like ambient occlusion: each corner of a face averages the light of the 4 voxels touching it in front of the face, skipping voxels whose [member VoxelBlockyModel.light_opacity] is 15 (they always hold 0) and the diagonal voxel when both voxels beside it are such; vertices inside a face blend its corners bilinearly. Geometry inside a voxel (not on its sides) takes the light of its voxel, or the brightest of its 6 neighbors if the voxel blocks all light. LOD skirts get full sky light and no block light.
 			Turn on [member VoxelTerrain.light_enabled] too, otherwise the light channel stays 0 and everything is dark. In a shader: [code]varying vec2 light; void vertex() { light = CUSTOM0.rg; }[/code].
 		</member>
@@ -46,7 +46,7 @@
 			- R: low byte of [member VoxelBlockyModel.shader_data], divided by 255
 			- G: high byte of [member VoxelBlockyModel.shader_data], divided by 255
 			- B: ambient occlusion, from 0 (black) to 1 (not darkened). This is what vertex colors are multiplied by if [member occlusion_in_color] is on. It is always 1 if [member occlusion_enabled] is off, on geometry inside a voxel (not on its sides), and on LOD skirts.
-			- A: [member VoxelBlockyModel.light_emission], divided by 15
+			- A: [member VoxelBlockyModel.light_emission], divided by 15. It does not depend on [member VoxelBlockyModel.light_color].
 			[code]CUSTOM2[/code] has the format [constant Mesh.ARRAY_CUSTOM_RGBA8_SNORM]:
 			- XYZ: offset from the vertex to the center of its voxel. It is stored in steps of 1/64 voxel, and becomes an offset in voxels when multiplied by [code]127.0 / 64.0[/code]. Offsets are rounded to the nearest step, so they are exact for corners of cubes. They are clamped to 127 steps (almost 2 voxels) on each axis.
 			- W: reserved, always 0

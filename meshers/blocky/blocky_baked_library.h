@@ -145,6 +145,8 @@ struct BakedModel {
 	// Fork patch: 0..15 each.
 	uint8_t light_emission = 0;
 	uint8_t light_opacity = 0;
+	// Red, green and blue emission of colored light, see `light::pack_rgb`
+	uint16_t light_emission_rgb = 0;
 	// Fork patch: chosen by the project, written to vertices for shaders.
 	uint16_t shader_data = 0;
 
@@ -164,6 +166,7 @@ struct BakedModel {
 		empty = true;
 		light_emission = 0;
 		light_opacity = 0;
+		light_emission_rgb = 0;
 		shader_data = 0;
 		connect_group = 0;
 		fill(connect_uv_offsets, Vector2f());

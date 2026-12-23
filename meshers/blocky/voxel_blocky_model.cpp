@@ -1,4 +1,5 @@
 #include "voxel_blocky_model.h"
+#include "../../storage/voxel_light.h"
 #include "../../util/containers/container_funcs.h"
 #include "../../util/godot/classes/array_mesh.h"
 #include "../../util/godot/classes/base_material_3d.h"
@@ -243,6 +244,7 @@ void VoxelBlockyModel::bake(blocky::ModelBakingContext &ctx) const {
 	baked_data.lod_skirts = _lod_skirts;
 	baked_data.light_emission = _light_emission;
 	baked_data.light_opacity = _light_opacity;
+	baked_data.light_emission_rgb = get_light_emission_rgb();
 	baked_data.shader_data = _shader_data;
 
 	blocky::BakedModel::Model &model = baked_data.model;
@@ -354,6 +356,32 @@ int VoxelBlockyModel::get_light_emission() const {
 	return _light_emission;
 }
 
+void VoxelBlockyModel::set_light_color(Color color) {
+	_light_color = color;
+}
+
+Color VoxelBlockyModel::get_light_color() const {
+	return _light_color;
+}
+
+uint16_t VoxelBlockyModel::get_light_emission_rgb() const {
+	FixedArray<float, 3> channels;
+	channels[0] = _light_color.r;
+	channels[1] = _light_color.g;
+	channels[2] = _light_color.b;
+	const float strongest = math::max(channels[0], channels[1], channels[2]);
+	if (_light_emission == 0 || !(strongest > 0.f)) {
+		return 0;
+	}
+	FixedArray<uint8_t, 3> levels;
+	for (unsigned int i = 0; i < channels.size(); ++i) {
+		// A source that emits light must not go out by rounding
+		const float min_level = channels[i] == strongest ? 1.f : 0.f;
+		levels[i] = math::clamp(Math::round(_light_emission * channels[i]), min_level, float(light::MAX_LEVEL));
+	}
+	return light::pack_rgb(levels[0], levels[1], levels[2]);
+}
+
 void VoxelBlockyModel::set_light_opacity(int opacity) {
 	_light_opacity = math::clamp(opacity, 0, 15);
 }
@@ -430,6 +458,7 @@ void VoxelBlockyModel::copy_base_properties_from(const VoxelBlockyModel &src) {
 	_random_tickable = src._random_tickable;
 	_light_emission = src._light_emission;
 	_light_opacity = src._light_opacity;
+	_light_color = src._light_color;
 	_shader_data = src._shader_data;
 	_connect_group = src._connect_group;
 	_connect_uv_offsets = src._connect_uv_offsets;
@@ -682,6 +711,9 @@ void VoxelBlockyModel::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_light_emission", "emission"), &VoxelBlockyModel::set_light_emission);
 	ClassDB::bind_method(D_METHOD("get_light_emission"), &VoxelBlockyModel::get_light_emission);
 
+	ClassDB::bind_method(D_METHOD("set_light_color", "color"), &VoxelBlockyModel::set_light_color);
+	ClassDB::bind_method(D_METHOD("get_light_color"), &VoxelBlockyModel::get_light_color);
+
 	ClassDB::bind_method(D_METHOD("set_light_opacity", "opacity"), &VoxelBlockyModel::set_light_opacity);
 	ClassDB::bind_method(D_METHOD("get_light_opacity"), &VoxelBlockyModel::get_light_opacity);
 
@@ -739,6 +771,11 @@ void VoxelBlockyModel::_bind_methods() {
 			PropertyInfo(Variant::INT, "light_emission", PROPERTY_HINT_RANGE, "0,15"),
 			"set_light_emission",
 			"get_light_emission"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::COLOR, "light_color", PROPERTY_HINT_COLOR_NO_ALPHA),
+			"set_light_color",
+			"get_light_color"
 	);
 	ADD_PROPERTY(
 			PropertyInfo(Variant::INT, "light_opacity", PROPERTY_HINT_RANGE, "0,15"),

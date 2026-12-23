@@ -433,7 +433,7 @@
 			Channel used to store material weights, when more than one index can be stored per voxel. Used with smooth voxels.
 		</constant>
 		<constant name="CHANNEL_DATA5" value="5" enum="ChannelId">
-			Free channel. Not used by the engine yet.
+			Channel used to store light, computed by [VoxelTerrain] if [member VoxelTerrain.light_enabled] is on, and read by [VoxelMesherBlocky] if [member VoxelMesherBlocky.light_enabled] is on. Otherwise it is free to use.
 		</constant>
 		<constant name="CHANNEL_DATA6" value="6" enum="ChannelId">
 			Free channel. Not used by the engine yet.

@@ -88,6 +88,13 @@ public:
 	void set_light_emission(int emission);
 	int get_light_emission() const;
 
+	// Color of the emitted light, when the terrain has colored light (fork patch).
+	void set_light_color(Color color);
+	Color get_light_color() const;
+
+	// Emission of each color, see `light::pack_rgb` (fork patch).
+	uint16_t get_light_emission_rgb() const;
+
 	// How much light is lost going through voxels of this model, from 0 (fully transparent) to 15 (blocks all light)
 	// (fork patch).
 	void set_light_opacity(int opacity);
@@ -208,6 +215,7 @@ private:
 	uint32_t _tags_mask = 1;
 	uint8_t _light_emission = 0;
 	uint8_t _light_opacity = 15;
+	Color _light_color = Color(1, 1, 1);
 	uint16_t _shader_data = 0;
 	int _connect_group = 0;
 	FixedArray<Vector2, blocky::CONNECT_UV_OFFSET_COUNT> _connect_uv_offsets;

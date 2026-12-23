@@ -65,7 +65,7 @@ VoxelTerrainMultiplayerSynchronizer::PeerRole VoxelTerrainMultiplayerSynchronize
 namespace {
 // Fork patch: with lighting, each peer computes its own light: it must neither be sent nor overwritten
 inline uint8_t get_synchronized_channels_mask(const VoxelTerrain &terrain) {
-	return terrain.is_light_enabled() ? (0xff & ~(1 << light::CHANNEL)) : 0xff;
+	return terrain.exclude_computed_light(0xff);
 }
 } // namespace
 

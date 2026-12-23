@@ -162,8 +162,8 @@ public:
 	}
 };
 
-// Gets the light properties of the mesher's models if they were baked since `bake_id`, and updates it. Returns false
-// if there is nothing new.
+// Gets the light properties of the mesher's models (with colors if `table.colored` is on) if they were baked since
+// `bake_id`, and updates it. Returns false if there is nothing new.
 bool get_light_table(const VoxelMesher *mesher, light::LightTable &table, uint32_t &bake_id) {
 	const VoxelMesherBlocky *blocky = Object::cast_to<VoxelMesherBlocky>(mesher);
 	if (blocky == nullptr) {
@@ -182,9 +182,13 @@ bool get_light_table(const VoxelMesher *mesher, light::LightTable &table, uint32
 	const StdVector<blocky::BakedModel> &models = baked_data.models;
 	table.emission.resize(models.size());
 	table.opacity.resize(models.size());
+	table.color.resize(table.colored ? models.size() : 0);
 	for (unsigned int i = 0; i < models.size(); ++i) {
 		table.emission[i] = models[i].light_emission;
 		table.opacity[i] = models[i].light_opacity;
+	}
+	for (unsigned int i = 0; i < table.color.size(); ++i) {
+		table.color[i] = models[i].light_emission_rgb;
 	}
 	return true;
 }
@@ -602,6 +606,7 @@ void VoxelTerrain::set_light_enabled(bool enable) {
 	}
 	_light_enabled = enable;
 	if (enable) {
+		_colored_light_was_computed = _colored_light_was_computed || _colored_light_enabled;
 		// Light the blocks already loaded
 		_data->for_each_block_position([this](Vector3i bpos) { queue_light_block(bpos); });
 	} else {
@@ -629,10 +634,33 @@ bool VoxelTerrain::is_light_enabled() const {
 	return _light_enabled;
 }
 
-// Lighting tasks can write the light channel of blocks they started with even after these blocks were unloaded, or
-// after lighting was turned off. Shared blocks must not be copied with their light meanwhile.
-bool VoxelTerrain::may_light_be_written() const {
+void VoxelTerrain::set_colored_light_enabled(bool enable) {
+	if (enable == _colored_light_enabled) {
+		return;
+	}
+	_colored_light_enabled = enable;
+	_light_table.colored = enable;
+	_light_table.color.clear();
+	// Get the light properties again, colors are only in there when they are used
+	_light_table_bake_id = 0;
+	get_light_table(_mesher.ptr(), _light_table, _light_table_bake_id);
 	if (_light_enabled) {
+		_colored_light_was_computed = _colored_light_was_computed || enable;
+		// Blocks keep their light, in the format it has, until they are lit again. Blocks waiting for that count as
+		// missing, so a task never mixes formats.
+		relight_all_blocks();
+	}
+}
+
+bool VoxelTerrain::is_colored_light_enabled() const {
+	return _colored_light_enabled;
+}
+
+// Lighting tasks can write the light channel of blocks they started with even after these blocks were unloaded, or
+// after lighting was turned off. Shared blocks must not be copied with their light meanwhile. Blocks that ever had
+// colored light may keep its format, which region files refuse.
+bool VoxelTerrain::may_light_be_written() const {
+	if (_light_enabled || _colored_light_was_computed) {
 		return true;
 	}
 	for (const LightRunningTask &task : _light_tasks) {
@@ -641,6 +669,10 @@ bool VoxelTerrain::may_light_be_written() const {
 		}
 	}
 	return false;
+}
+
+uint8_t VoxelTerrain::exclude_computed_light(uint8_t channels_mask) const {
+	return may_light_be_written() ? (channels_mask & ~(1 << light::CHANNEL)) : channels_mask;
 }
 
 // Fork patch: occlusion culling
@@ -969,6 +1001,7 @@ void VoxelTerrain::queue_light_box(Box3i box_in_voxels) {
 // Lights everything again if the light properties of the models changed (library baked or replaced).
 void VoxelTerrain::update_light_table() {
 	light::LightTable table;
+	table.colored = _colored_light_enabled;
 	if (get_light_table(_mesher.ptr(), table, _light_table_bake_id) && !(table == _light_table)) {
 		_light_table = std::move(table);
 		relight_all_blocks();
@@ -3687,6 +3720,9 @@ void VoxelTerrain::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_light_enabled", "enabled"), &VoxelTerrain::set_light_enabled);
 	ClassDB::bind_method(D_METHOD("is_light_enabled"), &VoxelTerrain::is_light_enabled);
 
+	ClassDB::bind_method(D_METHOD("set_colored_light_enabled", "enabled"), &VoxelTerrain::set_colored_light_enabled);
+	ClassDB::bind_method(D_METHOD("is_colored_light_enabled"), &VoxelTerrain::is_colored_light_enabled);
+
 	ClassDB::bind_method(
 			D_METHOD("set_occlusion_culling_enabled", "enabled"), &VoxelTerrain::set_occlusion_culling_enabled
 	);
@@ -3804,6 +3840,11 @@ void VoxelTerrain::_bind_methods() {
 
 	// Fork patch
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "light_enabled"), "set_light_enabled", "is_light_enabled");
+	ADD_PROPERTY(
+			PropertyInfo(Variant::BOOL, "colored_light_enabled"),
+			"set_colored_light_enabled",
+			"is_colored_light_enabled"
+	);
 	ADD_PROPERTY(
 			PropertyInfo(Variant::BOOL, "occlusion_culling_enabled"),
 			"set_occlusion_culling_enabled",

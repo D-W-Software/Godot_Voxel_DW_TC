@@ -126,6 +126,15 @@ void run_voxel_tests(const testing::TestOptions &options) {
 #endif
 	VOXEL_TEST(test_voxel_mesher_blocky_light);
 	VOXEL_TEST(test_voxel_mesher_blocky_light_disabled);
+	VOXEL_TEST(test_voxel_mesher_blocky_colored_light);
+	VOXEL_TEST(test_voxel_light_colored_white);
+	VOXEL_TEST(test_voxel_light_colored_mix);
+	VOXEL_TEST(test_voxel_light_colored_random_edits);
+	VOXEL_TEST(test_voxel_light_other_formats);
+	VOXEL_TEST(test_voxel_light_copy_mixed_formats);
+	VOXEL_TEST(test_voxel_light_copy_without_light);
+	VOXEL_TEST(test_voxel_light_model_color);
+	VOXEL_TEST(test_voxel_light_paste_other_format);
 	VOXEL_TEST(test_voxel_lod_terrain_dropped_load);
 	VOXEL_TEST(test_voxel_lod_terrain_dropped_load_stays_too_far);
 	VOXEL_TEST(test_voxel_lod_terrain_dropped_generation);

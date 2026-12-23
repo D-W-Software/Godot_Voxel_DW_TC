@@ -89,6 +89,9 @@
 		<member name="culls_neighbors" type="bool" setter="set_culls_neighbors" getter="get_culls_neighbors" default="true">
 			If enabled, this voxel culls the faces of its neighbors. Disabling can be useful for denser transparent voxels, such as foliage.
 		</member>
+		<member name="light_color" type="Color" setter="set_light_color" getter="get_light_color" default="Color(1, 1, 1, 1)">
+			Color of the light emitted by voxels of this model, used when [member VoxelTerrain.colored_light_enabled] is on. The level of each color channel is [member light_emission] times that channel, rounded, from 0 to 15. If the light has a color other than black, its strongest channel keeps at least level 1. Alpha is ignored.
+		</member>
 		<member name="light_emission" type="int" setter="set_light_emission" getter="get_light_emission" default="0">
 			Light emitted by voxels of this model, from 0 (none) to 15 (brightest). Used when [member VoxelTerrain.light_enabled] is on: the light spreads through neighbor voxels, losing at least 1 level per voxel, and is stored as block light in the light channel (see [member VoxelTerrain.light_enabled]).
 		</member>

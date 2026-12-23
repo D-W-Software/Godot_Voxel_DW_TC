@@ -2,6 +2,7 @@
 
 #include "../storage/voxel_buffer_gd.h"
 #include "../storage/voxel_data.h"
+#include "../storage/voxel_light.h"
 #include "../util/godot/core/packed_arrays.h"
 #include "../util/io/log.h"
 #include "../util/math/color8.h"
@@ -674,6 +675,16 @@ Vector2i VoxelTool::get_voxel_light(const Vector3i pos) const {
 	return Vector2i();
 }
 
+Color VoxelTool::get_voxel_light_color(const Vector3i pos) const {
+	ERR_PRINT("Not implemented");
+	return Color(0, 0, 0);
+}
+
+Color VoxelTool::get_block_light_color(const light::Levels &levels) {
+	const float scale = 1.f / light::MAX_LEVEL;
+	return Color(levels.red * scale, levels.green * scale, levels.blue * scale);
+}
+
 Variant VoxelTool::_b_get_voxel_metadata(Vector3i pos) const {
 	return get_voxel_metadata(pos);
 }
@@ -791,6 +802,7 @@ void VoxelTool::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_voxel_metadata", "pos"), &VoxelTool::_b_get_voxel_metadata);
 	// Fork patch
 	ClassDB::bind_method(D_METHOD("get_voxel_light", "pos"), &VoxelTool::get_voxel_light);
+	ClassDB::bind_method(D_METHOD("get_voxel_light_color", "pos"), &VoxelTool::get_voxel_light_color);
 
 	ClassDB::bind_method(
 			D_METHOD("copy", "src_pos", "dst_buffer", "channels_mask", "with_metadata"),
