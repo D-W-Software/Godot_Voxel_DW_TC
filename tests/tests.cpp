@@ -252,6 +252,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_raycast_blocky_no_cache_graph);
 	VOXEL_TEST(test_raycast_blocky_nearest_box);
 	VOXEL_TEST(test_raycast_blocky_transformed_terrain);
+	VOXEL_TEST(test_raycast_cubes);
 	VOXEL_TEST(test_voxel_graph_constant_reduction);
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 	VOXEL_TEST(test_transvoxel_issue772);
