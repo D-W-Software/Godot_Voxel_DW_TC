@@ -115,7 +115,8 @@ void VoxelStreamRegionFiles::save_voxel_blocks(Span<VoxelStream::VoxelQueryData>
 	for (unsigned int i = 0; i < sorted_block_indices.size(); ++i) {
 		const unsigned int bi = sorted_block_indices[i];
 		VoxelStream::VoxelQueryData &q = p_blocks[bi];
-		_save_block(q.voxel_buffer, q.position_in_blocks, q.lod_index);
+		const bool saved = _save_block(q.voxel_buffer, q.position_in_blocks, q.lod_index);
+		q.result = saved ? RESULT_BLOCK_FOUND : RESULT_ERROR;
 	}
 }
 
@@ -183,13 +184,13 @@ VoxelStreamRegionFiles::EmergeResult VoxelStreamRegionFiles::_load_block(
 	}
 }
 
-void VoxelStreamRegionFiles::_save_block(const VoxelBuffer &voxel_buffer, const Vector3i block_pos, const uint8_t lod) {
+bool VoxelStreamRegionFiles::_save_block(const VoxelBuffer &voxel_buffer, const Vector3i block_pos, const uint8_t lod) {
 	ZN_PROFILE_SCOPE();
 	using namespace zylann::godot;
 
 	MutexLock lock(_mutex);
 
-	ERR_FAIL_COND(_directory_path.is_empty());
+	ERR_FAIL_COND_V(_directory_path.is_empty(), false);
 
 	if (!_meta_loaded) {
 		// If it's not loaded, always try to load meta file first if it exists already,
@@ -200,7 +201,7 @@ void VoxelStreamRegionFiles::_save_block(const VoxelBuffer &voxel_buffer, const 
 			String meta_path = _directory_path.path_join(META_FILE_NAME);
 			ERR_PRINT(String("Could not read {0}: error {1}")
 							  .format(varray(meta_path, zylann::godot::to_string(load_res))));
-			return;
+			return false;
 		}
 	}
 
@@ -210,14 +211,14 @@ void VoxelStreamRegionFiles::_save_block(const VoxelBuffer &voxel_buffer, const 
 			_meta.channel_depths[i] = voxel_buffer.get_channel_depth(i);
 		}
 		FileResult err = save_meta();
-		ERR_FAIL_COND(err != FILE_OK);
+		ERR_FAIL_COND_V(err != FILE_OK, false);
 	}
 
 	// Verify format
 	const Vector3i block_size = Vector3iUtil::create(1 << _meta.block_size_po2);
-	ERR_FAIL_COND(voxel_buffer.get_size() != block_size);
+	ERR_FAIL_COND_V(voxel_buffer.get_size() != block_size, false);
 	for (unsigned int i = 0; i < VoxelBuffer::MAX_CHANNELS; ++i) {
-		ERR_FAIL_COND(voxel_buffer.get_channel_depth(i) != _meta.channel_depths[i]);
+		ERR_FAIL_COND_V(voxel_buffer.get_channel_depth(i) != _meta.channel_depths[i], false);
 	}
 
 	const Vector3i region_size = Vector3iUtil::create(1 << _meta.region_size_po2);
@@ -225,8 +226,9 @@ void VoxelStreamRegionFiles::_save_block(const VoxelBuffer &voxel_buffer, const 
 	Vector3i block_rpos = math::wrap(block_pos, region_size);
 
 	CachedRegion *cache = open_region(region_pos, lod, true);
-	ERR_FAIL_COND_MSG(cache == nullptr, "Could not save region file data");
-	ERR_FAIL_COND(cache->region.save_block(block_rpos, voxel_buffer, _compression_mode) != OK);
+	ERR_FAIL_COND_V_MSG(cache == nullptr, false, "Could not save region file data");
+	ERR_FAIL_COND_V(cache->region.save_block(block_rpos, voxel_buffer, _compression_mode) != OK, false);
+	return true;
 }
 
 String VoxelStreamRegionFiles::get_directory() const {

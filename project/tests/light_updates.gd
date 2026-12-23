@@ -1,8 +1,8 @@
 extends SceneTree
 ## Lighting regression tests (fork addition, see FORK.md): light follows library and mesher changes, edits are never
-## meshed with light that is not computed yet, light is not sent to multiplayer clients, and mesh blocks hidden by
+## meshed with light that is not computed yet, edits that change no visible light mesh nothing else, light is not sent to multiplayer clients, and mesh blocks hidden by
 ## occlusion culling keep casting shadows. Exits with 1 if anything is wrong.
-##   godot --headless --path project -s res://tests/light_updates.gd [-- --only=library,edit,multiplayer,shadows]
+##   godot --headless --path project -s res://tests/light_updates.gd [-- --only=library,edit,unchanged,multiplayer,shadows]
 
 const AIR := 0
 const STONE := 1
@@ -28,7 +28,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	Engine.max_fps = 60
-	var only := PackedStringArray(["library", "edit", "multiplayer", "shadows"])
+	var only := PackedStringArray(["library", "edit", "unchanged", "multiplayer", "shadows"])
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--only="):
 			only = arg.trim_prefix("--only=").split(",")
@@ -36,6 +36,8 @@ func _run() -> void:
 		await _test_library_change()
 	if only.has("edit"):
 		await _test_edit_mesh_light()
+	if only.has("unchanged"):
+		await _test_unchanged_light()
 	if only.has("multiplayer"):
 		await _test_multiplayer()
 	if only.has("shadows"):
@@ -184,6 +186,79 @@ func _test_edit_mesh_light() -> void:
 		worst_frames = maxi(worst_frames, frames)
 	print("Edits first meshed with wrong light: %d of 20, frames until meshed: %d at most" % [dark, worst_frames])
 	_check(dark == 0, "%d edits were first meshed with wrong light" % dark)
+	terrain.queue_free()
+	await process_frame
+
+
+## Current mesh of each mesh block that has one, by name. Meshing a block again gives it another Mesh object.
+func _get_meshes(terrain: VoxelTerrain) -> Dictionary:
+	var node := terrain.convert_to_nodes(VoxelNode.NODE_CONVERSION_INCLUDE_INVISIBLE_BLOCKS)
+	var meshes := {}
+	for child in node.get_children():
+		meshes[String(child.name)] = child.mesh
+	node.free()
+	return meshes
+
+
+## Names of the blocks whose mesh is not the one in `before`
+func _get_remeshed(terrain: VoxelTerrain, before: Dictionary) -> Array[String]:
+	var names: Array[String] = []
+	var meshes := _get_meshes(terrain)
+	for block_name: String in meshes:
+		if meshes[block_name] != before.get(block_name):
+			names.append(block_name)
+	return names
+
+
+## Edits that change no light, or no light that meshes show, must not mesh other blocks again
+func _test_unchanged_light() -> void:
+	var terrain := _make_terrain(_make_library(14))
+	root.add_child(terrain)
+	terrain.add_child(_make_viewer())
+	var vt := _get_tool(terrain)
+	await _settle(terrain)
+	var lamp := Vector3i(8, 2, 8)
+	var meshes := _get_meshes(terrain)
+	vt.set_voxel(lamp, LAMP)
+	await _settle(terrain)
+	var remeshed := _get_remeshed(terrain, meshes)
+	_check(remeshed.size() > 1, "a lamp meshes the blocks around it again: %s" % [remeshed])
+
+	# Metadata: no lighting task and no mesh update
+	meshes = _get_meshes(terrain)
+	var tasks: int = terrain.get_statistics().light_tasks
+	vt.set_voxel_metadata(lamp, "test")
+	_check(terrain.get_statistics().light_queued_blocks == 0, "metadata queues no lighting")
+	await _settle(terrain)
+	_check(vt.get_voxel_metadata(lamp) == "test", "metadata is set")
+	_check(terrain.get_statistics().light_tasks == tasks, "metadata starts no lighting task")
+	remeshed = _get_remeshed(terrain, meshes)
+	_check(remeshed.is_empty(), "metadata meshes nothing again: %s" % [remeshed])
+
+	# The same voxel again: its light is removed and added again, only the edited block is meshed
+	vt.set_voxel(lamp, LAMP)
+	await _settle(terrain)
+	remeshed = _get_remeshed(terrain, meshes)
+	_check(terrain.get_statistics().light_tasks > tasks, "the edit is lit")
+	_check(remeshed.all(func(n: String) -> bool: return n == "Block_0_0_0"),
+			"an edit that changes no light meshes its block only: %s" % [remeshed])
+	terrain.queue_free()
+	await process_frame
+
+	# A mesher that does not show light: blocks are meshed once lit, then only where they are edited
+	terrain = _make_terrain(_make_library(14))
+	terrain.mesher.light_enabled = false
+	root.add_child(terrain)
+	terrain.add_child(_make_viewer())
+	vt = _get_tool(terrain)
+	await _settle(terrain)
+	meshes = _get_meshes(terrain)
+	_check(meshes.size() >= 4, "blocks are meshed after their light: %d" % meshes.size())
+	vt.set_voxel(lamp, LAMP)
+	await _settle(terrain)
+	_check(vt.get_voxel_light(lamp + Vector3i(0, 0, 10)) == Vector2i(15, 4), "light is computed for scripts")
+	remeshed = _get_remeshed(terrain, meshes)
+	_check(remeshed == (["Block_0_0_0"] as Array[String]), "only the edited block is meshed: %s" % [remeshed])
 	terrain.queue_free()
 	await process_frame
 
