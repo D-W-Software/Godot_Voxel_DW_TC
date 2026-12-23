@@ -379,7 +379,8 @@ void save_test_block(VoxelStreamSQLite &stream, const Vector3i position, const i
 	VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
 	vb.create(Vector3iUtil::create(16));
 	vb.fill(value, 0);
-	VoxelStream::VoxelQueryData q{ vb, position, 0, VoxelStream::RESULT_ERROR };
+	// Like the terrain does: not all streams report a result, so it is a success unless they tell otherwise
+	VoxelStream::VoxelQueryData q{ vb, position, 0, VoxelStream::RESULT_BLOCK_FOUND };
 	stream.save_voxel_block(q);
 	ZN_TEST_ASSERT(q.result == VoxelStream::RESULT_BLOCK_FOUND);
 }

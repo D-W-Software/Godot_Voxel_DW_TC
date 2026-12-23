@@ -549,8 +549,9 @@ void VoxelStreamSQLite::flush_cache_if_full() {
 }
 
 // This function does not lock any mutex for internal use.
-// Returns false if some blocks were not written, in which case the connection may need to be recovered before reuse (see
-// `recover_after_failed_transaction`). Blocks only leave the cache once the transaction that wrote them is committed.
+// Returns false if some blocks were not written, in which case the connection may need to be recovered before reuse
+// (see `recover_after_failed_transaction`). Blocks only leave the cache once the transaction that wrote them is
+// committed.
 bool VoxelStreamSQLite::flush_cache_to_connection(sqlite::Connection *p_connection) {
 	ZN_PROFILE_SCOPE();
 	ZN_PRINT_VERBOSE(format("VoxelStreamSQLite: Flushing cache ({} elements)", _cache.get_indicative_block_count()));
