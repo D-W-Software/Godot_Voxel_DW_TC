@@ -282,6 +282,15 @@ jobs:
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "Multiplayer blocks test passed" multiplayer_blocks.log
 
+      - name: Check instance removal callbacks
+        shell: bash
+        run: |
+          # Fork addition: scripts can change the terrain and its instances when instances are removed (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/instance_removal_callbacks.gd 2>&1 | tee instance_removal.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Instance removal callbacks test passed" instance_removal.log
+          ! grep -E "^(SCRIPT )?ERROR" instance_removal.log
+
       - name: Check raycasts with huge distances
         shell: bash
         run: |

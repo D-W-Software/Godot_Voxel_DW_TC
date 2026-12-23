@@ -98,6 +98,17 @@ prints `BLOCK SIGNALS OK`:
 "<godot.exe>" --headless --path project -s res://tests/block_signals.gd
 ```
 
+### Instance removal callbacks test
+
+`project/tests/instance_removal_callbacks.gd` removes instances of a `VoxelInstancer` in a sphere, by an edit and by
+removing a body, with a callback (`VoxelInstanceLibraryMultiMeshItem._on_instance_removed`) that removes more of them,
+edits the terrain, unloads the blocks, removes the item or clears the library. It checks that each removed instance
+gives one callback and that the right instances are left. The CI test job runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/instance_removal_callbacks.gd   # prints "Instance removal callbacks test passed", exit code 0
+```
+
 ### Light API test
 
 `project/tests/light_api.gd` lights a small `VoxelTerrain` over flat ground, places a light source in the air and
@@ -386,6 +397,7 @@ One line per patch: what, why, and whether it should go upstream.
   - `streams/voxel_stream.*`, `streams/save_block_data_task.*`, `streams/block_save_tracker.*`, `engine/streaming_dependency.h`, `streams/region/*`, `streams/sqlite/voxel_stream_sqlite.*`, `util/tasks/async_dependency_tracker.h`, `terrain/voxel_node.cpp`, `terrain/voxel_save_completion_tracker.*`, `terrain/instancing/*`, `terrain/*/voxel*_terrain.*`, `terrain/variable_lod/voxel_lod_terrain_update_*`, `generators/generate_block_task.cpp`, `generators/multipass/generate_block_multipass_cb_task.cpp`, their class references, `tests/voxel/test_voxel_terrain_saving.*`, `project/tests/failed_saves.gd`, CI test job: `VoxelStream::flush` returns if it worked. Scripts get the result from `VoxelStream.try_flush`, and `VoxelSaveCompletionTracker.has_failed` tells if a tracked save or its flush failed, or if any other block of the terrain is still not saved because its last save failed (`VoxelStream.flush` still returns nothing in scripts, so script streams that have such a method compile). `VoxelInstancer` keeps instances in memory until their newest version is saved, also those saved while their block stays loaded, and forgets them, like voxels, when the stream changes. They were lost when their save failed, and unsaved ones went to the new stream. `VoxelLodTerrain` keeps voxels in the same way; any older confirmation removed them. `BlockSaveTracker` knows the pending and failed saves of a terrain: an older save no longer overwrites a newer one, for voxels and instances of both terrains, also when the terrain restarts meanwhile. Output of a generator (`save_generator_output`) no longer overwrites an edit (the saving task first looks if the stream has the block), and is not reported as a failure. Bug fix: send upstream.
 - `storage/funcs.cpp`, `tests/voxel/test_storage_funcs.*`, `tests/voxel/test_voxel_buffer.*`: `get_3d_array_transform_origin` gives the right origin when a basis moves all three axes (X to Y to Z to X). It looked at the wrong axis, so `transform_3d_array_zxy` could write outside of the destination. Bug fix: send upstream.
 - `storage/voxel_buffer.cpp`, `tests/voxel/test_voxel_buffer.*`: turning and mirroring voxel buffers which are not cubes gives them the right size, voxels and metadata positions. Bug fix: send upstream.
+- `terrain/instancing/voxel_instancer.*`, `terrain/instancing/voxel_instancer_rigidbody.cpp`, `doc/classes/VoxelInstanceLibraryMultiMeshItem.xml`, `project/tests/instance_removal_callbacks.gd`, CI test job: `VoxelInstancer` runs the removal behaviors of items (callback or scene) when an operation has removed all its instances. They ran in the middle of it, so a callback that removed more instances, edited the terrain, unloaded blocks or removed the item gave wrong or repeated removals, or a crash. A removal scene that is missing no longer crashes release builds. Bug fix: send upstream.
 - `engine/voxel_engine_gd.cpp`: the `voxel/threads/*` project settings are read with `get_setting_with_override`, so feature-tag overrides such as `.mobile` apply. Bug fix: send upstream.
 - `engine/voxel_engine_gd.cpp`, `doc/classes/VoxelEngine.xml`: `VoxelEngine.get_main_thread_time_budget_usec` / `set_main_thread_time_budget_usec` are bound and documented, so scripts can change the main-thread time budget at runtime. Send upstream.
 - Mesh block connectivity (cave culling data): the blocky mesher flood fills each block's open voxels (anything but a full opaque cube) and stores which of its six faces see each other as a 15-bit mask, `VoxelMesher::Output::connectivity_mask`, kept on `VoxelMeshBlockVT` by `VoxelTerrain` at each remesh (`meshers/blocky/blocky_connectivity.*`, `voxel_mesher_blocky.cpp`, `voxel_mesher.h`, per-model opacity baked in `blocky_baked_library.h` / `voxel_blocky_library_base.cpp`, `voxel_terrain.cpp`, `voxel_mesh_block_vt.h`, `tests/voxel/test_blocky_connectivity.*`). Buffers taller than 32 voxels without padding (`build_mesh` accepts them) get the "all faces connected" mask, without an error. Why: hiding blocks the camera cannot see through open space. Upstream: maybe, together with the hiding step (it is only useful with it).

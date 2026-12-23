@@ -24,8 +24,10 @@ void VoxelInstancerRigidBody::_notification(int p_what) {
 			// The user could queue_free() that node in game,
 			// so we have to notify the instancer to remove the multimesh instance and pointer
 			if (_parent != nullptr) {
-				_parent->on_body_removed(_data_block_position, _render_block_index, _instance_index);
+				// Detach first, because the instancer can run user code
+				VoxelInstancer *parent = _parent;
 				_parent = nullptr;
+				parent->on_body_removed(_data_block_position, _render_block_index, _instance_index);
 			}
 			break;
 	}
@@ -37,8 +39,9 @@ void VoxelInstancerRigidBody::_notification(int p_what) {
 void VoxelInstancerRigidBody::queue_free_and_notify_instancer() {
 	queue_free();
 	if (_parent != nullptr) {
-		_parent->on_body_removed(_data_block_position, _render_block_index, _instance_index);
+		VoxelInstancer *parent = _parent;
 		_parent = nullptr;
+		parent->on_body_removed(_data_block_position, _render_block_index, _instance_index);
 	}
 }
 
