@@ -191,8 +191,8 @@ bool SaveBlockDataTask::is_cancelled() {
 
 void SaveBlockDataTask::apply_result() {
 	if (VoxelEngine::get_singleton().is_volume_valid(_volume_id)) {
-		// Fork patch: the terrain and its instancer keep a copy of blocks until they know these are saved, also when the
-		// terrain restarts meanwhile, so `_stream_dependency` doesn't have to be valid. Save IDs prevent them from
+		// Fork patch: the terrain and its instancer keep a copy of blocks until they know these are saved, also when
+		// the terrain restarts meanwhile, so `_stream_dependency` doesn't have to be valid. Save IDs prevent them from
 		// mixing up saves.
 		// TODO Perhaps separate save and load callbacks?
 		VoxelEngine::BlockDataOutput o;
