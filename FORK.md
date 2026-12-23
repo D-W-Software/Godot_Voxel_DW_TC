@@ -195,6 +195,23 @@ light run: 14.2 ms). `--check-light 20000` found 0 wrong values at both static p
 before their light is final (they would mesh twice and flash dark), and upstream's `view_area` locking is unchanged.
 The view 96-192 runs used to freeze in their second frame (also at d9542e57): the GPU task runner deadlock (see its patch line).
 
+### Light texture benchmark
+
+`project/tests/light_texture_bench.gd` compares ways to upload voxel light around the camera to a texture, with
+synthetic data: whole 3D textures, one 3D texture per column, 2D texture arrays, an atlas, and 3D textures of which
+only the changed blocks are written with `RenderingDevice`. It prints the time on the main thread, on the render
+thread, while drawing and on the GPU, and the upload size, while standing, flying and editing, then checks that a
+shader reads the right light. It needs a renderer (not `--headless`) but not the extension. The results and the
+recommendation are in `doc/source/specs/light_texture_upload.md`:
+
+```sh
+timeout 280 "<godot.exe>" --path project --disable-vsync --resolution 320x240 \
+    -s res://tests/light_texture_bench.gd -- --areas small --format rgba8   # prints LIGHT TEXTURE BENCHMARK OK, exit code 0
+```
+
+`--read` compares the cost of reading the textures instead, `--self-test` checks that wrong light is detected. Works
+with `--rendering-method`, `--rendering-driver` and `--render-thread separate`.
+
 ## CI and artifacts
 
 `.github/workflows/extension_ci.yml` runs on every push to `dev` and `master`, on pull requests into `dev` and
