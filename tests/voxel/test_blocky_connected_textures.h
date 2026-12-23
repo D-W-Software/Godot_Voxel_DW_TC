@@ -9,6 +9,7 @@ void test_blocky_connected_textures_groups();
 void test_blocky_connected_textures_block_borders();
 void test_blocky_connected_textures_shading();
 void test_blocky_connected_textures_mesh_models();
+void test_blocky_connected_textures_overlay();
 void test_blocky_connected_textures_cutout();
 void test_blocky_connected_textures_unconnected();
 

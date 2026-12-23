@@ -99,7 +99,7 @@ jobs:
       - name: Setup buildroot (x86)
         if: ${{ matrix.target.platform == 'linux' && matrix.target.arch == 'x86_64' }}
         run: |
-          wget https://github.com/godotengine/buildroot/releases/download/godot-2023.08.x-4/x86_64-godot-linux-gnu_sdk-buildroot.tar.bz2
+          bash .github/actions/retry.sh curl -fsSLO https://github.com/godotengine/buildroot/releases/download/godot-2023.08.x-4/x86_64-godot-linux-gnu_sdk-buildroot.tar.bz2
           tar -xjf x86_64-godot-linux-gnu_sdk-buildroot.tar.bz2
           cd x86_64-godot-linux-gnu_sdk-buildroot
           ./relocate-sdk.sh
@@ -196,7 +196,7 @@ jobs:
         env:
           GODOT_TAG: ${{ steps.godot.outputs.tag }}
         run: |
-          curl -fsSLo "$RUNNER_TEMP/godot.zip" "https://github.com/godotengine/godot/releases/download/${GODOT_TAG}/Godot_v${GODOT_TAG}_linux.x86_64.zip"
+          bash .github/actions/retry.sh curl -fsSLo "$RUNNER_TEMP/godot.zip" "https://github.com/godotengine/godot/releases/download/${GODOT_TAG}/Godot_v${GODOT_TAG}_linux.x86_64.zip"
           unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
           echo "GODOT=$RUNNER_TEMP/godot/Godot_v${GODOT_TAG}_linux.x86_64" >> "$GITHUB_ENV"
 
@@ -234,6 +234,14 @@ jobs:
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "VIEWER BOX OK" viewer_box.log
 
+      - name: Check VoxelTerrain's block signals
+        shell: bash
+        run: |
+          # Fork addition: block_unloaded comes before block_loaded when a block is set again (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/block_signals.gd 2>&1 | tee block_signals.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "BLOCK SIGNALS OK" block_signals.log
+
       - name: Check the light API
         shell: bash
         run: |
@@ -253,6 +261,14 @@ jobs:
           "$GODOT" --headless --path project -s res://tests/multiplayer_blocks.gd 2>&1 | tee multiplayer_blocks.log
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "Multiplayer blocks test passed" multiplayer_blocks.log
+
+      - name: Check light under generated ground
+        shell: bash
+        run: |
+          # Fork addition: VoxelTerrain.light_surface_heights_enabled (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/light_surface_heights.gd 2>&1 | tee light_surface_heights.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Light surface heights test passed" light_surface_heights.log
 
       - name: Upload test logs
         if: ${{ failure() }}

@@ -35,6 +35,9 @@ public:
 	// Fork patch: in `VoxelTerrain::_mesh_blocks_to_unload`
 	bool is_in_unload_queue = false;
 
+	// Fork patch: a mesh update was asked for while light was not computed yet, and will be scheduled once it is
+	bool is_waiting_for_light = false;
+
 	// Which faces of the block see each other through open voxels, from its last meshing (see
 	// `VoxelMesher::Output::connectivity_mask`). All connected until the block is meshed.
 	uint16_t connectivity_mask = 0x7fff;

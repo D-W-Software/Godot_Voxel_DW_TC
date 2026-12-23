@@ -3,6 +3,7 @@
 
 #include "../../util/math/vector3f.h"
 #include "blocky_shader_data.h"
+#include "blocky_tangents.h"
 #include "blocky_tint_sampler.h"
 #include "voxel_blocky_library_base.h"
 #include "voxel_blocky_model.h"
@@ -161,6 +162,8 @@ void append_side_skirts(
 				}
 
 				if (side_surface.tangents.size() > 0) {
+					// Fork patch: vertices added before may have no tangents
+					append_missing_tangents(arrays.tangents, to_span_const(arrays.normals));
 					const unsigned int append_index = arrays.tangents.size();
 					arrays.tangents.resize(arrays.tangents.size() + vertex_count * 4);
 					memcpy(arrays.tangents.data() + append_index,

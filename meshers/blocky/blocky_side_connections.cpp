@@ -104,6 +104,37 @@ bool find_side_uv_directions(
 	return true;
 }
 
+// All surfaces having geometry on the side must be quads `find_side_uv_directions` accepts, with the same directions.
+// They are in the same plane, so they must all get the same tiles, or their triangles would not match.
+bool find_common_side_uv_directions(
+		const FixedArray<BakedModel::SideSurface, MAX_SURFACES> &surfaces,
+		const Cube::Side side,
+		BakedModel::SideUVDirections &out_directions
+) {
+	bool found = false;
+	BakedModel::SideUVDirections common_directions;
+
+	for (const BakedModel::SideSurface &surface : surfaces) {
+		if (surface.indices.size() == 0) {
+			continue;
+		}
+		BakedModel::SideUVDirections directions;
+		if (!find_side_uv_directions(surface, side, directions)) {
+			return false;
+		}
+		if (found && (directions.right != common_directions.right || directions.up != common_directions.up)) {
+			return false;
+		}
+		common_directions = directions;
+		found = true;
+	}
+
+	if (found) {
+		out_directions = common_directions;
+	}
+	return found;
+}
+
 } // namespace
 
 void bake_side_connections(BakedModel &baked_model) {
@@ -114,21 +145,10 @@ void bake_side_connections(BakedModel &baked_model) {
 	for (unsigned int side = 0; side < Cube::SIDE_COUNT; ++side) {
 		baked_model.side_uv_directions[side] = BakedModel::SideUVDirections();
 
-		// The quad must be the only geometry of the side, whichever surface it belongs to
-		const BakedModel::SideSurface *single_surface = nullptr;
-		unsigned int used_surface_count = 0;
-		for (const BakedModel::SideSurface &surface : baked_model.model.sides_surfaces[side]) {
-			if (surface.indices.size() > 0) {
-				single_surface = &surface;
-				++used_surface_count;
-			}
-		}
-		if (used_surface_count != 1) {
-			continue;
-		}
-
-		if (find_side_uv_directions(
-					*single_surface, static_cast<Cube::Side>(side), baked_model.side_uv_directions[side]
+		if (find_common_side_uv_directions(
+					baked_model.model.sides_surfaces[side],
+					static_cast<Cube::Side>(side),
+					baked_model.side_uv_directions[side]
 			)) {
 			baked_model.connectable_sides_mask |= (1 << side);
 		}

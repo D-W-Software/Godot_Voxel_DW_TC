@@ -19,6 +19,7 @@
 #include "blocky_lod_skirts.h"
 #include "blocky_shader_data.h"
 #include "blocky_shadow_occluders.h"
+#include "blocky_tangents.h"
 
 #ifdef ZN_GODOT
 #include "../../util/godot/core/class_db.h"
@@ -421,6 +422,8 @@ void generate_mesh(
 						}
 
 						if (side_tangents.size() > 0) {
+							// Fork patch: vertices added before may have no tangents
+							append_missing_tangents(arrays.tangents, to_span_const(arrays.normals));
 							const int append_index = arrays.tangents.size();
 							arrays.tangents.resize(arrays.tangents.size() + vertex_count * 4);
 							memcpy(arrays.tangents.data() + append_index,
@@ -607,6 +610,8 @@ void generate_mesh(
 					const Vector3f pos(x - 1, y - 1, z - 1);
 
 					if (tangents.size() > 0) {
+						// Fork patch: vertices added before may have no tangents
+						append_missing_tangents(arrays.tangents, to_span_const(arrays.normals));
 						const int append_index = arrays.tangents.size();
 						arrays.tangents.resize(arrays.tangents.size() + vertex_count * 4);
 						memcpy(arrays.tangents.data() + append_index,
@@ -960,6 +965,13 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 			ZN_PROFILE_SCOPE_NAMED("Connectivity");
 			output.connectivity_mask =
 					blocky::compute_connectivity(raw_channel, channel_depth, block_size, PADDING, library_baked_data);
+		}
+	}
+
+	// Fork patch: vertices added after those having tangents may have none
+	for (Arrays &arrays : arrays_per_material) {
+		if (arrays.tangents.size() > 0) {
+			blocky::append_missing_tangents(arrays.tangents, to_span_const(arrays.normals));
 		}
 	}
 
