@@ -686,15 +686,18 @@ bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
 			ERR_FAIL_COND_V(format_version != BLOCK_FORMAT_VERSION, false);
 	}
 
+	ERR_FAIL_COND_V_MSG(!can_read(f, 3 * sizeof(uint16_t)), false, "Unexpected end of block");
 	const unsigned int size_x = f.get_16();
 	const unsigned int size_y = f.get_16();
 	const unsigned int size_z = f.get_16();
 	// Empty blocks are never saved
 	ERR_FAIL_COND_V(size_x == 0 || size_y == 0 || size_z == 0, false);
+	const uint64_t volume = static_cast<uint64_t>(size_x) * size_y * size_z;
 
 	out_voxel_buffer.create(Vector3i(size_x, size_y, size_z));
 
 	for (unsigned int channel_index = 0; channel_index < VoxelBuffer::MAX_CHANNELS; ++channel_index) {
+		ERR_FAIL_COND_V_MSG(!can_read(f, sizeof(uint8_t)), false, "Unexpected end of block");
 		const uint8_t fmt = f.get_8();
 		const uint8_t compression_value = fmt & 0xf;
 		const uint8_t depth_value = (fmt >> 4) & 0xf;
@@ -710,6 +713,11 @@ bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
 		);
 		VoxelBuffer::Compression compression = (VoxelBuffer::Compression)compression_value;
 		VoxelBuffer::Depth depth = (VoxelBuffer::Depth)depth_value;
+
+		// Checked before allocating memory for the channel, since the size of the block could be wrong too
+		const uint64_t value_count = compression == VoxelBuffer::COMPRESSION_UNIFORM ? 1 : volume;
+		const uint64_t channel_size = value_count * (VoxelBuffer::get_depth_bit_count(depth) >> 3);
+		ERR_FAIL_COND_V_MSG(!can_read(f, channel_size), false, "Unexpected end of block");
 
 		out_voxel_buffer.set_channel_depth(channel_index, depth);
 

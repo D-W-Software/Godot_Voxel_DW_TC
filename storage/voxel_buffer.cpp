@@ -233,6 +233,7 @@ void VoxelBuffer::clear(const VoxelFormat *new_format) {
 	_channels[CHANNEL_DATA7].defval = 0;
 
 	_size = Vector3i();
+	_block_metadata.clear();
 	clear_voxel_metadata();
 }
 

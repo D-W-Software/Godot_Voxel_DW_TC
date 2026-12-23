@@ -667,6 +667,96 @@ void test_block_serializer_old_versions_invalid() {
 	}
 }
 
+void test_block_serializer_invalid_voxel_data() {
+	VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+	vb.create(Vector3i(2, 3, 4));
+	// Uncompressed, then uniform channels of each depth. `CHANNEL_INDICES` only supports 8 and 16 bits. The last
+	// channel is uniform, so nothing but the end marker follows its value.
+	const VoxelBuffer::Depth depths[VoxelBuffer::MAX_CHANNELS] = {
+		VoxelBuffer::DEPTH_8_BIT, //
+		VoxelBuffer::DEPTH_32_BIT, //
+		VoxelBuffer::DEPTH_64_BIT, //
+		VoxelBuffer::DEPTH_16_BIT, //
+		VoxelBuffer::DEPTH_16_BIT, //
+		VoxelBuffer::DEPTH_32_BIT, //
+		VoxelBuffer::DEPTH_64_BIT, //
+		VoxelBuffer::DEPTH_8_BIT //
+	};
+	const unsigned int uncompressed_channel_count = 4;
+	for (unsigned int channel_index = 0; channel_index < VoxelBuffer::MAX_CHANNELS; ++channel_index) {
+		vb.set_channel_depth(channel_index, depths[channel_index]);
+		vb.clear_channel(channel_index, 10 + channel_index);
+		if (channel_index < uncompressed_channel_count) {
+			vb.set_voxel(20 + channel_index, 1, 2, 3, channel_index);
+		}
+	}
+	const StdVector<uint8_t> data_without_metadata = serialize_to_vector(vb);
+	vb.get_block_metadata().set_u64(1);
+	vb.get_or_create_voxel_metadata(Vector3i(1, 2, 3))->set_u64(2);
+	const StdVector<uint8_t> data = serialize_to_vector(vb);
+
+	const size_t voxel_data_size = data_without_metadata.size() - sizeof(g_epilogue);
+
+	struct L {
+		static bool load(const StdVector<uint8_t> &block_data, VoxelBuffer &dst) {
+			// Copy, so reading past the end can be detected by memory checkers. Development builds also check it.
+			const StdVector<uint8_t> exact_data(block_data.begin(), block_data.end());
+			return BlockSerializer::deserialize(to_span(exact_data), dst);
+		}
+
+		static void check_fails(const StdVector<uint8_t> &block_data) {
+			VoxelBuffer loaded(VoxelBuffer::ALLOCATOR_DEFAULT);
+			ZN_TEST_ASSERT(!load(block_data, loaded));
+		}
+	};
+
+	// Valid blocks load as they were saved
+	for (const StdVector<uint8_t> &valid_data : { data_without_metadata, data }) {
+		VoxelBuffer loaded(VoxelBuffer::ALLOCATOR_DEFAULT);
+		ZN_TEST_ASSERT(L::load(valid_data, loaded));
+		ZN_TEST_ASSERT(serialize_to_vector(loaded) == valid_data);
+	}
+
+	ScopedErrorSilencer error_silencer;
+
+	// Cut at every length, with a valid end marker
+	for (size_t size = 0; size < data.size() - sizeof(g_epilogue); ++size) {
+		// Without anything after voxels, this is a valid block
+		if (size != voxel_data_size) {
+			StdVector<uint8_t> truncated(data.begin(), data.begin() + size);
+			append(truncated, g_epilogue);
+			L::check_fails(truncated);
+		}
+	}
+
+	// Block sizes that are too large for the data. The number of voxels of the second one is 0 in 32 bits.
+	const uint8_t large_sizes[2][6] = { { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff },
+										{ 0x00, 0x80, 0x00, 0x80, 0x04, 0x00 } };
+	for (const uint8_t (&large_size)[6] : large_sizes) {
+		StdVector<uint8_t> corrupted = data;
+		for (unsigned int i = 0; i < 6; ++i) {
+			corrupted[1 + i] = large_size[i];
+		}
+		L::check_fails(corrupted);
+	}
+}
+
+void test_block_serializer_reused_buffer() {
+	VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+	vb.create(Vector3i(4, 5, 6));
+	vb.fill_area(42, Vector3i(1, 1, 1), Vector3i(3, 3, 3), 0);
+	const StdVector<uint8_t> data = serialize_to_vector(vb);
+
+	// The buffer contains another block, with metadata
+	VoxelBuffer loaded(VoxelBuffer::ALLOCATOR_DEFAULT);
+	create_metadata_example(loaded);
+
+	ZN_TEST_ASSERT(BlockSerializer::deserialize(to_span(data), loaded));
+	ZN_TEST_ASSERT(loaded.get_block_metadata().get_type() == VoxelMetadata::TYPE_EMPTY);
+	ZN_TEST_ASSERT(loaded.get_voxel_metadata().size() == 0);
+	ZN_TEST_ASSERT(serialize_to_vector(loaded) == data);
+}
+
 void test_decode_variant_invalid() {
 	ScopedErrorSilencer error_silencer;
 

@@ -120,7 +120,7 @@ enum **Allocator**:
 
 ### [void](#)<span id="i_clear"></span> **clear**( ) 
 
-Erases all contents of the buffer and resets its size to zero. Channel depths and default values are preserved.
+Erases all contents of the buffer, including metadata, and resets its size to zero. Channel depths and default values are preserved.
 
 ### [void](#)<span id="i_clear_voxel_metadata"></span> **clear_voxel_metadata**( ) 
 
@@ -160,7 +160,7 @@ Copying across the same buffer to overlapping areas is not supported. You may us
 
 ### [void](#)<span id="i_create"></span> **create**( [int](https://docs.godotengine.org/en/stable/classes/class_int.html) sx, [int](https://docs.godotengine.org/en/stable/classes/class_int.html) sy, [int](https://docs.godotengine.org/en/stable/classes/class_int.html) sz ) 
 
-Clears the buffer and gives it the specified size.
+Clears the buffer, including metadata, and gives it the specified size.
 
 ### [ImageTexture3D](https://docs.godotengine.org/en/stable/classes/class_imagetexture3d.html)<span id="i_create_3d_texture_from_sdf_zxy"></span> **create_3d_texture_from_sdf_zxy**( [Format](https://docs.godotengine.org/en/stable/classes/class_image.html#enum-image-format) output_format ) 
 
