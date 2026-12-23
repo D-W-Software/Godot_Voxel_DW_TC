@@ -192,6 +192,7 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_blocky_connected_textures.cpp",
             "tests/voxel/test_blocky_connectivity.cpp",
             "tests/voxel/test_blocky_side_connections.cpp",
+            "tests/voxel/test_blocky_tangents.cpp",
             "tests/voxel/test_curve_range.cpp",
             "tests/voxel/test_edition_funcs.cpp",
             "tests/voxel/test_mesh_block_visibility.cpp",
