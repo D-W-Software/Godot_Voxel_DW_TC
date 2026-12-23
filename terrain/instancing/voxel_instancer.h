@@ -129,7 +129,9 @@ public:
 			unsigned int instance_index
 	);
 	void on_scene_instance_modified(Vector3i data_block_position, unsigned int render_block_index);
-	void on_data_block_saved(Vector3i data_grid_position, unsigned int lod_index);
+	void on_data_block_saved(Vector3i data_grid_position, unsigned int lod_index, uint64_t save_id);
+	// Forgets changes that are not saved yet or could not be saved. They belong to the previous stream.
+	void discard_unsaved_blocks();
 
 	// Internal properties
 

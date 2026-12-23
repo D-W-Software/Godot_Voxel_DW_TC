@@ -533,10 +533,12 @@ bool VoxelStreamSQLite::flush_cache() {
 	return success;
 }
 
-void VoxelStreamSQLite::flush() {
+bool VoxelStreamSQLite::flush() {
 	if (!flush_cache()) {
 		ZN_PRINT_ERROR("VoxelStreamSQLite: flush did not complete");
+		return false;
 	}
+	return true;
 }
 
 void VoxelStreamSQLite::flush_cache_if_full() {
