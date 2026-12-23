@@ -1207,6 +1207,11 @@ void VoxelTerrain::start_light_tasks() {
 		return a.priority < b.priority;
 	});
 
+	// Parts of the terrain kept free for edits that wait for running tasks. Otherwise, less important regions around
+	// them could start again and again, and the edits would wait until these are all lit.
+	StdVector<Box3i> reserved_footprints;
+	StdVector<Vector3i> missing_blocks;
+
 	for (const Candidate &candidate : candidates) {
 		if (_light_tasks.size() >= max_tasks) {
 			break;
@@ -1214,25 +1219,6 @@ void VoxelTerrain::start_light_tasks() {
 		auto it = _light_queues.find(candidate.key);
 		ZN_ASSERT_CONTINUE(it != _light_queues.end());
 		LightRegionQueue &queue = it->second;
-
-		// Blocks that unloaded meanwhile don't need light
-		unsigned int dropped = 0;
-		for (size_t i = 0; i < queue.blocks.size();) {
-			const Vector3i bpos = queue.blocks[i];
-			if (_data->has_block(bpos, 0)) {
-				++i;
-				continue;
-			}
-			unqueue_light_block(bpos);
-			queue.blocks[i] = queue.blocks.back();
-			queue.blocks.pop_back();
-			++dropped;
-		}
-		_light_queued_count -= dropped;
-		if (queue.blocks.empty() && queue.boxes.empty()) {
-			_light_queues.erase(it);
-			continue;
-		}
 
 		// Columns of blocks the task reads and writes: the region's columns, padded, and those of the edited boxes
 		const int region_size = 1 << LIGHT_REGION_SIZE_PO2;
@@ -1248,7 +1234,40 @@ void VoxelTerrain::start_light_tasks() {
 				break;
 			}
 		}
+		for (const Box3i &reserved : reserved_footprints) {
+			if (overlaps) {
+				break;
+			}
+			overlaps = light_footprints_overlap(reserved, footprint);
+		}
 		if (overlaps) {
+			if (!queue.boxes.empty()) {
+				reserved_footprints.push_back(footprint);
+			}
+			continue;
+		}
+
+		// Blocks that unloaded meanwhile don't need light
+		missing_blocks.clear();
+		_data->get_missing_blocks(to_span(queue.blocks), 0, missing_blocks);
+		if (!missing_blocks.empty()) {
+			// They are in the same order as in the queue
+			size_t kept_count = 0;
+			size_t missing_index = 0;
+			for (const Vector3i bpos : queue.blocks) {
+				if (missing_index < missing_blocks.size() && bpos == missing_blocks[missing_index]) {
+					unqueue_light_block(bpos);
+					++missing_index;
+				} else {
+					queue.blocks[kept_count] = bpos;
+					++kept_count;
+				}
+			}
+			queue.blocks.resize(kept_count);
+			_light_queued_count -= missing_blocks.size();
+		}
+		if (queue.blocks.empty() && queue.boxes.empty()) {
+			_light_queues.erase(it);
 			continue;
 		}
 
