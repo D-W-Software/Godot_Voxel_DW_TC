@@ -747,6 +747,7 @@ void VoxelLodTerrain::stop_streamer() {
 	for (unsigned int i = 0; i < _update_data->state.lods.size(); ++i) {
 		VoxelLodTerrainUpdateData::Lod &lod = _update_data->state.lods[i];
 		lod.loading_blocks.clear();
+		lod.dropped_loading_blocks.clear();
 
 		lod.quick_reloading_blocks.clear();
 		lod.unloaded_saving_blocks.clear();
@@ -1720,6 +1721,13 @@ void VoxelLodTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob
 		//				print_line(String("Received a block loading drop while we were still expecting it: lod{0} ({1},
 		//{2}, {3})") 								   .format(varray(ob.lod, ob.position.x, ob.position.y,
 		// ob.position.z)));
+
+		// Fork patch: the update task does it. Clipbox streaming cancels tasks explicitly, so there it can only be an
+		// older request of the block, which must not affect the current one.
+		if (_update_data->settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
+			MutexLock lock(lod.loading_blocks_mutex);
+			lod.dropped_loading_blocks.push_back(ob.position);
+		}
 
 		++_stats.dropped_block_loads;
 		return;
