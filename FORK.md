@@ -264,6 +264,24 @@ To compare with a version without the benchmark, copy `test_blocky_meshing_bench
 `common.py` and the two tests to `tests/tests.cpp`. The file sets the properties of connected textures by name, so it
 also compiles without them. Alternate the runs of the two builds.
 
+**Colored light (2026-12-23).** Before (758c90af) and after `colored_light_enabled` was added, `target=editor` instead of
+the release library, Windows, MSVC, Godot 4.7.2. Lowest of 14 alternating runs, with their median in parentheses, in us
+per block. Other programs used the processor at the same time, so the spread is large and only the lowest values are
+worth comparing:
+
+| | occlusion | light, before | light, after | colored light |
+|---|---|---|---|---|
+| terrain | off | 184.4 (198.9) | 181.4 (208.8) | 215.9 (240.6) |
+| terrain | on | 236.3 (255.1) | 233.6 (248.9) | 244.1 (260.7) |
+| flat ground | off | 88.6 (94.7) | 84.2 (90.1) | 91.5 (101.5) |
+| flat ground | on | 98.9 (168.1) | 92.3 (112.8) | 171.6 (191.3) |
+| clusters | off | 831.2 (943.6) | 811.6 (1059.9) | 999.4 (1131.8) |
+| clusters | on | 1434.0 (1594.4) | 1431.4 (1678.7) | 1600.8 (1780.8) |
+
+Light without color is not slower than before. Colored light takes 3 to 23% longer; flat ground with occlusion was too
+disturbed to tell (138.2 against 134.1 in `test_blocky_meshing_bench_grouped`). A vertex of a cube takes 32 bytes without
+light, 40 with light and 36 with colored light (`RenderingServer.mesh_get_surface`).
+
 **Connected textures (2026-12-22).** Measured before block data for shaders (#176) and the order of transparent faces
 (#190) were merged; not repeated since. Windows, MSVC, Ryzen 7 5800X, Godot 4.7.2. Median of the runs' medians, with the
 lowest and highest run in parentheses, in us per block.

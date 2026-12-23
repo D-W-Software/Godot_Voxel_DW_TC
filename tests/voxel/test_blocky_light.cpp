@@ -227,11 +227,7 @@ StdVector<Vertex> get_vertices(const VoxelMesher::Output &output) {
 		Ref<ArrayMesh> mesh;
 		mesh.instantiate();
 		mesh->add_surface_from_arrays(
-				output.primitive_type,
-				output.surfaces[surface_index].arrays,
-				Array(),
-				Dictionary(),
-				output.mesh_flags
+				output.primitive_type, output.surfaces[surface_index].arrays, Array(), Dictionary(), output.mesh_flags
 		);
 		ZN_TEST_ASSERT(mesh->get_surface_count() == 1);
 		const Array arrays = mesh->surface_get_arrays(0);
@@ -364,8 +360,7 @@ void test_blocky_light_colored_geometry() {
 				if (vertex.model_id == OPAQUE_MESH) {
 					levels = light::Levels();
 					for (unsigned int side = 0; side < Cube::SIDE_COUNT; ++side) {
-						const light::Levels side_levels =
-								light::get_levels(voxels, pos + Cube::g_side_normals[side]);
+						const light::Levels side_levels = light::get_levels(voxels, pos + Cube::g_side_normals[side]);
 						levels.sky = math::max(levels.sky, side_levels.sky);
 						levels.red = math::max(levels.red, side_levels.red);
 						levels.green = math::max(levels.green, side_levels.green);

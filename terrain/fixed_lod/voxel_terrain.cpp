@@ -1027,9 +1027,10 @@ void VoxelTerrain::report_colored_light_mismatch() {
 	}
 	_colored_light_mismatch_was_reported = true;
 	ZN_PRINT_WARNING(
-			_colored_light_enabled
-					? "VoxelTerrain: `colored_light_enabled` is on, but not in the mesher. Meshes get light without color."
-					: "VoxelTerrain: `colored_light_enabled` is off, but on in the mesher. Meshes get white block light."
+			_colored_light_enabled ? "VoxelTerrain: `colored_light_enabled` is on, but not in the mesher. Meshes get "
+									 "light without color."
+								   : "VoxelTerrain: `colored_light_enabled` is off, but on in the mesher. Meshes get "
+									 "white block light."
 	);
 }
 

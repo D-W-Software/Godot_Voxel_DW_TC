@@ -64,20 +64,16 @@ struct LightSampler {
 		return colored ? COLORED_LIGHT_COMPONENTS : UNCOLORED_LIGHT_COMPONENTS;
 	}
 
-	// Levels from 0 to 15
+	// Levels from 0 to 15, with 8 bits for each component from the lowest bits up. So a few of them can be added at once.
 	template <unsigned int N>
-	inline FixedArray<uint8_t, N> get(const unsigned int voxel_index) const {
+	inline uint32_t get_packed(const unsigned int voxel_index) const {
 		static_assert(N == UNCOLORED_LIGHT_COMPONENTS || N == COLORED_LIGHT_COMPONENTS);
-		FixedArray<uint8_t, N> dst;
 		if constexpr (N == UNCOLORED_LIGHT_COMPONENTS) {
 			if (uncolored_data.size() > 0) {
 				const uint8_t v = uncolored_data[voxel_index];
-				dst[0] = light::get_sky(v);
-				dst[1] = light::get_block(v);
-			} else {
-				dst[0] = uniform_levels.sky;
-				dst[1] = uniform_levels.get_block();
+				return light::get_sky(v) | (light::get_block(v) << 8);
 			}
+			return uniform_levels.sky | (uniform_levels.get_block() << 8);
 		} else {
 			light::Levels levels = uniform_levels;
 			if (colored_data.size() > 0) {
@@ -85,14 +81,15 @@ struct LightSampler {
 			} else if (uncolored_data.size() > 0) {
 				levels = light::unpack(uncolored_data[voxel_index], light::UNCOLORED_DEPTH);
 			}
-			dst[0] = levels.sky;
-			dst[1] = levels.red;
-			dst[2] = levels.green;
-			dst[3] = levels.blue;
+			return levels.sky | (levels.red << 8) | (levels.green << 16) | (static_cast<uint32_t>(levels.blue) << 24);
 		}
-		return dst;
 	}
 };
+
+// Gets a component from `LightSampler::get_packed`, or from a sum of up to 17 of them
+inline uint32_t get_light_component(const uint32_t packed_light, const unsigned int component) {
+	return (packed_light >> (8 * component)) & 0xff;
+}
 
 // Light stored in voxels that block all light is always 0, so it must not darken their neighbors.
 inline bool is_light_opaque(const BakedLibrary &lib, uint32_t voxel_id) {
@@ -121,15 +118,11 @@ void compute_corner_light(
 
 	for (unsigned int j = 0; j < 4; ++j) {
 		const unsigned int corner = Cube::g_side_corners[side][j];
-		FixedArray<unsigned int, N> sums;
-		fill(sums, 0u);
+		uint32_t packed_sum = 0;
 		unsigned int count = 0;
 
-		const auto add_sample = [&light_sampler, &sums, &count](const unsigned int i) {
-			const FixedArray<uint8_t, N> levels = light_sampler.get<N>(i);
-			for (unsigned int c = 0; c < N; ++c) {
-				sums[c] += levels[c];
-			}
+		const auto add_sample = [&light_sampler, &packed_sum, &count](const unsigned int i) {
+			packed_sum += light_sampler.get_packed<N>(i);
 			++count;
 		};
 
@@ -162,7 +155,7 @@ void compute_corner_light(
 
 		const float k = 1.f / static_cast<float>(count * light::MAX_LEVEL);
 		for (unsigned int c = 0; c < N; ++c) {
-			corner_light[j * N + c] = static_cast<float>(sums[c]) * k;
+			corner_light[j * N + c] = static_cast<float>(get_light_component(packed_sum, c)) * k;
 		}
 	}
 }
@@ -185,24 +178,21 @@ void append_side_light(
 		const float px = math::clamp(vp.x, 0.f, 1.f);
 		const float py = math::clamp(vp.y, 0.f, 1.f);
 		const float pz = math::clamp(vp.z, 0.f, 1.f);
-		FixedArray<float, N> sums;
-		fill(sums, 0.f);
-		float weight_sum = 0.f;
+		FixedArray<float, 4> weights;
 		for (unsigned int j = 0; j < 4; ++j) {
 			const Vector3f cp = Cube::g_corner_position[Cube::g_side_corners[side][j]];
-			const float weight = (1.f - math::abs(px - cp.x)) * (1.f - math::abs(py - cp.y)) *
-					(1.f - math::abs(pz - cp.z));
-			for (unsigned int c = 0; c < N; ++c) {
-				sums[c] += corner_light[j * N + c] * weight;
-			}
-			weight_sum += weight;
+			weights[j] = (1.f - math::abs(px - cp.x)) * (1.f - math::abs(py - cp.y)) * (1.f - math::abs(pz - cp.z));
 		}
+		const float weight_sum = weights[0] + weights[1] + weights[2] + weights[3];
 		for (unsigned int c = 0; c < N; ++c) {
+			const float c0 = corner_light[c];
+			const float c1 = corner_light[N + c];
+			const float c2 = corner_light[2 * N + c];
+			const float c3 = corner_light[3 * N + c];
 			if (weight_sum > 0.f) {
-				w[i * N + c] = sums[c] / weight_sum;
+				w[i * N + c] = (c0 * weights[0] + c1 * weights[1] + c2 * weights[2] + c3 * weights[3]) / weight_sum;
 			} else {
-				w[i * N + c] = 0.25f *
-						(corner_light[c] + corner_light[N + c] + corner_light[2 * N + c] + corner_light[3 * N + c]);
+				w[i * N + c] = 0.25f * (c0 + c1 + c2 + c3);
 			}
 		}
 	}
@@ -219,13 +209,16 @@ void append_inner_light(
 		const FixedArray<int, Cube::SIDE_COUNT> &side_neighbor_lut,
 		const unsigned int vertex_count
 ) {
-	FixedArray<uint8_t, N> levels = light_sampler.get<N>(voxel_index);
+	FixedArray<uint32_t, N> levels;
+	const uint32_t packed_levels = light_sampler.get_packed<N>(voxel_index);
+	for (unsigned int c = 0; c < N; ++c) {
+		levels[c] = light_opaque ? 0 : get_light_component(packed_levels, c);
+	}
 	if (light_opaque) {
-		fill(levels, uint8_t(0));
 		for (unsigned int side = 0; side < Cube::SIDE_COUNT; ++side) {
-			const FixedArray<uint8_t, N> side_levels = light_sampler.get<N>(voxel_index + side_neighbor_lut[side]);
+			const uint32_t packed_side_levels = light_sampler.get_packed<N>(voxel_index + side_neighbor_lut[side]);
 			for (unsigned int c = 0; c < N; ++c) {
-				levels[c] = math::max(levels[c], side_levels[c]);
+				levels[c] = math::max(levels[c], get_light_component(packed_side_levels, c));
 			}
 		}
 	}
