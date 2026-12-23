@@ -17,6 +17,10 @@ namespace zylann::voxel {
 class VoxelMeshSDF;
 #endif
 
+namespace light {
+struct Levels;
+}
+
 // High-level voxel editing interface.
 // It's not a class to instantiate alone, get it from the voxel objects you want to work with.
 // There might be some overhead, so if a specific case needs optimization, it may be implemented with the underlying
@@ -132,11 +136,15 @@ public:
 
 	// Fork patch: sky light (x) and block light (y) at a voxel, from 0 to 15. See `storage/voxel_light.h`.
 	virtual Vector2i get_voxel_light(const Vector3i pos) const;
+	// Fork patch: red, green and blue block light at a voxel, from 0 to 1.
+	virtual Color get_voxel_light_color(const Vector3i pos) const;
 
 	virtual VoxelFormat get_format() const;
 
 protected:
 	static void _bind_methods();
+
+	static Color get_block_light_color(const light::Levels &levels); // Fork patch
 
 	// These methods never go alone, but may be used in others.
 	// They don't represent an edit, they only abstract the lower-level API

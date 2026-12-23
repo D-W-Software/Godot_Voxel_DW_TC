@@ -128,8 +128,16 @@ Vector2i VoxelToolBuffer::get_voxel_light(const Vector3i pos) const {
 	ERR_FAIL_COND_V(_buffer.is_null(), Vector2i());
 	const VoxelBuffer &buffer = _buffer->get_buffer();
 	ERR_FAIL_COND_V(!buffer.is_position_valid(pos), Vector2i());
-	const uint8_t v = buffer.get_voxel(pos, light::CHANNEL);
-	return Vector2i(light::get_sky(v), light::get_block(v));
+	const light::Levels levels = light::get_levels(buffer, pos);
+	return Vector2i(levels.sky, levels.get_block());
+}
+
+// Fork patch
+Color VoxelToolBuffer::get_voxel_light_color(const Vector3i pos) const {
+	ERR_FAIL_COND_V(_buffer.is_null(), Color(0, 0, 0));
+	const VoxelBuffer &buffer = _buffer->get_buffer();
+	ERR_FAIL_COND_V(!buffer.is_position_valid(pos), Color(0, 0, 0));
+	return get_block_light_color(light::get_levels(buffer, pos));
 }
 
 void VoxelToolBuffer::paste(Vector3i p_pos, const VoxelBuffer &src, uint8_t channels_mask) {

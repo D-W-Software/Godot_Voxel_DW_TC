@@ -148,6 +148,7 @@ void bake_fluid_model(
 	baked_model.tags_mask = fluid_model.get_tags_mask();
 	baked_model.box_collision_aabbs = fluid_model.get_collision_aabbs_v();
 	baked_model.light_emission = fluid_model.get_light_emission();
+	baked_model.light_emission_rgb = fluid_model.get_light_emission_rgb();
 	baked_model.light_opacity = fluid_model.get_light_opacity();
 
 	// This is to be decided dynamically. The top side is always empty.

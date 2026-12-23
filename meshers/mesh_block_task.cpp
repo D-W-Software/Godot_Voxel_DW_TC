@@ -1,5 +1,6 @@
 #include "mesh_block_task.h"
 #include "../storage/voxel_data.h"
+#include "../storage/voxel_light.h"
 #include "../terrain/voxel_mesh_block.h"
 #include "../util/dstack.h"
 #include "../util/godot/classes/mesh.h"
@@ -152,6 +153,11 @@ void copy_block_and_neighbors(
 					const Vector3i src_max = max_pos - offset;
 
 					for (const uint8_t channel_index : channels) {
+						if (channel_index == light::CHANNEL) {
+							// Fork patch: blocks with and without colored light can be side by side
+							light::copy_light_from(dst, *src, src_min, src_max, Vector3i());
+							continue;
+						}
 						dst.copy_channel_from(*src, src_min, src_max, Vector3i(), channel_index);
 					}
 
@@ -222,6 +228,12 @@ void copy_block_and_neighbors(
 #endif
 
 			for (const uint8_t channel_index : channels) {
+				if (channel_index == light::CHANNEL) {
+					light::copy_light_from(
+							dst, generated_voxels, Vector3i(), generated_voxels.get_size(), box.position
+					);
+					continue;
+				}
 				dst.copy_channel_from(
 						generated_voxels, Vector3i(), generated_voxels.get_size(), box.position, channel_index
 				);

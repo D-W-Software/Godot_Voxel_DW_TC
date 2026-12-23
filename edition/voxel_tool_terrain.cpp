@@ -67,6 +67,7 @@ void VoxelToolTerrain::paste(Vector3i pos, const VoxelBuffer &src, uint8_t chann
 	if (channels_mask == 0) {
 		channels_mask = (1 << _channel);
 	}
+	channels_mask = _terrain->exclude_computed_light(channels_mask);
 	_terrain->get_storage().paste(pos, src, channels_mask, false, true);
 	_post_edit(Box3i(pos, src.get_size()));
 }
@@ -83,6 +84,7 @@ void VoxelToolTerrain::paste_masked(
 	if (channels_mask == 0) {
 		channels_mask = (1 << _channel);
 	}
+	channels_mask = _terrain->exclude_computed_light(channels_mask);
 	_terrain->get_storage().paste_masked(pos, p_voxels->get_buffer(), channels_mask, mask_channel, mask_value, false);
 	_post_edit(Box3i(pos, p_voxels->get_buffer().get_size()));
 }
@@ -101,6 +103,7 @@ void VoxelToolTerrain::paste_masked_writable_list(
 	if (channels_mask == 0) {
 		channels_mask = (1 << _channel);
 	}
+	channels_mask = _terrain->exclude_computed_light(channels_mask);
 	_terrain->get_storage().paste_masked_writable_list(
 			pos,
 			p_voxels->get_buffer(),
@@ -264,10 +267,14 @@ Variant VoxelToolTerrain::get_voxel_metadata(const Vector3i pos) const {
 // Fork patch
 Vector2i VoxelToolTerrain::get_voxel_light(const Vector3i pos) const {
 	ERR_FAIL_COND_V(_terrain == nullptr, Vector2i());
-	VoxelSingleValue defval;
-	defval.i = 0;
-	const uint8_t v = _terrain->get_storage().get_voxel(pos, light::CHANNEL, defval).i;
-	return Vector2i(light::get_sky(v), light::get_block(v));
+	const light::Levels levels = light::get_levels(_terrain->get_storage(), pos);
+	return Vector2i(levels.sky, levels.get_block());
+}
+
+// Fork patch
+Color VoxelToolTerrain::get_voxel_light_color(const Vector3i pos) const {
+	ERR_FAIL_COND_V(_terrain == nullptr, Color(0, 0, 0));
+	return get_block_light_color(light::get_levels(_terrain->get_storage(), pos));
 }
 
 namespace {

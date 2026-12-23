@@ -37,7 +37,8 @@ inline bool contributes_to_ao(const BakedLibrary &lib, uint32_t voxel_id) {
 	return true;
 }
 
-// Fork patch: reads the light channel (see storage/voxel_light.h) of the padded input buffer.
+// Fork patch: reads the light channel (see storage/voxel_light.h) of the padded input buffer. To be used on the thread
+// that created it, until another one is created.
 struct LightSampler {
 	Span<const uint8_t> data;
 	uint8_t uniform_value = 0;
@@ -48,15 +49,22 @@ struct LightSampler {
 		if (!enabled) {
 			return sampler;
 		}
-		if (voxels.get_channel_depth(light::CHANNEL) != VoxelBuffer::DEPTH_8_BIT) {
-			ZN_PRINT_ERROR_ONCE("VoxelMesherBlocky: the light channel must be 8-bit, light is not baked");
+		const VoxelBuffer::Depth depth = voxels.get_channel_depth(light::CHANNEL);
+		if (depth != light::UNCOLORED_DEPTH && depth != light::COLORED_DEPTH) {
+			ZN_PRINT_ERROR_ONCE("VoxelMesherBlocky: the light channel must be 8-bit or 16-bit, light is not baked");
 			return sampler;
 		}
 		sampler.enabled = true;
 		if (voxels.get_channel_compression(light::CHANNEL) == VoxelBuffer::COMPRESSION_UNIFORM) {
-			sampler.uniform_value = voxels.get_voxel(Vector3i(), light::CHANNEL);
+			const light::Levels levels = light::get_levels(voxels, Vector3i());
+			sampler.uniform_value = light::pack(levels.sky, levels.get_block());
 		} else if (!voxels.get_channel_as_bytes_read_only(light::CHANNEL, sampler.data)) {
 			sampler.enabled = false;
+		} else if (depth == light::COLORED_DEPTH) {
+			// Meshes only hold the strongest color for now
+			static thread_local StdVector<uint8_t> tls_uncolored_light;
+			light::remove_color(sampler.data, tls_uncolored_light);
+			sampler.data = to_span(tls_uncolored_light);
 		}
 		return sampler;
 	}

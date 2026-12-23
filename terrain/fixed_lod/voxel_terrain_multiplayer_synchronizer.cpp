@@ -49,7 +49,7 @@ bool VoxelTerrainMultiplayerSynchronizer::is_server() const {
 namespace {
 // Fork patch: with lighting, each peer computes its own light: it must neither be sent nor overwritten
 inline uint8_t get_synchronized_channels_mask(const VoxelTerrain &terrain) {
-	return terrain.is_light_enabled() ? (0xff & ~(1 << light::CHANNEL)) : 0xff;
+	return terrain.exclude_computed_light(0xff);
 }
 } // namespace
 
@@ -89,7 +89,7 @@ bool VoxelTerrainMultiplayerSynchronizer::serialize_block(Vector3i bpos, PackedB
 	// block is copied without it, and under a lock.
 	const VoxelBuffer *voxels = block_voxels.get();
 	VoxelBuffer voxels_without_light(VoxelBuffer::ALLOCATOR_POOL);
-	if (_terrain->is_light_enabled()) {
+	if (_terrain->has_computed_light()) {
 		SpatialLock3D::Read srlock(_terrain->get_storage().get_spatial_lock(0), BoxBounds3i::from_position(bpos));
 		light::copy_without_light(*voxels, voxels_without_light);
 		voxels = &voxels_without_light;

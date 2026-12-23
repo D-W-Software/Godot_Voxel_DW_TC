@@ -110,6 +110,15 @@ public:
 	void set_light_enabled(bool enable);
 	bool is_light_enabled() const;
 
+	// Fork patch: colored block light, used together with `light_enabled`.
+	void set_colored_light_enabled(bool enable);
+	bool is_colored_light_enabled() const;
+
+	// Whether the light channel holds light computed by this terrain, which must be neither saved, sent nor pasted.
+	bool has_computed_light() const;
+	// Takes the light channel out of a mask of channels in this case.
+	uint8_t exclude_computed_light(uint8_t channels_mask) const;
+
 	// Fork patch: hides mesh blocks the camera cannot see through open space (see mesh_block_visibility.h).
 	void set_occlusion_culling_enabled(bool enable);
 	bool is_occlusion_culling_enabled() const;
@@ -469,6 +478,9 @@ private:
 		StdVector<uint32_t> edits_to_mesh;
 	};
 	bool _light_enabled = false;
+	bool _colored_light_enabled = false;
+	// Blocks may still hold colored light after light is turned off. Region files would refuse to save them.
+	bool _colored_light_was_computed = false;
 	// Light properties of the library's models, and the bake they come from (see `blocky::BakedLibrary::bake_id`)
 	light::LightTable _light_table;
 	uint32_t _light_table_bake_id = 0;
