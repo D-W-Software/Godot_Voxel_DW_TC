@@ -38,6 +38,8 @@ Return                                                                          
 
 Enable this option if you need normal mapping on your voxels. If you don't need it, disabling can reduce memory usage and give a small speed boost.
 
+Meshes without tangents get tangents generated from their UVs, in the editor and in exported projects. Fluids don't have tangents of their own: if they share a material with models having them, they get arbitrary ones.
+
 ## Method Descriptions
 
 ### [void](#)<span id="i_bake"></span> **bake**( ) 

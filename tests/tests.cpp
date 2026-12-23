@@ -18,6 +18,7 @@
 #include "voxel/test_blocky_connected_textures.h"
 #include "voxel/test_blocky_connectivity.h"
 #include "voxel/test_blocky_side_connections.h"
+#include "voxel/test_blocky_tangents.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_mesh_block_visibility.h"
@@ -179,6 +180,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_blocky_side_connections_rotated_mesh);
 	VOXEL_TEST(test_blocky_side_connections_two_surfaces);
 	VOXEL_TEST(test_blocky_side_connections_rebake);
+	VOXEL_TEST(test_blocky_tangents_box);
+	VOXEL_TEST(test_blocky_tangents_rotated_cube);
+	VOXEL_TEST(test_blocky_tangents_mirrored_uvs);
+	VOXEL_TEST(test_blocky_tangents_shared_vertices);
+	VOXEL_TEST(test_blocky_tangents_uvs_without_area);
+	VOXEL_TEST(test_blocky_tangents_mixed_models);
 	VOXEL_TEST(test_blocky_connected_textures_patterns);
 	VOXEL_TEST(test_blocky_connected_textures_rotations);
 	VOXEL_TEST(test_blocky_connected_textures_groups);
