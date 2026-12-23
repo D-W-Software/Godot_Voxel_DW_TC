@@ -37,7 +37,7 @@ void split_last_quad(
 		const unsigned int component_count,
 		const FixedArray<unsigned int, 2> &diagonal
 ) {
-	constexpr unsigned int MAX_COMPONENTS = 2;
+	constexpr unsigned int MAX_COMPONENTS = 4;
 	ZN_ASSERT(component_count <= MAX_COMPONENTS);
 
 	const unsigned int begin = attribute.size() - QUAD_VERTEX_COUNT * component_count;
@@ -79,6 +79,7 @@ unsigned int apply_connected_quarter_tiles(
 		const BakedModel &voxel,
 		const unsigned int side,
 		const BakedModel::SideSurface &side_surface,
+		const unsigned int light_component_count,
 		const ConnectedQuarterTiles &tiles
 ) {
 	const StdVector<int> &side_indices = side_surface.indices;
@@ -94,7 +95,7 @@ unsigned int apply_connected_quarter_tiles(
 		split_last_quad(arrays.uvs, 1, diagonal);
 		split_last_quad(arrays.colors, 1, diagonal);
 		if (arrays.light.size() > 0) {
-			split_last_quad(arrays.light, 2, diagonal);
+			split_last_quad(arrays.light, light_component_count, diagonal);
 		}
 		if (arrays.occlusion.size() > 0) {
 			split_last_quad(arrays.occlusion, 1, diagonal);

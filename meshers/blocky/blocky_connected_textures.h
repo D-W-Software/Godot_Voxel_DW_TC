@@ -63,6 +63,7 @@ ConnectedQuarterTiles get_connected_quarter_tiles(
 // Changes the quad of a connectable side that was just appended at the end of `arrays`, so each quarter shows its tile.
 // If quarters have different tiles, the quad is replaced by four, with the same shading.
 // `index_offset` is the index of the first vertex of the quad.
+// `light_component_count` is how many values each vertex has in `arrays.light`, if it has light.
 // Returns how many vertices were added.
 unsigned int apply_connected_quarter_tiles(
 		VoxelMesherBlocky::Arrays &arrays,
@@ -70,6 +71,7 @@ unsigned int apply_connected_quarter_tiles(
 		const BakedModel &voxel,
 		const unsigned int side,
 		const BakedModel::SideSurface &side_surface,
+		const unsigned int light_component_count,
 		const ConnectedQuarterTiles &tiles
 );
 

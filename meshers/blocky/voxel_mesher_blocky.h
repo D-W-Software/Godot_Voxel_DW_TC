@@ -60,6 +60,11 @@ public:
 	void set_light_enabled(bool enable);
 	bool is_light_enabled() const;
 
+	// Fork patch: with light, CUSTOM0 has the color of block light, in 8 bits per component. An option instead of a
+	// choice made from the light channel, because shaders must know the layout.
+	void set_colored_light_enabled(bool enable);
+	bool is_colored_light_enabled() const;
+
 	// Fork patch: writes the model's shader data, ambient occlusion, light emission and the offset to the center of the
 	// voxel into CUSTOM1 and CUSTOM2 of each vertex.
 	void set_shader_data_enabled(bool enable);
@@ -99,7 +104,8 @@ public:
 		StdVector<Color> colors;
 		StdVector<int> indices;
 		StdVector<float> tangents;
-		// Fork patch: sky and block light per vertex (2 floats each, 0-1), filled when light is enabled.
+		// Fork patch: light per vertex from 0 to 1, filled when light is enabled: sky and block light, or sky light and
+		// red, green and blue block light (see blocky_light.h).
 		StdVector<float> light;
 		// Fork patch: the following are filled when shader data is enabled.
 		// 1 where the vertex is not darkened.
@@ -142,6 +148,7 @@ private:
 		TintMode tint_mode = TINT_NONE;
 		// Fork patch
 		bool light_enabled = false;
+		bool colored_light_enabled = false;
 		bool shader_data_enabled = false;
 		bool occlusion_in_color = true;
 	};

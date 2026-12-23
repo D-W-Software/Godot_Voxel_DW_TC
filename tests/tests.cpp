@@ -18,6 +18,7 @@
 #include "voxel/test_blocky_connected_textures.h"
 #include "voxel/test_blocky_connectivity.h"
 #include "voxel/test_blocky_face_sorter.h"
+#include "voxel/test_blocky_light.h"
 #include "voxel/test_blocky_meshing_bench.h"
 #include "voxel/test_blocky_shader_data.h"
 #include "voxel/test_blocky_side_connections.h"
@@ -127,6 +128,11 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_mesher_blocky_light);
 	VOXEL_TEST(test_voxel_mesher_blocky_light_disabled);
 	VOXEL_TEST(test_voxel_mesher_blocky_colored_light);
+	VOXEL_TEST(test_blocky_light_colored_geometry);
+	VOXEL_TEST(test_blocky_light_colored_values);
+	VOXEL_TEST(test_blocky_light_colored_white);
+	VOXEL_TEST(test_blocky_light_colored_lod_skirts);
+	VOXEL_TEST(test_blocky_light_colored_options);
 	VOXEL_TEST(test_voxel_light_colored_white);
 	VOXEL_TEST(test_voxel_light_colored_mix);
 	VOXEL_TEST(test_voxel_light_colored_random_edits);
