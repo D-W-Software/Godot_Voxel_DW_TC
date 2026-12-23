@@ -1185,7 +1185,7 @@ void VoxelTerrain::start_light_tasks() {
 		return viewer_positions.empty() ? 0 : d;
 	};
 
-	// Regions by priority: edits first, then the nearest
+	// Regions by priority: edits first, from the oldest, then the nearest
 	struct Candidate {
 		int64_t priority;
 		Vector3i key;
@@ -1200,7 +1200,14 @@ void VoxelTerrain::start_light_tasks() {
 		} else if (!viewer_positions.empty()) {
 			center.y = viewer_positions[0].y;
 		}
-		const int64_t priority = it.second.boxes.empty() ? distance_sq(center) : -1;
+		int64_t priority = 0;
+		if (it.second.boxes.empty()) {
+			priority = distance_sq(center);
+		} else {
+			// Each box was queued with an id, in increasing order. The difference also works when ids wrap around.
+			const uint32_t age = _light_next_edit_id - it.second.edits_to_mesh.front();
+			priority = -int64_t(age);
+		}
 		candidates.push_back(Candidate{ priority, key });
 	}
 	std::sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) {
@@ -1234,16 +1241,20 @@ void VoxelTerrain::start_light_tasks() {
 				break;
 			}
 		}
-		for (const Box3i &reserved : reserved_footprints) {
-			if (overlaps) {
-				break;
-			}
-			overlaps = light_footprints_overlap(reserved, footprint);
-		}
 		if (overlaps) {
 			if (!queue.boxes.empty()) {
 				reserved_footprints.push_back(footprint);
 			}
+			continue;
+		}
+		// Edits only waiting for older edits reserve nothing: they get their turn when they are the oldest
+		for (const Box3i &reserved : reserved_footprints) {
+			if (light_footprints_overlap(reserved, footprint)) {
+				overlaps = true;
+				break;
+			}
+		}
+		if (overlaps) {
 			continue;
 		}
 
