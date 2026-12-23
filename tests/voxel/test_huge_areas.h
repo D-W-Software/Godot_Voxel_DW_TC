@@ -7,6 +7,9 @@ void test_box3i_huge();
 void test_get_sdf_interpolated_huge_positions();
 void test_voxel_raycast_huge_distances();
 void test_raycast_generic_world_huge_distances();
+void test_voxel_raycast_until_exit();
+void test_raycast_bounds();
+void test_raycast_blocky_solid_outside_bounds();
 void test_voxel_tool_do_box_huge();
 #ifdef VOXEL_ENABLE_MESH_SDF
 void test_stamp_sdf_huge();

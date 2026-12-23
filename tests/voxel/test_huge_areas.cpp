@@ -6,6 +6,7 @@
 #include "../../edition/voxel_tool_buffer.h"
 #include "../../meshers/blocky/voxel_blocky_library.h"
 #include "../../meshers/blocky/voxel_blocky_model_cube.h"
+#include "../../meshers/blocky/voxel_blocky_model_empty.h"
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../meshers/cubes/voxel_mesher_cubes.h"
 #include "../../storage/voxel_buffer_gd.h"
@@ -17,6 +18,7 @@
 #include "../../util/math/box3i_areas.h"
 #include "../../util/testing/test_macros.h"
 #include "../../util/voxel_raycast.h"
+#include "../../util/voxel_raycast_box.h"
 #include <algorithm>
 #include <limits>
 
@@ -229,6 +231,234 @@ void test_raycast_generic_world_huge_distances() {
 	// Negative distances go backwards
 	ZN_TEST_ASSERT(raycast(Transform3D(), -down, -10.f).is_valid());
 	ZN_TEST_ASSERT(raycast(Transform3D(), -down, -inf).is_valid());
+}
+
+void test_voxel_raycast_until_exit() {
+	struct Predicate {
+		uint32_t steps = 0;
+
+		// Hits nothing. Stops if it goes on for too long, so the test fails instead of being slow.
+		bool operator()(const VoxelRaycastState &rs) {
+			++steps;
+			return steps > 1000;
+		}
+	};
+
+	const Box3i box(-10, -20, -30, 40, 50, 60);
+
+	struct Ray {
+		Vector3 origin;
+		Vector3 direction;
+		// How many cells are visited before the ray is known to have left the box
+		uint32_t max_steps;
+	};
+
+	const Ray rays[] = {
+		// From inside
+		{ Vector3(0.5, 0.5, 0.5), Vector3(1, 0, 0), 29 },
+		{ Vector3(0.5, 0.5, 0.5), Vector3(-1, 0, 0), 10 },
+		{ Vector3(0.5, 0.5, 0.5), Vector3(0, 1, 0), 29 },
+		{ Vector3(0.5, 0.5, 0.5), Vector3(0, -1, 0), 20 },
+		{ Vector3(0.5, 0.5, 0.5), Vector3(0, 0, 1), 29 },
+		{ Vector3(0.5, 0.5, 0.5), Vector3(0, 0, -1), 30 },
+		{ Vector3(0.5, 0.5, 0.5), Vector3(1, -2, 3).normalized(), 140 },
+		// From outside, through the box
+		{ Vector3(-20.5, 0.5, 0.5), Vector3(1, 0, 0), 50 },
+		{ Vector3(50.5, 60.5, 70.5), Vector3(-1, -1, -1).normalized(), 300 },
+		// From outside, going away, or next to the box
+		{ Vector3(-20.5, 0.5, 0.5), Vector3(-1, 0, 0), 0 },
+		{ Vector3(-20.5, 0.5, 0.5), Vector3(0, 1, 0), 0 },
+		{ Vector3(0.5, 50.5, 0.5), Vector3(1, 1, 0).normalized(), 0 },
+		// From outside, towards the box but missing it
+		{ Vector3(-20.5, 25.5, 0.5), Vector3(1, 1, 0).normalized(), 10 },
+	};
+
+	for (const Ray &ray : rays) {
+		Predicate predicate;
+		Vector3i hit_pos;
+		Vector3i prev_pos;
+		float distance;
+		float prev_distance;
+		const bool hit = voxel_raycast_until_exit(
+				ray.origin,
+				ray.direction,
+				predicate,
+				REAL_INF,
+				VoxelRaycastBoxExit(box, ray.direction),
+				hit_pos,
+				prev_pos,
+				distance,
+				prev_distance
+		);
+		ZN_TEST_ASSERT(!hit);
+		ZN_TEST_ASSERT(predicate.steps <= ray.max_steps);
+	}
+}
+
+void test_raycast_bounds() {
+	// The same voxels, in a volume with small bounds, and in one so large that rays of this test never leave it
+	const Box3i small_bounds(-16, -16, -16, 32, 32, 32);
+	const Box3i large_bounds(-4096, -4096, -4096, 8192, 8192, 8192);
+
+	Ref<VoxelBlockyLibrary> library;
+	library.instantiate();
+	Ref<VoxelBlockyModelEmpty> air;
+	air.instantiate();
+	library->add_model(air);
+	Ref<VoxelBlockyModelCube> cube;
+	cube.instantiate();
+	library->add_model(cube);
+	library->bake();
+
+	Ref<VoxelMesherBlocky> mesher_blocky;
+	mesher_blocky.instantiate();
+	mesher_blocky->set_library(library);
+	Ref<VoxelMesherCubes> mesher_cubes;
+	mesher_cubes.instantiate();
+	// Meshers other than those above use the SDF
+	Ref<VoxelMesher> mesher_sdf;
+
+	const Ref<VoxelMesher> meshers[] = { mesher_blocky, mesher_cubes, mesher_sdf };
+
+	const Basis rotation(Vector3(1, 2, 3).normalized(), 0.7);
+	const Transform3D transforms[] = {
+		Transform3D(),
+		Transform3D(Basis::from_scale(Vector3(0.5, 0.5, 0.5)), Vector3(10, -20, 30)),
+		Transform3D(rotation, Vector3(10, -20, 30)),
+		Transform3D(rotation * Basis::from_scale(Vector3(0.5, 2, 3)), Vector3(10, -20, 30)),
+		// Mirrored
+		Transform3D(rotation * Basis::from_scale(Vector3(2, -2, 2)), Vector3(10, -20, 30)),
+	};
+
+	VoxelData small_data;
+	VoxelData large_data;
+	small_data.set_bounds(small_bounds);
+	large_data.set_bounds(large_bounds);
+
+	const int block_size = small_data.get_block_size();
+	small_bounds.downscaled(block_size).for_each_cell([&small_data, &large_data, block_size](const Vector3i bpos) {
+		std::shared_ptr<VoxelBuffer> voxels = make_block_voxels(block_size);
+		voxels->fill_f(1.f, VoxelBuffer::CHANNEL_SDF);
+		Vector3i pos;
+		for (pos.z = 0; pos.z < block_size; ++pos.z) {
+			for (pos.x = 0; pos.x < block_size; ++pos.x) {
+				for (pos.y = 0; pos.y < block_size; ++pos.y) {
+					// Scattered voxels, and some in the corners of the bounds
+					const Vector3i vpos = bpos * block_size + pos;
+					const bool is_corner = (vpos.x == -16 || vpos.x == 15) && (vpos.y == -16 || vpos.y == 15) &&
+							(vpos.z == -16 || vpos.z == 15);
+					if (is_corner || (vpos.x * 7 + vpos.y * 31 + vpos.z * 57) % 101 == 0) {
+						voxels->set_voxel(1, pos, VoxelBuffer::CHANNEL_TYPE);
+						voxels->set_voxel(1, pos, VoxelBuffer::CHANNEL_COLOR);
+						voxels->set_voxel_f(-1.f, pos, VoxelBuffer::CHANNEL_SDF);
+					}
+				}
+			}
+		}
+		ZN_TEST_ASSERT(small_data.try_set_block(bpos, VoxelDataBlock(voxels, 0)));
+		ZN_TEST_ASSERT(large_data.try_set_block(bpos, VoxelDataBlock(voxels, 0)));
+	});
+
+	RandomPCG rng;
+	rng.seed(131183);
+	const auto random_position = [&rng](const float extent) {
+		const float x = extent * (2.f * rng.randf() - 1.f);
+		const float y = extent * (2.f * rng.randf() - 1.f);
+		const float z = extent * (2.f * rng.randf() - 1.f);
+		return Vector3(x, y, z);
+	};
+
+	for (const Ref<VoxelMesher> &mesher : meshers) {
+		for (const Transform3D &to_world : transforms) {
+			unsigned int hit_count = 0;
+			unsigned int miss_count = 0;
+
+			const auto check_ray = [&](const Vector3 origin_local, const Vector3 target_local) {
+				const Vector3 origin = to_world.xform(origin_local);
+				const Vector3 direction = (to_world.xform(target_local) - origin).normalized();
+				const float max_distance = 300.f;
+				const uint32_t mask = 0xffffffff;
+
+				Ref<VoxelRaycastResult> expected = raycast_generic_world(
+						large_data, mesher, to_world, origin, direction, max_distance, mask, 4, true
+				);
+				Ref<VoxelRaycastResult> hit = raycast_generic_world(
+						small_data, mesher, to_world, origin, direction, max_distance, mask, 4, true
+				);
+
+				ZN_TEST_ASSERT(hit.is_valid() == expected.is_valid());
+				if (hit.is_null()) {
+					++miss_count;
+					return;
+				}
+				++hit_count;
+				// Exactly the same, as the ray goes through the same cells
+				ZN_TEST_ASSERT(hit->position == expected->position);
+				ZN_TEST_ASSERT(hit->previous_position == expected->previous_position);
+				ZN_TEST_ASSERT(hit->distance_along_ray == expected->distance_along_ray);
+				ZN_TEST_ASSERT(hit->normal == expected->normal);
+			};
+
+			for (unsigned int i = 0; i < 100; ++i) {
+				// From inside of the bounds
+				check_ray(random_position(16), random_position(16));
+				// From anywhere around, through the bounds
+				check_ray(random_position(60), random_position(16));
+				// From anywhere around, often missing the bounds
+				check_ray(random_position(60), random_position(60));
+			}
+
+			// Along the axes of the terrain, to voxels in the corners of the bounds, from both sides
+			for (unsigned int axis = 0; axis < 3; ++axis) {
+				for (const float side : { -1.f, 1.f }) {
+					for (const float corner : { -15.5f, 15.5f }) {
+						const Vector3 target(corner, corner, corner);
+						Vector3 origin = target;
+						origin[axis] = 40.f * side;
+						check_ray(origin, target);
+						// Just outside of the bounds
+						Vector3 outside_offset;
+						outside_offset[(axis + 1) % 3] = corner > 0.f ? 1.f : -1.f;
+						check_ray(origin + outside_offset, target + outside_offset);
+					}
+				}
+			}
+
+			// Make sure the test covers both
+			ZN_TEST_ASSERT(hit_count > 50);
+			ZN_TEST_ASSERT(miss_count > 50);
+		}
+	}
+}
+
+void test_raycast_blocky_solid_outside_bounds() {
+	// Voxels outside of the bounds have the value 0, which is solid with this library
+	Ref<VoxelBlockyLibrary> library;
+	library.instantiate();
+	Ref<VoxelBlockyModelCube> cube;
+	cube.instantiate();
+	library->add_model(cube);
+	Ref<VoxelBlockyModelEmpty> air;
+	air.instantiate();
+	library->add_model(air);
+	library->bake();
+
+	Ref<VoxelMesherBlocky> mesher;
+	mesher.instantiate();
+	mesher->set_library(library);
+
+	VoxelData data;
+	const int block_size = data.get_block_size();
+	data.set_bounds(Box3i(Vector3i(), Vector3iUtil::create(block_size)));
+	std::shared_ptr<VoxelBuffer> voxels = make_block_voxels(block_size);
+	voxels->fill(1, VoxelBuffer::CHANNEL_TYPE);
+	ZN_TEST_ASSERT(data.try_set_block(Vector3i(), VoxelDataBlock(voxels, 0)));
+
+	Ref<VoxelRaycastResult> hit = raycast_generic_world(
+			data, mesher, Transform3D(), Vector3(5.5, 5.5, 5.5), Vector3(1, 0, 0), 100.f, 0xffffffff, 0, true
+	);
+	ZN_TEST_ASSERT(hit.is_valid());
+	ZN_TEST_ASSERT(hit->position == Vector3i(block_size, 5, 5));
 }
 
 void test_voxel_tool_do_box_huge() {
