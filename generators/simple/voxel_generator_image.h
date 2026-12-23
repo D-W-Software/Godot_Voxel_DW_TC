@@ -24,6 +24,7 @@ public:
 	bool is_blur_enabled() const;
 
 	Result generate_block(VoxelGenerator::VoxelQueryData input) override;
+	bool get_surface_heights(Vector2i origin, Vector2i size, unsigned int step, Span<int32_t> out_heights) override;
 
 private:
 	static void _bind_methods();

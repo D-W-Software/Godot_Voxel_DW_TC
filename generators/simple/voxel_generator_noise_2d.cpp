@@ -151,6 +151,39 @@ void VoxelGeneratorNoise2D::generate_series(
 	}
 }
 
+bool VoxelGeneratorNoise2D::get_surface_heights(
+		Vector2i origin,
+		Vector2i size,
+		unsigned int step,
+		Span<int32_t> out_heights
+) {
+	Parameters params;
+	{
+		RWLockRead rlock(_parameters_lock);
+		params = _parameters;
+	}
+
+	if (params.noise.is_null()) {
+		return false;
+	}
+	Noise &noise = **params.noise;
+
+	if (params.curve.is_null()) {
+		return get_surface_heights_template(
+				[&noise](int x, int z) { return 0.5 + 0.5 * noise.get_noise_2d(x, z); }, origin, size, step, out_heights
+		);
+	} else {
+		Curve &curve = **params.curve;
+		return get_surface_heights_template(
+				[&noise, &curve](int x, int z) { return curve.sample_baked(0.5 + 0.5 * noise.get_noise_2d(x, z)); },
+				origin,
+				size,
+				step,
+				out_heights
+		);
+	}
+}
+
 void VoxelGeneratorNoise2D::_on_noise_changed() {
 	ERR_FAIL_COND(_noise.is_null());
 	RWLockWrite wlock(_parameters_lock);
