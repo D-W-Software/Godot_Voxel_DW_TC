@@ -63,6 +63,7 @@
 					"dropped_block_meshs": int,
 					"updated_blocks": int,
 					"time_occlusion_culling": int,
+					"occlusion_culling_cells": int,
 					"occlusion_culled_blocks": int,
 					"time_process_light": int,
 					"light_tasks": int,
@@ -75,7 +76,7 @@
 					"meshed_blocks": int
 				}
 				[/codeblock]
-				[code]time_occlusion_culling[/code] is the time spent by [member occlusion_culling_enabled] in the last process call, in microseconds, and [code]occlusion_culled_blocks[/code] how many mesh blocks with a mesh it hides (counted by this call); [code]occlusion_culled_shadow_blocks[/code] is how many of those still cast shadows (see [member occlusion_culling_keep_shadows]).
+				[code]time_occlusion_culling[/code] is the time spent by [member occlusion_culling_enabled] in the last process call, in microseconds, [code]occlusion_culling_cells[/code] the size of the area it covers, in mesh blocks (with or without a mesh), and [code]occlusion_culled_blocks[/code] how many mesh blocks with a mesh it hides (counted by this call); [code]occlusion_culled_shadow_blocks[/code] is how many of those still cast shadows (see [member occlusion_culling_keep_shadows]).
 				With [member light_enabled]: [code]time_process_light[/code] is the main-thread time of lighting in the last process call (microseconds); [code]light_tasks[/code], [code]light_task_usec_total[/code], [code]light_task_usec_max[/code] and [code]light_blocks_lit[/code] count the finished lighting tasks, their time on voxel threads and the blocks they lit since the terrain started; [code]light_queued_blocks[/code] is how many blocks and edited boxes wait for a lighting task, [code]light_unlit_blocks[/code] how many loaded blocks are not lit yet (they are not meshed until they are) and [code]light_tasks_running[/code] how many lighting tasks are running. [code]meshed_blocks[/code] is how many mesh blocks have a mesh (counted by this call).
 			</description>
 		</method>
@@ -200,7 +201,7 @@
 		</member>
 		<member name="occlusion_culling_enabled" type="bool" setter="set_occlusion_culling_enabled" getter="is_occlusion_culling_enabled" default="false">
 			If enabled, mesh blocks the camera cannot see through open space are hidden (for example caves below the ground), without freeing their meshes. This uses the face-to-face connectivity of each mesh block, computed when it is meshed; only [VoxelMesherBlocky] computes it (other meshers count every block as open, so nothing is hidden).
-			A breadth-first search starts from the blocks around the camera and goes from block to block through faces that are connected inside each block, only moving away from the camera along each axis. It goes through places without a mesh block as if they were open. Blocks it does not reach are hidden. It runs again when the camera enters another mesh block. Mesh blocks that are removed or gain connections are applied right away; blocks that are added or lose connections (which can only hide more blocks) are applied by a new search a little later (at most 0.25 seconds), so that streaming does not search every frame. It runs on the main thread at the end of the terrain's process; its cost is reported by [method get_statistics].
+			A breadth-first search starts from the blocks around the camera and goes from block to block through faces that are connected inside each block, only moving away from the camera along each axis. It goes through places without a mesh block, and through mesh blocks that are not drawn (such as those of viewers that only need collisions), as if they were open, but stays within the box around the areas of all viewers. Blocks it does not reach are hidden. It runs again when the camera enters another mesh block, or when the box around the viewers changes. Mesh blocks that are removed or gain connections are applied right away; blocks that are added or lose connections (which can only hide more blocks) are applied by a new search a little later (at most 0.25 seconds), so that streaming does not search every frame. It runs on the main thread at the end of the terrain's process; its cost is reported by [method get_statistics].
 			The blocks around the camera include a margin as large as the camera's last movement, so a block the camera moves into is already shown. Blocks farther than [member max_view_distance] (or [member mesh_visibility_range], if smaller) from the camera are not hidden. Hiding a block does not change collisions. If there is no camera, if the camera is not inside a loaded mesh block, or in the editor, every block is shown.
 			The search assumes that everything is seen from one point, the camera's position including [member Camera3D.h_offset] and [member Camera3D.v_offset]. This is not true for orthogonal cameras ([constant Camera3D.PROJECTION_ORTHOGONAL]), so nothing is hidden with them.
 			Culling follows one camera only (see [member occlusion_culling_camera_path]). Other cameras that render the same world, for example in a split screen, a mirror or a minimap, can see holes where blocks are hidden from that camera.

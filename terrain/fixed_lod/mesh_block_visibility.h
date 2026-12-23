@@ -86,8 +86,9 @@ public:
 		return _stale;
 	}
 
-	// After a flood: every block it did not reach becomes culled, every other block not culled (with `show_all`, no
-	// block is culled). Blocks whose culled state changed are reported as changes.
+	// After a flood: every block it did not reach becomes culled, every other block not culled. With `show_all`, no
+	// block is culled, and no flood is needed before (it is cheap to call again if nothing is culled). Blocks whose
+	// culled state changed are reported as changes.
 	void update_culling(const bool show_all);
 
 	// Whether the block is culled (false outside of the grid).

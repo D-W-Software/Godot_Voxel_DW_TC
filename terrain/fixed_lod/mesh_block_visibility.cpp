@@ -316,6 +316,9 @@ unsigned int MeshBlockVisibilityGrid::flood(const Vector3i seed_min, const Vecto
 
 void MeshBlockVisibilityGrid::update_culling(const bool show_all) {
 	_show_all = show_all;
+	if (show_all && _culled_count == 0) {
+		return;
+	}
 	Vector3i rpos;
 	unsigned int i = 0;
 	for (rpos.z = 0; rpos.z < _size.z; ++rpos.z) {
