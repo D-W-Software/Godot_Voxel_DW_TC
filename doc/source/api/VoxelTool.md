@@ -253,6 +253,8 @@ Returns a result object if a voxel got hit, otherwise returns `null`.
 
 This is useful when colliders cannot be relied upon. It might also be faster (at least at short range), and is more precise to find which voxel is hit. It internally uses the DDA algorithm.
 
+The ray stops after about 10 million units, even if `max_distance` is larger.
+
 `collision_mask` is currently only used with blocky voxels. It is combined with [VoxelBlockyModel.collision_mask](VoxelBlockyModel.md#i_collision_mask) to decide which voxel types the ray can collide with.
 
 ### [void](#)<span id="i_set_raycast_normal_enabled"></span> **set_raycast_normal_enabled**( [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html) enabled ) 

@@ -50,7 +50,9 @@ void VoxelToolBuffer::do_box(Vector3i begin, Vector3i end) {
 	VoxelBuffer &vb = _buffer->get_buffer();
 
 	Vector3iUtil::sort_min_max(begin, end);
-	const Box3i box = Box3i::from_min_max(begin, end + Vector3i(1, 1, 1)).clipped(vb.get_size());
+	// `end` is limited first, because the largest integer has no next voxel
+	const Box3i box = Box3i::from_min_max_clamped(begin, math::min(end, vb.get_size()) + Vector3i(1, 1, 1))
+							  .clipped(vb.get_size());
 
 	if (_channel == VoxelBuffer::CHANNEL_SDF) {
 #if 0
@@ -66,8 +68,7 @@ void VoxelToolBuffer::do_box(Vector3i begin, Vector3i end) {
 		});
 #else
 		ops::DoShapeSingleBuffer<ops::SdfAxisAlignedBox> op;
-		op.shape.center = to_vec3f(begin + end) * 0.5f;
-		op.shape.half_size = to_vec3f(end - begin) * 0.5f;
+		op.shape.set_corners(begin, end);
 		op.shape.sdf_scale = get_sdf_scale();
 		op.box = op.shape.get_box().clipped(vb.get_size());
 		op.mode = static_cast<ops::Mode>(get_mode());

@@ -698,6 +698,11 @@ void VoxelData::pre_generate_box(Box3i voxel_box) {
 }
 
 void VoxelData::clear_cached_blocks_in_voxel_area(Box3i p_voxel_box) {
+	p_voxel_box.clip(get_bounds());
+	if (p_voxel_box.is_empty()) {
+		return;
+	}
+
 	const unsigned int lod_count = get_lod_count();
 
 	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
@@ -710,7 +715,7 @@ void VoxelData::clear_cached_blocks_in_voxel_area(Box3i p_voxel_box) {
 		// Locking map for read because we won't add or remove blocks
 		RWLockRead rlock(lod.map_lock);
 
-		blocks_box.for_each_cell_zxy([&lod](const Vector3i bpos) {
+		lod.map.for_each_block_position_in_box(blocks_box, [&lod](const Vector3i bpos) {
 			VoxelDataBlock *block = lod.map.get_block(bpos);
 			if (block == nullptr || block->is_edited() || block->is_modified()) {
 				return;
@@ -718,6 +723,23 @@ void VoxelData::clear_cached_blocks_in_voxel_area(Box3i p_voxel_box) {
 			block->clear_voxels();
 		});
 	}
+}
+
+void VoxelData::get_block_positions_in_voxel_area(
+		Box3i p_voxel_box,
+		unsigned int lod_index,
+		StdVector<Vector3i> &out_positions
+) const {
+	p_voxel_box.clip(get_bounds());
+	if (p_voxel_box.is_empty()) {
+		return;
+	}
+	const Lod &lod = _lods[lod_index];
+	const Box3i blocks_box = p_voxel_box.downscaled(lod.map.get_block_size() << lod_index);
+	RWLockRead rlock(lod.map_lock);
+	lod.map.for_each_block_position_in_box(blocks_box, [&out_positions](const Vector3i bpos) { //
+		out_positions.push_back(bpos);
+	});
 }
 
 void VoxelData::mark_area_modified(
