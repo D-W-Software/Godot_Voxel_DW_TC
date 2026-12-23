@@ -26,7 +26,7 @@
 	<members>
 		<member name="bake_tangents" type="bool" setter="set_bake_tangents" getter="get_bake_tangents" default="true">
 			Enable this option if you need normal mapping on your voxels. If you don't need it, disabling can reduce memory usage and give a small speed boost.
-			Meshes without tangents get tangents generated from their UVs, in the editor and in exported projects. Fluids don't have tangents of their own: if they share a material with models having them, they get arbitrary ones.
+			Meshes without tangents get tangents generated from their UVs, in the editor and in exported projects. This doesn't work if surfaces without tangents were transformed or merged with others, for example with [code]SurfaceTool.append_from[/code]: generate tangents in the mesh itself in that case. Fluids don't have tangents of their own: if they share a material with models having them, they get arbitrary ones.
 		</member>
 	</members>
 	<constants>

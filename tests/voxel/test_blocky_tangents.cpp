@@ -119,12 +119,11 @@ struct QuadUVs {
 
 // Quad in the middle of the voxel, facing +Z
 Array make_quad_arrays(const QuadUVs &uvs) {
-	const Vector3f positions[4] = {
-		Vector3f(0.1f, 0.1f, 0.5f), //
-		Vector3f(0.1f, 0.9f, 0.5f), //
-		Vector3f(0.9f, 0.9f, 0.5f), //
-		Vector3f(0.9f, 0.1f, 0.5f) //
-	};
+	FixedArray<Vector3f, 4> positions;
+	positions[0] = Vector3f(0.1f, 0.1f, 0.5f);
+	positions[1] = Vector3f(0.1f, 0.9f, 0.5f);
+	positions[2] = Vector3f(0.9f, 0.9f, 0.5f);
+	positions[3] = Vector3f(0.9f, 0.1f, 0.5f);
 	StdVector<Vertex> vertices;
 	for (unsigned int i = 0; i < 4; ++i) {
 		Vertex vertex;
@@ -134,6 +133,17 @@ Array make_quad_arrays(const QuadUVs &uvs) {
 		vertices.push_back(vertex);
 	}
 	return make_arrays(vertices, make_quad_indices());
+}
+
+PackedFloat32Array make_quad_tangents(const Vector3f tangent, const float sign) {
+	PackedFloat32Array tangents;
+	for (unsigned int i = 0; i < 4; ++i) {
+		tangents.push_back(tangent.x);
+		tangents.push_back(tangent.y);
+		tangents.push_back(tangent.z);
+		tangents.push_back(sign);
+	}
+	return tangents;
 }
 
 Ref<VoxelBlockyModelMesh> make_mesh_model(const Array &arrays, const unsigned int rotation) {
@@ -187,16 +197,20 @@ void check_same_vertices(const StdVector<Vertex> &vertices, const StdVector<Vert
 	}
 }
 
-// Quads can have any UVs, with the same tangent on all their vertices
-void check_quad(const QuadUVs &uvs, const Vector3f expected_tangent, const float expected_sign) {
+// Checks that all vertices of a quad have the same tangent, in all rotations of the model
+void check_quad(const Array &arrays, const Vector3f expected_tangent, const float expected_sign) {
 	for (unsigned int rotation = 0; rotation < math::ORTHOGONAL_BASIS_COUNT; ++rotation) {
-		const StdVector<Vertex> vertices = bake_vertices(make_mesh_model(make_quad_arrays(uvs), rotation));
+		const StdVector<Vertex> vertices = bake_vertices(make_mesh_model(arrays, rotation));
 		ZN_TEST_ASSERT(vertices.size() == 4);
 		for (const Vertex &vertex : vertices) {
 			ZN_TEST_ASSERT(is_near(vertex.tangent, rotate(expected_tangent, rotation)));
 			ZN_TEST_ASSERT(vertex.tangent_sign == expected_sign);
 		}
 	}
+}
+
+void check_quad(const QuadUVs &uvs, const Vector3f expected_tangent, const float expected_sign) {
+	check_quad(make_quad_arrays(uvs), expected_tangent, expected_sign);
 }
 
 } // namespace
@@ -256,18 +270,25 @@ void test_blocky_tangents_mirrored_uvs() {
 	check_quad({ a, d, c, b }, up, -1.f);
 }
 
+void test_blocky_tangents_kept_from_mesh() {
+	// Tangents of the mesh are used even if they don't follow UVs, from which (1, 0, 0) and 1 would be generated
+	Array arrays = make_quad_arrays({ Vector2f(0.f, 1.f), Vector2f(0.f, 0.f), Vector2f(1.f, 0.f), Vector2f(1.f, 1.f) });
+	const Vector3f tangent(0.f, 1.f, 0.f);
+	arrays[Mesh::ARRAY_TANGENT] = make_quad_tangents(tangent, -1.f);
+	check_quad(arrays, tangent, -1.f);
+}
+
 void test_blocky_tangents_shared_vertices() {
 	// Two slopes sharing the vertices of the ridge, where the normal goes up
 	const float s = Math::sqrt(0.5f);
 	StdVector<Vertex> vertices;
-	const Vector3f positions[6] = {
-		Vector3f(0.1f, 0.1f, 0.9f), //
-		Vector3f(0.1f, 0.1f, 0.1f), //
-		Vector3f(0.5f, 0.5f, 0.1f), //
-		Vector3f(0.5f, 0.5f, 0.9f), //
-		Vector3f(0.9f, 0.1f, 0.1f), //
-		Vector3f(0.9f, 0.1f, 0.9f) //
-	};
+	FixedArray<Vector3f, 6> positions;
+	positions[0] = Vector3f(0.1f, 0.1f, 0.9f);
+	positions[1] = Vector3f(0.1f, 0.1f, 0.1f);
+	positions[2] = Vector3f(0.5f, 0.5f, 0.1f);
+	positions[3] = Vector3f(0.5f, 0.5f, 0.9f);
+	positions[4] = Vector3f(0.9f, 0.1f, 0.1f);
+	positions[5] = Vector3f(0.9f, 0.1f, 0.9f);
 	for (const Vector3f position : positions) {
 		Vertex vertex;
 		vertex.position = position;
@@ -349,14 +370,7 @@ void test_blocky_tangents_mixed_models() {
 	const Vector2f p(0.f, 0.f);
 	Array arrays = make_quad_arrays({ p, p, p, p });
 	models[INNER_MESH_WITHOUT_TANGENTS] = make_mesh_model(arrays, 0);
-	PackedFloat32Array tangents;
-	for (unsigned int i = 0; i < 4; ++i) {
-		tangents.push_back(0.f);
-		tangents.push_back(1.f);
-		tangents.push_back(0.f);
-		tangents.push_back(-1.f);
-	}
-	arrays[Mesh::ARRAY_TANGENT] = tangents;
+	arrays[Mesh::ARRAY_TANGENT] = make_quad_tangents(Vector3f(0.f, 1.f, 0.f), -1.f);
 	models[MESH_WITH_TANGENTS] = make_mesh_model(arrays, 0);
 	models[MESH_WITHOUT_TANGENTS] = make_mesh_model(cube->get_preview_mesh()->surface_get_arrays(0), 0);
 	Ref<VoxelBlockyFluid> fluid;

@@ -67,15 +67,16 @@ PackedFloat32Array generate_packed_tangents(
 	return packed_tangents;
 }
 
-// Godot's meshes never lack tangents if they have normals: it adds some that only depend on the normal and don't follow
-// UVs. This tells if tangents are those.
+// When a mesh is created with normals but no tangents, Godot 4.3 and later add placeholder tangents that only depend on
+// the normal and don't follow UVs. This tells if tangents are those. Not recognized: placeholders of Godot 4.2, which
+// used another formula, and those that were rotated or merged with other tangents afterwards.
 bool are_placeholder_tangents(Span<const Vector3> normals, Span<const float> tangents) {
 	if (tangents.size() != normals.size() * 4) {
 		return false;
 	}
 	for (unsigned int i = 0; i < normals.size(); ++i) {
 		const Vector3f normal = math::normalized(to_vec3f(normals[i]));
-		// Same formula as in Godot's `RenderingServer`
+		// Same formula as in the `RenderingServer` of Godot 4.3 and later
 		const Vector3f cross = math::cross(Vector3f(normal.z, -normal.x, normal.y), normal);
 		if (math::length_squared(cross) < 0.0025f) {
 			// Not precise enough to tell, because meshes store normals and tangents with a low precision

@@ -183,6 +183,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_blocky_tangents_box);
 	VOXEL_TEST(test_blocky_tangents_rotated_cube);
 	VOXEL_TEST(test_blocky_tangents_mirrored_uvs);
+	VOXEL_TEST(test_blocky_tangents_kept_from_mesh);
 	VOXEL_TEST(test_blocky_tangents_shared_vertices);
 	VOXEL_TEST(test_blocky_tangents_uvs_without_area);
 	VOXEL_TEST(test_blocky_tangents_mixed_models);
