@@ -12,7 +12,13 @@ implicit-integer-sign-change:thirdparty/icu4c/common/unistr.cpp
 
 # Known errors in the voxel module. misc/check_ci_log.py fails the fuzzer on any other: remove a line with its fix.
 # Coordinates, sizes or settings that are too large or negative:
+# FastNoiseLite.h is third-party code, and its newest version (1.1.1) has the same errors:
+# - Its hashes multiply signed integers by large primes and shift them. They overflow at ordinary coordinates too, so
+#   limiting coordinates in our wrapper would not help. The result only selects a gradient or a value, and is masked
+#   before it is used as an index.
+# - It converts coordinates to integers after multiplying them by the frequency, and by the lacunarity in each octave.
+#   Limiting them in our wrapper would need a check in each octave of each call, only for positions so far away that
+#   floats can't tell cells apart.
 float-cast-overflow:modules/voxel/*thirdparty/fast_noise/FastNoiseLite.h
 signed-integer-overflow:modules/voxel/*thirdparty/fast_noise/FastNoiseLite.h
 shift-base:modules/voxel/*thirdparty/fast_noise/FastNoiseLite.h
-signed-integer-overflow:modules/voxel/*util/noise/spot_noise.h

@@ -391,7 +391,8 @@ Ref<VoxelRaycastResult> raycast_nonzero(
 		res->position = hit_pos;
 		res->previous_position = prev_pos;
 		res->distance_along_ray = hit_distance;
-		res->normal = to_vec3(hit_pos - prev_pos);
+		// From the hit voxel towards the voxel the ray came from, so it points away from the surface
+		res->normal = to_vec3(prev_pos - hit_pos);
 	}
 
 	return res;

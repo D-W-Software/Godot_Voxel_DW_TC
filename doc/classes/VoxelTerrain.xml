@@ -166,6 +166,14 @@
 			Lighting runs as several tasks at once, over columns of blocks far enough apart not to affect each other, nearest to the viewers first (edits before loads). A block waits for the block above it if that one is still loading or waiting for light, so columns are lit from the top down. Relighting works on copies of the blocks it touches, so it holds no lock while light spreads and main-thread reads of voxels do not wait for it.
 			An edit is meshed when its light is computed, usually a frame or two later, or after 100 milliseconds if lighting is busy. If the library is baked again, or the mesher replaced, with other emissions or opacities, every loaded block is lit again. [VoxelTerrainMultiplayerSynchronizer] does not send light: turn this on for each peer that needs it.
 		</member>
+		<member name="light_surface_heights_enabled" type="bool" setter="set_light_surface_heights_enabled" getter="is_light_surface_heights_enabled" default="true">
+			If enabled together with [member light_enabled], unloaded space above a voxel that is below the surface of the generated ground does not count as open sky, so caves are dark even when the ground above them is not loaded. This works with generators that give surface heights: [VoxelGeneratorFlat] and those based on [VoxelGeneratorHeightmap] if they generate [constant VoxelBuffer.CHANNEL_TYPE], and scripts with [method VoxelGeneratorScript._get_surface_heights]. With other generators, or if disabled, all unloaded space above loaded blocks counts as open sky.
+			Surface heights are those of the generator. They do not know about edits, streams or [member bounds]. Turn this off if places that should be under the open sky are dark, which happens in these cases:
+			- The terrain is lower than the ground of the generator, because it comes from a stream or because of large edits. It is dark until the blocks up to the generated surface are loaded, and stays dark if the view distance does not reach them.
+			- [member bounds] end below the generated surface, so the blocks above are never loaded.
+			- An open pit is edited while the blocks at its top are not loaded.
+			This can be changed at any time: every loaded block is then lit again.
+		</member>
 		<member name="material_override" type="Material" setter="set_material_override" getter="get_material_override">
 		</member>
 		<member name="max_view_distance" type="int" setter="set_max_view_distance" getter="get_max_view_distance" default="128">
