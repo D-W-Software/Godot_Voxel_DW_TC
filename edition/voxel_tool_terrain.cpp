@@ -9,6 +9,7 @@
 #include "../util/godot/classes/ref_counted.h"
 #include "../util/godot/core/array.h"
 #include "../util/godot/core/packed_arrays.h"
+#include "../util/math/box3i_areas.h"
 #include "../util/math/conv.h"
 #include "raycast.h"
 
@@ -122,13 +123,18 @@ void VoxelToolTerrain::do_box(Vector3i begin, Vector3i end) {
 		// Fallback on generic do_box, which pretty much does a naive fill in the exact boundaries, though it's still
 		// slower than necessary because it uses random access.
 		// TODO Make it so generic ops can do that too without an extra margin and without superfluous calculations
-		VoxelTool::do_box(begin, end);
+		Vector3iUtil::sort_min_max(begin, end);
+		const Box3i bounds = _terrain->get_bounds();
+		begin = math::max(begin, bounds.position);
+		end = math::min(end, bounds.position + bounds.size - Vector3i(1, 1, 1));
+		if (begin.x <= end.x && begin.y <= end.y && begin.z <= end.z) {
+			VoxelTool::do_box(begin, end);
+		}
 		return;
 	}
 
 	ops::DoShapeChunked<ops::SdfAxisAlignedBox, ops::VoxelDataGridAccess> op;
-	op.shape.center = to_vec3f(begin + end) * 0.5f;
-	op.shape.half_size = to_vec3f(end - begin) * 0.5f;
+	op.shape.set_corners(begin, end);
 	op.shape.sdf_scale = get_sdf_scale();
 	op.box = op.shape.get_box().clipped(_terrain->get_bounds());
 	op.mode = ops::Mode(get_mode());
@@ -320,18 +326,22 @@ void VoxelToolTerrain::for_each_voxel_metadata_in_area(AABB voxel_area, const Ca
 	ERR_FAIL_COND(callback.is_null());
 	ERR_FAIL_COND(!math::is_valid_size(voxel_area.size));
 
-	const Box3i voxel_box = Box3i(math::floor_to_int(voxel_area.position), math::floor_to_int(voxel_area.size));
+	const Box3i voxel_box = aabb_to_box3i_clamped(voxel_area).clipped(_terrain->get_bounds());
+	if (voxel_box.is_empty()) {
+		return;
+	}
 	ERR_FAIL_COND(!is_area_editable(voxel_box));
-
-	const Box3i data_block_box = voxel_box.downscaled(_terrain->get_data_block_size());
 
 	VoxelData &data = _terrain->get_storage();
 
-	data_block_box.for_each_cell([&data, &callback, voxel_box](Vector3i block_pos) {
+	StdVector<Vector3i> block_positions;
+	data.get_block_positions_in_voxel_area(voxel_box, 0, block_positions);
+
+	for (const Vector3i &block_pos : block_positions) {
 		std::shared_ptr<VoxelBuffer> voxels_ptr = data.try_get_block_voxels(block_pos);
 
 		if (voxels_ptr == nullptr) {
-			return;
+			continue;
 		}
 
 		const Vector3i block_origin = block_pos * data.get_block_size();
@@ -361,7 +371,7 @@ void VoxelToolTerrain::for_each_voxel_metadata_in_area(AABB voxel_area, const Ca
 #endif
 				}
 		);
-	});
+	}
 }
 
 void VoxelToolTerrain::do_path(Span<const Vector3> positions, Span<const float> radii) {

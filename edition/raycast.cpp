@@ -448,7 +448,16 @@ Ref<VoxelRaycastResult> raycast_generic_world(
 
 	// TODO Switch to "from/to" parameters instead of "from/dir/distance"
 
-	const Vector3 ray_end_world = ray_origin_world + ray_dir_world * max_distance_world;
+	// `voxel_raycast` does not go further. Larger distances could overflow in calculations below, or become NaN.
+	const float distance_limit = 9999999.f;
+	float distance_world = max_distance_world;
+	if (distance_world > distance_limit) {
+		distance_world = distance_limit;
+	} else if (distance_world < -distance_limit) {
+		distance_world = -distance_limit;
+	}
+
+	const Vector3 ray_end_world = ray_origin_world + ray_dir_world * distance_world;
 
 	const Transform3D to_local = to_world.affine_inverse();
 

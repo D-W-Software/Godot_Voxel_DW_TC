@@ -24,6 +24,7 @@
 #include "voxel/test_blocky_tangents.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
+#include "voxel/test_huge_areas.h"
 #include "voxel/test_mesh_block_visibility.h"
 #include "voxel/test_octree.h"
 #include "voxel/test_raycast.h"
@@ -308,6 +309,19 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_raycast_blocky_nearest_box);
 	VOXEL_TEST(test_raycast_blocky_transformed_terrain);
 	VOXEL_TEST(test_raycast_cubes);
+	VOXEL_TEST(test_box3i_huge);
+	VOXEL_TEST(test_get_sdf_interpolated_huge_positions);
+	VOXEL_TEST(test_voxel_raycast_huge_distances);
+	VOXEL_TEST(test_raycast_generic_world_huge_distances);
+	VOXEL_TEST(test_voxel_tool_do_box_huge);
+#ifdef VOXEL_ENABLE_MESH_SDF
+	VOXEL_TEST(test_stamp_sdf_huge);
+#endif
+	VOXEL_TEST(test_voxel_metadata_in_huge_area);
+	VOXEL_TEST(test_blocky_random_tick_huge_area);
+#ifdef VOXEL_ENABLE_MODIFIERS
+	VOXEL_TEST(test_voxel_modifier_huge_area);
+#endif
 	VOXEL_TEST(test_voxel_graph_constant_reduction);
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 	VOXEL_TEST(test_transvoxel_issue772);

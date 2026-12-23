@@ -17,6 +17,7 @@
 #include "../../util/godot/core/aabb.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/basis.h"
+#include "../../util/math/box3i_areas.h"
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
 #include "../../util/string/format.h"
@@ -2375,9 +2376,14 @@ void VoxelInstancer::remove_multimesh_instances_by_index(
 }
 
 void VoxelInstancer::do_area_operation(const AABB p_aabb, IAreaOperation &op) {
-	do_area_operation(
-			Box3i::from_min_max(Vector3i(p_aabb.position.floor()), Vector3i((p_aabb.position + p_aabb.size).ceil())), op
-	);
+	// Infinite areas cover everything. Their end can be NaN
+	const int lim = Box3i::MAX_CLAMPED_COORDINATE;
+	const Box3i voxel_box = p_aabb.is_finite()
+			? Box3i::from_min_max_clamped(
+					  math::floor_to_int(p_aabb.position), math::ceil_to_int(p_aabb.position + p_aabb.size)
+			  )
+			: Box3i::from_min_max(Vector3iUtil::create(-lim), Vector3iUtil::create(lim));
+	do_area_operation(voxel_box, op);
 }
 
 void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &op) {
@@ -2396,30 +2402,22 @@ void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &
 		const Box3i render_blocks_box = p_voxel_box.downscaled(render_block_size << lod_index);
 
 		bool modified = false;
+		StdVector<Vector3i> modified_render_blocks;
 
 		for (const int layer_id : lod.layers) {
 			const Layer &layer = get_layer(layer_id);
 			const StdVector<UniquePtr<Block>> &blocks = _blocks;
 
-			// Iterate blocks intersecting the area
-			const Vector3i bmax = render_blocks_box.position + render_blocks_box.size;
-			Vector3i block_pos;
-			for (block_pos.z = render_blocks_box.position.z; block_pos.z < bmax.z; ++block_pos.z) {
-				for (block_pos.x = render_blocks_box.position.x; block_pos.x < bmax.x; ++block_pos.x) {
-					for (block_pos.y = render_blocks_box.position.y; block_pos.y < bmax.y; ++block_pos.y) {
-						//
-						const auto block_it = layer.blocks.find(block_pos);
-						if (block_it == layer.blocks.end()) {
-							// No instancing block here
-							continue;
-						}
-
-						Block &block = *blocks[block_it->second];
-						const IAreaOperation::Result result = op.execute(block);
-						modified = modified | result.modified;
-					}
+			// Iterate blocks intersecting the area. The operation can run user code which removes blocks, so blocks are
+			// looked up again each time.
+			for_each_key_in_box(layer.blocks, render_blocks_box, [&](const Vector3i block_pos) {
+				Block &block = *blocks[layer.blocks.find(block_pos)->second];
+				const IAreaOperation::Result result = op.execute(block);
+				if (result.modified) {
+					modified = true;
+					modified_render_blocks.push_back(block_pos);
 				}
-			}
+			});
 		}
 
 		if (modified) {
@@ -2427,9 +2425,21 @@ void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &
 
 			// All instances have to be frozen as edited.
 			// TODO Optimization: maybe we can narrow it down per item ID, if that's necessary
-			data_blocks_box.for_each_cell([&lod](Vector3i data_block_pos) { //
+			const auto mark_modified = [&lod](Vector3i data_block_pos) { //
 				lod.modified_blocks.insert(data_block_pos);
-			});
+			};
+			const uint64_t max_marked_blocks = 1 << 20;
+			if (!has_more_cells_than(data_blocks_box, max_marked_blocks)) {
+				data_blocks_box.for_each_cell(mark_modified);
+			} else {
+				// The area is too large to mark all of it, so mark only where instances changed
+				const int render_to_data_factor = render_block_size / data_block_size;
+				for (const Vector3i &render_block_pos : modified_render_blocks) {
+					Box3i(render_block_pos * render_to_data_factor, Vector3iUtil::create(render_to_data_factor))
+							.clipped(data_blocks_box)
+							.for_each_cell(mark_modified);
+				}
+			}
 		}
 	}
 }
