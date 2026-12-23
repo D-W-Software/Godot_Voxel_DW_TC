@@ -170,6 +170,14 @@ public:
 	// TODO Rename `clear_cached_voxel_data_in_area`
 	void clear_cached_blocks_in_voxel_area(Box3i p_voxel_box);
 
+	// Gets positions of the blocks existing at the given LOD which intersect an area in LOD0 voxels, in ZYX order.
+	// The area can be huge.
+	void get_block_positions_in_voxel_area(
+			Box3i p_voxel_box,
+			unsigned int lod_index,
+			StdVector<Vector3i> &out_positions
+	) const;
+
 	// Flags all blocks in the given area as modified at LOD0.
 	// Also marks them as requiring LOD updates (if lod count is 1 this has no effect).
 	// Optionally, returns a list of affected block positions which did not require LOD updates before.

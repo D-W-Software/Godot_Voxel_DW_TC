@@ -105,6 +105,37 @@ VoxelGenerator::Result VoxelGeneratorImage::generate_block(VoxelGenerator::Voxel
 	return result;
 }
 
+bool VoxelGeneratorImage::get_surface_heights(
+		Vector2i origin,
+		Vector2i size,
+		unsigned int step,
+		Span<int32_t> out_heights
+) {
+	Parameters params;
+	{
+		RWLockRead rlock(_parameters_lock);
+		params = _parameters;
+	}
+
+	if (params.image.is_null()) {
+		return false;
+	}
+	const Image &image = **params.image;
+	if (Vector2iUtil::is_empty_size(image.get_size())) {
+		return false;
+	}
+
+	if (params.blur_enabled) {
+		return get_surface_heights_template(
+				[&image](int x, int z) { return get_height_blurred(image, x, z); }, origin, size, step, out_heights
+		);
+	} else {
+		return get_surface_heights_template(
+				[&image](int x, int z) { return get_height_repeat(image, x, z); }, origin, size, step, out_heights
+		);
+	}
+}
+
 void VoxelGeneratorImage::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_image", "image"), &VoxelGeneratorImage::set_image);
 	ClassDB::bind_method(D_METHOD("get_image"), &VoxelGeneratorImage::get_image);

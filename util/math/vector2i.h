@@ -29,7 +29,7 @@ inline int64_t get_area(const Vector2i v) {
 #ifdef DEBUG_ENABLED
 	ZN_ASSERT_RETURN_V(v.x >= 0 && v.y >= 0, 0);
 #endif
-	return v.x * v.y;
+	return static_cast<int64_t>(v.x) * v.y;
 }
 
 inline unsigned int get_yx_index(const Vector2i v, const Vector2i area_size) {

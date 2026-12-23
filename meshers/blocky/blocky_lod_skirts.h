@@ -2,6 +2,8 @@
 // It is only in a separate header because I wanted to split things out.
 
 #include "../../util/math/vector3f.h"
+#include "blocky_shader_data.h"
+#include "blocky_tangents.h"
 #include "blocky_tint_sampler.h"
 #include "voxel_blocky_library_base.h"
 #include "voxel_blocky_model.h"
@@ -58,7 +60,8 @@ void append_side_skirts(
 		const int size_y,
 		const VoxelBlockyModel::Side side,
 		const BakedLibrary &library,
-		StdVector<VoxelMesherBlocky::Arrays> &out_arrays_per_material
+		StdVector<VoxelMesherBlocky::Arrays> &out_arrays_per_material,
+		const bool shader_data_enabled
 ) {
 	constexpr TModelID AIR = 0;
 	constexpr int pad = 1;
@@ -159,6 +162,8 @@ void append_side_skirts(
 				}
 
 				if (side_surface.tangents.size() > 0) {
+					// Fork patch: vertices added before may have no tangents
+					append_missing_tangents(arrays.tangents, to_span_const(arrays.normals));
 					const unsigned int append_index = arrays.tangents.size();
 					arrays.tangents.resize(arrays.tangents.size() + vertex_count * 4);
 					memcpy(arrays.tangents.data() + append_index,
@@ -193,6 +198,11 @@ void append_side_skirts(
 						w[i++] = index_offset + side_surface.indices[j];
 					}
 				}
+
+				if (shader_data_enabled) {
+					// Fork patch
+					append_shader_data(arrays, voxel_baked_data, pos);
+				}
 			}
 		}
 	}
@@ -204,7 +214,8 @@ void append_skirts(
 		const Vector3i size,
 		StdVector<VoxelMesherBlocky::Arrays> &out_arrays_per_material,
 		const BakedLibrary &library,
-		const TintSampler tint_sampler
+		const TintSampler tint_sampler,
+		const bool shader_data_enabled
 ) {
 	ZN_PROFILE_SCOPE();
 
@@ -212,6 +223,7 @@ void append_skirts(
 
 	// Shortcuts
 	StdVector<VoxelMesherBlocky::Arrays> &out = out_arrays_per_material;
+	const bool sd = shader_data_enabled;
 	constexpr VoxelBlockyModel::Side NEGATIVE_X = VoxelBlockyModel::SIDE_NEGATIVE_X;
 	constexpr VoxelBlockyModel::Side POSITIVE_X = VoxelBlockyModel::SIDE_POSITIVE_X;
 	constexpr VoxelBlockyModel::Side NEGATIVE_Y = VoxelBlockyModel::SIDE_NEGATIVE_Y;
@@ -219,12 +231,12 @@ void append_skirts(
 	constexpr VoxelBlockyModel::Side NEGATIVE_Z = VoxelBlockyModel::SIDE_NEGATIVE_Z;
 	constexpr VoxelBlockyModel::Side POSITIVE_Z = VoxelBlockyModel::SIDE_POSITIVE_Z;
 
-	append_side_skirts(buffer, tint_sampler, jump.xyz(), 0, size.x, size.y, NEGATIVE_Z, library, out);
-	append_side_skirts(buffer, tint_sampler, jump.xyz(), (size.z - 1), size.x, size.y, POSITIVE_Z, library, out);
-	append_side_skirts(buffer, tint_sampler, jump.zyx(), 0, size.z, size.y, NEGATIVE_X, library, out);
-	append_side_skirts(buffer, tint_sampler, jump.zyx(), (size.x - 1), size.z, size.y, POSITIVE_X, library, out);
-	append_side_skirts(buffer, tint_sampler, jump.zxy(), 0, size.z, size.x, NEGATIVE_Y, library, out);
-	append_side_skirts(buffer, tint_sampler, jump.zxy(), (size.y - 1), size.z, size.x, POSITIVE_Y, library, out);
+	append_side_skirts(buffer, tint_sampler, jump.xyz(), 0, size.x, size.y, NEGATIVE_Z, library, out, sd);
+	append_side_skirts(buffer, tint_sampler, jump.xyz(), (size.z - 1), size.x, size.y, POSITIVE_Z, library, out, sd);
+	append_side_skirts(buffer, tint_sampler, jump.zyx(), 0, size.z, size.y, NEGATIVE_X, library, out, sd);
+	append_side_skirts(buffer, tint_sampler, jump.zyx(), (size.x - 1), size.z, size.y, POSITIVE_X, library, out, sd);
+	append_side_skirts(buffer, tint_sampler, jump.zxy(), 0, size.z, size.x, NEGATIVE_Y, library, out, sd);
+	append_side_skirts(buffer, tint_sampler, jump.zxy(), (size.y - 1), size.z, size.x, POSITIVE_Y, library, out, sd);
 }
 
 } // namespace zylann::voxel::blocky

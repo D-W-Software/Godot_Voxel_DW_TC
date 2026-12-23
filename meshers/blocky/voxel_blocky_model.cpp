@@ -245,6 +245,7 @@ void VoxelBlockyModel::bake(blocky::ModelBakingContext &ctx) const {
 	baked_data.light_emission = _light_emission;
 	baked_data.light_opacity = _light_opacity;
 	baked_data.light_emission_rgb = get_light_emission_rgb();
+	baked_data.shader_data = _shader_data;
 
 	blocky::BakedModel::Model &model = baked_data.model;
 
@@ -389,6 +390,14 @@ int VoxelBlockyModel::get_light_opacity() const {
 	return _light_opacity;
 }
 
+void VoxelBlockyModel::set_shader_data(int data) {
+	_shader_data = math::clamp(data, 0, 0xffff);
+}
+
+int VoxelBlockyModel::get_shader_data() const {
+	return _shader_data;
+}
+
 void VoxelBlockyModel::set_connect_group(int group) {
 	group = math::max(group, 0);
 	if (group != _connect_group) {
@@ -450,6 +459,7 @@ void VoxelBlockyModel::copy_base_properties_from(const VoxelBlockyModel &src) {
 	_light_emission = src._light_emission;
 	_light_opacity = src._light_opacity;
 	_light_color = src._light_color;
+	_shader_data = src._shader_data;
 	_connect_group = src._connect_group;
 	_connect_uv_offsets = src._connect_uv_offsets;
 	_color = src._color;
@@ -707,6 +717,9 @@ void VoxelBlockyModel::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_light_opacity", "opacity"), &VoxelBlockyModel::set_light_opacity);
 	ClassDB::bind_method(D_METHOD("get_light_opacity"), &VoxelBlockyModel::get_light_opacity);
 
+	ClassDB::bind_method(D_METHOD("set_shader_data", "data"), &VoxelBlockyModel::set_shader_data);
+	ClassDB::bind_method(D_METHOD("get_shader_data"), &VoxelBlockyModel::get_shader_data);
+
 	ClassDB::bind_method(D_METHOD("set_connect_group", "group"), &VoxelBlockyModel::set_connect_group);
 	ClassDB::bind_method(D_METHOD("get_connect_group"), &VoxelBlockyModel::get_connect_group);
 
@@ -768,6 +781,11 @@ void VoxelBlockyModel::_bind_methods() {
 			PropertyInfo(Variant::INT, "light_opacity", PROPERTY_HINT_RANGE, "0,15"),
 			"set_light_opacity",
 			"get_light_opacity"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::INT, "shader_data", PROPERTY_HINT_RANGE, "0,65535"),
+			"set_shader_data",
+			"get_shader_data"
 	);
 
 	ADD_GROUP("Connected textures", "connect_");

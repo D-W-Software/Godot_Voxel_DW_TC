@@ -622,10 +622,11 @@ namespace {
 
 struct BlockyLightMeshTest {
 	Ref<VoxelMesherBlocky> mesher;
+	Ref<VoxelBlockyLibrary> library;
+	Ref<VoxelBlockyModelCube> cube;
 	VoxelBuffer buffer{ VoxelBuffer::ALLOCATOR_DEFAULT };
 
 	BlockyLightMeshTest() {
-		Ref<VoxelBlockyLibrary> library;
 		library.instantiate();
 		{
 			Ref<VoxelBlockyModelEmpty> air;
@@ -633,7 +634,6 @@ struct BlockyLightMeshTest {
 			library->add_model(air);
 		}
 		{
-			Ref<VoxelBlockyModelCube> cube;
 			cube.instantiate();
 			library->add_model(cube);
 		}
@@ -1139,6 +1139,16 @@ void test_voxel_mesher_blocky_colored_light() {
 				colored.buffer.set_voxel(light::pack_colored(light::get_sky(v), rgb), pos, light::CHANNEL);
 			});
 		}
+		// Data for shaders holds the emission of the model, whatever its color
+		for (BlockyLightMeshTest *test : { &uncolored, &colored }) {
+			test->cube->set_shader_data(0x1234);
+			test->cube->set_light_emission(6);
+			if (test == &colored) {
+				test->cube->set_light_color(Color(1, 0, 0));
+			}
+			test->library->bake();
+			test->mesher->set_shader_data_enabled(true);
+		}
 		VoxelMesher::Output outputs[2];
 		uncolored.mesher->set_light_enabled(true);
 		uncolored.build(outputs[0]);
@@ -1148,6 +1158,18 @@ void test_voxel_mesher_blocky_colored_light() {
 		const PackedFloat32Array actual = outputs[1].surfaces[0].arrays[Mesh::ARRAY_CUSTOM0];
 		ZN_TEST_ASSERT(actual.size() > 0);
 		ZN_TEST_ASSERT(actual == expected);
+
+		ZN_TEST_ASSERT(outputs[0].mesh_flags == outputs[1].mesh_flags);
+		for (const Mesh::ArrayType array_index : { Mesh::ARRAY_CUSTOM1, Mesh::ARRAY_CUSTOM2 }) {
+			const PackedByteArray expected_bytes = outputs[0].surfaces[0].arrays[array_index];
+			const PackedByteArray actual_bytes = outputs[1].surfaces[0].arrays[array_index];
+			ZN_TEST_ASSERT(actual_bytes.size() == actual.size() * 2);
+			ZN_TEST_ASSERT(actual_bytes == expected_bytes);
+		}
+		const PackedByteArray shader_data = outputs[1].surfaces[0].arrays[Mesh::ARRAY_CUSTOM1];
+		ZN_TEST_ASSERT(shader_data[0] == 0x34);
+		ZN_TEST_ASSERT(shader_data[1] == 0x12);
+		ZN_TEST_ASSERT(shader_data[3] == 6 * 255 / light::MAX_LEVEL);
 	}
 }
 

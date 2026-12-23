@@ -179,16 +179,27 @@ struct VoxelLodTerrainUpdateData {
 		Vector3i position;
 	};
 
+	struct SavingBlock {
+		std::shared_ptr<VoxelBuffer> voxels;
+		// 0 until the save is requested
+		uint64_t save_id = 0;
+	};
+
 	// Each LOD works in a set of coordinates spanning 2x more voxels the higher their index is
 	struct Lod {
 		// Keeping track of asynchronously loading blocks so we don't try to redundantly load them
 		StdUnorderedMap<Vector3i, LoadingDataBlock> loading_blocks;
 		BinaryMutex loading_blocks_mutex;
+		// Fork patch: blocks still in `loading_blocks` although their task was dropped for being too far from viewers.
+		// Only used by octree streaming. Protected by `loading_blocks_mutex`.
+		StdVector<Vector3i> dropped_loading_blocks;
 
 		// Blocks waiting to be saved after they got unloaded. This is to allow reloading them properly if a viewer
 		// needs them again before they even got saved. Items in this cache get removed when they are saved. Needs to be
 		// protected by mutex because the saved notification is received on the main thread at the moment.
-		StdUnorderedMap<Vector3i, std::shared_ptr<VoxelBuffer>> unloaded_saving_blocks;
+		// Fork patch: also has blocks saved while they stay loaded, because they can unload before that. Items stay
+		// until their newest version is saved.
+		StdUnorderedMap<Vector3i, SavingBlock> unloaded_saving_blocks;
 		BinaryMutex unloaded_saving_blocks_mutex;
 		// Blocks that will be loaded from the saving cache as if a loading task completed next time the terrain
 		// updates. It won't run while the threaded update runs so no locking is needed.

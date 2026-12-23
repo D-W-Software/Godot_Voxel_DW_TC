@@ -21,6 +21,11 @@ void TextWriter::write_char(const char c) {
 	if (_pos >= _buffer.size()) {
 		flush();
 	}
+	if (_buffer.size() == 0) {
+		// No staging buffer, write directly to sink
+		drain(Span<const char>(&c, 1));
+		return;
+	}
 	_buffer[_pos] = c;
 	++_pos;
 }

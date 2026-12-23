@@ -147,12 +147,15 @@ struct BakedModel {
 	uint8_t light_opacity = 0;
 	// Red, green and blue emission of colored light, see `light::pack_rgb`
 	uint16_t light_emission_rgb = 0;
+	// Fork patch: chosen by the project, written to vertices for shaders.
+	uint16_t shader_data = 0;
 
 	// Fork patch: connected textures. If the group is 0, the model does not connect and everything else is zero.
 	uint32_t connect_group = 0;
 	// Added to the UVs of connectable sides. Same order as in `VoxelBlockyModel::set_connect_uv_offsets`.
 	FixedArray<Vector2f, CONNECT_UV_OFFSET_COUNT> connect_uv_offsets;
-	// Sides made of a single quad covering the whole face, with UVs aligned to the axes of the face.
+	// Sides where each surface is empty or a single quad covering the whole face, with UVs aligned to the axes of the
+	// face. The UVs of all surfaces of a side have the same directions.
 	// Bits are indexed with the Cube::Side enum.
 	uint8_t connectable_sides_mask = 0;
 	// Only meaningful for connectable sides.
@@ -164,6 +167,7 @@ struct BakedModel {
 		light_emission = 0;
 		light_opacity = 0;
 		light_emission_rgb = 0;
+		shader_data = 0;
 		connect_group = 0;
 		fill(connect_uv_offsets, Vector2f());
 		connectable_sides_mask = 0;

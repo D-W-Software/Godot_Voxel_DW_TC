@@ -99,6 +99,7 @@
 				Returns true if the area has been processed by meshing. It does not mean the area actually contains a mesh.
 				Returns false if the area has not been processed by meshing (therefore it is unknown whethere there should be a mesh here or not).
 				When streaming terrain, this can be used to determine if an area has fully "loaded", in case the game relies meshes or mesh colliders.
+				Also returns false for mesh blocks that no viewer needs anymore, and for mesh blocks whose collision is not available yet because a viewer requiring collisions just came into range. The second case does not emit [signal mesh_block_exited] or [signal mesh_block_entered] if other viewers kept the block loaded.
 			</description>
 		</method>
 		<method name="save_block">
@@ -171,6 +172,14 @@
 			Lighting runs as several tasks at once, over columns of blocks far enough apart not to affect each other, nearest to the viewers first (edits before loads). A block waits for the block above it if that one is still loading or waiting for light, so columns are lit from the top down. Relighting works on copies of the blocks it touches, so it holds no lock while light spreads and main-thread reads of voxels do not wait for it.
 			An edit is meshed when its light is computed, usually a frame or two later, or after 100 milliseconds if lighting is busy. If the library is baked again, or the mesher replaced, with other emissions, colors or opacities, every loaded block is lit again. [VoxelTerrainMultiplayerSynchronizer] does not send light: turn this on for each peer that needs it.
 		</member>
+		<member name="light_surface_heights_enabled" type="bool" setter="set_light_surface_heights_enabled" getter="is_light_surface_heights_enabled" default="true">
+			If enabled together with [member light_enabled], unloaded space above a voxel that is below the surface of the generated ground does not count as open sky, so caves are dark even when the ground above them is not loaded. This works with generators that give surface heights: [VoxelGeneratorFlat] and those based on [VoxelGeneratorHeightmap] if they generate [constant VoxelBuffer.CHANNEL_TYPE], and scripts with [method VoxelGeneratorScript._get_surface_heights]. With other generators, or if disabled, all unloaded space above loaded blocks counts as open sky.
+			Surface heights are those of the generator. They do not know about edits, streams or [member bounds]. Turn this off if places that should be under the open sky are dark, which happens in these cases:
+			- The terrain is lower than the ground of the generator, because it comes from a stream or because of large edits. It is dark until the blocks up to the generated surface are loaded, and stays dark if the view distance does not reach them.
+			- [member bounds] end below the generated surface, so the blocks above are never loaded.
+			- An open pit is edited while the blocks at its top are not loaded.
+			This can be changed at any time: every loaded block is then lit again.
+		</member>
 		<member name="material_override" type="Material" setter="set_material_override" getter="get_material_override">
 		</member>
 		<member name="max_view_distance" type="int" setter="set_max_view_distance" getter="get_max_view_distance" default="128">
@@ -187,12 +196,14 @@
 			Blocks beyond the range are hidden by the renderer, not unloaded: they stay in memory, keep their collisions, and reappear as soon as the camera comes closer. The distance is measured from the camera to the center of the block, in the terrain's local units (the terrain's scale is not taken into account), and is applied with [member GeometryInstance3D.visibility_range_end] on each block's mesh instance, without fading.
 		</member>
 		<member name="occlusion_culling_camera_path" type="NodePath" setter="set_occlusion_culling_camera_path" getter="get_occlusion_culling_camera_path" default="NodePath(&quot;&quot;)">
-			The [Camera3D] used by [member occlusion_culling_enabled]. If empty, the current camera of the terrain's viewport is used.
+			The [Camera3D] used by [member occlusion_culling_enabled]. If empty, the current camera of the terrain's viewport is used. If the path does not lead to a [Camera3D], every block is shown.
 		</member>
 		<member name="occlusion_culling_enabled" type="bool" setter="set_occlusion_culling_enabled" getter="is_occlusion_culling_enabled" default="false">
 			If enabled, mesh blocks the camera cannot see through open space are hidden (for example caves below the ground), without freeing their meshes. This uses the face-to-face connectivity of each mesh block, computed when it is meshed; only [VoxelMesherBlocky] computes it (other meshers count every block as open, so nothing is hidden).
-			A breadth-first search starts from the blocks around the camera and goes from block to block through faces that are connected inside each block, only moving away from the camera along each axis. Blocks it does not reach are hidden. It runs again when the camera enters another mesh block. Mesh blocks that are added or gain connections are applied right away; blocks that are removed or lose connections (which can only hide more blocks) are applied by a new search a little later (at most 0.25 seconds), so that streaming does not search every frame. It runs on the main thread at the end of the terrain's process; its cost is reported by [method get_statistics].
-			The blocks around the camera include a margin as large as the camera's last movement, so a block the camera moves into is already shown. Blocks farther than [member max_view_distance] (or [member mesh_visibility_range], if smaller) from the camera are not hidden. Hiding a block does not change collisions. If there is no camera (or in the editor), every block is shown.
+			A breadth-first search starts from the blocks around the camera and goes from block to block through faces that are connected inside each block, only moving away from the camera along each axis. It goes through places without a mesh block as if they were open. Blocks it does not reach are hidden. It runs again when the camera enters another mesh block. Mesh blocks that are removed or gain connections are applied right away; blocks that are added or lose connections (which can only hide more blocks) are applied by a new search a little later (at most 0.25 seconds), so that streaming does not search every frame. It runs on the main thread at the end of the terrain's process; its cost is reported by [method get_statistics].
+			The blocks around the camera include a margin as large as the camera's last movement, so a block the camera moves into is already shown. Blocks farther than [member max_view_distance] (or [member mesh_visibility_range], if smaller) from the camera are not hidden. Hiding a block does not change collisions. If there is no camera, if the camera is not inside a loaded mesh block, or in the editor, every block is shown.
+			The search assumes that everything is seen from one point, the camera's position including [member Camera3D.h_offset] and [member Camera3D.v_offset]. This is not true for orthogonal cameras ([constant Camera3D.PROJECTION_ORTHOGONAL]), so nothing is hidden with them.
+			Culling follows one camera only (see [member occlusion_culling_camera_path]). Other cameras that render the same world, for example in a split screen, a mirror or a minimap, can see holes where blocks are hidden from that camera.
 		</member>
 		<member name="occlusion_culling_keep_shadows" type="bool" setter="set_occlusion_culling_keep_shadows" getter="is_occlusion_culling_keep_shadows" default="true">
 			If enabled, mesh blocks hidden by [member occlusion_culling_enabled] still cast shadows (unless [member VoxelNode.cast_shadow] is off), because the camera can see the shadow of a block it cannot see. They are then only drawn in shadow maps, so this costs nothing without lights that cast shadows. If disabled, sunlight can leak where a hidden block should cast its shadow, for fewer draw calls.
@@ -230,8 +241,8 @@
 		<signal name="mesh_block_exited">
 			<param index="0" name="position" type="Vector3i" />
 			<description>
-				Emitted when a mesh block gets unloaded. It is the counterpart of [signal mesh_block_entered].
-				When viewers move away, a mesh block is hidden (and its collision disabled) right away, but freed a little at a time under the main-thread time budget, so this can come a few frames later. A block that comes back into view before that is not unloaded, and gets neither this signal nor a new [signal mesh_block_entered].
+				Emitted when a mesh block that received [signal mesh_block_entered] is no longer needed by any viewer. It is the counterpart of [signal mesh_block_entered].
+				This is emitted in the same frame as the terrain finds that the last viewer left. From then on, the block is hidden, its collision is disabled, its instances (see [VoxelInstancer]) are removed and [method is_area_meshed] returns [code]false[/code]. Its memory is freed a little at a time over the following frames. A block that comes back into view, even before it is freed, gets a new [signal mesh_block_entered] once it is meshed again.
 			</description>
 		</signal>
 	</signals>

@@ -73,7 +73,7 @@
 		</member>
 		<member name="connect_group" type="int" setter="set_connect_group" getter="get_connect_group" default="0">
 			Group used to connect textures between neighbor voxels: voxels whose models have the same group count as joined. 0 means the model has no group and never connects. Negative values are replaced by 0.
-			Only sides made of a single quad covering the whole face of the voxel, with UVs aligned to the axes of the face, can connect. For example, the top and lateral sides of a [VoxelBlockyModelCube] lower than one voxel cannot. Fluid models never connect.
+			Only sides made of a single quad covering the whole face of the voxel, with UVs aligned to the axes of the face, can connect. If several surfaces of the mesh have geometry on the same side, such as a base and an overlay, each of them must be such a quad, and their textures must have the same right and up directions. Otherwise the whole side keeps its regular tiles. For example, the top and lateral sides of a [VoxelBlockyModelCube] lower than one voxel cannot. Fluid models never connect.
 			[VoxelMesherBlocky] draws each quarter of such a side with the tile matching the neighbors around it (see [member connect_uv_offsets]). Shading and collision do not change. Sides cut by a neighbor (see [member VoxelBlockyModelMesh.side_cutout_enabled]) and LOD skirts keep the regular tile.
 		</member>
 		<member name="connect_uv_offsets" type="PackedVector2Array" setter="set_connect_uv_offsets" getter="get_connect_uv_offsets" default="PackedVector2Array(0, 0, 0, 0, 0, 0, 0, 0)">
@@ -84,6 +84,7 @@
 			- 2: joined on both sides, with an open inner corner
 			- 3: joined all round
 			Left, right, up and down are relative to the texture: right is where U increases, up is where V decreases. Offsets have no effect if [member connect_group] is 0.
+			All surfaces of a side get the same offsets, each added to its own UVs. So if a model has several surfaces, such as a base and an overlay, their tiles must be laid out the same way in the texture of each surface.
 		</member>
 		<member name="culls_neighbors" type="bool" setter="set_culls_neighbors" getter="get_culls_neighbors" default="true">
 			If enabled, this voxel culls the faces of its neighbors. Disabling can be useful for denser transparent voxels, such as foliage.
@@ -103,6 +104,9 @@
 		</member>
 		<member name="random_tickable" type="bool" setter="set_random_tickable" getter="is_random_tickable" default="false">
 			If enabled, voxels having this ID in the TYPE channel will be used by [method VoxelToolTerrain.run_blocky_random_tick].
+		</member>
+		<member name="shader_data" type="int" setter="set_shader_data" getter="get_shader_data" default="0">
+			Number from 0 to 65535 that shaders can read, when [member VoxelMesherBlocky.shader_data_enabled] is on. Its meaning is up to the project, for example a kind of effect. Values out of range are clamped. The library must be baked again after changing it.
 		</member>
 		<member name="tags_mask" type="int" setter="set_tags_mask" getter="get_tags_mask" default="1">
 			Bitmask used to filter this model in some operations. For example, see [member VoxelToolTerrain.run_blocky_random_tick].

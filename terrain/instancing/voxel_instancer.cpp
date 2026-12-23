@@ -17,6 +17,7 @@
 #include "../../util/godot/core/aabb.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/basis.h"
+#include "../../util/math/box3i_areas.h"
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
 #include "../../util/string/format.h"
@@ -115,6 +116,17 @@ void VoxelInstancer::clear_layers() {
 	_layers.clear();
 }
 
+void VoxelInstancer::discard_unsaved_blocks() {
+	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
+		Lod &lod = _lods[lod_index];
+		lod.modified_blocks.clear();
+		// Loading tasks can still be using the previous cache
+		lod.quick_reload_cache = nullptr;
+	}
+	// Tasks that are still loading blocks of the previous stream keep the previous queue, which nobody reads
+	_loading_results = make_shared_instance<InstancerTaskOutputQueue>();
+}
+
 void VoxelInstancer::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_WORLD:
@@ -155,6 +167,7 @@ void VoxelInstancer::_notification(int p_what) {
 
 		case NOTIFICATION_UNPARENTED:
 			clear_blocks();
+			discard_unsaved_blocks();
 			if (_parent != nullptr) {
 				VoxelLodTerrain *vlt = Object::cast_to<VoxelLodTerrain>(_parent);
 				if (vlt != nullptr) {
@@ -1408,7 +1421,8 @@ void VoxelInstancer::save_all_modified_blocks(
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
 		for (auto it = lod.modified_blocks.begin(); it != lod.modified_blocks.end(); ++it) {
-			SaveBlockDataTask *task = save_block(*it, lod_index, tracker, with_flush, false);
+			// Cached too, because the save can fail, and the block can unload before we know
+			SaveBlockDataTask *task = save_block(*it, lod_index, tracker, with_flush, true);
 			if (task != nullptr) {
 				tasks.push_io_task(task);
 			}
@@ -2025,24 +2039,28 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 	std::shared_ptr<StreamingDependency> stream_dependency = _parent->get_streaming_dependency();
 	ZN_ASSERT(stream_dependency != nullptr);
 
+	UniquePtr<InstanceBlockData> saving_cache;
 	if (cache_while_saving) {
-		Lod &lod_mutable = _lods[lod_index];
 		// Keep data in memory in case it quickly gets reloaded
 		// TODO Making a pre-emptive copy isn't very efficient, we could keep a shared_ptr instead?
-		UniquePtr<InstanceBlockData> saving_cache = make_unique_instance<InstanceBlockData>();
+		saving_cache = make_unique_instance<InstanceBlockData>();
 		block_data->copy_to(*saving_cache);
-		if (lod_mutable.quick_reload_cache == nullptr) {
-			lod_mutable.quick_reload_cache = make_shared_instance<InstancerQuickReloadingCache>();
-		}
-		{
-			MutexLock mlock(lod_mutable.quick_reload_cache->mutex);
-			lod_mutable.quick_reload_cache->map[data_grid_pos] = std::move(saving_cache);
-		}
 	}
 
 	SaveBlockDataTask *task = ZN_NEW(SaveBlockDataTask(
 			volume_id, data_grid_pos, lod_index, std::move(block_data), stream_dependency, tracker, with_flush
 	));
+
+	if (cache_while_saving) {
+		Lod &lod_mutable = _lods[lod_index];
+		if (lod_mutable.quick_reload_cache == nullptr) {
+			lod_mutable.quick_reload_cache = make_shared_instance<InstancerQuickReloadingCache>();
+		}
+		{
+			MutexLock mlock(lod_mutable.quick_reload_cache->mutex);
+			lod_mutable.quick_reload_cache->map[data_grid_pos] = { std::move(saving_cache), task->get_save_id() };
+		}
+	}
 
 	return task;
 }
@@ -2375,9 +2393,14 @@ void VoxelInstancer::remove_multimesh_instances_by_index(
 }
 
 void VoxelInstancer::do_area_operation(const AABB p_aabb, IAreaOperation &op) {
-	do_area_operation(
-			Box3i::from_min_max(Vector3i(p_aabb.position.floor()), Vector3i((p_aabb.position + p_aabb.size).ceil())), op
-	);
+	// Infinite areas cover everything. Their end can be NaN
+	const int lim = Box3i::MAX_CLAMPED_COORDINATE;
+	const Box3i voxel_box = p_aabb.is_finite()
+			? Box3i::from_min_max_clamped(
+					  math::floor_to_int(p_aabb.position), math::ceil_to_int(p_aabb.position + p_aabb.size)
+			  )
+			: Box3i::from_min_max(Vector3iUtil::create(-lim), Vector3iUtil::create(lim));
+	do_area_operation(voxel_box, op);
 }
 
 void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &op) {
@@ -2396,30 +2419,22 @@ void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &
 		const Box3i render_blocks_box = p_voxel_box.downscaled(render_block_size << lod_index);
 
 		bool modified = false;
+		StdVector<Vector3i> modified_render_blocks;
 
 		for (const int layer_id : lod.layers) {
 			const Layer &layer = get_layer(layer_id);
 			const StdVector<UniquePtr<Block>> &blocks = _blocks;
 
-			// Iterate blocks intersecting the area
-			const Vector3i bmax = render_blocks_box.position + render_blocks_box.size;
-			Vector3i block_pos;
-			for (block_pos.z = render_blocks_box.position.z; block_pos.z < bmax.z; ++block_pos.z) {
-				for (block_pos.x = render_blocks_box.position.x; block_pos.x < bmax.x; ++block_pos.x) {
-					for (block_pos.y = render_blocks_box.position.y; block_pos.y < bmax.y; ++block_pos.y) {
-						//
-						const auto block_it = layer.blocks.find(block_pos);
-						if (block_it == layer.blocks.end()) {
-							// No instancing block here
-							continue;
-						}
-
-						Block &block = *blocks[block_it->second];
-						const IAreaOperation::Result result = op.execute(block);
-						modified = modified | result.modified;
-					}
+			// Iterate blocks intersecting the area. The operation can run user code which removes blocks, so blocks are
+			// looked up again each time.
+			for_each_key_in_box(layer.blocks, render_blocks_box, [&](const Vector3i block_pos) {
+				Block &block = *blocks[layer.blocks.find(block_pos)->second];
+				const IAreaOperation::Result result = op.execute(block);
+				if (result.modified) {
+					modified = true;
+					modified_render_blocks.push_back(block_pos);
 				}
-			}
+			});
 		}
 
 		if (modified) {
@@ -2427,9 +2442,21 @@ void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &
 
 			// All instances have to be frozen as edited.
 			// TODO Optimization: maybe we can narrow it down per item ID, if that's necessary
-			data_blocks_box.for_each_cell([&lod](Vector3i data_block_pos) { //
+			const auto mark_modified = [&lod](Vector3i data_block_pos) { //
 				lod.modified_blocks.insert(data_block_pos);
-			});
+			};
+			const uint64_t max_marked_blocks = 1 << 20;
+			if (!has_more_cells_than(data_blocks_box, max_marked_blocks)) {
+				data_blocks_box.for_each_cell(mark_modified);
+			} else {
+				// The area is too large to mark all of it, so mark only where instances changed
+				const int render_to_data_factor = render_block_size / data_block_size;
+				for (const Vector3i &render_block_pos : modified_render_blocks) {
+					Box3i(render_block_pos * render_to_data_factor, Vector3iUtil::create(render_to_data_factor))
+							.clipped(data_blocks_box)
+							.for_each_cell(mark_modified);
+				}
+			}
 		}
 	}
 }
@@ -2974,14 +3001,18 @@ void VoxelInstancer::on_scene_instance_modified(Vector3i data_block_position, un
 	lod.modified_blocks.insert(data_block_position);
 }
 
-void VoxelInstancer::on_data_block_saved(Vector3i data_grid_position, unsigned int lod_index) {
+void VoxelInstancer::on_data_block_saved(Vector3i data_grid_position, unsigned int lod_index, uint64_t save_id) {
 	if (lod_index >= _lods.size()) {
 		return;
 	}
 	Lod &lod = _lods[lod_index];
 	if (lod.quick_reload_cache != nullptr) {
 		MutexLock mlock(lod.quick_reload_cache->mutex);
-		lod.quick_reload_cache->map.erase(data_grid_position);
+		// Keep the block if a newer version is still waiting to be saved, or could not be saved
+		auto it = lod.quick_reload_cache->map.find(data_grid_position);
+		if (it != lod.quick_reload_cache->map.end() && it->second.save_id == save_id) {
+			lod.quick_reload_cache->map.erase(it);
+		}
 	}
 }
 
