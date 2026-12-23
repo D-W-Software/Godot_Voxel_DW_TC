@@ -1,4 +1,5 @@
 #include "test_voxel_light.h"
+#include "../../edition/voxel_tool.h"
 #include "../../meshers/blocky/voxel_blocky_fluid.h"
 #include "../../meshers/blocky/voxel_blocky_library.h"
 #include "../../meshers/blocky/voxel_blocky_model_cube.h"
@@ -6,8 +7,10 @@
 #include "../../meshers/blocky/voxel_blocky_model_fluid.h"
 #include "../../meshers/blocky/voxel_blocky_model_mesh.h"
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
+#include "../../storage/voxel_buffer_gd.h"
 #include "../../storage/voxel_data.h"
 #include "../../storage/voxel_light.h"
+#include "../../util/containers/dynamic_bitset.h"
 #include "../../util/containers/std_unordered_set.h"
 #include "../../util/godot/classes/rendering_server.h"
 #include "../../util/godot/core/random_pcg.h"
@@ -1142,6 +1145,79 @@ void test_voxel_mesher_blocky_colored_light() {
 		const PackedFloat32Array actual = outputs[1].surfaces[0].arrays[Mesh::ARRAY_CUSTOM0];
 		ZN_TEST_ASSERT(actual.size() > 0);
 		ZN_TEST_ASSERT(actual == expected);
+	}
+}
+
+// Light with color cannot be pasted where light has none, or the reverse. Other channels are pasted as usual.
+void test_voxel_light_paste_other_format() {
+	const Vector3i pos(1, 1, 1);
+	const uint8_t channels[] = { VoxelBuffer::CHANNEL_TYPE, light::CHANNEL };
+	const uint8_t channels_mask = (1 << VoxelBuffer::CHANNEL_TYPE) | (1 << light::CHANNEL);
+	const uint64_t src_light = 0x34;
+	const uint64_t dst_light = 0x12;
+
+	for (const bool src_colored : { false, true }) {
+		for (const bool dst_colored : { false, true }) {
+			for (unsigned int method = 0; method < 7; ++method) {
+				Ref<godot::VoxelBuffer> src_ref;
+				src_ref.instantiate();
+				src_ref->create(3, 3, 3);
+				VoxelBuffer &src = src_ref->get_buffer();
+				src.set_channel_depth(light::CHANNEL, src_colored ? light::COLORED_DEPTH : light::UNCOLORED_DEPTH);
+				src.fill(STONE, VoxelBuffer::CHANNEL_TYPE);
+				src.fill(src_light, light::CHANNEL);
+				Ref<godot::VoxelBuffer> dst_ref;
+				dst_ref.instantiate();
+				dst_ref->create(3, 3, 3);
+				VoxelBuffer &dst = dst_ref->get_buffer();
+				dst.set_channel_depth(light::CHANNEL, dst_colored ? light::COLORED_DEPTH : light::UNCOLORED_DEPTH);
+				dst.fill(dst_light, light::CHANNEL);
+				Ref<VoxelTool> tool = dst_ref->get_voxel_tool();
+
+				const unsigned int type_channel = VoxelBuffer::CHANNEL_TYPE;
+				const Span<const uint8_t> channels_s(channels, 2);
+				DynamicBitset writable;
+				writable.resize_no_init(2);
+				writable.fill(false);
+				writable.set(0);
+				PackedInt32Array writable_list;
+				writable_list.push_back(0);
+				// Not the type, because it is pasted before light and would then make light not writable
+				const unsigned int dst_mask_channel = VoxelBuffer::CHANNEL_COLOR;
+				switch (method) {
+					case 0:
+						paste(channels_s, src, dst, Vector3i(), true);
+						break;
+					case 1:
+						paste_src_masked(channels_s, src, type_channel, AIR, dst, Vector3i(), true);
+						break;
+					case 2:
+						paste_src_masked_dst_writable_value(
+								channels_s, src, type_channel, AIR, dst, Vector3i(), dst_mask_channel, 0, true
+						);
+						break;
+					case 3:
+						paste_src_masked_dst_writable_bitarray(
+								channels_s, src, type_channel, AIR, dst, Vector3i(), dst_mask_channel, writable, true
+						);
+						break;
+					case 4:
+						tool->paste(Vector3i(), src_ref, channels_mask);
+						break;
+					case 5:
+						tool->paste_masked(Vector3i(), src_ref, channels_mask, type_channel, AIR);
+						break;
+					default:
+						tool->paste_masked_writable_list(
+								Vector3i(), src_ref, channels_mask, type_channel, AIR, dst_mask_channel, writable_list
+						);
+						break;
+				}
+				ZN_TEST_ASSERT(dst.get_voxel(pos, VoxelBuffer::CHANNEL_TYPE) == STONE);
+				const bool pasted = src_colored == dst_colored;
+				ZN_TEST_ASSERT(dst.get_voxel(pos, light::CHANNEL) == (pasted ? src_light : dst_light));
+			}
+		}
 	}
 }
 

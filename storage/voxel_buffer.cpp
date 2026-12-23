@@ -1379,6 +1379,16 @@ void scale_and_store_sdf_if_modified(VoxelBuffer &voxels, Span<float> sdf, Span<
 	}
 }
 
+bool has_different_light_formats(const VoxelBuffer &a, const VoxelBuffer &b, unsigned int channel_index) {
+	if (channel_index != VoxelBuffer::CHANNEL_DATA5) {
+		return false;
+	}
+	const VoxelBuffer::Depth da = a.get_channel_depth(channel_index);
+	const VoxelBuffer::Depth db = b.get_channel_depth(channel_index);
+	return (da == VoxelBuffer::DEPTH_8_BIT && db == VoxelBuffer::DEPTH_16_BIT) ||
+			(da == VoxelBuffer::DEPTH_16_BIT && db == VoxelBuffer::DEPTH_8_BIT);
+}
+
 void paste(
 		Span<const uint8_t> channels, //
 		const VoxelBuffer &src_buffer, //
@@ -1387,6 +1397,9 @@ void paste(
 		bool with_metadata //
 ) {
 	for (const uint8_t channel : channels) {
+		if (has_different_light_formats(src_buffer, dst_buffer, channel)) {
+			continue;
+		}
 		dst_buffer.copy_channel_from(src_buffer, Vector3i(), src_buffer.get_size(), dst_base_pos, channel);
 	}
 
@@ -1409,6 +1422,9 @@ void paste_src_masked(
 	const Box3i dst_box = Box3i(dst_base_pos, src_buffer.get_size()).clipped(dst_buffer.get_size());
 
 	for (const uint8_t channel : channels) {
+		if (has_different_light_formats(src_buffer, dst_buffer, channel)) {
+			continue;
+		}
 		if (channel == src_mask_channel) {
 			dst_buffer.read_write_action(
 					dst_box,
@@ -1488,6 +1504,9 @@ void paste_src_masked_dst_predicate(
 	const Box3i dst_box = Box3i(dst_base_pos, src_buffer.get_size()).clipped(dst_buffer.get_size());
 
 	for (const uint8_t channel : channels) {
+		if (has_different_light_formats(src_buffer, dst_buffer, channel)) {
+			continue;
+		}
 		if (channel == src_mask_channel && channel == dst_mask_channel) {
 			// Common path for blocky games
 			dst_buffer.read_write_action(

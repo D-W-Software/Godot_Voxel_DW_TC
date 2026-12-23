@@ -23,6 +23,7 @@ void test_voxel_light_other_formats();
 void test_voxel_light_copy_mixed_formats();
 void test_voxel_light_copy_without_light();
 void test_voxel_light_model_color();
+void test_voxel_light_paste_other_format();
 
 } // namespace zylann::voxel::tests
 

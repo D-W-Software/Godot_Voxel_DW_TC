@@ -158,6 +158,7 @@ void VoxelToolBuffer::paste(Vector3i p_pos, const VoxelBuffer &src, uint8_t chan
 	const Vector3i box_max = box.position + box.size;
 
 	for (const uint8_t channel_index : channels) {
+		const bool skip_values = has_different_light_formats(src, dst, channel_index); // Fork patch
 		for (int z = box.position.z; z < box_max.z; ++z) {
 			const int bz = z - min_noclamp.z;
 
@@ -167,9 +168,11 @@ void VoxelToolBuffer::paste(Vector3i p_pos, const VoxelBuffer &src, uint8_t chan
 				for (int y = box.position.y; y < box_max.y; ++y) {
 					const int by = y - min_noclamp.y;
 
-					const uint64_t v = src.get_voxel(bx, by, bz, channel_index);
+					if (!skip_values) {
+						const uint64_t v = src.get_voxel(bx, by, bz, channel_index);
 
-					dst.set_voxel(v, x, y, z, channel_index);
+						dst.set_voxel(v, x, y, z, channel_index);
+					}
 
 					// Overwrite previous metadata
 					dst.erase_voxel_metadata(Vector3i(x, y, z));

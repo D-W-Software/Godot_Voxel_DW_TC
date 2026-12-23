@@ -109,14 +109,14 @@ public:
 	// Fork patch: block light and sky light, computed on voxel threads (see storage/voxel_light.h).
 	void set_light_enabled(bool enable);
 	bool is_light_enabled() const;
+	// Whether the light channel belongs to lighting: it must then be neither copied, saved, sent nor pasted.
+	bool may_light_be_written() const;
 
 	// Fork patch: colored block light, used together with `light_enabled`.
 	void set_colored_light_enabled(bool enable);
 	bool is_colored_light_enabled() const;
 
-	// Whether the light channel holds light computed by this terrain, which must be neither saved, sent nor pasted.
-	bool has_computed_light() const;
-	// Takes the light channel out of a mask of channels in this case.
+	// Takes the light channel out of a mask of channels if `may_light_be_written`.
 	uint8_t exclude_computed_light(uint8_t channels_mask) const;
 
 	// Fork patch: hides mesh blocks the camera cannot see through open space (see mesh_block_visibility.h).
