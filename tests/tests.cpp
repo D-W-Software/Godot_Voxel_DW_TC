@@ -73,6 +73,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_float_vector_to_int_conversions);
 	VOXEL_TEST(test_arithmetic_lshift);
 	VOXEL_TEST(test_spot_noise_range_far_away);
+	VOXEL_TEST(test_vector2i_get_area);
 	VOXEL_TEST(test_color8_from_color);
 	VOXEL_TEST(test_int32_to_string_base10);
 	VOXEL_TEST(test_string_base10_to_int32);
@@ -257,7 +258,10 @@ void run_voxel_tests(const testing::TestOptions &options) {
 #ifdef VOXEL_ENABLE_INSTANCER
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
 #endif
+	VOXEL_TEST(test_fnl_fixed_values);
 	VOXEL_TEST(test_spot_noise);
+	VOXEL_TEST(test_spot_noise_fixed_values);
+	VOXEL_TEST(test_spot_noise_far_away);
 	VOXEL_TEST(test_spot_noise_positions_in_area);
 	VOXEL_TEST(test_spot_noise_area_limit);
 	VOXEL_TEST(test_voxel_graph_multiple_function_instances);

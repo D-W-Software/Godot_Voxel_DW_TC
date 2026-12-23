@@ -52,6 +52,44 @@ void test_fnl_range() {
 	ZN_TEST_ASSERT(analytic_range.contains(empiric_range));
 }
 
+// Existing terrains depend on these values, so they must not change
+void test_fnl_fixed_values() {
+	struct TestCase {
+		ZN_FastNoiseLite::NoiseType type;
+		float expected_2d[2];
+		float expected_3d[2];
+	};
+	const TestCase test_cases[] = {
+		{ ZN_FastNoiseLite::TYPE_OPEN_SIMPLEX_2, { -0.569936f, 0.365723f }, { -0.059279f, 0.439449f } },
+		{ ZN_FastNoiseLite::TYPE_OPEN_SIMPLEX_2S, { -0.441211f, 0.240473f }, { -0.068422f, 0.422872f } },
+		{ ZN_FastNoiseLite::TYPE_CELLULAR, { -0.916147f, -0.782180f }, { -0.548340f, -0.572119f } },
+		{ ZN_FastNoiseLite::TYPE_PERLIN, { 0.033921f, 0.392156f }, { -0.269675f, 0.171669f } },
+		{ ZN_FastNoiseLite::TYPE_VALUE_CUBIC, { -0.092448f, -0.013333f }, { 0.110743f, -0.041631f } },
+		{ ZN_FastNoiseLite::TYPE_VALUE, { -0.130566f, -0.044293f }, { 0.099625f, -0.161781f } },
+	};
+	const Vector3 positions[2] = { Vector3(-1074.5, 1838.25, 5587.75), Vector3(20.5, -30000.25, -333.5) };
+	// Results vary a little with the compiler and the precision of coordinates
+	const float tolerance = 0.001f;
+
+	Ref<ZN_FastNoiseLite> noise;
+	noise.instantiate();
+	noise->set_seed(131);
+	noise->set_period(64.f);
+	noise->set_fractal_type(ZN_FastNoiseLite::FRACTAL_FBM);
+	noise->set_fractal_octaves(3);
+
+	for (const TestCase &test_case : test_cases) {
+		noise->set_noise_type(test_case.type);
+		for (unsigned int i = 0; i < 2; ++i) {
+			const Vector3 pos = positions[i];
+			const float n2 = noise->get_noise_2d(pos.x, pos.y);
+			const float n3 = noise->get_noise_3d(pos.x, pos.y, pos.z);
+			ZN_TEST_ASSERT(Math::abs(n2 - test_case.expected_2d[i]) < tolerance);
+			ZN_TEST_ASSERT(Math::abs(n3 - test_case.expected_3d[i]) < tolerance);
+		}
+	}
+}
+
 void test_spot_noise() {
 	Ref<ZN_SpotNoise> noise;
 	noise.instantiate();
@@ -70,6 +108,91 @@ void test_spot_noise() {
 	const int minimum_expected_spot_count = csize.x * csize.y;
 	const int obtained_spot_count = positions.size();
 	ZN_TEST_ASSERT(obtained_spot_count >= minimum_expected_spot_count);
+}
+
+// Existing terrains depend on these values, so they must not change
+void test_spot_noise_fixed_values() {
+	struct HashTestCase {
+		Vector3i cell;
+		int seed;
+		int expected_hash_2d;
+		int expected_hash_3d;
+	};
+	const HashTestCase hash_test_cases[] = {
+		{ Vector3i(0, 0, 0), 0, 0, 0 },
+		{ Vector3i(1, 2, 3), 0, -1467081833, -643727610 },
+		{ Vector3i(-3, 5, -1), 131, -218018725, -1513372226 },
+		{ Vector3i(1000, -2000, 3000), -7, -1501368499, -638141579 },
+		{ Vector3i(-123456, 654321, -777777), 2147483647, -1889354086, 1099426503 },
+	};
+	for (const HashTestCase &test_case : hash_test_cases) {
+		const Vector3i cell = test_case.cell;
+		ZN_TEST_ASSERT(SpotNoise::hash2(Vector2i(cell.x, cell.y), test_case.seed) == test_case.expected_hash_2d);
+		ZN_TEST_ASSERT(SpotNoise::hash3(cell, test_case.seed) == test_case.expected_hash_3d);
+	}
+
+	struct PositionTestCase {
+		Vector3i cell;
+		int seed;
+		Vector2 expected_position_2d;
+		Vector3 expected_position_3d;
+	};
+	const PositionTestCase position_test_cases[] = {
+		{ Vector3i(1, 2, 3), 0, Vector2(13.03887, 25.79213), Vector3(16.27930, 22.96387, 34.50195) },
+		{ Vector3i(-3, 5, -1), 131, Vector2(-26.00866, 57.24624), Vector3(-25.32227, 56.17676, -4.55078) },
+	};
+	const float cell_size = 10.f;
+	const real_t tolerance = 0.001;
+
+	Ref<ZN_SpotNoise> noise;
+	noise.instantiate();
+	noise->set_cell_size(cell_size);
+	noise->set_spot_radius(1.f);
+	noise->set_jitter(0.5f);
+
+	for (const PositionTestCase &test_case : position_test_cases) {
+		noise->set_seed(test_case.seed);
+		const Vector3 origin = Vector3(test_case.cell) * cell_size;
+
+		const Vector2 expected_2d = test_case.expected_position_2d;
+		const PackedVector2Array positions_2d =
+				noise->get_spot_positions_in_area_2d(Rect2(origin.x, origin.y, cell_size, cell_size));
+		ZN_TEST_ASSERT(positions_2d.size() == 1);
+		ZN_TEST_ASSERT(positions_2d[0].distance_to(expected_2d) < tolerance);
+		ZN_TEST_ASSERT(noise->get_noise_2dv(expected_2d) == 1.f);
+		ZN_TEST_ASSERT(noise->get_noise_2dv(expected_2d + Vector2(1.5, 0)) == 0.f);
+
+		const Vector3 expected_3d = test_case.expected_position_3d;
+		const PackedVector3Array positions_3d =
+				noise->get_spot_positions_in_area_3d(AABB(origin, Vector3(cell_size, cell_size, cell_size)));
+		ZN_TEST_ASSERT(positions_3d.size() == 1);
+		ZN_TEST_ASSERT(positions_3d[0].distance_to(expected_3d) < tolerance);
+		ZN_TEST_ASSERT(noise->get_noise_3dv(expected_3d) == 1.f);
+		ZN_TEST_ASSERT(noise->get_noise_3dv(expected_3d + Vector3(1.5, 0, 0)) == 0.f);
+	}
+}
+
+// Cells at these positions don't fit in integers
+void test_spot_noise_far_away() {
+	Ref<ZN_SpotNoise> noise;
+	noise.instantiate();
+	noise->set_cell_size(10.f);
+
+	const real_t far_coords[] = { 3e10, -3e10, 1e30, -1e30 };
+	for (const real_t c : far_coords) {
+		// Floats are not precise enough there to tell if there is a spot
+		const float n2 = noise->get_noise_2d(c, 5);
+		const float n3 = noise->get_noise_3d(5, c, c);
+		ZN_TEST_ASSERT(n2 == 0.f || n2 == 1.f);
+		ZN_TEST_ASSERT(n3 == 0.f || n3 == 1.f);
+	}
+
+	const real_t infinity = std::numeric_limits<real_t>::infinity();
+	const real_t non_finite_coords[] = { infinity, -infinity, std::numeric_limits<real_t>::quiet_NaN() };
+	for (const real_t c : non_finite_coords) {
+		ZN_TEST_ASSERT(noise->get_noise_2d(c, 5) == 0.f);
+		ZN_TEST_ASSERT(noise->get_noise_3d(5, c, c) == 0.f);
+	}
 }
 
 void test_spot_noise_positions_in_area() {
