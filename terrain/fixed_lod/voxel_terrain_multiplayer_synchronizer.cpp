@@ -46,6 +46,24 @@ bool VoxelTerrainMultiplayerSynchronizer::is_server() const {
 	return mp->is_server();
 }
 
+VoxelTerrainMultiplayerSynchronizer::PeerRole VoxelTerrainMultiplayerSynchronizer::get_peer_role() const {
+	if (!is_inside_tree()) {
+		return PEER_ROLE_UNKNOWN;
+	}
+	Ref<MultiplayerAPI> mp = get_multiplayer();
+	ZN_ASSERT_RETURN_V(mp.is_valid(), PEER_ROLE_UNKNOWN);
+	Ref<MultiplayerPeer> peer = mp->get_multiplayer_peer();
+	// A closed or missing peer has no valid ID, even if it was a server. A connecting client has no blocks of the
+	// server yet, and may never get any.
+	if (peer.is_null() || peer->get_connection_status() != MultiplayerPeer::CONNECTION_CONNECTED) {
+		return PEER_ROLE_UNKNOWN;
+	}
+	if (peer->is_class("OfflineMultiplayerPeer")) {
+		return PEER_ROLE_OFFLINE;
+	}
+	return peer->get_unique_id() == MultiplayerPeer::TARGET_PEER_SERVER ? PEER_ROLE_SERVER : PEER_ROLE_CLIENT;
+}
+
 namespace {
 // Fork patch: with lighting, each peer computes its own light: it must neither be sent nor overwritten
 inline uint8_t get_synchronized_channels_mask(const VoxelTerrain &terrain) {
@@ -247,6 +265,9 @@ void VoxelTerrainMultiplayerSynchronizer::_b_receive_blocks(PackedByteArray mess
 
 	MemoryReader mr(Span<const uint8_t>(message_data.ptr(), message_data.size()), ENDIANNESS_LITTLE_ENDIAN);
 
+	// Fork patch: messages can arrive before the terrain processes for the first time since the peer connected
+	_terrain->update_multiplayer_role();
+
 	const unsigned int block_count = mr.get_32();
 
 	for (unsigned int i = 0; i < block_count; ++i) {
@@ -287,6 +308,7 @@ void VoxelTerrainMultiplayerSynchronizer::_b_receive_area(PackedByteArray messag
 	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_POOL);
 	ZN_ASSERT_RETURN(BlockSerializer::decompress_and_deserialize(mr.data.sub(mr.pos, voxel_data_size), voxels));
 
+	_terrain->update_multiplayer_role();
 	_terrain->get_storage().paste(pos, voxels, get_synchronized_channels_mask(*_terrain), false, true);
 	_terrain->post_edit_area(
 			Box3i(pos, voxels.get_size()),

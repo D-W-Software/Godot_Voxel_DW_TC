@@ -131,7 +131,9 @@
 		</member>
 		<member name="automatic_loading_enabled" type="bool" setter="set_automatic_loading_enabled" getter="is_automatic_loading_enabled" default="true">
 			If turned off, the terrain will no longer automatically load blocks around viewers locally. This may be used in multiplayer scenarios, when the terrain is client-side, because blocks will be sent by the server instead.
-			If a [member VoxelNode.stream] is set, edited blocks are still saved to it when they unload, except on multiplayer clients that use a [VoxelTerrainMultiplayerSynchronizer]: the server owns the blocks, so clients discard them. Clients can still save the blocks they have loaded with [method save_block] and [method VoxelNode.save_modified_blocks].
+			If a [member VoxelNode.stream] is set, edited blocks are still saved to it when they unload, except on multiplayer clients that use a [VoxelTerrainMultiplayerSynchronizer]: the server owns the blocks, so clients discard them. [method save_block] and [method VoxelNode.save_modified_blocks] still save the edited blocks a client has loaded, but not those it already unloaded.
+			The terrain is a client once its [MultiplayerPeer] is connected with another ID than 1. It keeps its last role when the peer is closed, loses its connection or is set to [code]null[/code]: a server still saves its edits, and a client still discards them.
+			When the terrain becomes a client, blocks edited before are saved if there is a stream. When a client gets an [OfflineMultiplayerPeer] or its synchronizer is removed, edits made as client are no longer saved, even on request, but the next ones are. When a client becomes a server, it saves all edits of the blocks it has loaded.
 		</member>
 		<member name="block_enter_notification_enabled" type="bool" setter="set_block_enter_notification_enabled" getter="is_block_enter_notification_enabled" default="false">
 		</member>

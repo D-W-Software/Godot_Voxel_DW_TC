@@ -22,6 +22,16 @@ public:
 
 	bool is_server() const;
 
+	// Fork patch
+	enum PeerRole {
+		// Not connected (yet, or anymore), so the peer can't tell
+		PEER_ROLE_UNKNOWN,
+		PEER_ROLE_OFFLINE,
+		PEER_ROLE_SERVER,
+		PEER_ROLE_CLIENT
+	};
+	PeerRole get_peer_role() const;
+
 	// Fork patch: only queues the position. The block is read when it is sent, so it has the edits done in between.
 	void send_block(int viewer_peer_id, Vector3i bpos);
 	void send_area(Box3i voxel_box);

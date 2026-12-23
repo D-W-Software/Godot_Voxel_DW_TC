@@ -2267,6 +2267,8 @@ void VoxelTerrain::process_viewers() {
 	// An alternative is to use explicit cancellation tokens, which are used in VLT Clipbox.
 	VoxelEngine::get_singleton().sync_viewers_task_priority_data();
 
+	update_multiplayer_role();
+
 	// Update viewers
 	{
 		// Our node doesn't have bounds yet, so for now viewers are always paired.
@@ -2544,8 +2546,7 @@ void VoxelTerrain::process_viewer_data_box_change(
 	// Because if a viewer is removed and another is added, it will reload the whole area even if their box is the same.
 	{
 		// Fork patch: multiplayer clients don't save blocks they unload, because the server owns them
-		const bool may_save = get_stream().is_valid() && get_stream()->is_runnable() &&
-				(_multiplayer_synchronizer == nullptr || _multiplayer_synchronizer->is_server());
+		const bool may_save = get_stream().is_valid() && get_stream()->is_runnable() && !_is_multiplayer_client;
 
 		tls_missing_blocks.clear();
 		tls_found_blocks_positions.clear();
@@ -3171,6 +3172,38 @@ void VoxelTerrain::set_multiplayer_synchronizer(VoxelTerrainMultiplayerSynchroni
 
 const VoxelTerrainMultiplayerSynchronizer *VoxelTerrain::get_multiplayer_synchronizer() const {
 	return _multiplayer_synchronizer;
+}
+
+void VoxelTerrain::update_multiplayer_role() {
+	typedef VoxelTerrainMultiplayerSynchronizer Synchronizer;
+
+	const Synchronizer::PeerRole role = _multiplayer_synchronizer == nullptr
+			? Synchronizer::PEER_ROLE_OFFLINE
+			: _multiplayer_synchronizer->get_peer_role();
+
+	if (role == Synchronizer::PEER_ROLE_UNKNOWN) {
+		// Keep the last known role: edits of a server that closed its peer must be saved, and those of a client that
+		// lost its connection must not
+		return;
+	}
+
+	const bool is_client = role == Synchronizer::PEER_ROLE_CLIENT;
+	if (is_client == _is_multiplayer_client) {
+		return;
+	}
+	_is_multiplayer_client = is_client;
+
+	if (is_client) {
+		// Loaded blocks were edited offline or as server. Save them now, since they won't be when they unload.
+		if (get_stream().is_valid()) {
+			_data->consume_all_modifications(_blocks_to_save, true);
+		}
+	} else if (role == Synchronizer::PEER_ROLE_OFFLINE) {
+		// The client left. Edits so far belong to the server, only the next ones have to be saved.
+		StdVector<VoxelData::BlockToSave> discarded_blocks;
+		_data->consume_all_modifications(discarded_blocks, false);
+	}
+	// If a client becomes a server, it takes over the blocks and saves their edits
 }
 
 bool VoxelTerrain::is_area_meshed(const Box3i &box_in_voxels) const {

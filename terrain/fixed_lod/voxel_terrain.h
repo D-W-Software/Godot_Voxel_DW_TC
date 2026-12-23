@@ -221,6 +221,8 @@ public:
 
 	void set_multiplayer_synchronizer(VoxelTerrainMultiplayerSynchronizer *synchronizer);
 	const VoxelTerrainMultiplayerSynchronizer *get_multiplayer_synchronizer() const;
+	// Fork patch: must run before blocks of a server are added
+	void update_multiplayer_role();
 
 #ifdef TOOLS_ENABLED
 	void get_configuration_warnings(PackedStringArray &warnings) const override;
@@ -507,6 +509,8 @@ private:
 	VoxelInstancer *_instancer = nullptr;
 #endif
 	VoxelTerrainMultiplayerSynchronizer *_multiplayer_synchronizer = nullptr;
+	// Fork patch: if true, loaded blocks belong to a server. Remembered when the connection is lost or closed.
+	bool _is_multiplayer_client = false;
 
 	Stats _stats;
 
