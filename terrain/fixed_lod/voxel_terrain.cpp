@@ -463,7 +463,8 @@ void VoxelTerrain::get_viewers_in_area(StdVector<ViewerID> &out_viewer_ids, Box3
 	for (auto it = _paired_viewers.begin(); it != _paired_viewers.end(); ++it) {
 		const PairedViewer &viewer = *it;
 
-		if (viewer.state.data_box.intersects(block_box)) {
+		// Fork patch: viewers remain paired until the next `process()`, even if they were removed since
+		if (viewer.state.data_box.intersects(block_box) && VoxelEngine::get_singleton().viewer_exists(viewer.id)) {
 			out_viewer_ids.push_back(viewer.id);
 		}
 	}
@@ -3523,6 +3524,10 @@ PackedInt32Array VoxelTerrain::_b_get_viewer_network_peer_ids_in_area(Vector3i a
 	get_viewers_in_area(viewer_ids, Box3i(area_origin, area_size));
 
 	PackedInt32Array peer_ids;
+	if (viewer_ids.size() == 0) {
+		// Fork patch: the pointer of an empty array is null, which is not an error here
+		return peer_ids;
+	}
 	peer_ids.resize(viewer_ids.size());
 	// Using direct access because when compiling with GodotCpp the array access syntax is different, also it is a bit
 	// faster

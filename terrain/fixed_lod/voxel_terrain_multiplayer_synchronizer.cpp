@@ -67,9 +67,7 @@ bool VoxelTerrainMultiplayerSynchronizer::is_block_needed_by_peer(Vector3i bpos,
 	_terrain->get_viewers_in_area(viewers, Box3i(bpos * block_size, Vector3iUtil::create(block_size)));
 
 	for (const ViewerID viewer_id : viewers) {
-		// The viewer might have been removed since the terrain last processed
-		if (VoxelEngine::get_singleton().viewer_exists(viewer_id) &&
-			VoxelEngine::get_singleton().get_viewer_network_peer_id(viewer_id) == peer_id) {
+		if (VoxelEngine::get_singleton().get_viewer_network_peer_id(viewer_id) == peer_id) {
 			return true;
 		}
 	}
@@ -113,7 +111,6 @@ bool VoxelTerrainMultiplayerSynchronizer::serialize_block(Vector3i bpos, PackedB
 
 	// print_line(String("Server: send block {0}").format(varray(bpos)));
 
-	// rpc_id(viewer_peer_id, VoxelStringNames::get_singleton().receive_block, data);
 	return true;
 }
 
