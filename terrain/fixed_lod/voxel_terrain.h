@@ -17,6 +17,7 @@
 #include "mesh_block_visibility.h"
 #include "voxel_mesh_block_vt.h"
 #include "voxel_terrain_multiplayer_synchronizer.h"
+#include <atomic>
 
 #ifdef TOOLS_ENABLED
 #include "../../util/godot/debug_renderer.h"
@@ -107,6 +108,7 @@ public:
 	// Fork patch: block light and sky light, computed on voxel threads (see storage/voxel_light.h).
 	void set_light_enabled(bool enable);
 	bool is_light_enabled() const;
+	bool may_light_be_written() const;
 
 	// Fork patch: hides mesh blocks the camera cannot see through open space (see mesh_block_visibility.h).
 	void set_occlusion_culling_enabled(bool enable);
@@ -266,6 +268,7 @@ private:
 	void unload_mesh_block(Vector3i bpos);
 	// Fork patch: unloads queued by viewer box changes, processed under a time budget
 	void process_queued_unloads();
+	void emit_queued_mesh_block_exited_signals();
 	void flush_queued_data_block_unloaded(Vector3i bpos);
 	// void make_data_block_dirty(Vector3i bpos);
 	void try_schedule_mesh_update(VoxelMeshBlockVT &block);
@@ -399,6 +402,9 @@ private:
 	// away, and their mesh, collider and block are freed from here, unless they are viewed again first.
 	StdVector<Vector3i> _mesh_blocks_to_unload;
 	unsigned int _mesh_blocks_to_unload_begin = 0;
+	// Loaded mesh blocks that lost their last viewer in the current update of viewers. `mesh_block_exited` is emitted
+	// at the end of that update, because handlers could change what it iterates.
+	StdVector<Vector3i> _mesh_blocks_exited_signals;
 	// Data blocks unloaded whose `block_unloaded` signal is not emitted yet. The set holds the positions still due, so
 	// a block loaded again first gets its `block_unloaded` before its `block_loaded`.
 	StdVector<Vector3i> _data_blocks_unloaded_signals;
@@ -407,10 +413,18 @@ private:
 	// Blocks that should be saved on the next process call.
 	// The order in that list does not matter.
 	StdVector<VoxelData::BlockToSave> _blocks_to_save;
-	// Data blocks that have been unloaded and needed saving. They are temporarily stored here until saving completes,
-	// and is checked first before loading new blocks. This is in case players leave an area and come back to it faster
-	// than saving, because otherwise loading from stream would return an outdated version.
-	StdUnorderedMap<Vector3i, std::shared_ptr<VoxelBuffer>> _unloaded_saving_blocks;
+	// Data blocks being saved. They are temporarily stored here until their newest version is saved, and are checked
+	// first before loading new blocks. This is in case players leave an area and come back to it faster than saving,
+	// because otherwise loading from stream would return an outdated version.
+	// If saving fails, they stay here so the newest version is not lost as long as the terrain exists.
+	struct SavingBlock {
+		std::shared_ptr<VoxelBuffer> voxels;
+		// Shared with the saving tasks of the block
+		std::shared_ptr<std::atomic_uint64_t> written_version;
+		uint64_t version = 0;
+	};
+	StdUnorderedMap<Vector3i, SavingBlock> _saving_blocks;
+	uint64_t _last_saving_version = 0;
 	// List of data blocks that will be used to simulate a loading response on the next process call.
 	struct QuickReloadingBlock {
 		std::shared_ptr<VoxelBuffer> voxels;

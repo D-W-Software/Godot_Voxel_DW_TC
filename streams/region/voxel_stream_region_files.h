@@ -67,7 +67,7 @@ private:
 	};
 
 	EmergeResult _load_block(VoxelBuffer &out_buffer, const Vector3i block_pos, const uint8_t lod);
-	void _save_block(const VoxelBuffer &voxel_buffer, const Vector3i block_pos, const uint8_t lod);
+	bool _save_block(const VoxelBuffer &voxel_buffer, const Vector3i block_pos, const uint8_t lod);
 
 	zylann::godot::FileResult save_meta();
 	zylann::godot::FileResult load_meta();
