@@ -375,6 +375,19 @@ void test_mesh_block_visibility_incremental() {
 		ZN_TEST_ASSERT(grid.get_changes().size() == 1 && grid.get_changes()[0] == Vector3i(2, 0, 0));
 		ZN_TEST_ASSERT(grid.is_culled(Vector3i(3, 0, 0)));
 		ZN_TEST_ASSERT(!grid.is_flooded());
+
+		// Showing everything needs no flood, and stays so when blocks change
+		grid.clear_changes();
+		grid.update_culling(true);
+		ZN_TEST_ASSERT(grid.get_culled_count() == 0);
+		ZN_TEST_ASSERT(grid.get_changes().size() == 1 && grid.get_changes()[0] == Vector3i(3, 0, 0));
+		grid.update_block(Vector3i(4, 0, 0), CONNECTIVITY_NONE);
+		grid.update_block(Vector3i(5, 0, 0), CONNECTIVITY_ALL);
+		grid.update_culling(true);
+		ZN_TEST_ASSERT(grid.get_culled_count() == 0);
+		grid.flood(Vector3i(3, 0, 0), Vector3i(3, 0, 0));
+		grid.update_culling(false);
+		ZN_TEST_ASSERT(grid.is_culled(Vector3i(5, 0, 0)));
 	}
 }
 
