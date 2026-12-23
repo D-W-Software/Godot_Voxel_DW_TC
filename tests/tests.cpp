@@ -38,6 +38,10 @@
 #include "voxel/test_voxel_terrain_saving.h"
 #include "voxel/test_voxel_terrain_visibility_range.h"
 
+#ifdef VOXEL_ENABLE_BASIC_GENERATORS
+#include "voxel/test_surface_heights.h"
+#endif
+
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 #include "voxel/test_transvoxel.h"
 #ifdef VOXEL_ENABLE_GPU
@@ -103,6 +107,18 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_light_surface_hint_deep_cave);
 	VOXEL_TEST(test_voxel_light_surface_hint_open_ground);
 	VOXEL_TEST(test_voxel_light_surface_hint_none);
+#ifdef VOXEL_ENABLE_BASIC_GENERATORS
+	VOXEL_TEST(test_surface_heights_flat);
+	VOXEL_TEST(test_surface_heights_waves);
+	VOXEL_TEST(test_surface_heights_noise_2d);
+	VOXEL_TEST(test_surface_heights_image);
+	VOXEL_TEST(test_surface_heights_none);
+	VOXEL_TEST(test_surface_heights_light);
+	VOXEL_TEST(test_surface_heights_light_load_above);
+#ifdef ZN_GODOT_EXTENSION
+	VOXEL_TEST(test_surface_heights_script);
+#endif
+#endif
 	VOXEL_TEST(test_voxel_mesher_blocky_light);
 	VOXEL_TEST(test_voxel_mesher_blocky_light_disabled);
 	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);

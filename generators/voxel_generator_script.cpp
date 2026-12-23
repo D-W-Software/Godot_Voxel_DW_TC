@@ -51,7 +51,32 @@ int VoxelGeneratorScript::get_used_channels_mask() const {
 	return mask;
 }
 
-bool VoxelGeneratorScript::get_surface_heights(Vector2i origin, Vector2i size, Span<int32_t> out_heights) {
+bool VoxelGeneratorScript::get_surface_heights(
+		Vector2i origin,
+		Vector2i size,
+		unsigned int step,
+		Span<int32_t> out_heights
+) {
+	if (step == 1) {
+		return call_get_surface_heights(origin, size, out_heights);
+	}
+	// Scripts give the heights of adjacent columns, so ask for each column alone
+	unsigned int i = 0;
+	for (int dz = 0; dz < size.y; ++dz) {
+		for (int dx = 0; dx < size.x; ++dx) {
+			const Vector2i column = origin + Vector2i(dx, dz) * static_cast<int>(step);
+			if (!call_get_surface_heights(column, Vector2i(1, 1), out_heights.sub(i, 1))) {
+				return false;
+			}
+			// Lower corner of the voxel containing that height
+			out_heights[i] &= ~static_cast<int32_t>(step - 1);
+			++i;
+		}
+	}
+	return true;
+}
+
+bool VoxelGeneratorScript::call_get_surface_heights(Vector2i origin, Vector2i size, Span<int32_t> out_heights) {
 	PackedInt32Array heights;
 	if (!GDVIRTUAL_CALL(_get_surface_heights, origin, size, heights)) {
 		// Not implemented: no hint

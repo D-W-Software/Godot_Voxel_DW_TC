@@ -289,6 +289,11 @@ def get_sources(env, is_editor_build):
             "generators/simple/*.cpp",
         ]
 
+        if tests_enabled:
+            sources += [
+                "tests/voxel/test_surface_heights.cpp"
+            ]
+
     if voxel_mesh_sdf_enabled:
         env.Append(CPPDEFINES={"VOXEL_ENABLE_MESH_SDF": 1})
 
