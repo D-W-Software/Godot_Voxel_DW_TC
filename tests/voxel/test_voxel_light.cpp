@@ -776,7 +776,10 @@ int get_random_type(RandomPCG &random, int type_count) {
 	if (r < 50) {
 		return AIR;
 	}
-	return r < 92 ? STONE : 2 + random.rand() % (type_count - 2);
+	if (r < 92) {
+		return STONE;
+	}
+	return 2 + random.rand() % (type_count - 2);
 }
 
 void randomize_world(TestWorld &world, RandomPCG &random, int type_count) {
