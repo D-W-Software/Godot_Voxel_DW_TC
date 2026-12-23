@@ -172,6 +172,39 @@ void test_voxel_buffer_metadata() {
 	}
 }
 
+void test_voxel_buffer_clear_metadata() {
+	struct L {
+		static void add_metadata(VoxelBuffer &vb) {
+			vb.create(Vector3i(4, 5, 6));
+			vb.get_block_metadata().set_u64(1);
+			vb.get_or_create_voxel_metadata(Vector3i(1, 2, 3))->set_u64(2);
+		}
+
+		static bool has_metadata(const VoxelBuffer &vb) {
+			return vb.get_block_metadata().get_type() != VoxelMetadata::TYPE_EMPTY ||
+					vb.get_voxel_metadata().size() != 0;
+		}
+	};
+
+	VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+
+	L::add_metadata(vb);
+	ZN_TEST_ASSERT(L::has_metadata(vb));
+	vb.clear();
+	ZN_TEST_ASSERT(!L::has_metadata(vb));
+
+	L::add_metadata(vb);
+	vb.create(vb.get_size());
+	ZN_TEST_ASSERT(!L::has_metadata(vb));
+
+	// Copying without metadata doesn't leave metadata of the previous contents
+	L::add_metadata(vb);
+	VoxelBuffer src(VoxelBuffer::ALLOCATOR_DEFAULT);
+	src.create(vb.get_size());
+	src.copy_to(vb, false);
+	ZN_TEST_ASSERT(!L::has_metadata(vb));
+}
+
 void test_voxel_buffer_equals_metadata() {
 	const Vector3i pos0(1, 2, 3);
 	const Vector3i pos1(4, 5, 6);

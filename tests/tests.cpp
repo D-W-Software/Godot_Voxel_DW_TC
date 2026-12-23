@@ -84,6 +84,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_int32_to_string_base10);
 	VOXEL_TEST(test_string_base10_to_int32);
 	VOXEL_TEST(test_voxel_buffer_metadata);
+	VOXEL_TEST(test_voxel_buffer_clear_metadata);
 	VOXEL_TEST(test_voxel_buffer_equals_metadata);
 	VOXEL_TEST(test_voxel_buffer_transform_metadata);
 	VOXEL_TEST(test_voxel_buffer_metadata_gd);
@@ -182,6 +183,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_block_serializer_invalid_metadata);
 	VOXEL_TEST(test_block_serializer_old_versions);
 	VOXEL_TEST(test_block_serializer_old_versions_invalid);
+	VOXEL_TEST(test_block_serializer_invalid_voxel_data);
+	VOXEL_TEST(test_block_serializer_reused_buffer);
 	VOXEL_TEST(test_decode_variant_invalid);
 	VOXEL_TEST(test_region_file);
 	VOXEL_TEST(test_voxel_stream_region_files);

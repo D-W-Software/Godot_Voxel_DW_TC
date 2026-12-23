@@ -13,7 +13,7 @@
 		<method name="clear">
 			<return type="void" />
 			<description>
-				Erases all contents of the buffer and resets its size to zero. Channel depths and default values are preserved.
+				Erases all contents of the buffer, including metadata, and resets its size to zero. Channel depths and default values are preserved.
 			</description>
 		</method>
 		<method name="clear_voxel_metadata">
@@ -77,7 +77,7 @@
 			<param index="1" name="sy" type="int" />
 			<param index="2" name="sz" type="int" />
 			<description>
-				Clears the buffer and gives it the specified size.
+				Clears the buffer, including metadata, and gives it the specified size.
 			</description>
 		</method>
 		<method name="create_3d_texture_from_sdf_zxy" qualifiers="const">
