@@ -49,6 +49,8 @@ Existing blocks that formerly used a different compression mode can still be loa
 
 When this is enabled, if a block cannot be found in the stream and it gets generated, then the generated block will immediately be saved into the stream. This can be used if the generator is too expensive to run on the fly (like Minecraft does), but it will require more disk usage (amount of I/Os and space) and increase network traffic. If this setting is off, only modified blocks will be saved.
 
+Generated blocks never replace blocks that are already in the stream. To be sure of it, the stream is asked to load the block once more before saving it.
+
 ## Method Descriptions
 
 ### [void](#)<span id="i_flush"></span> **flush**( ) 

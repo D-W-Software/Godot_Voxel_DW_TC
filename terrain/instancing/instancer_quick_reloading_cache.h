@@ -19,8 +19,8 @@ struct InstanceBlockData;
 struct InstancerQuickReloadingCache {
 	struct Chunk {
 		UniquePtr<InstanceBlockData> data;
-		// Version given to the saving task. The chunk must stay here until this one is saved, not an older one.
-		uint64_t version = 0;
+		// The chunk must stay here until this save is done, not an older one
+		uint64_t save_id = 0;
 	};
 	StdUnorderedMap<Vector3i, Chunk> map;
 	Mutex mutex;

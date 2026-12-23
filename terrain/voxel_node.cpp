@@ -134,7 +134,7 @@ Ref<VoxelSaveCompletionTracker> VoxelNode::_b_save_modified_blocks() {
 	ZN_ASSERT_RETURN_V(tracker != nullptr, Ref<VoxelSaveCompletionTracker>());
 	std::shared_ptr<StreamingDependency> streaming_dependency = get_streaming_dependency();
 	ZN_ASSERT_RETURN_V(streaming_dependency != nullptr, Ref<VoxelSaveCompletionTracker>());
-	return VoxelSaveCompletionTracker::create(tracker, streaming_dependency->save_failures);
+	return VoxelSaveCompletionTracker::create(tracker, streaming_dependency->save_tracker);
 }
 
 Node3D *VoxelNode::convert_to_nodes(const BitField<NodeConversionFlags> flags) const {

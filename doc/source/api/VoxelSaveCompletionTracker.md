@@ -51,7 +51,7 @@ Return                                                                  | Signat
 
 Returns `true` if some of the tracked blocks could not be saved, if the stream could not be flushed after saving them, if the terrain has no stream, or if saving was aborted. Check it once [is_complete](#i_is_complete) or [is_aborted](#i_is_aborted) returns `true`.
 
-Also returns `true` as long as any other block of the terrain is not saved because its last save failed, for example when it was unloaded earlier. This ends when the block is saved again, which only happens after it is modified again. Saves in progress don't count as failures. Assigning another stream to the terrain starts over, while trackers created before still tell about the previous stream.
+Also returns `true` as long as any other block of the terrain is not saved because its last save failed, for example when it was unloaded earlier. This ends when the block is saved again, which only happens after it is modified again. Saves in progress don't count as failures, and neither does output of the generator that could not be saved (see [VoxelStream.save_generator_output](VoxelStream.md#i_save_generator_output)), because it can be generated again. Assigning another stream to the terrain starts over, while trackers created before still tell about the previous stream.
 
 Not all streams can tell that a block was not saved: [VoxelStreamSQLite](VoxelStreamSQLite.md) and [VoxelStreamRegionFiles](VoxelStreamRegionFiles.md) do, [VoxelStreamScript](VoxelStreamScript.md) does not. If the stream does not support instances, those of a [VoxelInstancer](VoxelInstancer.md) are not saved, but this is not reported as a failure.
 

@@ -1659,17 +1659,17 @@ void VoxelLodTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob
 				// completes?
 				MutexLock mlock(lod.unloaded_saving_blocks_mutex);
 
-				// TODO What if the version that was saved is older than the one we cached here?
-				// For that to be a problem, you'd have to edit a chunk, move away, move back in, edit it again, move
-				// away, and have the first save complete before the second. But we may consider adding version numbers,
-				// which requires adding block metadata
-				lod.unloaded_saving_blocks.erase(ob.position);
+				// Fork patch: keep the block if a newer version is still waiting to be saved, or could not be saved
+				auto it = lod.unloaded_saving_blocks.find(ob.position);
+				if (it != lod.unloaded_saving_blocks.end() && it->second.save_id == ob.save_id) {
+					lod.unloaded_saving_blocks.erase(it);
+				}
 			}
 
 		}
 #ifdef VOXEL_ENABLE_INSTANCER
 		else if (ob.had_instances && _instancer != nullptr) {
-			_instancer->on_data_block_saved(ob.position, ob.lod_index, ob.saved_version);
+			_instancer->on_data_block_saved(ob.position, ob.lod_index, ob.save_id);
 		}
 #endif
 
@@ -2579,6 +2579,7 @@ void VoxelLodTerrain::save_all_modified_blocks(bool with_copy, std::shared_ptr<A
 	// And flush immediately
 	VoxelLodTerrainUpdateTask::send_block_save_requests(
 			_volume_id,
+			_update_data->state,
 			to_span(blocks_to_save),
 			_streaming_dependency,
 			task_scheduler,

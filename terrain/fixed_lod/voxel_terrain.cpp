@@ -2155,30 +2155,14 @@ void VoxelTerrain::consume_block_data_save_requests(
 				voxels = copy;
 			}
 
-			// Remember the block until this version is saved, in case it gets unloaded and requested again before that
-			const uint64_t version = ++_last_saving_version;
-			std::shared_ptr<std::atomic_uint64_t> written_version;
-			if (b.voxels != nullptr) {
-				SavingBlock &saving_block = _saving_blocks[b.position];
-				if (saving_block.written_version == nullptr) {
-					saving_block.written_version = make_shared_instance<std::atomic_uint64_t>(0);
-				}
-				saving_block.voxels = b.voxels;
-				saving_block.version = version;
-				written_version = saving_block.written_version;
-			}
-
 			SaveBlockDataTask *task = ZN_NEW(SaveBlockDataTask(
-					_volume_id,
-					b.position,
-					0,
-					voxels,
-					_streaming_dependency,
-					saving_tracker,
-					with_flush,
-					written_version,
-					version
+					_volume_id, b.position, 0, voxels, _streaming_dependency, saving_tracker, with_flush
 			));
+
+			// Remember the block until this version is saved, in case it gets unloaded and requested again before that
+			if (b.voxels != nullptr) {
+				_saving_blocks[b.position] = SavingBlock{ b.voxels, task->get_save_id() };
+			}
 
 			// No priority data, saving doesn't need sorting.
 			task_scheduler.push_io_task(task);
@@ -2734,14 +2718,14 @@ void VoxelTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob) {
 		} else if (ob.had_voxels) {
 			// Keep the block if a newer version is still waiting to be saved
 			auto saving_block_it = _saving_blocks.find(ob.position);
-			if (saving_block_it != _saving_blocks.end() && saving_block_it->second.version == ob.saved_version) {
+			if (saving_block_it != _saving_blocks.end() && saving_block_it->second.save_id == ob.save_id) {
 				_saving_blocks.erase(saving_block_it);
 			}
 
 		}
 #ifdef VOXEL_ENABLE_INSTANCER
 		else if (ob.had_instances && _instancer != nullptr) {
-			_instancer->on_data_block_saved(ob.position, ob.lod_index, ob.saved_version);
+			_instancer->on_data_block_saved(ob.position, ob.lod_index, ob.save_id);
 		}
 #endif
 		return;

@@ -129,7 +129,7 @@ public:
 			unsigned int instance_index
 	);
 	void on_scene_instance_modified(Vector3i data_block_position, unsigned int render_block_index);
-	void on_data_block_saved(Vector3i data_grid_position, unsigned int lod_index, uint64_t saved_version);
+	void on_data_block_saved(Vector3i data_grid_position, unsigned int lod_index, uint64_t save_id);
 	// Forgets changes that are not saved yet or could not be saved. They belong to the previous stream.
 	void discard_unsaved_blocks();
 
@@ -468,8 +468,6 @@ private:
 	Ref<VoxelInstanceLibrary> _library;
 
 	VoxelNode *_parent = nullptr;
-	// Each save of a data block has a version, so we know when the newest one is saved
-	uint64_t _last_saving_version = 0;
 	unsigned int _parent_data_block_size_po2 = constants::DEFAULT_BLOCK_SIZE_PO2;
 	unsigned int _parent_mesh_block_size_po2 = constants::DEFAULT_BLOCK_SIZE_PO2;
 	FixedArray<float, MAX_LOD> _mesh_lod_distances;

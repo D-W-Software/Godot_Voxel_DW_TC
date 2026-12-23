@@ -7,6 +7,7 @@
 #include "../util/profiling.h"
 #include "../util/string/format.h"
 #include "../util/tasks/async_dependency_tracker.h"
+#include <atomic>
 
 namespace zylann::voxel {
 
@@ -22,8 +23,7 @@ SaveBlockDataTask::SaveBlockDataTask(
 		std::shared_ptr<StreamingDependency> p_stream_dependency,
 		std::shared_ptr<AsyncDependencyTracker> p_tracker,
 		bool flush_on_last_tracked_task,
-		std::shared_ptr<std::atomic_uint64_t> p_written_version,
-		uint64_t p_version
+		bool p_is_generator_output
 ) :
 		_voxels(p_voxels),
 		_position(p_block_pos),
@@ -32,11 +32,12 @@ SaveBlockDataTask::SaveBlockDataTask(
 		_save_instances(false),
 		_save_voxels(true),
 		_flush_on_last_tracked_task(flush_on_last_tracked_task),
-		_version(p_version),
-		_written_version(p_written_version),
+		_is_generator_output(p_is_generator_output),
 		_stream_dependency(p_stream_dependency),
 		_tracker(p_tracker) {
-	_save_id = _stream_dependency->save_failures->begin_save({ _position, _lod, _save_instances });
+	if (!_is_generator_output) {
+		_save_id = _stream_dependency->save_tracker->begin_save({ _position, _lod, _save_instances });
+	}
 	++g_debug_save_block_tasks_count;
 }
 
@@ -49,8 +50,7 @@ SaveBlockDataTask::SaveBlockDataTask(
 		UniquePtr<InstanceBlockData> p_instances,
 		std::shared_ptr<StreamingDependency> p_stream_dependency,
 		std::shared_ptr<AsyncDependencyTracker> p_tracker,
-		bool flush_on_last_tracked_task,
-		uint64_t p_version
+		bool flush_on_last_tracked_task
 ) :
 		_instances(std::move(p_instances)),
 		_position(p_block_pos),
@@ -59,10 +59,9 @@ SaveBlockDataTask::SaveBlockDataTask(
 		_save_instances(true),
 		_save_voxels(false),
 		_flush_on_last_tracked_task(flush_on_last_tracked_task),
-		_version(p_version),
 		_stream_dependency(p_stream_dependency),
 		_tracker(p_tracker) {
-	_save_id = _stream_dependency->save_failures->begin_save({ _position, _lod, _save_instances });
+	_save_id = _stream_dependency->save_tracker->begin_save({ _position, _lod, _save_instances });
 	++g_debug_save_block_tasks_count;
 }
 
@@ -76,6 +75,26 @@ int SaveBlockDataTask::debug_get_running_count() {
 	return g_debug_save_block_tasks_count;
 }
 
+bool SaveBlockDataTask::should_write(VoxelStream &stream) {
+	// Saving tasks run one at a time, so the result can't change until this save ends.
+
+	if (!_is_generator_output) {
+		return !_stream_dependency->save_tracker->is_newer_save_written({ _position, _lod, _save_instances }, _save_id);
+	}
+
+	// The block was generated because the stream didn't have it. If it has it now, it was saved meanwhile,
+	// most likely because it was edited.
+	VoxelBuffer existing_voxels(VoxelBuffer::ALLOCATOR_POOL);
+	existing_voxels.copy_format(*_voxels);
+	existing_voxels.create(_voxels->get_size());
+	VoxelStream::VoxelQueryData q{ existing_voxels, _position, _lod, VoxelStream::RESULT_ERROR };
+	stream.load_voxel_block(q);
+	if (q.result == VoxelStream::RESULT_ERROR) {
+		_save_failed = true;
+	}
+	return q.result == VoxelStream::RESULT_BLOCK_NOT_FOUND;
+}
+
 void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 	ZN_PROFILE_SCOPE();
 
@@ -85,6 +104,8 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 
 	if (_save_voxels) {
 		if (_voxels == nullptr) {
+			_save_failed = true;
+			_stream_dependency->save_tracker->end_save({ _position, _lod, _save_instances }, _save_id, false);
 			if (_tracker != nullptr) {
 				_tracker->abort();
 			}
@@ -92,8 +113,7 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 			return;
 		}
 
-		// Saving tasks run one at a time, so the written version can't change until this save ends.
-		if (_written_version == nullptr || *_written_version <= _version) {
+		if (should_write(**stream)) {
 			VoxelBuffer voxels_copy(VoxelBuffer::ALLOCATOR_POOL);
 			// Note, we are not locking voxels here. This is supposed to be done at the time this task is scheduled.
 			// If this is not a copy, it means the map it came from is getting unloaded anyways.
@@ -105,16 +125,18 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 			stream->save_voxel_block(q);
 
 			_save_failed = q.result == VoxelStream::RESULT_ERROR;
-			if (_written_version != nullptr && !_save_failed) {
-				*_written_version = _version;
-			}
 		}
 		_voxels = nullptr;
 	}
 
 #ifdef VOXEL_ENABLE_INSTANCER
 	if (_save_instances) {
-		if (stream->supports_instance_blocks()) {
+		if (!stream->supports_instance_blocks()) {
+			ZN_PRINT_WARNING_ONCE(
+					format("Tried to save instance block, but {} does not support them.", String(stream->get_class()))
+			);
+
+		} else if (should_write(**stream)) {
 			// If the provided data is null, it means this instance block was never modified.
 			// Since we are in a save request, the saved data will revert to unmodified.
 			// On the other hand, if we want to represent the fact that "everything was deleted here",
@@ -131,17 +153,14 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 			stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&instances_query, 1));
 
 			_save_failed = instances_query.result == VoxelStream::RESULT_ERROR;
-
-		} else {
-			ZN_PRINT_WARNING_ONCE(
-					format("Tried to save instance block, but {} does not support them.", String(stream->get_class()))
-			);
 		}
 	}
 #endif
 
 	// Before completing the tracker, so they agree
-	_stream_dependency->save_failures->end_save({ _position, _lod, _save_instances }, _save_id, !_save_failed);
+	if (!_is_generator_output) {
+		_stream_dependency->save_tracker->end_save({ _position, _lod, _save_instances }, _save_id, !_save_failed);
+	}
 
 	if (_tracker != nullptr) {
 		if (_save_failed) {
@@ -173,7 +192,7 @@ bool SaveBlockDataTask::is_cancelled() {
 void SaveBlockDataTask::apply_result() {
 	if (VoxelEngine::get_singleton().is_volume_valid(_volume_id)) {
 		// Fork patch: the instancer keeps a copy of instances until it knows they are saved, also when the terrain
-		// restarts meanwhile. Versions prevent it from mixing up saves.
+		// restarts meanwhile. Save IDs prevent it from mixing up saves.
 		if (_stream_dependency->valid || _save_instances) {
 			// TODO Perhaps separate save and load callbacks?
 			VoxelEngine::BlockDataOutput o;
@@ -185,7 +204,7 @@ void SaveBlockDataTask::apply_result() {
 			o.had_instances = _save_instances;
 			o.had_voxels = _save_voxels;
 			o.type = VoxelEngine::BlockDataOutput::TYPE_SAVED;
-			o.saved_version = _version;
+			o.save_id = _save_id;
 
 			VoxelEngine::VolumeCallbacks callbacks = VoxelEngine::get_singleton().get_volume_callbacks(_volume_id);
 			CRASH_COND(callbacks.data_output_callback == nullptr);

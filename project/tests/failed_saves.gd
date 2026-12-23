@@ -15,6 +15,8 @@ const NEARBY := Vector3(8, 8, 8)
 const FAR_AWAY := Vector3(10000, 0, 0)
 const TIMEOUT_FRAMES := 1500
 const TOTAL_TIMEOUT_FRAMES := 20000
+## More than the terrain needs to go through all its steps (loading, meshing, spawning...) when no task is slow
+const SETTLE_FRAMES := 30
 
 var _failed := false
 var _frames := 0
@@ -162,6 +164,24 @@ func _wait_for_io() -> void:
 	await _wait_until(func() -> bool: return VoxelEngine.get_stats().tasks.streaming == 0, "I/O tasks are done")
 
 
+## Waits until the terrain has nothing left to do, however slow the machine is: threads finish their tasks before each
+## frame, so what remains only takes frames
+func _settle() -> void:
+	var settled_frames := 0
+	for i in TIMEOUT_FRAMES:
+		await process_frame
+		for j in 10000:
+			if VoxelEngine.get_stats().thread_pools.general.tasks == 0:
+				break
+			OS.delay_msec(1)
+		var stats := VoxelEngine.get_stats()
+		var is_idle: bool = stats.thread_pools.general.tasks == 0 and stats.tasks.main_thread == 0
+		settled_frames = settled_frames + 1 if is_idle else 0
+		if settled_frames == SETTLE_FRAMES:
+			return
+	_check(false, "timed out waiting until the terrain has nothing left to do")
+
+
 ## Returns true if a block could not be written
 func _save() -> bool:
 	var tracker := _terrain.save_modified_blocks()
@@ -214,22 +234,14 @@ func _remove_prop() -> void:
 
 
 func _check_prop_count(expected: int, what: String) -> void:
-	await _wait_until(func() -> bool: return _get_props().size() == expected, "there are %d props (%s)" % [expected, what])
+	await _settle()
+	var count := _get_props().size()
+	_check(count == expected, "there are %d props instead of %d (%s)" % [count, expected, what])
 
 
-## With several blocks, props don't appear all at once
 func _count_generated_props() -> int:
-	var count := 0
-	var stable_frames := 0
-	for i in TIMEOUT_FRAMES:
-		await process_frame
-		var new_count := _get_props().size()
-		stable_frames = stable_frames + 1 if new_count == count else 0
-		count = new_count
-		if count > 0 and stable_frames == 60:
-			return count
-	_check(false, "timed out waiting until props are generated")
-	return count
+	await _settle()
+	return _get_props().size()
 
 
 func _reload_props(expected: int, what: String) -> void:
@@ -377,6 +389,21 @@ func _test_voxels(with_lods: bool) -> bool:
 	await _unload()
 	await _wait_for_io()
 	_check(await _save(), "a save reports voxels that failed to save when unloading")
+
+	# The terrain is told in the same frame that an older save worked, and that a newer one failed
+	await _load()
+	var newer_edited_position := Vector3i(4, 5, 6)
+	_terrain.stream.database_path = DATABASE_PATH
+	tool.set_voxel(edited_position, AIR)
+	_check(not _save_in_this_frame(), "the older save of voxels works")
+	_terrain.stream.database_path = ""
+	tool.set_voxel(newer_edited_position, AIR)
+	_check(_save_in_this_frame(), "the newer save of voxels fails")
+	await _unload()
+	await _wait_for_io()
+	await _load()
+	_check(tool.get_voxel(edited_position) == AIR, "the older edit is still there")
+	_check(tool.get_voxel(newer_edited_position) == AIR, "the edit that failed to save is still there")
 	await _free_terrain()
 	return true
 

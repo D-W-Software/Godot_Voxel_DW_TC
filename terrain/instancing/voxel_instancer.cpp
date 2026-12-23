@@ -2038,26 +2038,28 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 	std::shared_ptr<StreamingDependency> stream_dependency = _parent->get_streaming_dependency();
 	ZN_ASSERT(stream_dependency != nullptr);
 
-	const uint64_t version = ++_last_saving_version;
+	UniquePtr<InstanceBlockData> saving_cache;
+	if (cache_while_saving) {
+		// Keep data in memory in case it quickly gets reloaded
+		// TODO Making a pre-emptive copy isn't very efficient, we could keep a shared_ptr instead?
+		saving_cache = make_unique_instance<InstanceBlockData>();
+		block_data->copy_to(*saving_cache);
+	}
+
+	SaveBlockDataTask *task = ZN_NEW(SaveBlockDataTask(
+			volume_id, data_grid_pos, lod_index, std::move(block_data), stream_dependency, tracker, with_flush
+	));
 
 	if (cache_while_saving) {
 		Lod &lod_mutable = _lods[lod_index];
-		// Keep data in memory in case it quickly gets reloaded
-		// TODO Making a pre-emptive copy isn't very efficient, we could keep a shared_ptr instead?
-		UniquePtr<InstanceBlockData> saving_cache = make_unique_instance<InstanceBlockData>();
-		block_data->copy_to(*saving_cache);
 		if (lod_mutable.quick_reload_cache == nullptr) {
 			lod_mutable.quick_reload_cache = make_shared_instance<InstancerQuickReloadingCache>();
 		}
 		{
 			MutexLock mlock(lod_mutable.quick_reload_cache->mutex);
-			lod_mutable.quick_reload_cache->map[data_grid_pos] = { std::move(saving_cache), version };
+			lod_mutable.quick_reload_cache->map[data_grid_pos] = { std::move(saving_cache), task->get_save_id() };
 		}
 	}
-
-	SaveBlockDataTask *task = ZN_NEW(SaveBlockDataTask(
-			volume_id, data_grid_pos, lod_index, std::move(block_data), stream_dependency, tracker, with_flush, version
-	));
 
 	return task;
 }
@@ -2989,7 +2991,7 @@ void VoxelInstancer::on_scene_instance_modified(Vector3i data_block_position, un
 	lod.modified_blocks.insert(data_block_position);
 }
 
-void VoxelInstancer::on_data_block_saved(Vector3i data_grid_position, unsigned int lod_index, uint64_t saved_version) {
+void VoxelInstancer::on_data_block_saved(Vector3i data_grid_position, unsigned int lod_index, uint64_t save_id) {
 	if (lod_index >= _lods.size()) {
 		return;
 	}
@@ -2998,7 +3000,7 @@ void VoxelInstancer::on_data_block_saved(Vector3i data_grid_position, unsigned i
 		MutexLock mlock(lod.quick_reload_cache->mutex);
 		// Keep the block if a newer version is still waiting to be saved, or could not be saved
 		auto it = lod.quick_reload_cache->map.find(data_grid_position);
-		if (it != lod.quick_reload_cache->map.end() && it->second.version == saved_version) {
+		if (it != lod.quick_reload_cache->map.end() && it->second.save_id == save_id) {
 			lod.quick_reload_cache->map.erase(it);
 		}
 	}
