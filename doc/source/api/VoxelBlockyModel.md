@@ -76,7 +76,7 @@ Color of the model. It will be used to modulate its color when built into a voxe
 
 Group used to connect textures between neighbor voxels: voxels whose models have the same group count as joined. 0 means the model has no group and never connects. Negative values are replaced by 0.
 
-Only sides made of a single quad covering the whole face of the voxel, with UVs aligned to the axes of the face, can connect. For example, the top and lateral sides of a [VoxelBlockyModelCube](VoxelBlockyModelCube.md) lower than one voxel cannot. Fluid models never connect.
+Only sides made of a single quad covering the whole face of the voxel, with UVs aligned to the axes of the face, can connect. If several surfaces of the mesh have geometry on the same side, such as a base and an overlay, each of them must be such a quad, and their textures must have the same right and up directions. Otherwise the whole side keeps its regular tiles. For example, the top and lateral sides of a [VoxelBlockyModelCube](VoxelBlockyModelCube.md) lower than one voxel cannot. Fluid models never connect.
 
 [VoxelMesherBlocky](VoxelMesherBlocky.md) draws each quarter of such a side with the tile matching the neighbors around it (see [connect_uv_offsets](VoxelBlockyModel.md#i_connect_uv_offsets)). Shading and collision do not change. Sides cut by a neighbor (see [VoxelBlockyModelMesh.side_cutout_enabled](VoxelBlockyModelMesh.md#i_side_cutout_enabled)) and LOD skirts keep the regular tile.
 
@@ -95,6 +95,8 @@ There are always 4 offsets. Setting a different number of them prints an error a
 - 3: joined all round
 
 Left, right, up and down are relative to the texture: right is where U increases, up is where V decreases. Offsets have no effect if [connect_group](VoxelBlockyModel.md#i_connect_group) is 0.
+
+All surfaces of a side get the same offsets, each added to its own UVs. So if a model has several surfaces, such as a base and an overlay, their tiles must be laid out the same way in the texture of each surface.
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_culls_neighbors"></span> **culls_neighbors** = true
 

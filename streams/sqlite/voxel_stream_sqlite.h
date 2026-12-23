@@ -8,6 +8,7 @@
 #include "../voxel_stream.h"
 #include "../voxel_stream_cache.h"
 #include "block_key_cache.h"
+#include <atomic>
 
 namespace zylann::voxel::sqlite {
 class Connection;
@@ -51,8 +52,8 @@ public:
 	int get_used_channels_mask() const override;
 
 	void flush() override;
-	// Returns false if flushing did not complete. In that case, cached blocks are retained if the transaction could
-	// not start, but are lost if the commit itself failed.
+	// Returns false if some blocks could not be written to the database. Those blocks stay in the cache: they can still
+	// be loaded, and the next flush tries to write them again.
 	bool flush_cache();
 
 	// Might improve query performance if saved data is very sparse (like when only edited blocks are saved).
@@ -131,6 +132,7 @@ private:
 	};
 
 	bool flush_cache_to_connection(sqlite::Connection *p_connection);
+	void flush_cache_if_full();
 
 	static void _bind_methods();
 
@@ -142,6 +144,9 @@ private:
 	// This is because save queries are more expensive.
 	// It also speeds up queries of blocks that were recently saved.
 	VoxelStreamCache _cache;
+	// How many blocks the cache can contain before a save flushes it. Raised when that flush fails, so a database that
+	// can't be written doesn't cause every single save to try again.
+	std::atomic_uint32_t _auto_flush_threshold = { CACHE_SIZE };
 	// The current way we stream data is by querying every block location near each player, to know if there is data.
 	// Therefore testing if a block is present is the beginning of the most frequently executed code path.
 	// In configurations where only edited blocks get saved, very few blocks even get stored in the database,

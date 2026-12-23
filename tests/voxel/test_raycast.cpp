@@ -5,6 +5,7 @@
 #include "../../meshers/blocky/voxel_blocky_model_cube.h"
 #include "../../meshers/blocky/voxel_blocky_model_empty.h"
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
+#include "../../meshers/cubes/voxel_mesher_cubes.h"
 #include "../../storage/voxel_data.h"
 #include "../../util/containers/fixed_array.h"
 #include "../../util/testing/test_macros.h"
@@ -309,12 +310,17 @@ Ref<VoxelMesherBlocky> make_mesher_with_collision_boxes(Span<const AABB> boxes) 
 	return mesher;
 }
 
-void set_single_voxel(VoxelData &data, const Vector3i position, const int id) {
+void set_single_voxel(
+		VoxelData &data,
+		const Vector3i position,
+		const int id,
+		const VoxelBuffer::ChannelId channel = VoxelBuffer::CHANNEL_TYPE
+) {
 	data.set_bounds(Box3i::from_min_max(Vector3iUtil::create(-100), Vector3iUtil::create(100)));
 
 	std::shared_ptr<VoxelBuffer> vb = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_DEFAULT);
 	vb->create(Vector3iUtil::create(1 << constants::DEFAULT_BLOCK_SIZE_PO2));
-	vb->set_voxel(id, position, VoxelBuffer::CHANNEL_TYPE);
+	vb->set_voxel(id, position, channel);
 
 	VoxelDataBlock block(vb, 0);
 	block.set_edited(true);
@@ -417,6 +423,74 @@ void test_raycast_blocky_transformed_terrain() {
 		ZN_TEST_ASSERT(Math::abs(normal.dot(to_world.basis.xform(Vector3(1, 0, 0)))) < 0.001f);
 		ZN_TEST_ASSERT(Math::abs(normal.dot(to_world.basis.xform(Vector3(0, 0, 1)))) < 0.001f);
 		ZN_TEST_ASSERT(normal.dot(dir_world) < 0.f);
+	}
+}
+
+void test_raycast_cubes() {
+	Ref<VoxelMesherCubes> mesher;
+	mesher.instantiate();
+
+	const Vector3i voxel_position(5, 5, 5);
+	const Vector3 voxel_center = Vector3(voxel_position) + Vector3(0.5, 0.5, 0.5);
+	const uint32_t collision_mask = 0xffffffff;
+
+	VoxelData data;
+	set_single_voxel(data, voxel_position, 1, VoxelBuffer::CHANNEL_COLOR);
+
+	const Basis rotation(Vector3(1, 2, 3).normalized(), 0.7);
+
+	FixedArray<Transform3D, 4> transforms;
+	transforms[0] = Transform3D();
+	// Uniform scale
+	transforms[1] = Transform3D(Basis::from_scale(Vector3(2, 2, 2)), Vector3(10, -20, 30));
+	// Different scale on each axis of the terrain
+	transforms[2] = Transform3D(rotation * Basis::from_scale(Vector3(0.5, 2, 3)), Vector3(10, -20, 30));
+	// Mirrored
+	transforms[3] = Transform3D(rotation * Basis::from_scale(Vector3(2, -2, 2)), Vector3(10, -20, 30));
+
+	for (unsigned int transform_index = 0; transform_index < transforms.size(); ++transform_index) {
+		const Transform3D to_world = transforms[transform_index];
+
+		for (unsigned int side = 0; side < 6; ++side) {
+			const unsigned int axis = side / 2;
+			Vector3i side_normal;
+			side_normal[axis] = (side % 2) == 0 ? -1 : 1;
+
+			Vector3 tangent0;
+			Vector3 tangent1;
+			tangent0[(axis + 1) % 3] = 1;
+			tangent1[(axis + 2) % 3] = 1;
+
+			// Hits the side at an angle
+			const Vector3 target_local = voxel_center + Vector3(side_normal) * 0.5 + tangent0 * 0.1 + tangent1 * 0.2;
+			const Vector3 origin_local = target_local + Vector3(side_normal) * 2.2 + tangent0 * 0.6 - tangent1 * 0.4;
+
+			const Vector3 origin_world = to_world.xform(origin_local);
+			const Vector3 target_world = to_world.xform(target_local);
+			const float expected_distance = origin_world.distance_to(target_world);
+			const Vector3 dir_world = (target_world - origin_world).normalized();
+
+			Ref<VoxelRaycastResult> hit = raycast_generic_world(
+					data, mesher, to_world, origin_world, dir_world, expected_distance * 2.f, collision_mask, 0, true
+			);
+
+			ZN_TEST_ASSERT(hit.is_valid());
+			ZN_TEST_ASSERT(hit->position == voxel_position);
+			ZN_TEST_ASSERT(hit->previous_position == voxel_position + side_normal);
+			ZN_TEST_ASSERT(Math::abs(hit->distance_along_ray - expected_distance) < 0.001f);
+
+			// The axes of these terrains stay perpendicular, so the normal is along the transformed axis
+			const Vector3 expected_normal = to_world.basis.xform(Vector3(side_normal)).normalized();
+			ZN_TEST_ASSERT(hit->normal.distance_to(expected_normal) < 0.001f);
+		}
+	}
+
+	// The voxel containing the origin of the ray is not tested, so a ray leaving it does not hit it
+	{
+		Ref<VoxelRaycastResult> hit = raycast_generic_world(
+				data, mesher, Transform3D(), voxel_center, Vector3(0, -1, 0), 10.f, collision_mask, 0, true
+		);
+		ZN_TEST_ASSERT(hit.is_null());
 	}
 }
 
