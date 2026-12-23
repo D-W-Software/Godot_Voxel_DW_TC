@@ -39,6 +39,7 @@
 #include "voxel/test_voxel_light.h"
 #include "voxel/test_voxel_lod_terrain_loading.h"
 #include "voxel/test_voxel_mesher_cubes.h"
+#include "voxel/test_voxel_terrain_mesh_requests.h"
 #include "voxel/test_voxel_terrain_saving.h"
 #include "voxel/test_voxel_terrain_visibility_range.h"
 
@@ -139,6 +140,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_lod_terrain_dropped_load_stays_too_far);
 	VOXEL_TEST(test_voxel_lod_terrain_dropped_generation);
 	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);
+	VOXEL_TEST(test_voxel_terrain_older_mesh_result_is_ignored);
+	VOXEL_TEST(test_voxel_terrain_older_mesh_result_does_not_validate_collision);
+	VOXEL_TEST(test_voxel_terrain_edits_share_mesh_task);
+	VOXEL_TEST(test_voxel_terrain_replaced_block_is_meshed_again);
+	VOXEL_TEST(test_voxel_terrain_dropped_mesh_task_with_later_edits);
+	VOXEL_TEST(test_voxel_terrain_mesh_after_reload);
 	VOXEL_TEST(test_voxel_mesh_block_visibility_range);
 	VOXEL_TEST(test_voxel_terrain_older_save_completes_before_reload);
 	VOXEL_TEST(test_voxel_terrain_older_save_does_not_overwrite_newer);
