@@ -127,6 +127,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_terrain_older_save_does_not_overwrite_newer);
 	VOXEL_TEST(test_voxel_terrain_reload_block_saved_while_loaded);
 	VOXEL_TEST(test_voxel_terrain_failed_save_keeps_edit);
+	VOXEL_TEST(test_voxel_terrain_reload_while_saving_with_light);
 	VOXEL_TEST(test_encode_weights_packed_u16);
 	VOXEL_TEST(test_copy_3d_region_zxy);
 	VOXEL_TEST(test_voxel_graph_invalid_connection);

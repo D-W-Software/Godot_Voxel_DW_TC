@@ -99,6 +99,7 @@
 				Returns true if the area has been processed by meshing. It does not mean the area actually contains a mesh.
 				Returns false if the area has not been processed by meshing (therefore it is unknown whethere there should be a mesh here or not).
 				When streaming terrain, this can be used to determine if an area has fully "loaded", in case the game relies meshes or mesh colliders.
+				Also returns false for mesh blocks that no viewer needs anymore, and for mesh blocks whose collision is not available yet because a viewer requiring collisions just came into range. The second case does not emit [signal mesh_block_exited] or [signal mesh_block_entered] if other viewers kept the block loaded.
 			</description>
 		</method>
 		<method name="save_block">
@@ -233,8 +234,8 @@
 		<signal name="mesh_block_exited">
 			<param index="0" name="position" type="Vector3i" />
 			<description>
-				Emitted when a mesh block gets unloaded. It is the counterpart of [signal mesh_block_entered].
-				When viewers move away, a mesh block is hidden (and its collision disabled) right away, but freed a little at a time under the main-thread time budget, so this can come a few frames later. A block that comes back into view before that is not unloaded, and gets neither this signal nor a new [signal mesh_block_entered].
+				Emitted when a mesh block that received [signal mesh_block_entered] is no longer needed by any viewer. It is the counterpart of [signal mesh_block_entered].
+				This is emitted in the same frame as the terrain finds that the last viewer left. From then on, the block is hidden, its collision is disabled, its instances (see [VoxelInstancer]) are removed and [method is_area_meshed] returns [code]false[/code]. Its memory is freed a little at a time over the following frames. A block that comes back into view, even before it is freed, gets a new [signal mesh_block_entered] once it is meshed again.
 			</description>
 		</signal>
 	</signals>

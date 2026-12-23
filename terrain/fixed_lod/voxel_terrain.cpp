@@ -621,6 +621,20 @@ bool VoxelTerrain::is_light_enabled() const {
 	return _light_enabled;
 }
 
+// Lighting tasks can write the light channel of blocks they started with even after these blocks were unloaded, or
+// after lighting was turned off. Shared blocks must not be copied with their light meanwhile.
+bool VoxelTerrain::may_light_be_written() const {
+	if (_light_enabled) {
+		return true;
+	}
+	for (const LightRunningTask &task : _light_tasks) {
+		if (!task.output->finished) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // Fork patch: occlusion culling
 
 void VoxelTerrain::set_occlusion_culling_enabled(bool enable) {
@@ -1330,6 +1344,10 @@ void VoxelTerrain::view_mesh_block(Vector3i bpos, bool mesh_flag, bool collision
 		block->mesh_viewers.add();
 	}
 	if (collision_flag) {
+		if (block->collision_viewers.get() == 0 && _generate_collisions && !block->is_collision_enabled()) {
+			// Fork patch: not usable until the next mesh update
+			block->is_collision_outdated = true;
+		}
 		block->collision_viewers.add();
 	}
 
@@ -1361,6 +1379,13 @@ void VoxelTerrain::unview_mesh_block(Vector3i bpos, bool mesh_flag, bool collisi
 			// Mesh no longer required
 			block->set_visible(false);
 			queue = true;
+#ifdef VOXEL_ENABLE_INSTANCER
+			// Instances go with the visual mesh
+			if (_instancer != nullptr) {
+				_instancer->on_mesh_block_exit(bpos, 0);
+			}
+#endif
+			block->is_instancer_exited = true;
 		}
 	}
 
@@ -1369,14 +1394,32 @@ void VoxelTerrain::unview_mesh_block(Vector3i bpos, bool mesh_flag, bool collisi
 		if (block->collision_viewers.get() == 0) {
 			// Collision no longer required
 			block->set_collision_enabled(false);
+			block->is_collision_outdated = false;
 			queue = true;
 		}
+	}
+
+	// It's possible the block was added as the viewer moved, but did not have the time to receive its first mesh update
+	if (block->is_loaded && block->mesh_viewers.get() == 0 && block->collision_viewers.get() == 0) {
+		// If it is viewed again before it is freed, it has to be meshed again to count as loaded
+		block->is_loaded = false;
+		_mesh_blocks_exited_signals.push_back(bpos);
 	}
 
 	if (queue && !block->is_in_unload_queue) {
 		block->is_in_unload_queue = true;
 		_mesh_blocks_to_unload.push_back(bpos);
 	}
+}
+
+// Fork patch
+void VoxelTerrain::emit_queued_mesh_block_exited_signals() {
+	// Not using iterators, in case a handler leads to more blocks being added
+	for (unsigned int i = 0; i < _mesh_blocks_exited_signals.size(); ++i) {
+		const Vector3i bpos = _mesh_blocks_exited_signals[i];
+		emit_mesh_block_exited(bpos);
+	}
+	_mesh_blocks_exited_signals.clear();
 }
 
 // Fork patch
@@ -1388,7 +1431,7 @@ void VoxelTerrain::process_queued_unloads() {
 		return;
 	}
 
-	// A sixteenth of the main-thread budget (0.5 ms by default). At least one item is processed per frame.
+	// A sixteenth of the main-thread budget (0.5 ms by default). At least one signal is emitted per frame.
 	const uint64_t budget_usec = VoxelEngine::get_singleton().get_main_thread_time_budget_usec() / 16;
 	ProfilingClock clock;
 
@@ -1408,8 +1451,14 @@ void VoxelTerrain::process_queued_unloads() {
 		_data_blocks_unloaded_signals_begin = 0;
 	}
 
-	while (_mesh_blocks_to_unload_begin < _mesh_blocks_to_unload.size() &&
-		   clock.get_elapsed_microseconds() < budget_usec) {
+	// Mesh blocks get what the signals left of the budget. Whatever is left, a part of the backlog (at least one block)
+	// is processed each frame, so the queue drains even if the budget is 0 or if signal handlers are slow.
+	const unsigned int backlog_divider = 64;
+	const unsigned int min_count = (_mesh_blocks_to_unload.size() - _mesh_blocks_to_unload_begin) / backlog_divider + 1;
+
+	for (unsigned int count = 0; _mesh_blocks_to_unload_begin < _mesh_blocks_to_unload.size() &&
+		 (count < min_count || clock.get_elapsed_microseconds() < budget_usec);
+		 ++count) {
 		const Vector3i bpos = _mesh_blocks_to_unload[_mesh_blocks_to_unload_begin];
 		++_mesh_blocks_to_unload_begin;
 
@@ -1444,24 +1493,12 @@ void VoxelTerrain::flush_queued_data_block_unloaded(Vector3i bpos) {
 }
 
 void VoxelTerrain::unload_mesh_block(Vector3i bpos) {
-	bool was_loaded = false;
 	// Fork patch: if the block is in `_blocks_pending_update`, `process_meshing` skips its entry (it was a linear
-	// search and removal here).
-	_mesh_map.remove_block(bpos, [&was_loaded](const VoxelMeshBlockVT &block) { was_loaded = block.is_loaded; });
+	// search and removal here). `unview_mesh_block` already told the instancer and queued `mesh_block_exited`.
+	_mesh_map.remove_block(bpos, [](const VoxelMeshBlockVT &block) {});
 	// Fork patch: occlusion culling
 	if (_occlusion_culling_enabled && !_occlusion_culling_dirty) {
 		_occlusion_culling_grid.remove_block(bpos);
-	}
-
-#ifdef VOXEL_ENABLE_INSTANCER
-	if (_instancer != nullptr) {
-		_instancer->on_mesh_block_exit(bpos, 0);
-	}
-#endif
-
-	// It's possible the block was added as the viewer moved, but did not have the time to receive its first mesh update
-	if (was_loaded) {
-		emit_mesh_block_exited(bpos);
 	}
 }
 
@@ -1579,8 +1616,9 @@ void VoxelTerrain::set_instancer(VoxelInstancer *instancer) {
 #endif
 
 void VoxelTerrain::get_meshed_block_positions(StdVector<Vector3i> &out_positions) const {
-	_mesh_map.for_each_block([&out_positions](const VoxelMeshBlock &mesh_block) {
-		if (mesh_block.has_mesh()) {
+	_mesh_map.for_each_block([&out_positions](const VoxelMeshBlockVT &mesh_block) {
+		// Fork patch: blocks without mesh viewers are hidden, their mesh only waits to be freed
+		if (mesh_block.has_mesh() && mesh_block.mesh_viewers.get() > 0) {
 			out_positions.push_back(mesh_block.position);
 		}
 	});
@@ -1755,7 +1793,10 @@ void VoxelTerrain::clear_mesh_map() {
 	if (_instancer != nullptr) {
 		VoxelInstancer &instancer = *_instancer;
 		_mesh_map.for_each_block([&instancer, this](VoxelMeshBlockVT &block) { //
-			instancer.on_mesh_block_exit(block.position, 0);
+			// Fork patch: otherwise the instancer was already told
+			if (block.mesh_viewers.get() > 0) {
+				instancer.on_mesh_block_exit(block.position, 0);
+			}
 			if (block.is_loaded) {
 				emit_mesh_block_exited(block.position);
 			}
@@ -2095,7 +2136,14 @@ void VoxelTerrain::send_data_load_requests() {
 				std::shared_ptr<VoxelBuffer> voxel_data =
 						make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
 				// Duplicating to make sure the saving version doesn't get altered by possible upcoming modifications.
-				saving_block_it->second.voxels->copy_to(*voxel_data, true);
+				const VoxelBuffer &saving_voxels = *saving_block_it->second.voxels;
+				if (may_light_be_written()) {
+					// Fork patch: a lighting task may still be writing the light of the unloaded block. The copy is lit
+					// again once loaded, like any other block.
+					light::copy_without_light(saving_voxels, *voxel_data);
+				} else {
+					saving_voxels.copy_to(*voxel_data, true);
+				}
 				_quick_reloading_blocks.push_back(QuickReloadingBlock{ voxel_data, block_pos });
 				// Don't erase it just yet, we may only do this once we know it is saved
 				// _saving_blocks.erase(saving_block_it);
@@ -2141,7 +2189,7 @@ void VoxelTerrain::consume_block_data_save_requests(
 			ZN_PRINT_VERBOSE(format("Requesting save of block {}", b.position));
 
 			std::shared_ptr<VoxelBuffer> voxels = b.voxels;
-			if (_light_enabled && voxels != nullptr) {
+			if (voxels != nullptr && may_light_be_written()) {
 				// Fork patch: light is recomputed on load, not saved. Save a copy without it (the light channel may
 				// be written by the lighting task meanwhile, so it is not read here).
 				std::shared_ptr<VoxelBuffer> copy = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
@@ -2544,11 +2592,6 @@ void VoxelTerrain::process_viewers() {
 		}
 	}
 
-	// Fork patch: counted in `time_detect_required_blocks`, since it is the rest of the viewer box changes
-	process_queued_unloads();
-
-	_stats.time_detect_required_blocks = profiling_clock.restart();
-
 	// We no longer need unpaired viewers.
 	for (size_t i = 0; i < unpaired_viewer_indexes.size(); ++i) {
 		// Iterating backward so indexes of paired viewers that need removal will not change because of the removal
@@ -2558,6 +2601,13 @@ void VoxelTerrain::process_viewers() {
 		_paired_viewers[vi] = _paired_viewers.back();
 		_paired_viewers.pop_back();
 	}
+
+	// Fork patch: counted in `time_detect_required_blocks`, since it is the rest of the viewer box changes. Done once
+	// viewers are no longer iterated, because signal handlers can change them (by resetting the terrain for example).
+	emit_queued_mesh_block_exited_signals();
+	process_queued_unloads();
+
+	_stats.time_detect_required_blocks = profiling_clock.restart();
 
 	// It's possible the user didn't set a stream yet, or it is turned off
 	if (can_load_blocks) {
@@ -2952,6 +3002,11 @@ void VoxelTerrain::process_meshing() {
 		if (mesh_block == nullptr || !mesh_block->is_in_update_list) {
 			continue;
 		}
+		// Fork patch: waiting to be freed. It is scheduled again if it is viewed again.
+		if (mesh_block->mesh_viewers.get() == 0 && mesh_block->collision_viewers.get() == 0) {
+			mesh_block->is_in_update_list = false;
+			continue;
+		}
 
 		// Pad by 1 because meshing requires neighbors
 		const Box3i data_box =
@@ -3032,6 +3087,12 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 		return;
 	}
 
+	// Fork patch: the block is waiting to be freed
+	if (block->mesh_viewers.get() == 0 && block->collision_viewers.get() == 0) {
+		++_stats.dropped_block_meshs;
+		return;
+	}
+
 	if (ob.type == VoxelEngine::BlockMeshOutput::TYPE_DROPPED) {
 		// That block is loaded, but its meshing request was dropped.
 		// TODO Not sure what to do in this case, the code sending update queries has to be tweaked
@@ -3055,7 +3116,8 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 	Ref<ArrayMesh> mesh;
 	Ref<Mesh> shadow_occluder_mesh;
 	StdVector<uint16_t> material_indices;
-	if (ob.visual_was_required) {
+	// Fork patch: mesh viewers may have left since the update was requested
+	if (ob.visual_was_required && block->mesh_viewers.get() > 0) {
 		if (ob.has_mesh_resource) {
 			// The mesh was already built as part of the threaded task
 			mesh = ob.mesh;
@@ -3083,7 +3145,7 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 		}
 	}
 
-	if (mesh.is_null() && block->has_mesh()) {
+	if (mesh.is_null() && block->has_mesh() && !block->is_instancer_exited) {
 		// No surface anymore in this block
 #ifdef VOXEL_ENABLE_INSTANCER
 		if (_instancer != nullptr) {
@@ -3091,7 +3153,8 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 		}
 #endif
 	}
-	if (ob.surfaces.surfaces.size() > 0 && mesh.is_valid() && !block->has_mesh()) {
+	if (ob.surfaces.surfaces.size() > 0 && mesh.is_valid() && (!block->has_mesh() || block->is_instancer_exited)) {
+		block->is_instancer_exited = false;
 		// TODO The mesh could come from an edited region!
 		// We would have to know if specific voxels got edited, or different from the generator
 		// TODO Support multi-surfaces in VoxelInstancer
@@ -3158,6 +3221,7 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 	// Fork patch: occlusion culling may keep the block hidden
 	update_mesh_block_visibility(*block);
 	block->set_collision_enabled(gen_collisions);
+	block->is_collision_outdated = false;
 	block->set_parent_visible(is_visible());
 	block->set_parent_transform(get_global_transform());
 	// TODO We don't set MESH_UP_TO_DATE anywhere, but it seems to work?
@@ -3226,7 +3290,7 @@ bool VoxelTerrain::is_area_meshed(const Box3i &box_in_voxels) const {
 	const Box3i mesh_box = box_in_voxels.downscaled(get_mesh_block_size());
 	return mesh_box.all_cells_match([this](Vector3i bpos) {
 		const VoxelMeshBlockVT *block = _mesh_map.get_block(bpos);
-		return block != nullptr && block->is_loaded;
+		return block != nullptr && block->is_loaded && !block->is_collision_outdated;
 	});
 }
 

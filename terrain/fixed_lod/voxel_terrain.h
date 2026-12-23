@@ -113,6 +113,7 @@ public:
 	// Fork patch: block light and sky light, computed on voxel threads (see storage/voxel_light.h).
 	void set_light_enabled(bool enable);
 	bool is_light_enabled() const;
+	bool may_light_be_written() const;
 
 	// Fork patch: hides mesh blocks the camera cannot see through open space (see mesh_block_visibility.h).
 	void set_occlusion_culling_enabled(bool enable);
@@ -272,6 +273,7 @@ private:
 	void unload_mesh_block(Vector3i bpos);
 	// Fork patch: unloads queued by viewer box changes, processed under a time budget
 	void process_queued_unloads();
+	void emit_queued_mesh_block_exited_signals();
 	void flush_queued_data_block_unloaded(Vector3i bpos);
 	// void make_data_block_dirty(Vector3i bpos);
 	void try_schedule_mesh_update(VoxelMeshBlockVT &block);
@@ -405,6 +407,9 @@ private:
 	// away, and their mesh, collider and block are freed from here, unless they are viewed again first.
 	StdVector<Vector3i> _mesh_blocks_to_unload;
 	unsigned int _mesh_blocks_to_unload_begin = 0;
+	// Loaded mesh blocks that lost their last viewer in the current update of viewers. `mesh_block_exited` is emitted
+	// at the end of that update, because handlers could change what it iterates.
+	StdVector<Vector3i> _mesh_blocks_exited_signals;
 	// Data blocks unloaded whose `block_unloaded` signal is not emitted yet. The set holds the positions still due, so
 	// a block loaded again first gets its `block_unloaded` before its `block_loaded`.
 	StdVector<Vector3i> _data_blocks_unloaded_signals;
