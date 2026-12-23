@@ -217,6 +217,10 @@ gh run download <run-id> -R D-W-Software/Godot_Voxel_DW_TC -n libvoxel
 
 `linux.yml` and `windows.yml` build a whole Godot with the voxel module, against the newest stable Godot.
 
+The steps that download something run it through `.github/actions/retry.sh`: up to three tries, 15 seconds apart, and
+the step still fails if all of them fail (`apt-get` uses its own retries, and the `actions/*` actions have theirs). The
+builds of a matrix do not cancel each other when one fails (`fail-fast: false`).
+
 ## Merging an upstream release
 
 ```sh
