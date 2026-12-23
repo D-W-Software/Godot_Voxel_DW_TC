@@ -809,11 +809,15 @@ MeshData parse_arrays(
 	}
 
 	Span<const TexAttrib> tex_attribs;
-	if (use_tex_attribs && surface_arrays.size() >= Mesh::ARRAY_CUSTOM1) {
+	// Fork patch: other meshers can store something else in this attribute, or nothing
+	if (use_tex_attribs && surface_arrays.size() > Mesh::ARRAY_CUSTOM1 &&
+		surface_arrays[Mesh::ARRAY_CUSTOM1].get_type() == Variant::PACKED_FLOAT32_ARRAY) {
 		const PackedFloat32Array src_vertex_data = surface_arrays[Mesh::ARRAY_CUSTOM1];
-		tex_attribs = to_span(src_vertex_data).reinterpret_cast_to<const TexAttrib>();
-		if (vertex_range_end > 0) {
-			tex_attribs = tex_attribs.sub(0, vertex_range_end);
+		if (src_vertex_data.size() == vertices_pa.size() * 2) {
+			tex_attribs = to_span(src_vertex_data).reinterpret_cast_to<const TexAttrib>();
+			if (vertex_range_end > 0) {
+				tex_attribs = tex_attribs.sub(0, vertex_range_end);
+			}
 		}
 	}
 

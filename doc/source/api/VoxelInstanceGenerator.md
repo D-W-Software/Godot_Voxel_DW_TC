@@ -224,7 +224,7 @@ This only works when [voxel_texture_filter_enabled](VoxelInstanceGenerator.md#i_
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_voxel_texture_filter_enabled"></span> **voxel_texture_filter_enabled** = false
 
-When true, enables filtering of instances based on voxel texture indices. See [voxel_texture_filter_array](VoxelInstanceGenerator.md#i_voxel_texture_filter_array).
+When true, enables filtering of instances based on voxel texture indices. See [voxel_texture_filter_array](VoxelInstanceGenerator.md#i_voxel_texture_filter_array). If the mesh does not have these indices (for example because another mesher is used, even if it has other data in the same vertex attribute), no instances are generated.
 
 ### [float](https://docs.godotengine.org/en/stable/classes/class_float.html)<span id="i_voxel_texture_filter_threshold"></span> **voxel_texture_filter_threshold** = 0.5
 
