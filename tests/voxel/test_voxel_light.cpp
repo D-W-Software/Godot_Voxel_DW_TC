@@ -13,6 +13,7 @@
 #include "../../util/memory/memory.h"
 #include "../../util/string/format.h"
 #include "../../util/testing/test_macros.h"
+#include <algorithm>
 
 namespace zylann::voxel::tests {
 
@@ -69,6 +70,8 @@ struct TestWorld {
 	light::LightTable table = make_test_light_table();
 	StdVector<std::pair<Vector3i, std::shared_ptr<VoxelBuffer>>> blocks;
 	TestSurfaceHint *surface_hint = nullptr;
+	// Blocks the last relight reported as changed
+	StdVector<Vector3i> changed_blocks;
 
 	int block_size() const {
 		return data.get_block_size();
@@ -92,7 +95,7 @@ struct TestWorld {
 	void relight(Box3i box) {
 		int min_y = 0;
 		ZN_TEST_ASSERT(light::get_min_loaded_block_y(data, min_y));
-		StdVector<Vector3i> changed_blocks;
+		changed_blocks.clear();
 		light::relight_box(data, box, table, min_y, changed_blocks, nullptr, surface_hint);
 	}
 
@@ -138,6 +141,34 @@ struct TestWorld {
 
 	uint8_t block(Vector3i pos) const {
 		return light::get_block(get_light(pos));
+	}
+
+	StdVector<uint8_t> get_block_light(const VoxelBuffer &buffer) const {
+		StdVector<uint8_t> levels;
+		Box3i(Vector3i(), buffer.get_size()).for_each_cell([&levels, &buffer](Vector3i pos) {
+			levels.push_back(buffer.get_voxel(pos, light::CHANNEL));
+		});
+		return levels;
+	}
+
+	// Edits a voxel and checks that the blocks reported as changed are exactly those whose light is different.
+	// Returns how many there are.
+	unsigned int edit_and_check_changed_blocks(Vector3i pos, int type) {
+		StdVector<StdVector<uint8_t>> light_before;
+		for (const auto &p : blocks) {
+			light_before.push_back(get_block_light(*p.second));
+		}
+		edit(pos, type);
+		unsigned int count = 0;
+		for (unsigned int i = 0; i < blocks.size(); ++i) {
+			const bool changed = get_block_light(*blocks[i].second) != light_before[i];
+			const bool reported =
+					std::find(changed_blocks.begin(), changed_blocks.end(), blocks[i].first) != changed_blocks.end();
+			ZN_TEST_ASSERT_V(changed == reported, 0);
+			count += changed ? 1 : 0;
+		}
+		ZN_TEST_ASSERT_V(changed_blocks.size() == count, 0);
+		return count;
 	}
 
 	// Computes light from scratch by relaxation and checks every loaded voxel against it.
@@ -365,6 +396,32 @@ void test_voxel_light_remove_source() {
 
 	world.edit(torch_b, STONE);
 	Box3i(0, 0, 0, 32, 32, 32).for_each_cell([&world](Vector3i pos) { ZN_TEST_ASSERT(world.block(pos) == 0); });
+	world.check_against_reference();
+}
+
+void test_voxel_light_changed_blocks() {
+	TestWorld world;
+	make_2x2x2_world(world, AIR);
+	make_room(world, Vector3i(2, 2, 2), Vector3i(29, 29, 29));
+	const Vector3i torch(12, 12, 12);
+	world.set_type(torch, TORCH);
+	light_2x2x2_world(world);
+	ZN_TEST_ASSERT(world.block(Vector3i(16, 16, 16)) > 0);
+
+	// A stone beside the torch only shades the voxels straight behind it, in two blocks. Light in the other blocks
+	// comes back the same.
+	const Vector3i beside = torch + Vector3i(1, 0, 0);
+	ZN_TEST_ASSERT(world.edit_and_check_changed_blocks(beside, STONE) == 2);
+	world.check_against_reference();
+	ZN_TEST_ASSERT(world.edit_and_check_changed_blocks(beside, AIR) == 2);
+	world.check_against_reference();
+
+	// Relighting the torch without a change removes its light and adds it again, in all blocks
+	ZN_TEST_ASSERT(world.edit_and_check_changed_blocks(torch, TORCH) == 0);
+	world.check_against_reference();
+
+	// Removing the torch changes them all
+	ZN_TEST_ASSERT(world.edit_and_check_changed_blocks(torch, AIR) == 8);
 	world.check_against_reference();
 }
 

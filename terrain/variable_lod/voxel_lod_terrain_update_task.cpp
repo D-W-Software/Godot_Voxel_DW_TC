@@ -268,6 +268,51 @@ void apply_block_data_requests_as_empty(
 	}
 }
 
+// Fork patch: forgets loading blocks whose task was dropped, so octrees can request them again.
+// Blocks that would be dropped again are kept until a viewer gets closer, otherwise they would be requested repeatedly.
+void forget_dropped_loading_blocks(
+		VoxelLodTerrainUpdateData::State &state,
+		const VoxelData &data,
+		const std::shared_ptr<PriorityDependency::ViewersData> &shared_viewers_data,
+		const Transform3D &volume_transform,
+		const VoxelLodTerrainUpdateData::Settings &settings
+) {
+	const unsigned int lod_count = data.get_lod_count();
+	const int data_block_size = data.get_block_size();
+	const int octree_size_po2 = settings.mesh_block_size_po2 + lod_count - 1;
+	// Octrees also need blocks around them
+	const Box3i octrees_box = state.octree_streaming.last_octree_region_box.padded(1);
+
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+		const int octree_size_in_blocks_po2 = octree_size_po2 - data.get_block_size_po2() - lod_index;
+
+		MutexLock mlock(lod.loading_blocks_mutex);
+
+		unordered_remove_if(lod.dropped_loading_blocks, [&](const Vector3i bpos) {
+			if (octrees_box.contains(bpos >> octree_size_in_blocks_po2)) {
+				PriorityDependency dependency;
+				init_sparse_octree_priority_dependency(
+						dependency,
+						bpos,
+						lod_index,
+						data_block_size,
+						shared_viewers_data,
+						volume_transform,
+						settings.lod_distance
+				);
+				float viewer_distance_squared = 0.f;
+				dependency.evaluate(lod_index, constants::TASK_PRIORITY_LOAD_BAND2, &viewer_distance_squared);
+				if (viewer_distance_squared > dependency.drop_distance_squared) {
+					return false;
+				}
+			}
+			lod.loading_blocks.erase(bpos);
+			return true;
+		});
+	}
+}
+
 void request_voxel_block_save(
 		const VolumeID volume_id,
 		const std::shared_ptr<VoxelBuffer> &voxels,
@@ -946,6 +991,7 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 
 	profiling_clock.restart();
 	if (settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
+		forget_dropped_loading_blocks(state, data, _shared_viewers_data, _volume_transform, settings);
 		process_octree_streaming(
 				state,
 				data,

@@ -27,6 +27,7 @@ Type                                                                            
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)                                | [light_opacity](#i_light_opacity)            | 15                                         
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)                              | [lod_skirts_enabled](#i_lod_skirts_enabled)  | true                                       
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)                              | [random_tickable](#i_random_tickable)        | false                                      
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)                                | [shader_data](#i_shader_data)                | 0                                          
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)                                | [tags_mask](#i_tags_mask)                    | 1                                          
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)                                | [transparency_index](#i_transparency_index)  | 0                                          
 <p></p>
@@ -76,7 +77,7 @@ Color of the model. It will be used to modulate its color when built into a voxe
 
 Group used to connect textures between neighbor voxels: voxels whose models have the same group count as joined. 0 means the model has no group and never connects. Negative values are replaced by 0.
 
-Only sides made of a single quad covering the whole face of the voxel, with UVs aligned to the axes of the face, can connect. For example, the top and lateral sides of a [VoxelBlockyModelCube](VoxelBlockyModelCube.md) lower than one voxel cannot. Fluid models never connect.
+Only sides made of a single quad covering the whole face of the voxel, with UVs aligned to the axes of the face, can connect. If several surfaces of the mesh have geometry on the same side, such as a base and an overlay, each of them must be such a quad, and their textures must have the same right and up directions. Otherwise the whole side keeps its regular tiles. For example, the top and lateral sides of a [VoxelBlockyModelCube](VoxelBlockyModelCube.md) lower than one voxel cannot. Fluid models never connect.
 
 [VoxelMesherBlocky](VoxelMesherBlocky.md) draws each quarter of such a side with the tile matching the neighbors around it (see [connect_uv_offsets](VoxelBlockyModel.md#i_connect_uv_offsets)). Shading and collision do not change. Sides cut by a neighbor (see [VoxelBlockyModelMesh.side_cutout_enabled](VoxelBlockyModelMesh.md#i_side_cutout_enabled)) and LOD skirts keep the regular tile.
 
@@ -95,6 +96,8 @@ There are always 4 offsets. Setting a different number of them prints an error a
 - 3: joined all round
 
 Left, right, up and down are relative to the texture: right is where U increases, up is where V decreases. Offsets have no effect if [connect_group](VoxelBlockyModel.md#i_connect_group) is 0.
+
+All surfaces of a side get the same offsets, each added to its own UVs. So if a model has several surfaces, such as a base and an overlay, their tiles must be laid out the same way in the texture of each surface.
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_culls_neighbors"></span> **culls_neighbors** = true
 
@@ -117,6 +120,10 @@ You may turn this off if the model is transparent, as the skirt would become vis
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_random_tickable"></span> **random_tickable** = false
 
 If enabled, voxels having this ID in the TYPE channel will be used by [VoxelToolTerrain.run_blocky_random_tick](VoxelToolTerrain.md#i_run_blocky_random_tick).
+
+### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_shader_data"></span> **shader_data** = 0
+
+Number from 0 to 65535 that shaders can read, when [VoxelMesherBlocky.shader_data_enabled](VoxelMesherBlocky.md#i_shader_data_enabled) is on. Its meaning is up to the project, for example a kind of effect. Values out of range are clamped. The library must be baked again after changing it.
 
 ### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_tags_mask"></span> **tags_mask** = 1
 
@@ -158,4 +165,4 @@ Enables or disables mesh-based collision on a specific surface. It allows a mode
 
 Gets the 90-degree rotation ID that will be applied to the model when the library is baked. This is a number representing one of 24 possible 90-degree rotations. You can also use [rotate_90](VoxelBlockyModel.md#i_rotate_90).
 
-_Generated on Dec 22, 2026_
+_Generated on Dec 23, 2026_

@@ -176,6 +176,7 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 	while (!data.stop) {
 		bool is_running_serial_task = false;
 		bool task_queue_was_empty = false;
+		bool staged_tasks_checked = false;
 		{
 			ZN_PROFILE_SCOPE_NAMED("Task pickup");
 
@@ -208,6 +209,7 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 					append_array(_tasks, _staged_tasks);
 					_staged_tasks.clear();
 					_staged_tasks_mutex.unlock();
+					staged_tasks_checked = true;
 				}
 
 				// Pick best tasks from the prioritized queue
@@ -303,7 +305,13 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 		// print_line(String("Processing {0} tasks").format(varray(tasks.size())));
 
 		if (tasks.empty()) {
-			if (task_queue_was_empty) {
+			if (!staged_tasks_checked) {
+				// Another thread was using the staging queue, so there may be tasks in it. The semaphore may already
+				// have been decremented for them, so waiting for it could leave them without a thread. Retry after a
+				// very short time instead.
+				Thread::sleep_usec(1000);
+
+			} else if (task_queue_was_empty) {
 				// The task queue is empty, will wait until more tasks are posted.
 				// If a task is posted between the moment we last checked the queue and now,
 				// the semaphore will have one count to decrement and we'll not stop here.

@@ -175,7 +175,7 @@ struct ClearOnExit {
 // #define CLEAR_ON_EXIT(container) ClearOnExit<decltype(container)> clear_on_exit_##__LINE__;
 
 // Tells if at least `size` bytes are left to read. `MemoryReader` does not check that itself.
-inline bool can_read(const MemoryReader &mr, const size_t size) {
+inline bool can_read(const MemoryReader &mr, const uint64_t size) {
 	return mr.pos <= mr.data.size() && size <= mr.data.size() - mr.pos;
 }
 
@@ -411,6 +411,9 @@ SerializeResult serialize(const VoxelBuffer &voxel_buffer) {
 
 namespace legacy {
 
+// Version and size of the block
+const unsigned int BLOCK_HEADER_SIZE = sizeof(uint8_t) + 3 * sizeof(uint16_t);
+
 bool migrate_v3_to_v4(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 	// In v3, metadata was always a Godot Variant. In v4, metadata uses an independent format.
 
@@ -418,20 +421,21 @@ bool migrate_v3_to_v4(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 
 	// Constants used at the time of this version
 	const unsigned int channel_count = 8;
-	const unsigned int no_compression = 0;
 	const unsigned int uniform_compression = 1;
 
 	MemoryReader mr(p_data, ENDIANNESS_LITTLE_ENDIAN);
 
+	ZN_ASSERT_RETURN_V_MSG(can_read(mr, BLOCK_HEADER_SIZE), false, "Unexpected end of block");
 	const uint8_t rv = mr.get_8(); // version
 	ZN_ASSERT(rv == 3);
 
 	const uint16_t size_x = mr.get_16(); // size_x
 	const uint16_t size_y = mr.get_16(); // size_y
 	const uint16_t size_z = mr.get_16(); // size_z
-	const unsigned int volume = size_x * size_y * size_z;
+	const uint64_t volume = static_cast<uint64_t>(size_x) * size_y * size_z;
 
 	for (unsigned int channel_index = 0; channel_index < channel_count; ++channel_index) {
+		ZN_ASSERT_RETURN_V_MSG(can_read(mr, sizeof(uint8_t)), false, "Unexpected end of block");
 		const uint8_t fmt = mr.get_8();
 
 		const uint8_t compression_value = fmt & 0xf;
@@ -440,15 +444,11 @@ bool migrate_v3_to_v4(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 		ZN_ASSERT_RETURN_V(compression_value < 2, false);
 		ZN_ASSERT_RETURN_V(depth_value < 4, false);
 
-		if (compression_value == no_compression) {
-			mr.pos += volume << depth_value;
-
-		} else if (compression_value == uniform_compression) {
-			mr.pos += size_t(1) << depth_value;
-		}
+		const uint64_t value_count = compression_value == uniform_compression ? 1 : volume;
+		const uint64_t channel_size = value_count << depth_value;
+		ZN_ASSERT_RETURN_V_MSG(can_read(mr, channel_size), false, "Unexpected end of block");
+		mr.pos += channel_size;
 	}
-
-	ZN_ASSERT(mr.pos <= mr.data.size());
 
 	// Copy everything up to beginning of metadata
 	dst.resize(mr.pos);
@@ -458,13 +458,27 @@ bool migrate_v3_to_v4(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 
 	// Convert metadata
 
-	const size_t total_metadata_size = mr.data.size() - mr.pos;
+	ZN_ASSERT_RETURN_V_MSG(can_read(mr, BLOCK_TRAILING_MAGIC_SIZE), false, "Unexpected end of block");
+	const size_t remaining_size = mr.data.size() - mr.pos;
 
-	if (total_metadata_size > 0) {
-		MemoryWriter mw(dst, ENDIANNESS_LITTLE_ENDIAN);
+	MemoryWriter mw(dst, ENDIANNESS_LITTLE_ENDIAN);
+
+	// Blocks without metadata only have the epilogue left
+	if (remaining_size > BLOCK_TRAILING_MAGIC_SIZE) {
+		ZN_ASSERT_RETURN_V_MSG(
+				remaining_size >= BLOCK_METADATA_HEADER_SIZE + BLOCK_TRAILING_MAGIC_SIZE,
+				false,
+				"Unexpected end of block"
+		);
+		const uint32_t src_metadata_size = mr.get_32();
+		ZN_ASSERT_RETURN_V_MSG(
+				src_metadata_size == remaining_size - BLOCK_METADATA_HEADER_SIZE - BLOCK_TRAILING_MAGIC_SIZE,
+				false,
+				"Metadata size doesn't match the size of the block"
+		);
 
 		struct L {
-			static bool convert_metadata_item(MemoryReader &mr, MemoryWriter &mw) {
+			static bool convert_metadata_item(MemoryReader &mr, StdVector<uint8_t> &dst) {
 				// Read Variant
 				Variant src_meta;
 				size_t read_length;
@@ -473,37 +487,67 @@ bool migrate_v3_to_v4(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 				ZN_ASSERT_RETURN_V(can_read(mr, read_length), false);
 				mr.pos += read_length;
 
-				// Write v4 equivalent
+				// Write v4 equivalent. Null becomes empty metadata.
 				VoxelMetadata dst_meta;
-				godot::VoxelMetadataVariant *custom = ZN_NEW(godot::VoxelMetadataVariant);
-				custom->data = src_meta;
-				dst_meta.set_custom(godot::METADATA_TYPE_VARIANT, custom);
-				mw.store_8(dst_meta.get_type());
-				const size_t ss = custom->get_serialized_size();
-				const size_t prev_size = mw.data.size();
-				mw.data.resize(mw.data.size() + ss);
-				const size_t written_size = custom->serialize(Span<uint8_t>(mw.data.data() + prev_size, ss));
-				mw.data.resize(prev_size + written_size);
+				godot::set_as_variant(dst_meta, src_meta);
+				const size_t prev_size = dst.size();
+				dst.resize(prev_size + get_metadata_size_in_bytes(dst_meta));
+				ByteSpanWithPosition bs(to_span(dst), prev_size);
+				MemoryWriterExistingBuffer mw(bs, ENDIANNESS_LITTLE_ENDIAN);
+				serialize_metadata(dst_meta, mw);
 
 				return true;
 			}
+
+			static bool convert_voxel_metadata_item(MemoryReader &mr, MemoryWriter &mw) {
+				ZN_ASSERT_RETURN_V_MSG(can_read(mr, 3 * sizeof(uint16_t)), false, "Unexpected end of v3 metadata");
+				const uint16_t pos_x = mr.get_16();
+				const uint16_t pos_y = mr.get_16();
+				const uint16_t pos_z = mr.get_16();
+
+				mw.store_16(pos_x);
+				mw.store_16(pos_y);
+				mw.store_16(pos_z);
+
+				return convert_metadata_item(mr, mw.data);
+			}
 		};
 
-		ZN_ASSERT_RETURN_V(L::convert_metadata_item(mr, mw), false);
+		// Must not read the epilogue as metadata
+		MemoryReader metadata_reader(mr.data.sub(mr.pos, src_metadata_size), ENDIANNESS_LITTLE_ENDIAN);
 
-		while (mr.pos < mr.data.size()) {
-			ZN_ASSERT_RETURN_V_MSG(can_read(mr, 3 * sizeof(uint16_t)), false, "Unexpected end of v3 metadata");
-			const uint16_t pos_x = mr.get_16();
-			const uint16_t pos_y = mr.get_16();
-			const uint16_t pos_z = mr.get_16();
+		// The size is not known yet
+		const size_t dst_header_pos = dst.size();
+		mw.store_32(0);
+		const size_t dst_metadata_pos = dst.size();
 
-			mw.store_16(pos_x);
-			mw.store_16(pos_y);
-			mw.store_16(pos_z);
-
-			ZN_ASSERT_RETURN_V(L::convert_metadata_item(mr, mw), false);
+		bool success = L::convert_metadata_item(metadata_reader, dst);
+		if (!success) {
+			dst.resize(dst_metadata_pos);
+			mw.store_8(VoxelMetadata::TYPE_EMPTY);
 		}
+		while (success && metadata_reader.pos < metadata_reader.data.size()) {
+			const size_t dst_item_pos = dst.size();
+			success = L::convert_voxel_metadata_item(metadata_reader, mw);
+			if (!success) {
+				dst.resize(dst_item_pos);
+			}
+		}
+		if (!success) {
+			// Same as in the current version: voxels are fine at this point, so keep them
+			ZN_PRINT_ERROR(
+					"Failed to migrate metadata of a voxel block. Only metadata stored before the error is kept."
+			);
+		}
+
+		const size_t dst_metadata_size = dst.size() - dst_metadata_pos;
+		ZN_ASSERT_RETURN_V(dst_metadata_size <= std::numeric_limits<uint32_t>::max(), false);
+		ByteSpanWithPosition dst_header(to_span(dst), dst_header_pos);
+		MemoryWriterExistingBuffer header_writer(dst_header, ENDIANNESS_LITTLE_ENDIAN);
+		header_writer.store_32(dst_metadata_size);
 	}
+
+	mw.store_32(BLOCK_TRAILING_MAGIC);
 
 #else
 	ZN_PRINT_ERROR("Cannot migrate block from v3 to v4, Godot Engine is required");
@@ -520,7 +564,7 @@ bool migrate_v2_to_v3(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 
 	// Constants used at the time of this version
 	const unsigned int channel_count = 8;
-	const unsigned int sdf_channel_index = 2;
+	const unsigned int sdf_channel_index = 1;
 	const unsigned int no_compression = 0;
 	const unsigned int uniform_compression = 1;
 
@@ -529,6 +573,7 @@ bool migrate_v2_to_v3(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 
 	MemoryReader mr(p_data, ENDIANNESS_LITTLE_ENDIAN);
 
+	ZN_ASSERT_RETURN_V_MSG(can_read(mr, BLOCK_HEADER_SIZE), false, "Unexpected end of block");
 	const uint8_t rv = mr.get_8(); // version
 	ZN_ASSERT(rv == 2);
 
@@ -537,9 +582,10 @@ bool migrate_v2_to_v3(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 	const unsigned short size_x = mr.get_16(); // size_x
 	const unsigned short size_y = mr.get_16(); // size_y
 	const unsigned short size_z = mr.get_16(); // size_z
-	const unsigned int volume = size_x * size_y * size_z;
+	const uint64_t volume = static_cast<uint64_t>(size_x) * size_y * size_z;
 
 	for (unsigned int channel_index = 0; channel_index < channel_count; ++channel_index) {
+		ZN_ASSERT_RETURN_V_MSG(can_read(mr, sizeof(uint8_t)), false, "Unexpected end of block");
 		const uint8_t fmt = mr.get_8();
 		const uint8_t compression_value = fmt & 0xf;
 		const uint8_t depth_value = (fmt >> 4) & 0xf;
@@ -548,6 +594,8 @@ bool migrate_v2_to_v3(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 		ZN_ASSERT_RETURN_V(depth_value < 4, false);
 
 		const unsigned int voxel_size = 1 << depth_value;
+		const uint64_t value_count = compression_value == uniform_compression ? 1 : volume;
+		ZN_ASSERT_RETURN_V_MSG(can_read(mr, value_count * voxel_size), false, "Unexpected end of block");
 
 		if (channel_index == sdf_channel_index) {
 			ByteSpanWithPosition dst2(to_span(dst), mr.pos);
@@ -556,12 +604,12 @@ bool migrate_v2_to_v3(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 			if (compression_value == no_compression) {
 				switch (depth_value) {
 					case 0:
-						for (unsigned int i = 0; i < volume; ++i) {
+						for (uint64_t i = 0; i < volume; ++i) {
 							mw.store_8(snorm_to_s8(voxel::legacy::u8_to_snorm(mr.get_8())));
 						}
 						break;
 					case 1:
-						for (unsigned int i = 0; i < volume; ++i) {
+						for (uint64_t i = 0; i < volume; ++i) {
 							mw.store_16(snorm_to_s16(voxel::legacy::u16_to_snorm(mr.get_16())));
 						}
 						break;
@@ -641,6 +689,8 @@ bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
 	const unsigned int size_x = f.get_16();
 	const unsigned int size_y = f.get_16();
 	const unsigned int size_z = f.get_16();
+	// Empty blocks are never saved
+	ERR_FAIL_COND_V(size_x == 0 || size_y == 0 || size_z == 0, false);
 
 	out_voxel_buffer.create(Vector3i(size_x, size_y, size_z));
 

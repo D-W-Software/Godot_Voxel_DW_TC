@@ -37,6 +37,35 @@
 		<member name="occlusion_enabled" type="bool" setter="set_occlusion_enabled" getter="get_occlusion_enabled" default="true">
 			Enables baked ambient occlusion. To render it, you need a material that applies vertex colors.
 		</member>
+		<member name="occlusion_in_color" type="bool" setter="set_occlusion_in_color" getter="is_occlusion_in_color" default="true">
+			If enabled, vertex colors are darkened by ambient occlusion. If disabled, they only have the color of the model and the tint (see [member tint_mode]), so a shader can apply ambient occlusion itself. It then needs [member shader_data_enabled] to get it.
+		</member>
+		<member name="shader_data_enabled" type="bool" setter="set_shader_data_enabled" getter="is_shader_data_enabled" default="false">
+			If enabled, the mesher writes data about the voxel of each vertex to the [code]CUSTOM1[/code] and [code]CUSTOM2[/code] vertex attributes, for shaders. This adds 8 bytes per vertex. [code]CUSTOM0[/code] is only used by [member light_enabled].
+			[code]CUSTOM1[/code] has the format [constant Mesh.ARRAY_CUSTOM_RGBA8_UNORM]:
+			- R: low byte of [member VoxelBlockyModel.shader_data], divided by 255
+			- G: high byte of [member VoxelBlockyModel.shader_data], divided by 255
+			- B: ambient occlusion, from 0 (black) to 1 (not darkened). This is what vertex colors are multiplied by if [member occlusion_in_color] is on. It is always 1 if [member occlusion_enabled] is off, on geometry inside a voxel (not on its sides), and on LOD skirts.
+			- A: [member VoxelBlockyModel.light_emission], divided by 15
+			[code]CUSTOM2[/code] has the format [constant Mesh.ARRAY_CUSTOM_RGBA8_SNORM]:
+			- XYZ: offset from the vertex to the center of its voxel. It is stored in steps of 1/64 voxel, and becomes an offset in voxels when multiplied by [code]127.0 / 64.0[/code]. Offsets are rounded to the nearest step, so they are exact for corners of cubes. They are clamped to 127 steps (almost 2 voxels) on each axis.
+			- W: reserved, always 0
+			To unpack them in a shader:
+			[codeblock]
+			varying flat int shader_data;
+			varying float occlusion;
+			varying flat float emission;
+
+			void vertex() {
+				shader_data = int(round(CUSTOM1.r * 255.0) + round(CUSTOM1.g * 255.0) * 256.0);
+				occlusion = CUSTOM1.b;
+				emission = CUSTOM1.a;
+				vec3 voxel_center = VERTEX + CUSTOM2.xyz * 127.0 / 64.0;
+			}
+			[/codeblock]
+			With LODs, the offset is in voxels of the LOD of the mesh, which are [code]pow(2.0, lod_index)[/code] units large: multiply the offset by that size before adding it to [code]VERTEX[/code].
+			The Compatibility renderer of Godot 4.7 and older only gives shaders the R component of these formats (G and B are 0, A is 1), so this data needs the Forward+ or Mobile renderer there. This is fixed in Godot 4.8.
+		</member>
 		<member name="shadow_occluder_negative_x" type="bool" setter="set_shadow_occluder_side" getter="get_shadow_occluder_side" default="false" experimental="">
 			When enabled, generates a quad covering the negative X side of the chunk if it is fully covered by opaque voxels, in order to force directional lights to project a shadow.
 		</member>

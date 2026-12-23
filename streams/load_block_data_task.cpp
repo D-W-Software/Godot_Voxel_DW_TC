@@ -93,6 +93,8 @@ void LoadBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 				params.block_size = _block_size;
 				params.stream_dependency = _stream_dependency;
 				params.priority_dependency = _priority_dependency;
+				// Fork patch: otherwise the task could be dropped by distance while the block is still needed
+				params.cancellation_token = _cancellation_token;
 #ifdef VOXEL_ENABLE_GPU
 				params.use_gpu = _generator_use_gpu;
 #endif
