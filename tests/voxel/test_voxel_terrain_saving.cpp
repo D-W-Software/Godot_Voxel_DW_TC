@@ -19,6 +19,7 @@
 #include <atomic>
 
 #ifdef VOXEL_ENABLE_SQLITE
+#include "../../streams/sqlite/block_location.h"
 #include "../../streams/sqlite/connection.h"
 #include "../../streams/sqlite/voxel_stream_sqlite.h"
 #include "../../util/godot/core/string.h"
@@ -307,11 +308,11 @@ void test_voxel_terrain_failed_flush_is_reported() {
 	// The block goes in the cache of the stream, but the database can't be written while another connection locks it
 	sqlite::Connection other_connection;
 	const StdString std_database_path = zylann::godot::to_std_string(database_path);
-	ZN_TEST_ASSERT(other_connection.open(std_database_path.c_str(), BlockLocation::FORMAT_STRING_CSD));
+	ZN_TEST_ASSERT(other_connection.open(std_database_path.c_str(), sqlite::BlockLocation::FORMAT_STRING_CSD));
 	ZN_TEST_ASSERT(other_connection.begin_transaction());
 	const uint8_t other_data[1] = { 42 };
 	ZN_TEST_ASSERT(other_connection.save_block(
-			BlockLocation{ Vector3i(1000, 0, 0), 0 }, Span<const uint8_t>(other_data, 1), sqlite::Connection::VOXELS
+			sqlite::BlockLocation{ Vector3i(1000, 0, 0), 0 }, Span<const uint8_t>(other_data, 1), sqlite::Connection::VOXELS
 	));
 
 	tester.edit(1);
