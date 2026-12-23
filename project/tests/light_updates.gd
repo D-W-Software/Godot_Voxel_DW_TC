@@ -1,9 +1,8 @@
 extends SceneTree
 ## Lighting regression tests (fork addition, see FORK.md): light follows library and mesher changes, edits are never
-## meshed with light that is not computed yet, edits that change no visible light mesh nothing else, meshes get the color
-## of light, light is not sent to multiplayer clients, and mesh blocks hidden by occlusion culling keep casting shadows.
-## Exits with 1 if anything is wrong.
-##   godot --headless --path project -s res://tests/light_updates.gd [-- --only=library,edit,unchanged,colored,colored_mesh,multiplayer,shadows]
+## meshed with light that is not computed yet, edits that change no visible light mesh nothing else, light is not sent to multiplayer clients, and mesh blocks hidden by
+## occlusion culling keep casting shadows. Exits with 1 if anything is wrong.
+##   godot --headless --path project -s res://tests/light_updates.gd [-- --only=library,edit,unchanged,colored,multiplayer,shadows]
 
 const AIR := 0
 const STONE := 1
@@ -45,7 +44,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	Engine.max_fps = 60
-	var only := PackedStringArray(["library", "edit", "unchanged", "colored", "colored_mesh", "multiplayer", "shadows"])
+	var only := PackedStringArray(["library", "edit", "unchanged", "colored", "multiplayer", "shadows"])
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--only="):
 			only = arg.trim_prefix("--only=").split(",")
@@ -57,7 +56,6 @@ func _run() -> void:
 		await _test_unchanged_light()
 	if only.has("colored"):
 		await _test_colored_light()
-	if only.has("colored_mesh"):
 		await _test_colored_mesh()
 	if only.has("multiplayer"):
 		await _test_multiplayer(PORT, false)

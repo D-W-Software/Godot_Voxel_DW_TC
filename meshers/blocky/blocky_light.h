@@ -64,7 +64,8 @@ struct LightSampler {
 		return colored ? COLORED_LIGHT_COMPONENTS : UNCOLORED_LIGHT_COMPONENTS;
 	}
 
-	// Levels from 0 to 15, with 8 bits for each component from the lowest bits up. So a few of them can be added at once.
+	// Levels from 0 to 15, with 8 bits for each component from the lowest bits up. So a few of them can be added at
+	// once.
 	template <unsigned int N>
 	inline uint32_t get_packed(const unsigned int voxel_index) const {
 		static_assert(N == UNCOLORED_LIGHT_COMPONENTS || N == COLORED_LIGHT_COMPONENTS);
