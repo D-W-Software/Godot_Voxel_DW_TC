@@ -34,6 +34,7 @@
 #include "voxel/test_voxel_graph.h"
 #include "voxel/test_voxel_instancer.h"
 #include "voxel/test_voxel_light.h"
+#include "voxel/test_voxel_lod_terrain_loading.h"
 #include "voxel/test_voxel_mesher_cubes.h"
 #include "voxel/test_voxel_terrain_saving.h"
 #include "voxel/test_voxel_terrain_visibility_range.h"
@@ -121,6 +122,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 #endif
 	VOXEL_TEST(test_voxel_mesher_blocky_light);
 	VOXEL_TEST(test_voxel_mesher_blocky_light_disabled);
+	VOXEL_TEST(test_voxel_lod_terrain_dropped_load);
+	VOXEL_TEST(test_voxel_lod_terrain_dropped_load_stays_too_far);
+	VOXEL_TEST(test_voxel_lod_terrain_dropped_generation);
 	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);
 	VOXEL_TEST(test_voxel_mesh_block_visibility_range);
 	VOXEL_TEST(test_voxel_terrain_older_save_completes_before_reload);
