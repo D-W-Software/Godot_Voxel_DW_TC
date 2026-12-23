@@ -1,8 +1,8 @@
 extends SceneTree
 ## Multiplayer replication test (fork addition, see FORK.md), with two peers in one process: an edit done between the
 ## moment blocks are queued for a client and the moment they are sent must reach the client, and queued blocks the
-## client no longer needs are not sent. Viewers removed since the terrain last processed are skipped. Exits with 1 if
-## anything is wrong. Needs Godot 4.5 or newer (Logger).
+## client no longer needs are not sent. Viewers removed since the terrain last processed are skipped. Clients discard the
+## edited blocks they unload, even with a stream. Exits with 1 if anything is wrong. Needs Godot 4.5 or newer (Logger).
 ##   godot --headless --path project -s res://tests/multiplayer_blocks.gd
 
 const AIR := 0
@@ -14,6 +14,8 @@ const EDIT_BEGIN := Vector3i(-3, -3, -3)
 const EDIT_END := Vector3i(18, 2, 2)
 
 var _failed := false
+# A script error stops the function it happens in, but not its caller
+var _finished_tests := 0
 var _server_root: Node
 var _client_root: Node
 var _server: VoxelTerrain
@@ -73,6 +75,16 @@ func _run() -> void:
 	await _test_edit_before_send()
 	await _test_drop_unneeded_blocks()
 	await _test_removed_viewer()
+	await _test_client_does_not_save_unloaded_blocks(PORT + 3, false)
+	await _test_client_does_not_save_unloaded_blocks(PORT + 4, true)
+	await _test_server_saves_after_closing(PORT + 5, false)
+	await _test_server_saves_after_closing(PORT + 6, true)
+	await _test_client_changes_role(PORT + 7)
+	# Hosts on the next port
+	await _test_client_becomes_owner(PORT + 8, _host.bind(PORT + 9))
+	await _test_client_becomes_owner(PORT + 10, func() -> void: _client.get_node("Synchronizer").free())
+	await _test_reload_after_losing_connection(PORT + 11)
+	_check(_finished_tests == 11, "a test stopped before its end")
 	print("Multiplayer blocks test ", "FAILED" if _failed else "passed")
 	quit(1 if _failed else 0)
 
@@ -160,7 +172,8 @@ func _stop() -> void:
 	_server_root.free()
 	_client_root.free()
 	client_peer.close()
-	server_peer.close()
+	if server_peer != null:
+		server_peer.close()
 	await process_frame
 
 
@@ -210,6 +223,7 @@ func _test_edit_before_send() -> void:
 	var differences := _count_differences()
 	_check(differences == 0, "%d voxels differ after an edit between queueing and sending" % differences)
 	await _stop()
+	_finished_tests += 1
 
 
 func _test_drop_unneeded_blocks() -> void:
@@ -237,6 +251,7 @@ func _test_drop_unneeded_blocks() -> void:
 	var differences := _count_differences()
 	_check(differences == 0, "%d voxels differ after coming back" % differences)
 	await _stop()
+	_finished_tests += 1
 
 
 ## A removed viewer stays paired with the terrain until the terrain processes again. Areas sent and queried before that
@@ -280,9 +295,189 @@ func _test_removed_viewer() -> void:
 	_check(far_peers.is_empty(), "no peers where there is no viewer")
 	_check(error_counter.count == 0, "no error is printed where there is no viewer")
 	await _stop()
+	_finished_tests += 1
 
 
 func _get_peers_at(pos: Vector3i) -> Array:
 	var peers := Array(_server.get_viewer_network_peer_ids_in_area(pos, Vector3i.ONE))
 	peers.sort()
 	return peers
+
+
+## The server owns the blocks: a client only saves them when asked to, also after it lost its connection.
+func _test_client_does_not_save_unloaded_blocks(port: int, lose_connection: bool) -> void:
+	await _start(FlatStone.new(), port)
+	var stream := VoxelStreamMemory.new()
+	_client.stream = stream
+	_server.add_child(_make_remote_viewer())
+	await _wait_until(func() -> bool: return _is_loaded(_client), "client terrain")
+
+	var unloaded_block := Vector3i.ZERO
+	var saved_block := Vector3i(-1, 0, 0)
+	_edit_block(_client, unloaded_block)
+	_edit_block(_client, saved_block)
+	_client.save_block(saved_block)
+	await _wait_until(func() -> bool: return _is_saved(stream, saved_block), "block saved on request")
+
+	if lose_connection:
+		await _lose_connection()
+
+	await _unload_all()
+	# Unloaded edits are not included
+	await _save_and_wait(_client)
+	_check(not _is_saved(stream, unloaded_block), "the client does not save blocks it unloads")
+	await _stop()
+	_finished_tests += 1
+
+
+## A closed or missing peer has no ID, but the terrain was a server.
+func _test_server_saves_after_closing(port: int, set_to_null: bool) -> void:
+	await _start(FlatStone.new(), port)
+	var stream := VoxelStreamMemory.new()
+	_server.stream = stream
+	await _wait_until(func() -> bool: return _is_loaded(_server), "server terrain")
+	_edit_block(_server, Vector3i.ZERO)
+	_server_root.multiplayer.multiplayer_peer.close()
+	if set_to_null:
+		_server_root.multiplayer.multiplayer_peer = null
+	await _unload_all()
+	await _wait_until(func() -> bool: return _is_saved(stream, Vector3i.ZERO), "saving after the server closed")
+	await _stop()
+	_finished_tests += 1
+
+
+## A client goes offline, then becomes a client again, with the same blocks loaded.
+func _test_client_changes_role(port: int) -> void:
+	await _start(FlatStone.new(), port)
+	var stream := VoxelStreamMemory.new()
+	_client.stream = stream
+	_server.add_child(_make_remote_viewer())
+	await _wait_until(func() -> bool: return _is_loaded(_client), "client terrain")
+
+	var client_block := Vector3i.ZERO
+	var offline_block := Vector3i(-1, 0, 0)
+	_edit_block(_client, client_block)
+	_client_root.multiplayer.multiplayer_peer.close()
+	_client_root.multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	for i in 2:
+		await process_frame
+	_edit_block(_client, offline_block)
+
+	var client_peer := ENetMultiplayerPeer.new()
+	_check(client_peer.create_client("127.0.0.1", port) == OK, "create client again")
+	_client_root.multiplayer.multiplayer_peer = client_peer
+	await _wait_until(func() -> bool: return _is_saved(stream, offline_block), "saving when becoming a client")
+	_check(_client.has_data_block(offline_block), "the block edited offline is still loaded")
+
+	await _unload_all()
+	await _save_and_wait(_client)
+	_check(not _is_saved(stream, client_block), "edits made as client are not saved after going offline")
+	await _stop()
+	_finished_tests += 1
+
+
+## A client hosts or loses its synchronizer, with the same blocks loaded: only its next edits are saved.
+func _test_client_becomes_owner(port: int, change_role: Callable) -> void:
+	await _start(FlatStone.new(), port)
+	var stream := VoxelStreamMemory.new()
+	_client.stream = stream
+	_server.add_child(_make_remote_viewer())
+	await _wait_until(func() -> bool: return _is_loaded(_client), "client terrain")
+
+	var client_block := Vector3i.ZERO
+	var owner_block := Vector3i(-1, 0, 0)
+	_edit_block(_client, client_block)
+	change_role.call()
+	for i in 2:
+		await process_frame
+	_check(_client.has_data_block(owner_block), "blocks stay loaded when the role changes")
+	_edit_block(_client, owner_block)
+
+	await _unload_all()
+	await _save_and_wait(_client)
+	_check(_is_saved(stream, owner_block), "edits are saved after the client became an owner")
+	_check(not _is_saved(stream, client_block), "edits made as client are not saved after it became an owner")
+	await _stop()
+	_finished_tests += 1
+
+
+func _host(port: int) -> void:
+	_client_root.multiplayer.multiplayer_peer.close()
+	var peer := ENetMultiplayerPeer.new()
+	peer.set_bind_ip("127.0.0.1")
+	_check(peer.create_server(port) == OK, "client becoming a server")
+	_client_root.multiplayer.multiplayer_peer = peer
+
+
+## Reloading drops the blocks of the server, so the terrain is no longer a client.
+func _test_reload_after_losing_connection(port: int) -> void:
+	await _start(FlatStone.new(), port)
+	var old_stream := VoxelStreamMemory.new()
+	_client.stream = old_stream
+	for i in 2:
+		await process_frame
+	_add_block(_client, Vector3i.ZERO)
+	_edit_block(_client, Vector3i.ZERO)
+	await _lose_connection()
+	for new_stream: VoxelStreamMemory in [old_stream, VoxelStreamMemory.new()]:
+		_check(_client.has_data_block(Vector3i.ZERO), "block loaded before reloading")
+		_client.stream = null
+		_client.stream = new_stream
+		_check(not _client.has_data_block(Vector3i.ZERO), "blocks are dropped when reloading")
+		# Let the terrain find its viewers again
+		for i in 2:
+			await process_frame
+		_add_block(_client, Vector3i.ZERO)
+
+	_edit_block(_client, Vector3i.ZERO)
+	await _unload_all()
+	await _save_and_wait(_client)
+	_check(_is_saved(_client.stream, Vector3i.ZERO), "edits are saved after reloading")
+	_check(not _is_saved(old_stream, Vector3i.ZERO), "edits from before reloading are not saved")
+	await _stop()
+	_finished_tests += 1
+
+
+func _add_block(terrain: VoxelTerrain, block: Vector3i) -> void:
+	var buffer := VoxelBuffer.new()
+	var size := terrain.get_data_block_size()
+	buffer.create(size, size, size)
+	_check(terrain.try_set_block_data(block, buffer), "adding a block")
+
+
+func _lose_connection() -> void:
+	var client_peer := _client_root.multiplayer.multiplayer_peer
+	_server_root.multiplayer.multiplayer_peer.close()
+	var is_disconnected := func() -> bool:
+		return client_peer.get_connection_status() == MultiplayerPeer.CONNECTION_DISCONNECTED
+	await _wait_until(is_disconnected, "client losing its connection")
+
+
+func _edit_block(terrain: VoxelTerrain, block: Vector3i) -> void:
+	var vt := terrain.get_voxel_tool()
+	vt.channel = VoxelBuffer.CHANNEL_TYPE
+	vt.set_voxel(terrain.data_block_to_voxel(block), STONE)
+
+
+func _unload_all() -> void:
+	# Each viewer applies to both terrains
+	for viewer: VoxelViewer in root.find_children("*", "VoxelViewer", true, false):
+		viewer.position = Vector3(1000, 0, 0)
+	var is_unloaded := func() -> bool:
+		return not _client.has_data_block(Vector3i.ZERO) and not _server.has_data_block(Vector3i.ZERO)
+	await _wait_until(is_unloaded, "unloading")
+
+
+## Also waits for saves requested earlier, which the tracker does not include.
+func _save_and_wait(terrain: VoxelTerrain) -> void:
+	var tracker := terrain.save_modified_blocks()
+	await _wait_until(func() -> bool: return tracker.is_complete(), "saving")
+	await _wait_until(func() -> bool: return VoxelEngine.get_stats().tasks.streaming == 0, "streaming tasks")
+	_check(not tracker.has_failed(), "discarded edits do not count as failed saves")
+
+
+func _is_saved(stream: VoxelStream, block: Vector3i) -> bool:
+	var buffer := VoxelBuffer.new()
+	var size := _client.get_data_block_size()
+	buffer.create(size, size, size)
+	return stream.load_voxel_block(buffer, block, 0) == VoxelStream.RESULT_BLOCK_FOUND

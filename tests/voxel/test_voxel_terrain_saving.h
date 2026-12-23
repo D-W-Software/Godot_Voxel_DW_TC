@@ -7,6 +7,8 @@ void test_voxel_terrain_older_save_completes_before_reload();
 void test_voxel_terrain_older_save_does_not_overwrite_newer();
 void test_voxel_terrain_reload_block_saved_while_loaded();
 void test_voxel_terrain_failed_save_keeps_edit();
+void test_voxel_terrain_save_unloaded_blocks_without_automatic_loading();
+void test_voxel_terrain_failed_save_without_automatic_loading_is_reported();
 void test_voxel_terrain_reload_while_saving_with_light();
 void test_block_save_tracker();
 void test_block_save_tracker_forgets_saved_blocks();

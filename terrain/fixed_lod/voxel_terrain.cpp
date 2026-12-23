@@ -1868,6 +1868,9 @@ void VoxelTerrain::reset_map() {
 	// No need to care about refcounts, we drop everything anyways. Will pair it back on next process.
 	_paired_viewers.clear();
 
+	// Fork patch: no blocks of a server are left. If this is still a client, `update_multiplayer_role` sets it again.
+	_is_multiplayer_client = false;
+
 	Ref<VoxelGenerator> generator = get_generator();
 	if (generator.is_valid()) {
 		generator->clear_cache();
@@ -2377,6 +2380,8 @@ void VoxelTerrain::process_viewers() {
 	// An alternative is to use explicit cancellation tokens, which are used in VLT Clipbox.
 	VoxelEngine::get_singleton().sync_viewers_task_priority_data();
 
+	update_multiplayer_role();
+
 	// Update viewers
 	{
 		// Our node doesn't have bounds yet, so for now viewers are always paired.
@@ -2616,13 +2621,18 @@ void VoxelTerrain::process_viewers() {
 
 	_stats.time_detect_required_blocks = profiling_clock.restart();
 
-	// It's possible the user didn't set a stream yet, or it is turned off
-	if (can_load_blocks) {
-		// Saving first, because loading has to know which blocks are being saved
+	// Fork patch: saving doesn't depend on `can_load_blocks`, otherwise blocks to save would pile up when automatic
+	// loading is off. Without a stream, this only clears the list.
+	// Saving first, because loading has to know which blocks are being saved.
+	if (get_stream().is_null() || get_stream()->is_runnable()) {
 		BufferedTaskScheduler &task_scheduler = BufferedTaskScheduler::get_for_current_thread();
 		consume_block_data_save_requests(task_scheduler, nullptr, false);
-		send_data_load_requests();
 		task_scheduler.flush();
+	}
+
+	// It's possible the user didn't set a stream yet, or it is turned off
+	if (can_load_blocks) {
+		send_data_load_requests();
 	}
 
 	_stats.time_request_blocks_to_load = profiling_clock.restart();
@@ -2650,7 +2660,8 @@ void VoxelTerrain::process_viewer_data_box_change(
 	// TODO Any reason to unview old blocks before viewing new blocks?
 	// Because if a viewer is removed and another is added, it will reload the whole area even if their box is the same.
 	{
-		const bool may_save = get_stream().is_valid() && get_stream()->is_runnable();
+		// Fork patch: multiplayer clients don't save blocks they unload, because the server owns them
+		const bool may_save = get_stream().is_valid() && get_stream()->is_runnable() && !_is_multiplayer_client;
 
 		tls_missing_blocks.clear();
 		tls_found_blocks_positions.clear();
@@ -3290,6 +3301,37 @@ void VoxelTerrain::set_multiplayer_synchronizer(VoxelTerrainMultiplayerSynchroni
 
 const VoxelTerrainMultiplayerSynchronizer *VoxelTerrain::get_multiplayer_synchronizer() const {
 	return _multiplayer_synchronizer;
+}
+
+void VoxelTerrain::update_multiplayer_role() {
+	typedef VoxelTerrainMultiplayerSynchronizer Synchronizer;
+
+	const Synchronizer::PeerRole role = _multiplayer_synchronizer == nullptr
+			? Synchronizer::PEER_ROLE_OWNER
+			: _multiplayer_synchronizer->get_peer_role();
+
+	if (role == Synchronizer::PEER_ROLE_UNKNOWN) {
+		// Keep the last known role: edits of a server that closed its peer must be saved, and those of a client that
+		// lost its connection must not
+		return;
+	}
+
+	const bool is_client = role == Synchronizer::PEER_ROLE_CLIENT;
+	if (is_client == _is_multiplayer_client) {
+		return;
+	}
+	_is_multiplayer_client = is_client;
+
+	if (is_client) {
+		// Loaded blocks were edited offline or as server. Save them now, since they won't be when they unload.
+		if (get_stream().is_valid()) {
+			_data->consume_all_modifications(_blocks_to_save, true);
+		}
+	} else {
+		// The client went offline or hosts. Edits so far belong to the server, only the next ones have to be saved.
+		StdVector<VoxelData::BlockToSave> discarded_blocks;
+		_data->consume_all_modifications(discarded_blocks, false);
+	}
 }
 
 bool VoxelTerrain::is_area_meshed(const Box3i &box_in_voxels) const {
