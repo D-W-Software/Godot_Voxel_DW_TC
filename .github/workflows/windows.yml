@@ -150,11 +150,12 @@ jobs:
       # This is not provided by default.
       # See https://docs.godotengine.org/en/stable/contributing/development/compiling/compiling_for_windows.html#compiling-with-support-for-direct3d-12
       # The script removes what an earlier try left behind before each download, so it can simply run again.
-      # It installs to another folder than the one SCons looks in if MSYSTEM is set, which Git Bash does.
+      # If MSYSTEM is set, it installs to another folder than the one SCons looks in. Git Bash sets it, and sets it again
+      # when it is removed, so make it empty.
       - name: Add D3D12
         shell: bash
         run: |
-          bash modules/voxel/.github/actions/retry.sh env -u MSYSTEM python misc/scripts/install_d3d12_sdk_windows.py
+          bash modules/voxel/.github/actions/retry.sh env MSYSTEM= python misc/scripts/install_d3d12_sdk_windows.py
 
       # Compile with explicit flags.
       #
