@@ -27,6 +27,7 @@ Type                                                                            
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)                                | [light_opacity](#i_light_opacity)            | 15                                         
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)                              | [lod_skirts_enabled](#i_lod_skirts_enabled)  | true                                       
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)                              | [random_tickable](#i_random_tickable)        | false                                      
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)                                | [shader_data](#i_shader_data)                | 0                                          
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)                                | [tags_mask](#i_tags_mask)                    | 1                                          
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)                                | [transparency_index](#i_transparency_index)  | 0                                          
 <p></p>
@@ -118,6 +119,10 @@ You may turn this off if the model is transparent, as the skirt would become vis
 
 If enabled, voxels having this ID in the TYPE channel will be used by [VoxelToolTerrain.run_blocky_random_tick](VoxelToolTerrain.md#i_run_blocky_random_tick).
 
+### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_shader_data"></span> **shader_data** = 0
+
+Number from 0 to 65535 that shaders can read, when [VoxelMesherBlocky.shader_data_enabled](VoxelMesherBlocky.md#i_shader_data_enabled) is on. Its meaning is up to the project, for example a kind of effect. Values out of range are clamped. The library must be baked again after changing it.
+
 ### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_tags_mask"></span> **tags_mask** = 1
 
 Bitmask used to filter this model in some operations. For example, see [VoxelToolTerrain.run_blocky_random_tick](VoxelToolTerrain.md#i_run_blocky_random_tick).
@@ -158,4 +163,4 @@ Enables or disables mesh-based collision on a specific surface. It allows a mode
 
 Gets the 90-degree rotation ID that will be applied to the model when the library is baked. This is a number representing one of 24 possible 90-degree rotations. You can also use [rotate_90](VoxelBlockyModel.md#i_rotate_90).
 
-_Generated on Dec 22, 2026_
+_Generated on Dec 23, 2026_

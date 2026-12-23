@@ -17,6 +17,7 @@
 #include "voxel/test_block_serializer.h"
 #include "voxel/test_blocky_connected_textures.h"
 #include "voxel/test_blocky_connectivity.h"
+#include "voxel/test_blocky_shader_data.h"
 #include "voxel/test_blocky_side_connections.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
@@ -187,6 +188,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_blocky_connected_textures_mesh_models);
 	VOXEL_TEST(test_blocky_connected_textures_cutout);
 	VOXEL_TEST(test_blocky_connected_textures_unconnected);
+	VOXEL_TEST(test_blocky_shader_data_properties);
+	VOXEL_TEST(test_blocky_shader_data_vertices);
+	VOXEL_TEST(test_blocky_shader_data_lod_skirts);
+	VOXEL_TEST(test_blocky_shader_data_clamped_offsets);
+	VOXEL_TEST(test_blocky_shader_data_occlusion_options);
+	VOXEL_TEST(test_blocky_shader_data_disabled);
 	VOXEL_TEST(test_mesh_block_visibility_flood);
 	VOXEL_TEST(test_mesh_block_visibility_flood_far_seeds);
 	VOXEL_TEST(test_mesh_block_visibility_flood_bench);
