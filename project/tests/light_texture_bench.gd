@@ -5,7 +5,7 @@ extends SceneTree
 ## Needs a renderer (not --headless).
 ##   godot --path project --disable-vsync --resolution 320x240 -s res://tests/light_texture_bench.gd -- [options]
 ## Options: --ways a,b (default: all the renderer supports), --areas small,large, --format rg8|rgba8 (rg8),
-## --runs N (3), --frames N (240, for each run and scenario), --read (only compares the cost of reading textures),
+## --runs N (3), --frames N (240, for each run and scenario), --read (only compares the cost of reading, RGBA8),
 ## --self-test (drops one block of each way: the checks must fail, which proves that they can)
 ##
 ## The texture wraps around: voxel p is always stored at p modulo the size, so moving only replaces the blocks that
@@ -13,8 +13,11 @@ extends SceneTree
 ## FLY_BLOCK_LIMIT blocks per frame), "edit" (the light of 3x3x3 blocks changes in one frame, every 6 frames) and
 ## "repeat" (uploads the same 3x3x3 blocks each frame without preparing data, so its frame time minus that of "stand"
 ## is what an upload costs in total; the only hint of the GPU time in Compatibility, which has no timestamps).
-## Preparing data in script is timed apart ("script"), it is no part of the upload. Afterwards the texture is drawn
-## with a shader, and 3D textures are also read back, to compare them with the expected light.
+## when it is called and submits them while drawing, so "draw" is the time from frame_pre_draw to frame_post_draw:
+## when it is called and submits them while drawing, so "draw" is the time from frame_pre_draw to frame_post_draw: what
+## it takes more than with "stand" is the rest of the CPU cost, or less, as it may include waiting for the GPU.
+## Afterwards the texture is drawn with a shader, and 3D textures are also read back, to compare them with the expected
+## light.
 
 const BLOCK_SIZE := 16
 const BLOCK_VOLUME := BLOCK_SIZE * BLOCK_SIZE * BLOCK_SIZE
@@ -33,6 +36,9 @@ const AREAS := {
 const RS_WAYS: Array[String] = [
 	"full_3d", "column_3d", "layer_planes", "layer_blocks", "layer_columns",
 ]
+## An atlas with a tile for each block, needs RGBA8 because drawable textures have no RG8.
+const ATLAS_WAY := "atlas_blit"
+const ATLAS_WIDTH := 4096
 const RD_WAYS: Array[String] = ["rd_full", "rd_copy", "rd_compute"]
 
 const COMPUTE_CODE := """
@@ -51,6 +57,15 @@ void main() {
 }
 """
 
+const BLIT_SHADER := """
+shader_type texture_blit;
+render_mode blend_disabled;
+uniform sampler2D source : hint_blit_source0, filter_nearest;
+void blit() {
+	COLOR0 = texture(source, UV);
+}
+"""
+
 ## Draws one horizontal plane of the area. FETCH reads the voxel p, which is not wrapped.
 const CHECK_SHADER := """
 shader_type canvas_item;
@@ -65,6 +80,20 @@ vec4 fetch_light(ivec3 p) {
 void fragment() {
 	highp vec2 pixel = floor(UV * rect_size);
 	vec4 light = fetch_light(ivec3(origin) + ivec3(int(pixel.x), 0, int(pixel.y)));
+	COLOR = vec4(light.CHANNELS, 0.0, 1.0);
+}
+"""
+## Samples a 3D texture at the corners between 8 voxels, which has to give their average.
+const FILTER_CHECK_SHADER := """
+shader_type canvas_item;
+render_mode unshaded;
+uniform highp sampler3D light_texture : filter_linear, repeat_enable;
+uniform highp vec3 origin;
+uniform highp vec3 size;
+uniform highp vec2 rect_size;
+void fragment() {
+	highp vec2 pixel = floor(UV * rect_size);
+	vec4 light = texture(light_texture, (origin + vec3(pixel.x, 0.0, pixel.y) + 1.0) / size);
 	COLOR = vec4(light.CHANNELS, 0.0, 1.0);
 }
 """
@@ -118,12 +147,32 @@ const FETCH_COLUMNS := """
 	return texelFetch(light_texture, ivec3(r.x, r.y + 16 * r.z + 256 * b.y, b.x + int(size.x) / 16 * b.z), 0);
 """
 
+## Way, name, code that reads smooth light, code that fetches a voxel (empty: as the way needs it).
+const READ_TESTS := [
+	["full_3d", "nothing (black)", "return vec4(p, 1.0);", ""],
+	["full_3d", "1 filtered sample", SMOOTH_FILTERED, ""],
+	["full_3d", "8 fetches", SMOOTH_FETCHES, FETCH_PLANES],
+	["layer_blocks", "8 fetches", SMOOTH_FETCHES, ""],
+	["layer_columns", "8 fetches", SMOOTH_FETCHES, ""],
+	[ATLAS_WAY, "8 fetches", SMOOTH_FETCHES, ""],
+]
+const FETCH_ATLAS := """
+	ivec3 t = p % ivec3(size);
+	ivec3 b = t / 16;
+	ivec3 r = t % 16;
+	ivec3 blocks = ivec3(size) / 16;
+	int i = b.x + blocks.x * (b.y + blocks.y * b.z);
+	return texelFetch(light_texture, ivec2(r.x + 16 * (i & 255), r.y + 16 * r.z + 256 * (i >> 8)), 0);
+"""
+
 var _format := Image.FORMAT_RG8
 var _voxel_bytes := 2
 var _runs := 3
 var _frames := 240
 var _self_test := false
 var _failed := false
+## Tests that ran to their end. A script error skips the rest of a test, which must not look like success.
+var _finished := 0
 var _separate_thread := false
 var _rd: RenderingDevice
 
@@ -141,6 +190,8 @@ var _content := PackedInt32Array()
 ## One image for each Z of the whole texture, or for each Z of each column with "column_3d".
 var _planes: Array[Image] = []
 var _textures: Array[RID] = []
+var _blit_sources: Array[RID] = []
+var _blit_material := ShaderMaterial.new()
 var _upload := Callable()
 var _upload_bytes := 0
 
@@ -160,6 +211,8 @@ var _render_us := {}
 var _gpu_begin := {}
 var _gpu_us := {}
 var _upload_id := 0
+var _draw_begin := 0
+var _draw_us := 0.0
 
 
 func _init() -> void:
@@ -185,6 +238,10 @@ func _run() -> void:
 				if value == "rgba8":
 					_format = Image.FORMAT_RGBA8
 					_voxel_bytes = 4
+				elif value != "rg8":
+					push_error("Unknown format %s" % value)
+					quit(1)
+					return
 				i += 1
 			"--runs":
 				_runs = int(value)
@@ -207,6 +264,9 @@ func _run() -> void:
 		quit(1)
 		return
 
+	if read_only:
+		_format = Image.FORMAT_RGBA8
+		_voxel_bytes = 4
 	Engine.max_fps = 0
 	_rd = RenderingServer.get_rendering_device()
 	_separate_thread = not RenderingServer.is_on_render_thread()
@@ -218,23 +278,52 @@ func _run() -> void:
 		"separate" if _separate_thread else "main",
 		"RG8" if _voxel_bytes == 2 else "RGBA8",
 	])
+	var supported_ways := RS_WAYS.duplicate()
+	if _voxel_bytes == 4:
+		supported_ways.append(ATLAS_WAY)
+	if _rd != null:
+		supported_ways.append_array(RD_WAYS)
 	if ways.is_empty():
-		ways.append_array(RS_WAYS)
-		if _rd != null:
-			ways.append_array(RD_WAYS)
+		ways = supported_ways
+	for way in ways:
+		if way not in supported_ways:
+			push_error("Unknown way, or not supported by this renderer or format: %s" % way)
+			quit(1)
+			return
+	for area in areas:
+		if area not in AREAS:
+			push_error("Unknown area %s" % area)
+			quit(1)
+			return
+	if _runs < 1 or _frames < 1:
+		push_error("--runs and --frames must be at least 1")
+		quit(1)
+		return
+
 	_make_pool()
+	_blit_material.shader = Shader.new()
+	_blit_material.shader.code = BLIT_SHADER
+	RenderingServer.frame_pre_draw.connect(func() -> void: _draw_begin = Time.get_ticks_usec())
+	RenderingServer.frame_post_draw.connect(
+			func() -> void: _draw_us = float(Time.get_ticks_usec() - _draw_begin)
+	)
+	var expected_tests := ways.size() * areas.size()
 
 	if read_only:
+		expected_tests = AREAS.size() * READ_TESTS.size()
 		await _compare_reading()
 	else:
 		print("Times in microseconds per frame that uploads: median of the runs' medians (lowest-highest median),"
 				+ " p95 of all runs")
 		print("| area | way | scenario | main thread | main p95 | render thread | GPU | GPU p95 | KB/upload"
-				+ " | MB/s at 60 fps | frame | script |")
-		print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+				+ " | MB/s at 60 fps | draw | frame | script |")
+		print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 		for area in areas:
 			for way in ways:
 				await _measure_way(way, area)
+	if _finished != expected_tests:
+		print("%d of %d tests did not finish" % [expected_tests - _finished, expected_tests])
+		_failed = true
 	print("LIGHT TEXTURE BENCHMARK %s" % ("FAILED" if _failed else "OK"))
 	quit(1 if _failed else 0)
 
@@ -266,6 +355,7 @@ func _measure_way(way: String, area: String) -> void:
 		var main_medians: Array[float] = []
 		var render_medians: Array[float] = []
 		var gpu_medians: Array[float] = []
+		var draw_medians: Array[float] = []
 		var frame_medians: Array[float] = []
 		var script_medians: Array[float] = []
 		var all_main: Array[float] = []
@@ -277,33 +367,36 @@ func _measure_way(way: String, area: String) -> void:
 			main_medians.append(_percentile(result.main, 0.5))
 			render_medians.append(_percentile(result.render, 0.5))
 			gpu_medians.append(_percentile(result.gpu, 0.5))
+			draw_medians.append(_percentile(result.draw, 0.5))
 			frame_medians.append(_percentile(result.frame, 0.5))
 			script_medians.append(_percentile(result.script, 0.5))
 			all_main.append_array(result.main)
 			all_gpu.append_array(result.gpu)
 			bytes += result.bytes
 			uploads += result.main.size()
-		print("| %s | %s | %s | %s | %.0f | %s | %s | %.0f | %.0f | %.1f | %s | %.0f |" % [
+		print("| %s | %s | %s | %s | %.0f | %s | %s | %.0f | %.0f | %.1f | %s | %s | %.0f |" % [
 			area, way, scenario,
 			_format_spread(main_medians), _percentile(all_main, 0.95),
 			_format_spread(render_medians),
 			_format_spread(gpu_medians), _percentile(all_gpu, 0.95),
 			bytes / 1024.0 / maxi(uploads, 1),
 			bytes / 1048576.0 / (_runs * _frames) * 60.0,
-			_format_spread(frame_medians), _percentile(script_medians, 0.5),
+			_format_spread(draw_medians), _format_spread(frame_medians),
+			_percentile(script_medians, 0.5),
 		])
 
 	await _check_content(area)
 	_free_way()
 	await _wait_frames(4)
+	_finished += 1
 
 
-## Runs one scenario and returns arrays with one time for each frame that uploaded. Times of whole frames are only taken
-## for "stand" (each frame) and "repeat", in the others preparing data in script would dominate.
+## Runs one scenario and returns arrays with one time for each frame that uploaded. Times of whole frames are only
+## taken for "stand" (each frame) and "repeat", in the others preparing data in script would dominate.
 func _run_scenario(scenario: String) -> Dictionary:
 	var result := {
 		"main": [] as Array[float], "render": [] as Array[float], "gpu": [] as Array[float],
-		"frame": [] as Array[float], "script": [] as Array[float], "bytes": 0,
+		"draw": [] as Array[float], "frame": [] as Array[float], "script": [] as Array[float], "bytes": 0,
 	}
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 7
@@ -317,6 +410,9 @@ func _run_scenario(scenario: String) -> Dictionary:
 	for frame in _frames:
 		await process_frame
 		var now := Time.get_ticks_usec()
+		if (previous_uploaded or scenario == "stand") and not _separate_thread:
+			# With a separate rendering thread, this would only be the time until the main thread is told
+			result.draw.append(_draw_us)
 		if (previous_uploaded and scenario == "repeat") or scenario == "stand":
 			result.frame.append(float(now - previous))
 		previous = now
@@ -444,6 +540,17 @@ func _set_up_way(way: String, size: Vector3i) -> void:
 			_textures.append(RenderingServer.texture_2d_layered_create(
 					layers, RenderingServer.TEXTURE_LAYERED_2D_ARRAY))
 
+	if way == ATLAS_WAY:
+		var tiles_per_row := ATLAS_WIDTH / BLOCK_SIZE
+		var atlas_height := ceili(_content.size() / float(tiles_per_row)) * BLOCK_SIZE * BLOCK_SIZE
+		_textures.append(RenderingServer.texture_drawable_create(ATLAS_WIDTH, atlas_height,
+				RenderingServer.TEXTURE_DRAWABLE_FORMAT_RGBA8, Color(0, 0, 0, 0)))
+		for i in MAX_BLOCKS:
+			_blit_sources.append(RenderingServer.texture_2d_create(_pool_images[0]))
+		for i in range(0, all_blocks.size(), MAX_BLOCKS):
+			_prepare_upload(all_blocks.slice(i, i + MAX_BLOCKS))
+			_upload.call()
+
 	if way in RD_WAYS:
 		RenderingServer.call_on_render_thread(_set_up_rd.bind(_make_expected_data()))
 		RenderingServer.force_sync()
@@ -451,9 +558,10 @@ func _set_up_way(way: String, size: Vector3i) -> void:
 
 
 func _free_way() -> void:
-	for texture in _textures:
+	for texture in _textures + _blit_sources:
 		RenderingServer.free_rid(texture)
 	_textures.clear()
+	_blit_sources.clear()
 	_planes.clear()
 	_upload = Callable()
 	RenderingServer.call_on_render_thread(_free_rd)
@@ -530,6 +638,18 @@ func _prepare_upload(changed: Array[Vector3i]) -> void:
 				layers[column] = _make_column_layer(column)
 			_upload_bytes = layers.size() * block_bytes * _blocks.y
 			_upload = _upload_layers.bind(texture, layers)
+		ATLAS_WAY:
+			var images: Array[Image] = []
+			var rects: Array[Rect2i] = []
+			for block in changed:
+				var index := _get_block_index(block)
+				var tiles_per_row := ATLAS_WIDTH / BLOCK_SIZE
+				images.append(_pool_images[_content[index]])
+				rects.append(Rect2i(index % tiles_per_row * BLOCK_SIZE,
+						index / tiles_per_row * BLOCK_SIZE * BLOCK_SIZE,
+						BLOCK_SIZE, BLOCK_SIZE * BLOCK_SIZE))
+			_upload_bytes = images.size() * block_bytes
+			_upload = _upload_atlas.bind(texture, images, rects)
 		"rd_full":
 			_blit_planes(changed)
 			_upload_bytes = full_bytes
@@ -577,9 +697,17 @@ func _upload_layers(texture: RID, layers: Dictionary) -> void:
 		RenderingServer.texture_2d_update(texture, layers[layer], layer)
 
 
+func _upload_atlas(texture: RID, images: Array[Image], rects: Array[Rect2i]) -> void:
+	for i in images.size():
+		RenderingServer.texture_2d_update(_blit_sources[i], images[i], 0)
+	for i in images.size():
+		RenderingServer.texture_drawable_blit_rect(
+				[texture], rects[i], _blit_material.get_rid(), Color.WHITE, [_blit_sources[i]])
+
+
 func _set_up_rd(data: PackedByteArray) -> void:
 	_rd_texture = _create_rd_texture(_size, data)
-	# What materials use. Fails outside the render thread, as setting Texture3DRD.texture_rd_rid does.
+	# What materials use. Fails outside the render thread (Texture3DRD.texture_rd_rid can be set anywhere).
 	_rd_material_texture = RenderingServer.texture_rd_create(_rd_texture)
 	if _way == "rd_copy":
 		for i in MAX_BLOCKS:
@@ -694,7 +822,7 @@ func _check_content(area: String) -> void:
 			origin.x = _size.x + 48
 			origin.z = 2 * _size.z - 32
 		var plane_origin := origin + Vector3i(0, y, 0)
-		var image: Image = await _draw_plane(plane_origin)
+		var images := await _draw_plane(plane_origin, CHECK_SHADER)
 		var wrong := 0
 		for z in _size.z:
 			for x in _size.x:
@@ -702,11 +830,35 @@ func _check_content(area: String) -> void:
 				var r := p % BLOCK_SIZE
 				var data := _pool[_content[_get_block_index(p / BLOCK_SIZE)]]
 				var i := (r.x + BLOCK_SIZE * (r.y + BLOCK_SIZE * r.z)) * _voxel_bytes
-				var color := image.get_pixel(x, z)
-				if color.r8 != data[i] or color.g8 != data[i + 1]:
-					wrong += 1
+				for pair in images.size():
+					var color := images[pair].get_pixel(x, z)
+					if color.r8 != data[i + pair * 2] or color.g8 != data[i + pair * 2 + 1]:
+						wrong += 1
+						break
 		if wrong > 0:
 			print("%s %s: %d of %d drawn voxels are wrong" % [area, _way, wrong, _size.x * _size.z])
+			wrong_checks += 1
+
+	if _way == "full_3d" or _way in RD_WAYS:
+		# Linear filtering, on a plane between the last and the first voxels of Y
+		var filter_origin := Vector3i(origin.x, _size.y - 1, origin.z)
+		var images := await _draw_plane(filter_origin, FILTER_CHECK_SHADER)
+		var expected_data := _make_expected_data()
+		var wrong := 0
+		for z in _size.z:
+			for x in _size.x:
+				for channel in _voxel_bytes:
+					var sum := 0
+					for n in 8:
+						var p := (filter_origin + Vector3i(x + (n & 1), n >> 1 & 1, z + (n >> 2))) % _size
+						sum += expected_data[
+								(p.x + _size.x * (p.y + _size.y * p.z)) * _voxel_bytes + channel]
+					var color := images[channel / 2].get_pixel(x, z)
+					if absf((color.g8 if channel % 2 == 1 else color.r8) - sum / 8.0) > 1.5:
+						wrong += 1
+						break
+		if wrong > 0:
+			print("%s %s: %d of %d filtered samples are wrong" % [area, _way, wrong, _size.x * _size.z])
 			wrong_checks += 1
 
 	if _rd != null and _way in ["full_3d", "rd_full", "rd_copy", "rd_compute"]:
@@ -723,9 +875,19 @@ func _check_content(area: String) -> void:
 		_failed = true
 
 
-func _draw_plane(origin: Vector3i) -> Image:
+## Returns an image with the first two channels and, if there are more, another with the other two.
+func _draw_plane(origin: Vector3i, code: String) -> Array[Image]:
+	var images: Array[Image] = []
+	# Materials see RG8 textures made with RenderingDevice as luminance and alpha
+	var pairs := ["ra" if _way in RD_WAYS else "rg"] if _voxel_bytes == 2 else ["rg", "ba"]
+	for channels: String in pairs:
+		images.append(await _draw_channels(origin, code.replace("CHANNELS", channels)))
+	return images
+
+
+func _draw_channels(origin: Vector3i, code: String) -> Image:
 	var viewport := _create_viewport(Vector2i(_size.x, _size.z))
-	var shader := _create_shader(CHECK_SHADER, "")
+	var shader := _create_shader(code, "")
 	if _way == "column_3d":
 		for z in _blocks.z:
 			for x in _blocks.x:
@@ -779,18 +941,20 @@ func _create_shader(code: String, smooth_code: String, fetch_code := "") -> Shad
 				fetch_code = FETCH_BLOCKS
 			"layer_columns":
 				fetch_code = FETCH_COLUMNS
+			ATLAS_WAY:
+				fetch_code = FETCH_ATLAS
 			_:
 				fetch_code = FETCH_3D
 	if _way.begins_with("layer_"):
 		sampler = "sampler2DArray"
+	elif _way == ATLAS_WAY:
+		sampler = "sampler2D"
 	if _size == Vector3i(nearest_po2(_size.x), nearest_po2(_size.y), nearest_po2(_size.z)):
 		# Much faster than a modulo, also right for negative positions, but only for powers of two
 		fetch_code = fetch_code.replace("p % ivec3(size)", "p & (ivec3(size) - 1)")
 	var shader := Shader.new()
-	# Materials see RG8 textures made with RenderingDevice as luminance and alpha
-	var channels := "ra" if _way in RD_WAYS and _voxel_bytes == 2 else "rg"
 	shader.code = code.replace("SAMPLER", sampler).replace("SMOOTH", smooth_code).replace(
-			"FETCH", fetch_code).replace("CHANNELS", channels)
+			"FETCH", fetch_code)
 	return shader
 
 
@@ -800,13 +964,7 @@ func _compare_reading() -> void:
 	print("| area | texture | read | GPU |")
 	print("|---|---|---|---|")
 	for area: String in AREAS:
-		for test: Array in [
-			["full_3d", "nothing (black)", "return vec4(p, 1.0);", ""],
-			["full_3d", "1 filtered sample", SMOOTH_FILTERED, ""],
-			["full_3d", "8 fetches", SMOOTH_FETCHES, FETCH_PLANES],
-			["layer_blocks", "8 fetches", SMOOTH_FETCHES, ""],
-			["layer_columns", "8 fetches", SMOOTH_FETCHES, ""],
-		]:
+		for test: Array in READ_TESTS:
 			_set_up_way(test[0], AREAS[area])
 			var viewport := _create_viewport(Vector2i(1920, 1080))
 			var shader := _create_shader(READ_SHADER, test[2], test[3])
@@ -825,6 +983,7 @@ func _compare_reading() -> void:
 			viewport.queue_free()
 			await _wait_frames(4)
 			_free_way()
+			_finished += 1
 
 
 func _wait_frames(count: int) -> void:

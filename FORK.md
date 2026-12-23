@@ -187,11 +187,11 @@ The view 96-192 runs used to freeze in their second frame (also at d9542e57): th
 ### Light texture benchmark
 
 `project/tests/light_texture_bench.gd` compares ways to upload voxel light around the camera to a texture, with
-synthetic data: whole 3D textures, one 3D texture per column, 2D texture arrays, and 3D textures of which only the
-changed blocks are written with `RenderingDevice`. It prints the time on the main thread, on the render thread and on
-the GPU, and the upload size, while standing, flying and editing, then checks that a shader reads the right light. It
-needs a renderer (not `--headless`) but not the extension. The results and the recommendation are in
-`doc/source/specs/light_texture_upload.md`:
+synthetic data: whole 3D textures, one 3D texture per column, 2D texture arrays, an atlas, and 3D textures of which
+only the changed blocks are written with `RenderingDevice`. It prints the time on the main thread, on the render
+thread, while drawing and on the GPU, and the upload size, while standing, flying and editing, then checks that a
+shader reads the right light. It needs a renderer (not `--headless`) but not the extension. The results and the
+recommendation are in `doc/source/specs/light_texture_upload.md`:
 
 ```sh
 timeout 280 "<godot.exe>" --path project --disable-vsync --resolution 320x240 \
