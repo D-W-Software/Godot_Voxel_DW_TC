@@ -102,6 +102,9 @@
 		<member name="random_tickable" type="bool" setter="set_random_tickable" getter="is_random_tickable" default="false">
 			If enabled, voxels having this ID in the TYPE channel will be used by [method VoxelToolTerrain.run_blocky_random_tick].
 		</member>
+		<member name="shader_data" type="int" setter="set_shader_data" getter="get_shader_data" default="0">
+			Number from 0 to 65535 that shaders can read, when [member VoxelMesherBlocky.shader_data_enabled] is on. Its meaning is up to the project, for example a kind of effect. Values out of range are clamped. The library must be baked again after changing it.
+		</member>
 		<member name="tags_mask" type="int" setter="set_tags_mask" getter="get_tags_mask" default="1">
 			Bitmask used to filter this model in some operations. For example, see [member VoxelToolTerrain.run_blocky_random_tick].
 		</member>
