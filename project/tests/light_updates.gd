@@ -1,8 +1,9 @@
 extends SceneTree
 ## Lighting regression tests (fork addition, see FORK.md): light follows library and mesher changes, edits are never
-## meshed with light that is not computed yet, edits that change no visible light mesh nothing else, light is not sent to multiplayer clients, and mesh blocks hidden by
-## occlusion culling keep casting shadows. Exits with 1 if anything is wrong.
-##   godot --headless --path project -s res://tests/light_updates.gd [-- --only=library,edit,unchanged,colored,multiplayer,shadows]
+## meshed with light that is not computed yet, edits that change no visible light mesh nothing else, meshes get the color
+## of light, light is not sent to multiplayer clients, and mesh blocks hidden by occlusion culling keep casting shadows.
+## Exits with 1 if anything is wrong.
+##   godot --headless --path project -s res://tests/light_updates.gd [-- --only=library,edit,unchanged,colored,colored_mesh,multiplayer,shadows]
 
 const AIR := 0
 const STONE := 1
@@ -26,13 +27,25 @@ class FlatStone extends VoxelGeneratorScript:
 			out_buffer.fill(STONE, VoxelBuffer.CHANNEL_TYPE)
 
 
+## Counts the warnings about terrains and meshers that do not agree about colored light
+class MismatchCounter extends Logger:
+	var count := 0
+
+	func _log_error(
+			_function: String, _file: String, _line: int, code: String, rationale: String, _editor_notify: bool,
+			_error_type: int, _script_backtraces: Array[ScriptBacktrace]
+	) -> void:
+		if (code + rationale).contains("colored_light_enabled"):
+			count += 1
+
+
 func _initialize() -> void:
 	_run.call_deferred()
 
 
 func _run() -> void:
 	Engine.max_fps = 60
-	var only := PackedStringArray(["library", "edit", "unchanged", "colored", "multiplayer", "shadows"])
+	var only := PackedStringArray(["library", "edit", "unchanged", "colored", "colored_mesh", "multiplayer", "shadows"])
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--only="):
 			only = arg.trim_prefix("--only=").split(",")
@@ -44,6 +57,8 @@ func _run() -> void:
 		await _test_unchanged_light()
 	if only.has("colored"):
 		await _test_colored_light()
+	if only.has("colored_mesh"):
+		await _test_colored_mesh()
 	if only.has("multiplayer"):
 		await _test_multiplayer(PORT, false)
 		await _test_multiplayer(COLORED_PORT, true)
@@ -406,6 +421,82 @@ func _test_colored_light() -> void:
 	terrain.queue_free()
 	await process_frame
 	_remove_dir(REGION_DIR)
+
+
+## Compares the light in the meshes of the flat ground with the light of the voxels above it, around colored lamps
+func _check_ground_light(terrain: VoxelTerrain, what: String) -> void:
+	var vt := _get_tool(terrain)
+	var bs := terrain.mesh_block_size
+	var red_vertices := 0
+	var blue_vertices := 0
+	var mixed_vertices := 0
+	var meshes := _get_meshes(terrain)
+	for block_name: String in meshes:
+		var numbers := block_name.trim_prefix("Block_").split("_")
+		var origin := Vector3(int(numbers[0]), int(numbers[1]), int(numbers[2])) * bs
+		var mesh: Mesh = meshes[block_name]
+		for surface in mesh.get_surface_count():
+			var arrays := mesh.surface_get_arrays(surface)
+			if not arrays[Mesh.ARRAY_CUSTOM0] is PackedByteArray:
+				_check(false, "%s: the mesh of %s has no colored light" % [what, block_name])
+				continue
+			var light: PackedByteArray = arrays[Mesh.ARRAY_CUSTOM0]
+			for i in arrays[Mesh.ARRAY_VERTEX].size():
+				var v: Vector3 = arrays[Mesh.ARRAY_VERTEX][i] + origin
+				if arrays[Mesh.ARRAY_NORMAL][i].y < 0.5 or absf(v.y) > 0.01 or absf(v.x) > 12 or absf(v.z) > 12:
+					continue
+				var corner := Vector3i(v.round())
+				var expected := Color(0, 0, 0, 0)
+				for offset: Vector3i in [Vector3i(-1, 0, -1), Vector3i(0, 0, -1), Vector3i(-1, 0, 0), Vector3i.ZERO]:
+					expected += vt.get_voxel_light_color(corner + offset) * 0.25
+				var actual := Color8(light[i * 4 + 1], light[i * 4 + 2], light[i * 4 + 3], light[i * 4])
+				var difference := actual - expected
+				var error := maxf(maxf(absf(difference.r), absf(difference.g)), maxf(absf(difference.b), absf(difference.a)))
+				_check(error < 0.003, "%s: light at %s is %s, expected %s" % [what, v, actual, expected])
+				red_vertices += int(actual.r > 0.0 and actual.b == 0.0)
+				blue_vertices += int(actual.b > 0.0 and actual.r == 0.0)
+				mixed_vertices += int(actual.b > 0.0 and actual.r > 0.0)
+	_check(red_vertices > 0 and blue_vertices > 0 and mixed_vertices > 0,
+			"%s: vertices with red, blue and mixed light: %s" % [what, [red_vertices, blue_vertices, mixed_vertices]])
+
+
+func _test_colored_mesh() -> void:
+	var counter := MismatchCounter.new()
+	OS.add_logger(counter)
+	var terrain := _make_terrain(_make_colored_library())
+	# One after the other, as scripts do. This must not warn.
+	terrain.colored_light_enabled = true
+	terrain.mesher.colored_light_enabled = true
+	root.add_child(terrain)
+	terrain.add_child(_make_viewer())
+	var vt := _get_tool(terrain)
+	await _settle(terrain)
+	vt.set_voxel(Vector3i(-5, 0, 4), RED_LAMP)
+	vt.set_voxel(Vector3i(5, 0, 4), BLUE_LAMP)
+	await _settle(terrain)
+	_check_ground_light(terrain, "colored meshes")
+	_check(counter.count == 0, "no warning if the options agree: %d" % counter.count)
+
+	# Either way around, for as long as it lasts: one warning per terrain
+	terrain.colored_light_enabled = false
+	await _settle(terrain)
+	_check(counter.count == 1, "one warning if only the mesher has colored light: %d" % counter.count)
+	terrain.colored_light_enabled = true
+	terrain.mesher.colored_light_enabled = false
+	await _settle(terrain)
+	_check(counter.count == 1, "the warning is not repeated: %d" % counter.count)
+	terrain.queue_free()
+	await process_frame
+
+	terrain = _make_terrain(_make_colored_library())
+	terrain.colored_light_enabled = true
+	root.add_child(terrain)
+	terrain.add_child(_make_viewer())
+	await _settle(terrain)
+	_check(counter.count == 2, "one warning if only the terrain has colored light: %d" % counter.count)
+	terrain.queue_free()
+	await process_frame
+	OS.remove_logger(counter)
 
 
 ## `colored`: both sides have colored light, and the lamps are red.

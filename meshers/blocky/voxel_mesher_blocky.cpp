@@ -289,18 +289,31 @@ void generate_mesh(
 					// Fork patch: smooth light
 					CornerLight corner_light;
 					if (light_sampler.enabled) {
-						const auto compute = light_sampler.colored
-								? compute_corner_light<COLORED_LIGHT_COMPONENTS, Type_T>
-								: compute_corner_light<UNCOLORED_LIGHT_COMPONENTS, Type_T>;
-						compute(corner_light,
-								light_sampler,
-								library,
-								type_buffer,
-								voxel_index,
-								side,
-								side_neighbor_lut,
-								edge_neighbor_lut,
-								corner_neighbor_lut);
+						if (light_sampler.colored) {
+							compute_corner_light<COLORED_LIGHT_COMPONENTS>(
+									corner_light,
+									light_sampler,
+									library,
+									type_buffer,
+									voxel_index,
+									side,
+									side_neighbor_lut,
+									edge_neighbor_lut,
+									corner_neighbor_lut
+							);
+						} else {
+							compute_corner_light<UNCOLORED_LIGHT_COMPONENTS>(
+									corner_light,
+									light_sampler,
+									library,
+									type_buffer,
+									voxel_index,
+									side,
+									side_neighbor_lut,
+									edge_neighbor_lut,
+									corner_neighbor_lut
+							);
+						}
 					}
 
 					// Subtracting 1 because the data is padded
@@ -528,17 +541,26 @@ void generate_mesh(
 
 					if (light_sampler.enabled) {
 						// Fork patch
-						const auto append_light = light_sampler.colored
-								? append_inner_light<COLORED_LIGHT_COMPONENTS>
-								: append_inner_light<UNCOLORED_LIGHT_COMPONENTS>;
-						append_light(
-								arrays.light,
-								light_sampler,
-								is_light_opaque(library, voxel_id),
-								voxel_index,
-								side_neighbor_lut,
-								vertex_count
-						);
+						const bool light_opaque = is_light_opaque(library, voxel_id);
+						if (light_sampler.colored) {
+							append_inner_light<COLORED_LIGHT_COMPONENTS>(
+									arrays.light,
+									light_sampler,
+									light_opaque,
+									voxel_index,
+									side_neighbor_lut,
+									vertex_count
+							);
+						} else {
+							append_inner_light<UNCOLORED_LIGHT_COMPONENTS>(
+									arrays.light,
+									light_sampler,
+									light_opaque,
+									voxel_index,
+									side_neighbor_lut,
+									vertex_count
+							);
+						}
 					}
 
 					if (shader_data_enabled) {

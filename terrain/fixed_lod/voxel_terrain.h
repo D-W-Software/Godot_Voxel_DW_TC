@@ -293,6 +293,8 @@ private:
 	void unqueue_light_block(Vector3i bpos);
 	void queue_light_box(Box3i box_in_voxels);
 	void update_light_table();
+	bool has_colored_light_mismatch() const;
+	void report_colored_light_mismatch();
 	void relight_all_blocks();
 	void mesh_late_light_edits();
 	void process_light_results();
@@ -489,6 +491,7 @@ private:
 	bool _colored_light_enabled = false;
 	// Blocks may still hold colored light after light is turned off. Region files would refuse to save them.
 	bool _colored_light_was_computed = false;
+	bool _colored_light_mismatch_was_reported = false;
 	// Light properties of the library's models, and the bake they come from (see `blocky::BakedLibrary::bake_id`)
 	light::LightTable _light_table;
 	uint32_t _light_table_bake_id = 0;
