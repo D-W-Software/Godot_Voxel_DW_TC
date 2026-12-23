@@ -327,6 +327,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_get_sdf_interpolated_huge_positions);
 	VOXEL_TEST(test_voxel_raycast_huge_distances);
 	VOXEL_TEST(test_raycast_generic_world_huge_distances);
+	VOXEL_TEST(test_voxel_raycast_until_exit);
+	VOXEL_TEST(test_raycast_bounds);
+	VOXEL_TEST(test_raycast_blocky_solid_outside_bounds);
 	VOXEL_TEST(test_voxel_tool_do_box_huge);
 #ifdef VOXEL_ENABLE_MESH_SDF
 	VOXEL_TEST(test_stamp_sdf_huge);
