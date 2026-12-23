@@ -106,12 +106,12 @@ uint32_t get_clusters_voxel(const Vector3i pos, const uint32_t cube_id) {
 
 typedef uint32_t (*GetVoxelFunc)(const Vector3i pos, const uint32_t cube_id);
 
-Blocks make_blocks(const GetVoxelFunc get_voxel, const uint32_t cube_id) {
+Blocks make_blocks(const GetVoxelFunc get_voxel, const uint32_t cube_id, const VoxelBuffer::Depth light_depth) {
 	Blocks blocks;
 	for (int bz = 0; bz < AREA_SIZE_IN_BLOCKS; ++bz) {
 		for (int bx = 0; bx < AREA_SIZE_IN_BLOCKS; ++bx) {
 			std::shared_ptr<VoxelBuffer> vb = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_DEFAULT);
-			vb->set_channel_depth(light::CHANNEL, VoxelBuffer::DEPTH_8_BIT);
+			vb->set_channel_depth(light::CHANNEL, light_depth);
 			vb->create(Vector3iUtil::create(PADDED_SIZE));
 			const Vector3i origin =
 					Vector3i(bx * INNER_SIZE, 0, bz * INNER_SIZE) - Vector3iUtil::create(VoxelMesherBlocky::PADDING);
@@ -120,7 +120,12 @@ Blocks make_blocks(const GetVoxelFunc get_voxel, const uint32_t cube_id) {
 				for (pos.x = 0; pos.x < PADDED_SIZE; ++pos.x) {
 					for (pos.y = 0; pos.y < PADDED_SIZE; ++pos.y) {
 						vb->set_voxel(get_voxel(origin + pos, cube_id), pos, VoxelBuffer::CHANNEL_TYPE);
-						vb->set_voxel(light::pack(pos.y % 16, (pos.x + pos.z) % 16), pos, light::CHANNEL);
+						const uint8_t sky = pos.y % 16;
+						const uint8_t block = (pos.x + pos.z) % 16;
+						const uint32_t light = light_depth == light::COLORED_DEPTH
+								? light::pack_colored(sky, light::pack_rgb(block, 15 - block, block / 2))
+								: light::pack(sky, block);
+						vb->set_voxel(light, pos, light::CHANNEL);
 					}
 				}
 			}
@@ -154,7 +159,7 @@ unsigned int get_vertex_count(const StdVector<VoxelMesher::Output> &outputs) {
 	return count;
 }
 
-void run_case(const char *name, VoxelMesherBlocky &mesher, const Blocks &blocks) {
+void run_case(const char *name, const char *light_name, VoxelMesherBlocky &mesher, const Blocks &blocks) {
 	StdVector<VoxelMesher::Output> outputs;
 	// Warm up caches
 	mesh_blocks(mesher, blocks, outputs);
@@ -174,7 +179,7 @@ void run_case(const char *name, VoxelMesherBlocky &mesher, const Blocks &blocks)
 					   .format(
 							   varray(name,
 									  mesher.get_occlusion_enabled() ? "on" : "off",
-									  mesher.is_light_enabled() ? "on" : "off",
+									  light_name,
 									  String::num(median_us, 2),
 									  vertex_count)
 					   ));
@@ -183,18 +188,31 @@ void run_case(const char *name, VoxelMesherBlocky &mesher, const Blocks &blocks)
 struct BenchCase {
 	const char *name;
 	Blocks blocks;
+	Blocks colored_blocks;
 };
+
+BenchCase make_case(const char *name, const GetVoxelFunc get_voxel, const uint32_t cube_id) {
+	return { name,
+			 make_blocks(get_voxel, cube_id, light::UNCOLORED_DEPTH),
+			 make_blocks(get_voxel, cube_id, light::COLORED_DEPTH) };
+}
 
 void run_cases(const StdVector<BenchCase> &cases) {
 	Ref<VoxelMesherBlocky> mesher;
 	mesher.instantiate();
 	mesher->set_library(make_library());
 
-	for (unsigned int options = 0; options < 4; ++options) {
-		mesher->set_occlusion_enabled((options & 1) != 0);
-		mesher->set_light_enabled((options & 2) != 0);
+	for (const bool occlusion : { false, true }) {
+		mesher->set_occlusion_enabled(occlusion);
 		for (const BenchCase &bench_case : cases) {
-			run_case(bench_case.name, **mesher, bench_case.blocks);
+			mesher->set_light_enabled(false);
+			run_case(bench_case.name, "off", **mesher, bench_case.blocks);
+			mesher->set_light_enabled(true);
+			run_case(bench_case.name, "on", **mesher, bench_case.blocks);
+			// By name, like the properties of the grouped cube. Versions without it write the strongest color.
+			mesher->set("colored_light_enabled", true);
+			run_case(bench_case.name, "colored", **mesher, bench_case.colored_blocks);
+			mesher->set("colored_light_enabled", false);
 		}
 	}
 }
@@ -207,18 +225,18 @@ void run_cases(const StdVector<BenchCase> &cases) {
 // Kept apart from the grouped cubes, so it does exactly the same work in versions without connected textures.
 void test_blocky_meshing_bench_ungrouped() {
 	StdVector<BenchCase> cases;
-	cases.push_back({ "terrain", make_blocks(get_terrain_voxel, CUBE_1) });
-	cases.push_back({ "flat area", make_blocks(get_flat_voxel, CUBE_1) });
-	cases.push_back({ "clusters", make_blocks(get_clusters_voxel, CUBE_1) });
+	cases.push_back(make_case("terrain", get_terrain_voxel, CUBE_1));
+	cases.push_back(make_case("flat area", get_flat_voxel, CUBE_1));
+	cases.push_back(make_case("clusters", get_clusters_voxel, CUBE_1));
 	run_cases(cases);
 }
 
 void test_blocky_meshing_bench_grouped() {
 	StdVector<BenchCase> cases;
-	cases.push_back({ "flat area", make_blocks(get_flat_voxel, CUBE_1) });
-	cases.push_back({ "flat area grouped", make_blocks(get_flat_voxel, GROUPED_CUBE) });
-	cases.push_back({ "clusters", make_blocks(get_clusters_voxel, CUBE_1) });
-	cases.push_back({ "clusters grouped", make_blocks(get_clusters_voxel, GROUPED_CUBE) });
+	cases.push_back(make_case("flat area", get_flat_voxel, CUBE_1));
+	cases.push_back(make_case("flat area grouped", get_flat_voxel, GROUPED_CUBE));
+	cases.push_back(make_case("clusters", get_clusters_voxel, CUBE_1));
+	cases.push_back(make_case("clusters grouped", get_clusters_voxel, GROUPED_CUBE));
 	run_cases(cases);
 }
 

@@ -28,6 +28,7 @@
 #include "../../util/godot/classes/viewport.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/string.h"
+#include "../../util/io/log.h"
 #include "../../util/macros.h"
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
@@ -628,6 +629,7 @@ void VoxelTerrain::set_light_enabled(bool enable) {
 			try_schedule_mesh_update_from_data(Box3i(bpos * bs, Vector3iUtil::create(bs)));
 		}
 	}
+	update_configuration_warnings();
 }
 
 bool VoxelTerrain::is_light_enabled() const {
@@ -650,6 +652,7 @@ void VoxelTerrain::set_colored_light_enabled(bool enable) {
 		// missing, so a task never mixes formats.
 		relight_all_blocks();
 	}
+	update_configuration_warnings();
 }
 
 bool VoxelTerrain::is_colored_light_enabled() const {
@@ -1008,6 +1011,29 @@ void VoxelTerrain::update_light_table() {
 	}
 }
 
+// Colored light needs an option of the terrain, which computes it, and one of the mesher, which writes it.
+bool VoxelTerrain::has_colored_light_mismatch() const {
+	const VoxelMesherBlocky *blocky_mesher = Object::cast_to<VoxelMesherBlocky>(_mesher.ptr());
+	return blocky_mesher != nullptr && _light_enabled && blocky_mesher->is_light_enabled() &&
+			blocky_mesher->is_colored_light_enabled() != _colored_light_enabled;
+}
+
+// Done while processing, because scripts set the options one after the other. The editor shows a configuration warning
+// instead.
+void VoxelTerrain::report_colored_light_mismatch() {
+	if (_colored_light_mismatch_was_reported || !has_colored_light_mismatch() ||
+		Engine::get_singleton()->is_editor_hint()) {
+		return;
+	}
+	_colored_light_mismatch_was_reported = true;
+	ZN_PRINT_WARNING(
+			_colored_light_enabled ? "VoxelTerrain: `colored_light_enabled` is on, but not in the mesher. Meshes get "
+									 "light without color."
+								   : "VoxelTerrain: `colored_light_enabled` is off, but on in the mesher. Meshes get "
+									 "white block light."
+	);
+}
+
 void VoxelTerrain::relight_all_blocks() {
 	// Replaces what was waiting. Tasks in progress may use previous light properties, but all they touch is lit again
 	// after them.
@@ -1072,6 +1098,7 @@ void VoxelTerrain::process_light() {
 	}
 	ProfilingClock profiling_clock;
 	update_light_table();
+	report_colored_light_mismatch();
 	process_light_results();
 	start_light_tasks();
 	mesh_late_light_edits();
@@ -3432,6 +3459,13 @@ void VoxelTerrain::get_configuration_warnings(PackedStringArray &warnings) const
 
 	if (get_bounds().is_empty()) {
 		warnings.append(String("Terrain bounds have an empty size."));
+	}
+
+	if (has_colored_light_mismatch()) {
+		warnings.append(
+				ZN_TTR("`colored_light_enabled` must be the same in the terrain and in the mesher, otherwise block "
+					   "light in meshes has no color.")
+		);
 	}
 }
 
