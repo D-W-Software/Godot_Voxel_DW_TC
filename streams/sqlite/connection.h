@@ -66,6 +66,11 @@ public:
 	// be reused. Safe to call when no transaction is active.
 	bool rollback_transaction();
 
+	// Tells if more blocks can be saved in the current transaction after `save_block` failed. Must be called right after
+	// the failure. SQLite rolls back the whole transaction on some errors, and when the database is locked by another
+	// connection, every other block would wait for the lock and fail too.
+	bool can_continue_transaction() const;
+
 	bool save_block(const BlockLocation loc, const Span<const uint8_t> block_data, const BlockType type);
 
 	VoxelStream::ResultCode load_block(

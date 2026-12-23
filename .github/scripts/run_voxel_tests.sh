@@ -38,6 +38,14 @@ expected_errors=(
 	"ERROR: Can't search spots, "
 	# test_voxel_stream_sqlite_transaction_recovery
 	"ERROR: cannot start a transaction within a transaction"
+	# test_voxel_stream_sqlite_flush_failure, test_voxel_stream_sqlite_flush_block_failure,
+	# test_voxel_stream_sqlite_change_path_after_flush_failure
+	"ERROR: database is locked"
+	"ERROR: test_block_failure"
+	"ERROR: VoxelStreamSQLite: flush transaction was aborted, keeping cached blocks"
+	"ERROR: VoxelStreamSQLite: failed to commit flush transaction, keeping cached blocks"
+	"ERROR: VoxelStreamSQLite: some blocks could not be written, keeping them in the cache"
+	"ERROR: VoxelStreamSQLite: failed to save cached data to the previous database before changing the path"
 	# test_blocky_side_connections_properties
 	"ERROR: connect_uv_offsets must have exactly 4 entries"
 	# test_voxel_buffer_sdf_3d_texture_invalid_arguments

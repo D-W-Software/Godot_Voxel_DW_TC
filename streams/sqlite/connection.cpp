@@ -461,6 +461,10 @@ bool Connection::rollback_transaction() {
 	return true;
 }
 
+bool Connection::can_continue_transaction() const {
+	return sqlite3_get_autocommit(_db) == 0 && sqlite3_errcode(_db) != SQLITE_BUSY;
+}
+
 bool Connection::save_block(const BlockLocation loc, const Span<const uint8_t> block_data, const BlockType type) {
 	ZN_PROFILE_SCOPE();
 
@@ -504,6 +508,8 @@ bool Connection::save_block(const BlockLocation loc, const Span<const uint8_t> b
 	rc = sqlite3_step(update_block_statement);
 	if (rc != SQLITE_DONE) {
 		ERR_PRINT(sqlite3_errmsg(db));
+		// Otherwise the reset before saving the next block would report this error again, and that block would fail
+		sqlite3_reset(update_block_statement);
 		return false;
 	}
 

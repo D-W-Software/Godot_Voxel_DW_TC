@@ -29,13 +29,15 @@ bool VoxelStreamCache::load_voxel_block(Vector3i position, uint8_t lod_index, Vo
 	}
 }
 
-void VoxelStreamCache::save_voxel_block(Vector3i position, uint8_t lod_index, VoxelBuffer &voxels) {
+bool VoxelStreamCache::save_voxel_block(Vector3i position, uint8_t lod_index, VoxelBuffer &voxels) {
 	Lod &lod = _cache[lod_index];
 	RWLockWrite wlock(lod.rw_lock);
 	auto it = lod.blocks.find(position);
 
-	ZN_ASSERT_RETURN_MSG(
-			!Vector3iUtil::is_empty_size(voxels.get_size()), "Saving voxel buffer with empty size is not expected. Bug?"
+	ZN_ASSERT_RETURN_V_MSG(
+			!Vector3iUtil::is_empty_size(voxels.get_size()),
+			false,
+			"Saving voxel buffer with empty size is not expected. Bug?"
 	);
 
 	if (it == lod.blocks.end()) {
@@ -46,6 +48,7 @@ void VoxelStreamCache::save_voxel_block(Vector3i position, uint8_t lod_index, Vo
 		// TODO Optimization: if we know the buffer is not shared, we could use move instead
 		voxels.copy_to(b.voxels, true);
 		b.has_voxels = true;
+		b.version = ++_last_version;
 		lod.blocks.insert(std::make_pair(position, std::move(b)));
 		++_count;
 
@@ -53,7 +56,10 @@ void VoxelStreamCache::save_voxel_block(Vector3i position, uint8_t lod_index, Vo
 		// Cached already, overwrite
 		voxels.move_to(it->second.voxels);
 		it->second.has_voxels = true;
+		it->second.version = ++_last_version;
 	}
+
+	return true;
 }
 
 #ifdef VOXEL_ENABLE_INSTANCER
@@ -104,12 +110,14 @@ void VoxelStreamCache::save_instance_block(
 		b.position = position;
 		b.lod = lod_index;
 		b.instances = std::move(instances);
+		b.version = ++_last_version;
 		lod.blocks.insert(std::make_pair(position, std::move(b)));
 		++_count;
 
 	} else {
 		// Cached already, overwrite
 		it->second.instances = std::move(instances);
+		it->second.version = ++_last_version;
 	}
 }
 
@@ -117,6 +125,26 @@ void VoxelStreamCache::save_instance_block(
 
 unsigned int VoxelStreamCache::get_indicative_block_count() const {
 	return _count;
+}
+
+void VoxelStreamCache::erase_blocks(Span<const BlockVersion> blocks) {
+	for (const BlockVersion &bv : blocks) {
+		Lod &lod = _cache[bv.lod_index];
+		RWLockWrite wlock(lod.rw_lock);
+		auto it = lod.blocks.find(bv.position);
+		if (it != lod.blocks.end() && it->second.version == bv.version) {
+			lod.blocks.erase(it);
+			--_count;
+		}
+	}
+}
+
+void VoxelStreamCache::clear() {
+	for (Lod &lod : _cache) {
+		RWLockWrite wlock(lod.rw_lock);
+		_count -= static_cast<uint32_t>(lod.blocks.size());
+		lod.blocks.clear();
+	}
 }
 
 } // namespace zylann::voxel
