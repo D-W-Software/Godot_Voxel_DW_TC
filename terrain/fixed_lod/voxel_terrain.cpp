@@ -2504,13 +2504,18 @@ void VoxelTerrain::process_viewers() {
 		_paired_viewers.pop_back();
 	}
 
-	// It's possible the user didn't set a stream yet, or it is turned off
-	if (can_load_blocks) {
-		// Saving first, because loading has to know which blocks are being saved
+	// Fork patch: saving doesn't depend on `can_load_blocks`, otherwise blocks to save would pile up when automatic
+	// loading is off. Without a stream, this only clears the list.
+	// Saving first, because loading has to know which blocks are being saved.
+	if (get_stream().is_null() || get_stream()->is_runnable()) {
 		BufferedTaskScheduler &task_scheduler = BufferedTaskScheduler::get_for_current_thread();
 		consume_block_data_save_requests(task_scheduler, nullptr, false);
-		send_data_load_requests();
 		task_scheduler.flush();
+	}
+
+	// It's possible the user didn't set a stream yet, or it is turned off
+	if (can_load_blocks) {
+		send_data_load_requests();
 	}
 
 	_stats.time_request_blocks_to_load = profiling_clock.restart();
@@ -2538,7 +2543,9 @@ void VoxelTerrain::process_viewer_data_box_change(
 	// TODO Any reason to unview old blocks before viewing new blocks?
 	// Because if a viewer is removed and another is added, it will reload the whole area even if their box is the same.
 	{
-		const bool may_save = get_stream().is_valid() && get_stream()->is_runnable();
+		// Fork patch: multiplayer clients don't save blocks they unload, because the server owns them
+		const bool may_save = get_stream().is_valid() && get_stream()->is_runnable() &&
+				(_multiplayer_synchronizer == nullptr || _multiplayer_synchronizer->is_server());
 
 		tls_missing_blocks.clear();
 		tls_found_blocks_positions.clear();

@@ -1,7 +1,8 @@
 extends SceneTree
 ## Multiplayer replication test (fork addition, see FORK.md), with two peers in one process: an edit done between the
 ## moment blocks are queued for a client and the moment they are sent must reach the client, and queued blocks the
-## client no longer needs are not sent. Exits with 1 if anything is wrong.
+## client no longer needs are not sent. Clients discard the edited blocks they unload, even with a stream. Exits with 1
+## if anything is wrong.
 ##   godot --headless --path project -s res://tests/multiplayer_blocks.gd
 
 const AIR := 0
@@ -13,6 +14,8 @@ const EDIT_BEGIN := Vector3i(-3, -3, -3)
 const EDIT_END := Vector3i(18, 2, 2)
 
 var _failed := false
+# A script error stops the function it happens in, but not its caller
+var _finished_tests := 0
 var _server_root: Node
 var _client_root: Node
 var _server: VoxelTerrain
@@ -61,6 +64,8 @@ func _run() -> void:
 	Engine.max_fps = 60
 	await _test_edit_before_send()
 	await _test_drop_unneeded_blocks()
+	await _test_client_does_not_save_unloaded_blocks()
+	_check(_finished_tests == 3, "a test stopped before its end")
 	print("Multiplayer blocks test ", "FAILED" if _failed else "passed")
 	quit(1 if _failed else 0)
 
@@ -198,6 +203,7 @@ func _test_edit_before_send() -> void:
 	var differences := _count_differences()
 	_check(differences == 0, "%d voxels differ after an edit between queueing and sending" % differences)
 	await _stop()
+	_finished_tests += 1
 
 
 func _test_drop_unneeded_blocks() -> void:
@@ -225,3 +231,39 @@ func _test_drop_unneeded_blocks() -> void:
 	var differences := _count_differences()
 	_check(differences == 0, "%d voxels differ after coming back" % differences)
 	await _stop()
+	_finished_tests += 1
+
+
+## The server owns the blocks: a client only saves them when asked to.
+func _test_client_does_not_save_unloaded_blocks() -> void:
+	await _start(FlatStone.new(), PORT + 2)
+	var stream := VoxelStreamMemory.new()
+	_client.stream = stream
+	_server.add_child(_make_remote_viewer())
+	await _wait_until(func() -> bool: return _is_loaded(_client), "client terrain")
+
+	var unloaded_block := Vector3i.ZERO
+	var saved_block := Vector3i(-1, 0, 0)
+	var client_vt := _client.get_voxel_tool()
+	client_vt.channel = VoxelBuffer.CHANNEL_TYPE
+	for block: Vector3i in [unloaded_block, saved_block]:
+		client_vt.set_voxel(_client.data_block_to_voxel(block), STONE)
+	_client.save_block(saved_block)
+	await _wait_until(func() -> bool: return _is_saved(stream, saved_block), "block saved on request")
+
+	# Each viewer applies to both terrains
+	for viewer: VoxelViewer in root.find_children("*", "VoxelViewer", true, false):
+		viewer.position = Vector3(1000, 0, 0)
+	await _wait_until(func() -> bool: return not _client.has_data_block(unloaded_block), "client unloading")
+	for i in 30:
+		await process_frame
+	_check(not _is_saved(stream, unloaded_block), "the client does not save blocks it unloads")
+	await _stop()
+	_finished_tests += 1
+
+
+func _is_saved(stream: VoxelStream, block: Vector3i) -> bool:
+	var buffer := VoxelBuffer.new()
+	var size := _client.get_data_block_size()
+	buffer.create(size, size, size)
+	return stream.load_voxel_block(buffer, block, 0) == VoxelStream.RESULT_BLOCK_FOUND

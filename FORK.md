@@ -119,9 +119,10 @@ at the same time in separate processes. The CI test job runs it:
 
 ### Multiplayer blocks test
 
-`project/tests/multiplayer_blocks.gd` replicates a `VoxelTerrain` between two peers on localhost (UDP ports 29572 and
-29573) and checks that the client gets an edit done between the moment blocks are queued for it and the moment they
-are sent, and is not sent queued blocks it no longer needs. The CI test job runs it:
+`project/tests/multiplayer_blocks.gd` replicates a `VoxelTerrain` between two peers on localhost (UDP ports 29572 to
+29574) and checks that the client gets an edit done between the moment blocks are queued for it and the moment they
+are sent, is not sent queued blocks it no longer needs, and does not save edited blocks it unloads, even with a stream.
+The CI test job runs it:
 
 ```sh
 "<godot.exe>" --headless --path project -s res://tests/multiplayer_blocks.gd   # prints "Multiplayer blocks test passed", exit code 0
@@ -245,7 +246,7 @@ One line per patch: what, why, and whether it should go upstream.
   - `util/godot/classes/directory.cpp`: `erase_directory_contents_recursive` also erases hidden files (used by the tests only).
 - `register_types.cpp`: `--exclude_voxel_tests=a,b` skips tests of `--run_voxel_tests` (module). `tests/util/test_spatial_lock.cpp`, `test_threaded_task_runner.cpp`, `tests/voxel/test_edition_funcs.cpp`, `test_voxel_graph.cpp`: fixed GCC warnings (a ` .` ends drawing lines that ended with a backslash).
 - `storage/voxel_buffer.cpp`, `tests/voxel/test_voxel_buffer.*`: `VoxelBuffer::equals` compares the metadata values of both buffers; it compared each value with itself, so different values at the same positions went unnoticed. Bug fix: send upstream.
-- `terrain/fixed_lod/voxel_terrain.*`, `streams/save_block_data_task.*`, `engine/voxel_engine.h`, `streams/region/voxel_stream_region_files.*`, `streams/sqlite/voxel_stream_sqlite.cpp`, `streams/voxel_stream.h`, `tests/voxel/test_voxel_terrain_saving.*`: each save of a `VoxelTerrain` block has a version. A block being saved stays in memory until its newest version is written, an older pending save no longer overwrites a newer one, and a failed save (reported by the region and SQLite streams) keeps the block in memory. Edits could be lost when a block was saved twice or reloaded before its save was written. Bug fix: send upstream.
+- `terrain/fixed_lod/voxel_terrain.*`, `streams/save_block_data_task.*`, `engine/voxel_engine.h`, `streams/region/voxel_stream_region_files.*`, `streams/sqlite/voxel_stream_sqlite.cpp`, `streams/voxel_stream.h`, `tests/voxel/test_voxel_terrain_saving.*`: each save of a `VoxelTerrain` block has a version. A block being saved stays in memory until its newest version is written, an older pending save no longer overwrites a newer one, and a failed save (reported by the region and SQLite streams) keeps the block in memory. Edits could be lost when a block was saved twice or reloaded before its save was written. Edited blocks that unload are saved whenever the stream can run; with `automatic_loading_enabled` off, or on a multiplayer client, they piled up in memory and were never saved. Clients with a `VoxelTerrainMultiplayerSynchronizer` now discard them, because the server owns the blocks (`doc/classes/VoxelTerrain.xml`, `project/tests/multiplayer_blocks.gd`). Bug fix: send upstream.
 - `storage/funcs.cpp`, `tests/voxel/test_storage_funcs.*`, `tests/voxel/test_voxel_buffer.*`: `get_3d_array_transform_origin` gives the right origin when a basis moves all three axes (X to Y to Z to X). It looked at the wrong axis, so `transform_3d_array_zxy` could write outside of the destination. Bug fix: send upstream.
 - `engine/voxel_engine_gd.cpp`: the `voxel/threads/*` project settings are read with `get_setting_with_override`, so feature-tag overrides such as `.mobile` apply. Bug fix: send upstream.
 - `engine/voxel_engine_gd.cpp`, `doc/classes/VoxelEngine.xml`: `VoxelEngine.get_main_thread_time_budget_usec` / `set_main_thread_time_budget_usec` are bound and documented, so scripts can change the main-thread time budget at runtime. Send upstream.
