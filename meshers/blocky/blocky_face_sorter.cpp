@@ -85,6 +85,16 @@ bool are_triangles_of_same_quad(Span<const Vector3f> positions, Span<const int> 
 	return math::dot(math::cross(a1 - a0, a2 - a0), math::cross(b1 - b0, b2 - b0)) > 0.f;
 }
 
+// Assumes the face is flat along an axis
+int16_t get_winding(Span<const Vector3f> positions, Span<const int> indices, const unsigned int i0) {
+	const Vector3f a = positions[indices[i0]];
+	const Vector3f b = positions[indices[i0 + 1]];
+	const Vector3f c = positions[indices[i0 + 2]];
+	const Vector3f normal = math::cross(b - a, c - a);
+	// Other coordinates are nearly zero
+	return normal.x + normal.y + normal.z < 0.f ? -1 : 1;
+}
+
 } // namespace
 
 void FaceSorter::clear() {
@@ -122,6 +132,7 @@ void FaceSorter::set_mesh(Span<const Vector3f> positions, Span<const int> indice
 		if (i + 6 <= indices.size() && are_triangles_of_same_quad(positions, indices, i)) {
 			face.index_count = 6;
 		}
+		face.winding = get_winding(positions, indices, i);
 		i += face.index_count;
 
 		for (unsigned int j = face.index_begin; j < i; ++j) {
@@ -441,36 +452,65 @@ void FaceSorter::sort_group(Span<const Face> faces, const FixedBox &valid_box, S
 		return true;
 	};
 
+	// Tells if `a` is drawn over `b` in the same plane, like an overlay. As usual, what comes last in the mesh is on
+	// top. If overlays are within the face they are drawn over, this never contradicts `can_cover`: what can cover an
+	// overlay can also cover the face below it, and what an overlay can cover, the face below it can cover too.
+	const auto is_overlay = [&faces](const uint32_t a_index, const uint32_t b_index) {
+		const Face &a = faces[a_index];
+		const Face &b = faces[b_index];
+		if (a_index <= b_index || a.winding != b.winding) {
+			return false;
+		}
+		unsigned int same_plane_count = 0;
+		for (unsigned int axis = 0; axis < 3; ++axis) {
+			const int32_t min = math::max(a.bounds.min[axis], b.bounds.min[axis]);
+			const int32_t max = math::min(a.bounds.max[axis], b.bounds.max[axis]);
+			if (min < max) {
+				continue;
+			}
+			if (a.bounds.min[axis] != a.bounds.max[axis] || b.bounds.min[axis] != b.bounds.max[axis] || min != max) {
+				return false;
+			}
+			++same_plane_count;
+		}
+		return same_plane_count == 1;
+	};
+
+	const auto must_be_after = [&faces, &can_cover, &is_overlay](const uint32_t a_index, const uint32_t b_index) {
+		return can_cover(faces[a_index].bounds, faces[b_index].bounds) || is_overlay(a_index, b_index);
+	};
+
 	struct Candidate {
 		uint32_t face_index;
-		// How many of the remaining faces this one can cover
-		uint32_t covered_count;
+		// How many of the remaining faces must be drawn before this one
+		uint32_t blocking_count;
 	};
 	static thread_local StdVector<Candidate> tls_candidates;
 	StdVector<Candidate> &candidates = tls_candidates;
 	candidates.clear();
 
 	for (unsigned int i = 0; i < faces.size(); ++i) {
-		uint32_t covered_count = 0;
+		uint32_t blocking_count = 0;
 		for (unsigned int j = 0; j < faces.size(); ++j) {
-			if (i != j && can_cover(faces[i].bounds, faces[j].bounds)) {
-				++covered_count;
+			if (i != j && must_be_after(i, j)) {
+				++blocking_count;
 			}
 		}
-		candidates.push_back({ i, covered_count });
+		candidates.push_back({ i, blocking_count });
 	}
 
 	while (candidates.size() > 0) {
-		// Draw a face that covers none of the remaining ones. If there is none, no order is right (or it can't be known
-		// from bounds), so take the one covering the fewest.
+		// Draw a face that none of the remaining ones must be drawn before. If there is none, no order is right (or it
+		// can't be known from bounds), so take the one with the fewest.
 		unsigned int best = 0;
-		for (unsigned int i = 1; i < candidates.size() && candidates[best].covered_count > 0; ++i) {
-			if (candidates[i].covered_count < candidates[best].covered_count) {
+		for (unsigned int i = 1; i < candidates.size() && candidates[best].blocking_count > 0; ++i) {
+			if (candidates[i].blocking_count < candidates[best].blocking_count) {
 				best = i;
 			}
 		}
 
-		const Face &face = faces[candidates[best].face_index];
+		const uint32_t face_index = candidates[best].face_index;
+		const Face &face = faces[face_index];
 		for (unsigned int i = 0; i < face.index_count; ++i) {
 			out_indices.push_back(_indices[face.index_begin + i]);
 		}
@@ -478,8 +518,8 @@ void FaceSorter::sort_group(Span<const Face> faces, const FixedBox &valid_box, S
 		// Preserves the order of the others
 		candidates.erase(candidates.begin() + best);
 		for (Candidate &candidate : candidates) {
-			if (can_cover(faces[candidate.face_index].bounds, face.bounds)) {
-				--candidate.covered_count;
+			if (must_be_after(candidate.face_index, face_index)) {
+				--candidate.blocking_count;
 			}
 		}
 	}

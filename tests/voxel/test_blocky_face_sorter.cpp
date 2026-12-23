@@ -446,6 +446,112 @@ void test_blocky_face_sorter_parallel_faces() {
 	ZN_TEST_ASSERT(std::find(order.begin(), order.end(), 0) < std::find(order.begin(), order.end(), 2));
 }
 
+void test_blocky_face_sorter_overlays() {
+	{
+		// The base covers something that the overlay doesn't cover
+		QuadMesh mesh;
+		mesh.add_quad(Vector3f(0.f, 0.f, 0.5f), Vector3f(1.f, 1.f, 0.5f));
+		mesh.add_quad(Vector3f(0.f, 0.f, 0.5f), Vector3f(0.4f, 1.f, 0.5f));
+		mesh.add_quad(Vector3f(0.5f, 0.f, 0.3f), Vector3f(1.f, 1.f, 0.3f));
+		mesh.add_quad(Vector3f(0.f, 0.1f, 0.1f), Vector3f(0.9f, 0.1f, 0.2f));
+		StdVector<unsigned int> order;
+		sort_mesh(mesh, Vector3f(0.8f, 0.5f, 2.f), order);
+		ZN_TEST_ASSERT(std::find(order.begin(), order.end(), 0) < std::find(order.begin(), order.end(), 1));
+	}
+
+	RandomPCG rng;
+	rng.seed(131183);
+	for (unsigned int i = 0; i < 60; ++i) {
+		QuadMesh mesh;
+		add_random_boxes(mesh, rng, Vector3f(0.f), Vector3f(1.f), 3);
+		mesh.add_box(Vector3f(0.f), Vector3f(1.f));
+
+		// Up to 2 overlays on each face, which can overlap each other. They must have the same winding.
+		struct Overlay {
+			unsigned int base;
+			unsigned int quad;
+		};
+		StdVector<Overlay> overlays;
+		const unsigned int base_count = mesh.quads.size();
+		for (unsigned int base = 0; base < base_count; ++base) {
+			const Box3f quad = mesh.quads[base];
+			const unsigned int count = rng.rand() % 3;
+			for (unsigned int j = 0; j < count; ++j) {
+				Vector3f min = quad.min;
+				Vector3f max = quad.max;
+				for (unsigned int axis = 0; axis < 3; ++axis) {
+					const float size = quad.max[axis] - quad.min[axis];
+					min[axis] += size * (static_cast<float>(rng.rand() % 3) * 0.25f);
+					max[axis] = min[axis] + size * 0.5f;
+				}
+				overlays.push_back({ base, static_cast<unsigned int>(mesh.quads.size()) });
+				mesh.add_quad(min, max);
+			}
+		}
+
+		check_sorting(mesh, 1.f, rng, 20);
+
+		StdVector<unsigned int> order;
+		StdVector<unsigned int> ranks;
+		ranks.resize(mesh.quads.size());
+		for (unsigned int camera_index = 0; camera_index < 20; ++camera_index) {
+			sort_mesh(mesh, get_random_position(rng, -1.f, 2.f), order);
+			for (unsigned int j = 0; j < order.size(); ++j) {
+				ranks[order[j]] = j;
+			}
+			for (const Overlay overlay : overlays) {
+				ZN_TEST_ASSERT(ranks[overlay.base] < ranks[overlay.quad]);
+			}
+		}
+	}
+}
+
+// Disjoint faces placed freely inside a voxel can overlap in cycles, so orders are not always right (see the limits of
+// `FaceSorter`). They should be most of the time.
+void test_blocky_face_sorter_inseparable_faces() {
+	static constexpr unsigned int MESH_COUNT = 100;
+	static constexpr unsigned int CAMERAS_PER_MESH = 20;
+
+	RandomPCG rng;
+	rng.seed(131183);
+
+	for (const unsigned int quad_count : { 3u, 10u }) {
+		unsigned int wrong_count = 0;
+		for (unsigned int mesh_index = 0; mesh_index < MESH_COUNT; ++mesh_index) {
+			QuadMesh mesh;
+			while (mesh.quads.size() < quad_count) {
+				const Vector3f a = get_random_position(rng, 0.01f, 0.99f);
+				const Vector3f b = get_random_position(rng, 0.01f, 0.99f);
+				const Vector3f min = math::min(a, b);
+				Vector3f max = math::max(a, b);
+				const unsigned int axis = rng.rand() % 3;
+				max[axis] = min[axis];
+				bool intersects = false;
+				for (const Box3f &quad : mesh.quads) {
+					intersects = intersects ||
+							(min.x <= quad.max.x && min.y <= quad.max.y && min.z <= quad.max.z && max.x >= quad.min.x &&
+							 max.y >= quad.min.y && max.z >= quad.min.z);
+				}
+				if (!intersects) {
+					mesh.add_quad(min, max);
+				}
+			}
+			StdVector<unsigned int> order;
+			for (unsigned int i = 0; i < CAMERAS_PER_MESH; ++i) {
+				const Vector3f camera = get_random_position(rng, -1.f, 2.f);
+				sort_mesh(mesh, camera, order);
+				if (count_errors(mesh, order, camera) > 0) {
+					++wrong_count;
+				}
+			}
+		}
+		const float wrong_ratio = static_cast<float>(wrong_count) / (MESH_COUNT * CAMERAS_PER_MESH);
+		print_line(String("Blocky face sorter: {0} random faces in a voxel, wrong for {1}% of cameras")
+						   .format(varray(quad_count, 100.f * wrong_ratio)));
+		ZN_TEST_ASSERT(wrong_ratio < 0.1f);
+	}
+}
+
 // No order is right for these, but nothing should be lost
 void test_blocky_face_sorter_unsortable() {
 	RandomPCG rng;
@@ -686,10 +792,10 @@ void test_blocky_face_sorter_bench() {
 	static constexpr int SIZE = 16;
 	static constexpr unsigned int PASSES = 10;
 
-	const auto run = [](const char *name, const QuadMesh &mesh) {
+	const auto run = [](const String name, const QuadMesh &mesh, const unsigned int pass_count) {
 		FaceSorter sorter;
 		ProfilingClock clock;
-		for (unsigned int i = 0; i < PASSES; ++i) {
+		for (unsigned int i = 0; i < pass_count; ++i) {
 			sorter.set_mesh(to_span(mesh.positions), to_span(mesh.indices));
 		}
 		const uint64_t set_mesh_us = clock.restart();
@@ -698,8 +804,8 @@ void test_blocky_face_sorter_bench() {
 		indices.reserve(mesh.indices.size());
 		unsigned int checksum = 0;
 		clock.restart();
-		for (unsigned int i = 0; i < PASSES; ++i) {
-			const float t = static_cast<float>(i) / PASSES;
+		for (unsigned int i = 0; i < pass_count; ++i) {
+			const float t = static_cast<float>(i) / pass_count;
 			sorter.sort(Vector3f(-4.f + 24.f * t, 7.3f, 20.f - 17.f * t), indices);
 			checksum += indices[0];
 		}
@@ -707,10 +813,10 @@ void test_blocky_face_sorter_bench() {
 
 		print_line(String("Blocky face sorter bench: {0}, {1} quads: set_mesh {2} us, sort {3} us (checksum {4})")
 						   .format(
-								   varray(String(name),
+								   varray(name,
 										  static_cast<int64_t>(mesh.quads.size()),
-										  static_cast<float>(set_mesh_us) / PASSES,
-										  static_cast<float>(sort_us) / PASSES,
+										  static_cast<float>(set_mesh_us) / pass_count,
+										  static_cast<float>(sort_us) / pass_count,
 										  checksum)
 						   ));
 	};
@@ -732,10 +838,28 @@ void test_blocky_face_sorter_bench() {
 			}
 		}
 	}
-	run("stacked cubes without culling", glass);
-	run("cubes in a checkerboard", checkerboard);
-	run("stacked panes without culling", panes);
-	run("layers", layers);
+	run("stacked cubes without culling", glass, PASSES);
+	run("cubes in a checkerboard", checkerboard, PASSES);
+	run("stacked panes without culling", panes, PASSES);
+	run("layers", layers, PASSES);
+
+	// Detailed models: columns of flat boxes inside each voxel. Fewer voxels, because this is slow.
+	static constexpr int DETAILED_SIZE = 8;
+	for (const int box_count : { 1, 4, 10, 20 }) {
+		QuadMesh detailed;
+		const float step = 1.f / static_cast<float>(box_count);
+		for (int z = 0; z < DETAILED_SIZE; ++z) {
+			for (int x = 0; x < DETAILED_SIZE; ++x) {
+				for (int y = 0; y < DETAILED_SIZE; ++y) {
+					for (int i = 0; i < box_count; ++i) {
+						const Vector3f min = Vector3f(x, y, z) + Vector3f(0.25f, (i + 0.25f) * step, 0.25f);
+						detailed.add_box(min, min + Vector3f(0.5f, 0.5f * step, 0.5f));
+					}
+				}
+			}
+		}
+		run(String("512 voxels with {0} faces inside").format(varray(box_count * 6)), detailed, 2);
+	}
 }
 
 } // namespace zylann::voxel::tests

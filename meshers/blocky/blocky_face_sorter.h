@@ -25,14 +25,21 @@ namespace zylann::voxel::blocky {
 // None of this depends on where exactly the camera is, only on which side of some axis-aligned planes it is. An order
 // therefore remains right until the camera crosses one of them.
 //
-// This is exact for flat axis-aligned faces that do not extend beyond one voxel and do not cross each other, whether
-// back faces are culled or not. Limits:
+// This is exact for flat axis-aligned faces that do not extend beyond one voxel, whether back faces are culled or not,
+// if those inside the same voxel can be separated from each other by successive axis-aligned cuts that don't go through
+// any of them. This is the case of common models: boxes, panes, posts, stairs, boxes inside boxes. Limits:
 //
+// - Faces inside a voxel that can't be separated that way may overlap in a cycle. Then some may be in the wrong order.
+//   There can also be a right order that is not found, because the comparison doesn't know if faces really overlap as
+//   seen from the camera, only that they might from somewhere between the same planes.
 // - Faces larger than a voxel, or sticking out of it, are treated as if they were in the voxel of their center.
 //   (This does not matter if all faces look along the same axis.)
 // - Faces that are not axis-aligned are right relative to everything outside of their voxel. Inside of it, they are
 //   compared using their bounding boxes. That says nothing about faces crossing each other, such as crossed quads,
-//   which no order can draw right. They keep the order they have in the mesh.
+//   which no order can draw right.
+// - Faces drawn over others in the same plane remain so. Inside a voxel, this requires the same winding.
+// - Every face inside a voxel is compared with all others in that voxel. This gets slow with detailed models: see
+//   `test_blocky_face_sorter_bench`.
 // - The two triangles of a quad that is not flat (the top of a flowing fluid) keep their order. One can only cover the
 //   other when one of them is seen from behind.
 // - Voxels have a size of 1, and positions must be between -MAX_COORDINATE and MAX_COORDINATE.
@@ -78,7 +85,9 @@ private:
 	struct Face {
 		FixedBox bounds;
 		uint32_t index_begin;
-		uint32_t index_count;
+		uint16_t index_count;
+		// Side to which the face looks if it is flat along an axis: 1 or -1. Only tells apart both sides.
+		int16_t winding;
 	};
 
 	// A face, or a group of faces inside the same voxel

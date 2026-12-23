@@ -184,6 +184,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_blocky_face_sorter_cubes);
 	VOXEL_TEST(test_blocky_face_sorter_models);
 	VOXEL_TEST(test_blocky_face_sorter_parallel_faces);
+	VOXEL_TEST(test_blocky_face_sorter_overlays);
+	VOXEL_TEST(test_blocky_face_sorter_inseparable_faces);
 	VOXEL_TEST(test_blocky_face_sorter_unsortable);
 	VOXEL_TEST(test_blocky_face_sorter_mesher);
 	VOXEL_TEST(test_blocky_face_sorter_bench);
