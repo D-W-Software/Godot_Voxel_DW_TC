@@ -313,6 +313,7 @@ private:
 	void save_all_modified_blocks(bool with_copy, std::shared_ptr<AsyncDependencyTracker> tracker) override;
 	void get_viewer_pos_and_direction(Vector3 &out_pos, Vector3 &out_direction) const;
 	void send_data_load_requests();
+	void queue_failed_saves();
 	void consume_block_data_save_requests(
 			BufferedTaskScheduler &task_scheduler,
 			std::shared_ptr<AsyncDependencyTracker> saving_tracker,
@@ -431,7 +432,8 @@ private:
 	// Data blocks being saved. They are temporarily stored here until their newest version is saved, and are checked
 	// first before loading new blocks. This is in case players leave an area and come back to it faster than saving,
 	// because otherwise loading from stream would return an outdated version.
-	// If saving fails, they stay here so the newest version is not lost as long as the terrain exists.
+	// If saving fails, they stay here so the newest version is not lost as long as the terrain exists, and are saved
+	// again when saving is requested. They also stay when the terrain restarts with the same stream.
 	struct SavingBlock {
 		std::shared_ptr<VoxelBuffer> voxels;
 		uint64_t save_id = 0;

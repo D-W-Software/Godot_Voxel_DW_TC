@@ -356,7 +356,8 @@ func _test_instances(with_lods: bool) -> bool:
 	return true
 
 
-## Calling `save_modified_blocks` again does not save blocks that failed, so it must not look like a success
+## Calling `save_modified_blocks` again saves blocks that failed (only `VoxelTerrain` does it so far), and it must not look
+## like a success if it doesn't
 func _test_voxels(with_lods: bool) -> bool:
 	await _remove_databases()
 	var stream := VoxelStreamSQLite.new()
@@ -373,10 +374,13 @@ func _test_voxels(with_lods: bool) -> bool:
 	_check(await _save(), "the tracker reports voxels that were not saved")
 	_check(await _save(), "a second save reports them too")
 	stream.database_path = DATABASE_PATH
-	_check(await _save(), "they are still not saved when saving works again")
-	tool.set_voxel(edited_position, STONE)
-	tool.set_voxel(edited_position, AIR)
-	_check(not await _save(), "they are saved after another edit")
+	if with_lods:
+		_check(await _save(), "they are still not saved when saving works again")
+		tool.set_voxel(edited_position, STONE)
+		tool.set_voxel(edited_position, AIR)
+		_check(not await _save(), "they are saved after another edit")
+	else:
+		_check(not await _save(), "they are saved when saving works again")
 	_check(not await _save(), "no failure is left")
 
 	_terrain.stream = _create_database_stream(DATABASE_PATH)
