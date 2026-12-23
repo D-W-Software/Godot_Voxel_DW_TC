@@ -161,6 +161,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_block_serializer_metadata_variants);
 	VOXEL_TEST(test_block_serializer_saved_metadata);
 	VOXEL_TEST(test_block_serializer_invalid_metadata);
+	VOXEL_TEST(test_block_serializer_old_versions);
+	VOXEL_TEST(test_block_serializer_old_versions_invalid);
 	VOXEL_TEST(test_decode_variant_invalid);
 	VOXEL_TEST(test_region_file);
 	VOXEL_TEST(test_voxel_stream_region_files);
