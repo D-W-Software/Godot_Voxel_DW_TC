@@ -191,6 +191,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_blocky_connected_textures_block_borders);
 	VOXEL_TEST(test_blocky_connected_textures_shading);
 	VOXEL_TEST(test_blocky_connected_textures_mesh_models);
+	VOXEL_TEST(test_blocky_connected_textures_overlay);
 	VOXEL_TEST(test_blocky_connected_textures_cutout);
 	VOXEL_TEST(test_blocky_connected_textures_unconnected);
 	VOXEL_TEST(test_mesh_block_visibility_flood);
