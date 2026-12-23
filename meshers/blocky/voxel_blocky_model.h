@@ -93,6 +93,10 @@ public:
 	void set_light_opacity(int opacity);
 	int get_light_opacity() const;
 
+	// Number for shaders, from 0 to 65535, see `VoxelMesherBlocky::set_shader_data_enabled` (fork patch).
+	void set_shader_data(int data);
+	int get_shader_data() const;
+
 	// Connected textures (fork patch): neighbor voxels whose models have the same group can be drawn as joined.
 	// 0 means no group.
 	void set_connect_group(int group);
@@ -204,6 +208,7 @@ private:
 	uint32_t _tags_mask = 1;
 	uint8_t _light_emission = 0;
 	uint8_t _light_opacity = 15;
+	uint16_t _shader_data = 0;
 	int _connect_group = 0;
 	FixedArray<Vector2, blocky::CONNECT_UV_OFFSET_COUNT> _connect_uv_offsets;
 	uint8_t _mesh_ortho_rotation = 0;

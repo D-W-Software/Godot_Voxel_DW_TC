@@ -145,6 +145,8 @@ struct BakedModel {
 	// Fork patch: 0..15 each.
 	uint8_t light_emission = 0;
 	uint8_t light_opacity = 0;
+	// Fork patch: chosen by the project, written to vertices for shaders.
+	uint16_t shader_data = 0;
 
 	// Fork patch: connected textures. If the group is 0, the model does not connect and everything else is zero.
 	uint32_t connect_group = 0;
@@ -162,6 +164,7 @@ struct BakedModel {
 		empty = true;
 		light_emission = 0;
 		light_opacity = 0;
+		shader_data = 0;
 		connect_group = 0;
 		fill(connect_uv_offsets, Vector2f());
 		connectable_sides_mask = 0;

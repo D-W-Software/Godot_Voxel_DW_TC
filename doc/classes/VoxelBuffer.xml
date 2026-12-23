@@ -350,6 +350,7 @@
 			<description>
 				Sets arbitrary data on this buffer. Old data is replaced. Note, this is separate storage from per-voxel metadata.
 				If this [VoxelBuffer] is saved, this metadata will also be saved along voxels, so make sure the data supports serialization (i.e you can't put nodes or arbitrary objects in it).
+				Set it after calling [method create], [method clear], [method VoxelFormat.configure_buffer] or [method VoxelTool.copy] on this buffer, because they clear it.
 			</description>
 		</method>
 		<method name="set_channel_depth">

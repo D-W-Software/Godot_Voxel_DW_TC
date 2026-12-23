@@ -35,6 +35,13 @@ public:
 	// Fork patch: in `VoxelTerrain::_mesh_blocks_to_unload`
 	bool is_in_unload_queue = false;
 
+	// Fork patch: the instancer was told that this block exited while the block keeps its mesh, so it must be told that
+	// the block entered at the next mesh update, even if there is a mesh already.
+	bool is_instancer_exited = false;
+
+	// Fork patch: collision viewers came back, but the collision is still disabled until the next mesh update.
+	bool is_collision_outdated = false;
+
 	// Fork patch: a mesh update was asked for while light was not computed yet, and will be scheduled once it is
 	bool is_waiting_for_light = false;
 

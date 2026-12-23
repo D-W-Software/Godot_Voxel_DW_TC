@@ -18,6 +18,7 @@
 #include "voxel/test_blocky_connected_textures.h"
 #include "voxel/test_blocky_connectivity.h"
 #include "voxel/test_blocky_face_sorter.h"
+#include "voxel/test_blocky_shader_data.h"
 #include "voxel/test_blocky_side_connections.h"
 #include "voxel/test_blocky_tangents.h"
 #include "voxel/test_curve_range.h"
@@ -34,6 +35,7 @@
 #include "voxel/test_voxel_graph.h"
 #include "voxel/test_voxel_instancer.h"
 #include "voxel/test_voxel_light.h"
+#include "voxel/test_voxel_lod_terrain_loading.h"
 #include "voxel/test_voxel_mesher_cubes.h"
 #include "voxel/test_voxel_terrain_saving.h"
 #include "voxel/test_voxel_terrain_visibility_range.h"
@@ -122,12 +124,16 @@ void run_voxel_tests(const testing::TestOptions &options) {
 #endif
 	VOXEL_TEST(test_voxel_mesher_blocky_light);
 	VOXEL_TEST(test_voxel_mesher_blocky_light_disabled);
+	VOXEL_TEST(test_voxel_lod_terrain_dropped_load);
+	VOXEL_TEST(test_voxel_lod_terrain_dropped_load_stays_too_far);
+	VOXEL_TEST(test_voxel_lod_terrain_dropped_generation);
 	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);
 	VOXEL_TEST(test_voxel_mesh_block_visibility_range);
 	VOXEL_TEST(test_voxel_terrain_older_save_completes_before_reload);
 	VOXEL_TEST(test_voxel_terrain_older_save_does_not_overwrite_newer);
 	VOXEL_TEST(test_voxel_terrain_reload_block_saved_while_loaded);
 	VOXEL_TEST(test_voxel_terrain_failed_save_keeps_edit);
+	VOXEL_TEST(test_voxel_terrain_reload_while_saving_with_light);
 	VOXEL_TEST(test_encode_weights_packed_u16);
 	VOXEL_TEST(test_copy_3d_region_zxy);
 	VOXEL_TEST(test_voxel_graph_invalid_connection);
@@ -236,7 +242,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_blocky_connected_textures_overlay);
 	VOXEL_TEST(test_blocky_connected_textures_cutout);
 	VOXEL_TEST(test_blocky_connected_textures_unconnected);
+	VOXEL_TEST(test_blocky_shader_data_properties);
+	VOXEL_TEST(test_blocky_shader_data_vertices);
+	VOXEL_TEST(test_blocky_shader_data_lod_skirts);
+	VOXEL_TEST(test_blocky_shader_data_clamped_offsets);
+	VOXEL_TEST(test_blocky_shader_data_occlusion_options);
+	VOXEL_TEST(test_blocky_shader_data_disabled);
 	VOXEL_TEST(test_mesh_block_visibility_flood);
+	VOXEL_TEST(test_mesh_block_visibility_missing_blocks);
 	VOXEL_TEST(test_mesh_block_visibility_flood_far_seeds);
 	VOXEL_TEST(test_mesh_block_visibility_flood_bench);
 	VOXEL_TEST(test_mesh_block_visibility_incremental);
