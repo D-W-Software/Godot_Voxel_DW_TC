@@ -6,6 +6,7 @@
 #include "../../streams/region/voxel_stream_region_files.h"
 #include "../../streams/voxel_stream_memory.h"
 #include "../../terrain/fixed_lod/voxel_terrain.h"
+#include "../../terrain/voxel_save_completion_tracker.h"
 #include "../../util/godot/classes/engine.h"
 #include "../../util/godot/classes/os.h"
 #include "../../util/godot/classes/scene_tree.h"
@@ -16,6 +17,13 @@
 #include "../../util/testing/test_macros.h"
 #include "../../util/thread/thread.h"
 #include <atomic>
+
+#ifdef VOXEL_ENABLE_SQLITE
+#include "../../streams/sqlite/connection.h"
+#include "../../streams/sqlite/voxel_stream_sqlite.h"
+#include "../../util/godot/core/string.h"
+#include "../../util/testing/test_directory.h"
+#endif
 
 // Fork patch: edits must not be lost when several saves of the same block are pending in `VoxelTerrain`
 
@@ -106,6 +114,14 @@ public:
 
 	void save_modified_blocks() {
 		_terrain->call("save_modified_blocks");
+	}
+
+	Ref<VoxelSaveCompletionTracker> save_modified_blocks_and_wait() {
+		Ref<VoxelSaveCompletionTracker> tracker = _terrain->call("save_modified_blocks");
+		ZN_TEST_ASSERT(tracker.is_valid());
+		ZN_TEST_ASSERT(tracker->get_total_tasks() == 1);
+		wait_until([&tracker]() { return tracker->is_complete(); });
+		return tracker;
 	}
 
 	// Pending and new I/O tasks won't run until `release_io` is called
@@ -271,5 +287,52 @@ void test_voxel_terrain_failed_save_keeps_edit() {
 	tester.load_block();
 	ZN_TEST_ASSERT(tester.get_voxel() == 2);
 }
+
+#ifdef VOXEL_ENABLE_SQLITE
+
+void test_voxel_terrain_failed_flush_is_reported() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String database_path = test_dir.get_path().path_join("database.sqlite");
+
+	Ref<VoxelStreamSQLite> stream;
+	stream.instantiate();
+	stream->set_database_path(database_path);
+	TerrainTester tester(*tree, stream);
+
+	// The block goes in the cache of the stream, but the database can't be written while another connection locks it
+	sqlite::Connection other_connection;
+	const StdString std_database_path = zylann::godot::to_std_string(database_path);
+	ZN_TEST_ASSERT(other_connection.open(std_database_path.c_str(), BlockLocation::FORMAT_STRING_CSD));
+	ZN_TEST_ASSERT(other_connection.begin_transaction());
+	const uint8_t other_data[1] = { 42 };
+	ZN_TEST_ASSERT(other_connection.save_block(
+			BlockLocation{ Vector3i(1000, 0, 0), 0 }, Span<const uint8_t>(other_data, 1), sqlite::Connection::VOXELS
+	));
+
+	tester.edit(1);
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+	ZN_TEST_ASSERT(bool(stream->call("try_flush")) == false);
+
+	// The block is still in the cache, so it is written when the stream flushes again
+	ZN_TEST_ASSERT(other_connection.rollback_transaction());
+	ZN_TEST_ASSERT(bool(stream->call("try_flush")));
+
+	// Read the database while the first stream still exists, so its destructor can't be what wrote the block
+	Ref<VoxelStreamSQLite> stream2;
+	stream2.instantiate();
+	stream2->set_database_path(database_path);
+	ZN_TEST_ASSERT(get_saved_voxel(**stream2) == 1);
+
+	tester.edit(2);
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait()->has_failed());
+	ZN_TEST_ASSERT(get_saved_voxel(**stream2) == 2);
+}
+
+#endif // VOXEL_ENABLE_SQLITE
 
 } // namespace zylann::voxel::tests

@@ -262,6 +262,14 @@ jobs:
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "Multiplayer blocks test passed" multiplayer_blocks.log
 
+      - name: Check saves that fail
+        shell: bash
+        run: |
+          # Fork addition: failed saves are reported, and instances that are not saved are kept (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/failed_saves.gd 2>&1 | tee failed_saves.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Failed saves test passed" failed_saves.log
+
       - name: Check light under generated ground
         shell: bash
         run: |

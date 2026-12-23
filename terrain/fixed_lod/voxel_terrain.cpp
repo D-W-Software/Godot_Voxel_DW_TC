@@ -292,6 +292,12 @@ void VoxelTerrain::set_stream(Ref<VoxelStream> p_stream) {
 
 	StreamingDependency::reset(_streaming_dependency, p_stream, get_generator());
 
+#ifdef VOXEL_ENABLE_INSTANCER
+	if (_instancer != nullptr) {
+		_instancer->clear_quick_reload_caches();
+	}
+#endif
+
 	_on_stream_params_changed();
 }
 
@@ -2735,7 +2741,7 @@ void VoxelTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob) {
 		}
 #ifdef VOXEL_ENABLE_INSTANCER
 		else if (ob.had_instances && _instancer != nullptr) {
-			_instancer->on_data_block_saved(ob.position, ob.lod_index);
+			_instancer->on_data_block_saved(ob.position, ob.lod_index, ob.saved_version);
 		}
 #endif
 		return;

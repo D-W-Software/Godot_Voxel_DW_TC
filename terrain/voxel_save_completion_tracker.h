@@ -16,6 +16,7 @@ public:
 
 	bool is_complete() const;
 	bool is_aborted() const;
+	bool has_failed() const;
 	int get_total_tasks() const;
 	int get_remaining_tasks() const;
 

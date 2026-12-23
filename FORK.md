@@ -127,6 +127,16 @@ sky lights it, also when it changes while blocks load. The CI test job runs it:
 "<godot.exe>" --headless --path project -s res://tests/light_surface_heights.gd   # prints "Light surface heights test passed", exit code 0
 ```
 
+### Failed saves test
+
+`project/tests/failed_saves.gd` saves instances of a `VoxelInstancer` to a stream that cannot write them and checks that
+they are still there when their block loads again, that `VoxelSaveCompletionTracker.has_failed` reports it, and that
+script streams still work. It prints errors about blocks that could not be saved on purpose. The CI test job runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/failed_saves.gd   # prints "Failed saves test passed", exit code 0
+```
+
 ### Multiplayer blocks test
 
 `project/tests/multiplayer_blocks.gd` replicates a `VoxelTerrain` between two peers on localhost (UDP ports 29572 and
@@ -279,6 +289,7 @@ One line per patch: what, why, and whether it should go upstream.
 - `storage/voxel_buffer.cpp`, `tests/voxel/test_voxel_buffer.*`: `VoxelBuffer::equals` compares the metadata values of both buffers; it compared each value with itself, so different values at the same positions went unnoticed. Bug fix: send upstream.
 - `terrain/fixed_lod/voxel_terrain.*`, `streams/save_block_data_task.*`, `engine/voxel_engine.h`, `streams/region/voxel_stream_region_files.*`, `streams/sqlite/voxel_stream_sqlite.cpp`, `streams/voxel_stream.h`, `tests/voxel/test_voxel_terrain_saving.*`: each save of a `VoxelTerrain` block has a version. A block being saved stays in memory until its newest version is written, an older pending save no longer overwrites a newer one, and a failed save (reported by the region and SQLite streams) keeps the block in memory. Edits could be lost when a block was saved twice or reloaded before its save was written. Bug fix: send upstream.
   - `streams/voxel_stream_cache.*`, `streams/sqlite/*`, `doc/classes/VoxelStreamSQLite.xml`, `tests/voxel/test_stream_sqlite.*`, `.github/scripts/run_voxel_tests.sh`: `VoxelStreamSQLite` keeps blocks in its cache until the transaction that writes them is committed, and tries again at the next flush. They were lost when a flush failed, and an error of one block also skipped the next one. Saving without a database path reports an error for each block. Saving only the voxels of a block no longer erases its saved instances. Blocks that cannot be written before the path changes are dropped with an error instead of going to the new database. Bug fix: send upstream.
+  - `streams/voxel_stream.*`, `streams/save_block_data_task.*`, `streams/region/*`, `streams/sqlite/voxel_stream_sqlite.*`, `util/tasks/async_dependency_tracker.h`, `terrain/voxel_node.cpp`, `terrain/voxel_save_completion_tracker.*`, `terrain/instancing/*`, `terrain/*/voxel*_terrain.cpp`, their class references, `tests/voxel/test_voxel_terrain_saving.*`, `project/tests/failed_saves.gd`, CI test job: `VoxelStream::flush` returns if it worked. Scripts get the result from `VoxelStream.try_flush`, and `VoxelSaveCompletionTracker.has_failed` tells if a tracked save or its flush failed (`VoxelStream.flush` still returns nothing in scripts, so script streams that have such a method compile). `VoxelInstancer` keeps instances in memory until their newest version is saved, also those saved while their block stays loaded, and forgets them when the stream changes. They were lost when their save failed. Bug fix: send upstream.
 - `storage/funcs.cpp`, `tests/voxel/test_storage_funcs.*`, `tests/voxel/test_voxel_buffer.*`: `get_3d_array_transform_origin` gives the right origin when a basis moves all three axes (X to Y to Z to X). It looked at the wrong axis, so `transform_3d_array_zxy` could write outside of the destination. Bug fix: send upstream.
 - `engine/voxel_engine_gd.cpp`: the `voxel/threads/*` project settings are read with `get_setting_with_override`, so feature-tag overrides such as `.mobile` apply. Bug fix: send upstream.
 - `engine/voxel_engine_gd.cpp`, `doc/classes/VoxelEngine.xml`: `VoxelEngine.get_main_thread_time_budget_usec` / `set_main_thread_time_budget_usec` are bound and documented, so scripts can change the main-thread time budget at runtime. Send upstream.

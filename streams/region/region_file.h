@@ -79,7 +79,8 @@ public:
 	Error open(const String &fpath, bool create_if_not_found);
 	Error close();
 	bool is_open() const;
-	void flush();
+	// Returns false if the header could not be written
+	bool flush();
 
 	bool set_format(const RegionFormat &format);
 	const RegionFormat &get_format() const;

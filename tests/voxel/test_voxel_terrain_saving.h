@@ -7,6 +7,9 @@ void test_voxel_terrain_older_save_completes_before_reload();
 void test_voxel_terrain_older_save_does_not_overwrite_newer();
 void test_voxel_terrain_reload_block_saved_while_loaded();
 void test_voxel_terrain_failed_save_keeps_edit();
+#ifdef VOXEL_ENABLE_SQLITE
+void test_voxel_terrain_failed_flush_is_reported();
+#endif
 
 } // namespace zylann::voxel::tests
 

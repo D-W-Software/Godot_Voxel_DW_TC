@@ -307,14 +307,15 @@ bool RegionFile::is_open() const {
 	return _file_access.is_valid();
 }
 
-void RegionFile::flush() {
+bool RegionFile::flush() {
 	if (!_file_access.is_valid()) {
-		return;
+		return true;
 	}
 	if (_header_modified) {
-		ZN_ASSERT_RETURN(save_header(**_file_access));
+		ZN_ASSERT_RETURN_V(save_header(**_file_access), false);
 	}
 	_file_access->flush();
+	return true;
 }
 
 bool RegionFile::set_format(const RegionFormat &format) {

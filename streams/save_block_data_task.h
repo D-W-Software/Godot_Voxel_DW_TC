@@ -32,7 +32,7 @@ public:
 	);
 
 #ifdef VOXEL_ENABLE_INSTANCER
-	// For saving instances only
+	// For saving instances only. The version is returned with the result.
 	SaveBlockDataTask(
 			VolumeID p_volume_id,
 			Vector3i p_block_pos,
@@ -40,7 +40,8 @@ public:
 			UniquePtr<InstanceBlockData> p_instances,
 			std::shared_ptr<StreamingDependency> p_stream_dependency,
 			std::shared_ptr<AsyncDependencyTracker> p_tracker,
-			bool flush_on_last_tracked_task
+			bool flush_on_last_tracked_task,
+			uint64_t p_version = 0
 	);
 #endif
 
@@ -69,7 +70,7 @@ private:
 	bool _save_instances = false;
 	bool _save_voxels = false;
 	bool _flush_on_last_tracked_task = false;
-	bool _voxels_save_failed = false;
+	bool _save_failed = false;
 	uint64_t _version = 0;
 	// Optional, can be null
 	std::shared_ptr<std::atomic_uint64_t> _written_version;

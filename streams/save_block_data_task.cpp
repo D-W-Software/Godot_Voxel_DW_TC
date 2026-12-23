@@ -49,7 +49,8 @@ SaveBlockDataTask::SaveBlockDataTask(
 		UniquePtr<InstanceBlockData> p_instances,
 		std::shared_ptr<StreamingDependency> p_stream_dependency,
 		std::shared_ptr<AsyncDependencyTracker> p_tracker,
-		bool flush_on_last_tracked_task
+		bool flush_on_last_tracked_task,
+		uint64_t p_version
 ) :
 		_instances(std::move(p_instances)),
 		_position(p_block_pos),
@@ -58,6 +59,7 @@ SaveBlockDataTask::SaveBlockDataTask(
 		_save_instances(true),
 		_save_voxels(false),
 		_flush_on_last_tracked_task(flush_on_last_tracked_task),
+		_version(p_version),
 		_stream_dependency(p_stream_dependency),
 		_tracker(p_tracker) {
 	//
@@ -102,8 +104,8 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 			VoxelStream::VoxelQueryData q{ voxels_copy, _position, _lod, VoxelStream::RESULT_BLOCK_FOUND };
 			stream->save_voxel_block(q);
 
-			_voxels_save_failed = q.result == VoxelStream::RESULT_ERROR;
-			if (_written_version != nullptr && !_voxels_save_failed) {
+			_save_failed = q.result == VoxelStream::RESULT_ERROR;
+			if (_written_version != nullptr && !_save_failed) {
 				*_written_version = _version;
 			}
 		}
@@ -122,10 +124,13 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 					"Saving instance block {} lod {} with data {}", _position, static_cast<int>(_lod), _instances.get()
 			));
 
+			// Not all streams report a result when saving, so it is a success unless they tell otherwise
 			VoxelStream::InstancesQueryData instances_query{
-				std::move(_instances), _position, _lod, VoxelStream::RESULT_ERROR
+				std::move(_instances), _position, _lod, VoxelStream::RESULT_BLOCK_FOUND
 			};
 			stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&instances_query, 1));
+
+			_save_failed = instances_query.result == VoxelStream::RESULT_ERROR;
 
 		} else {
 			ZN_PRINT_WARNING_ONCE(
@@ -136,9 +141,14 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 #endif
 
 	if (_tracker != nullptr) {
+		if (_save_failed) {
+			_tracker->set_failed();
+		}
 		if (_flush_on_last_tracked_task && _tracker->get_remaining_count() == 1) {
 			// This was the last task in a tracked group of saving tasks, we may flush now
-			stream->flush();
+			if (!stream->flush()) {
+				_tracker->set_failed();
+			}
 		}
 		_tracker->post_complete();
 	}
@@ -164,7 +174,7 @@ void SaveBlockDataTask::apply_result() {
 			VoxelEngine::BlockDataOutput o;
 			o.position = _position;
 			o.lod_index = _lod;
-			o.dropped = !_has_run || _voxels_save_failed;
+			o.dropped = !_has_run || _save_failed;
 			o.max_lod_hint = false; // Unused
 			o.initial_load = false; // Unused
 			o.had_instances = _save_instances;

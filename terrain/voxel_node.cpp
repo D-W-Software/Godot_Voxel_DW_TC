@@ -125,6 +125,10 @@ void VoxelNode::save_all_modified_blocks(bool with_copy, std::shared_ptr<AsyncDe
 
 Ref<VoxelSaveCompletionTracker> VoxelNode::_b_save_modified_blocks() {
 	std::shared_ptr<AsyncDependencyTracker> tracker = make_shared_instance<AsyncDependencyTracker>();
+	if (get_stream().is_null()) {
+		// There is nothing to save to
+		tracker->set_failed();
+	}
 	save_all_modified_blocks(true, tracker);
 	ZN_ASSERT_RETURN_V(tracker != nullptr, Ref<VoxelSaveCompletionTracker>());
 	return VoxelSaveCompletionTracker::create(tracker);

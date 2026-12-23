@@ -52,6 +52,17 @@ public:
 		return _count == 0;
 	}
 
+	// Fork patch: call this before `post_complete` when a dependency completes, but could not do its work. Unlike with
+	// `abort`, the other dependencies still complete, and the next tasks are still scheduled.
+	void set_failed() {
+		_failed = true;
+	}
+
+	// Returns `true` if any of the tracked tasks reported a failure so far
+	bool has_failed() const {
+		return _failed;
+	}
+
 	int get_remaining_count() const {
 		return _count;
 	}
@@ -64,6 +75,7 @@ private:
 	std::atomic_int _count;
 	std::atomic_bool _aborted;
 	std::atomic_bool _tasks_have_started;
+	std::atomic_bool _failed = { false };
 	bool _count_was_set = false;
 	StdVector<IThreadedTask *> _next_tasks;
 	ScheduleNextTasksCallback _next_tasks_schedule_callback = nullptr;
