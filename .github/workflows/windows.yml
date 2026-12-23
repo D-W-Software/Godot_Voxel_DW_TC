@@ -47,6 +47,8 @@ jobs:
       GODOT_TAG: ${{ needs.godot.outputs.tag }}
 
     strategy:
+      # A failed build says nothing about the others.
+      fail-fast: false
       matrix:
         include:
           - name: Windows Editor
@@ -117,9 +119,10 @@ jobs:
 
       # Setup scons, print python version and scons version info, so if anything is broken it won't run the build.
       - name: Configuring Python packages
+        shell: bash
         run: |
           python -c "import sys; print(sys.version)"
-          python -m pip install scons pywin32
+          bash modules/voxel/.github/actions/retry.sh python -m pip install scons pywin32
           python --version
           scons --version
 
@@ -135,8 +138,9 @@ jobs:
       # This is not provided by default.
       # See https://docs.godotengine.org/en/stable/contributing/development/compiling/compiling_for_windows.html#compiling-with-angle-support
       - name: Add ANGLE
+        shell: bash
         run: |
-          curl -LO "https://github.com/godotengine/godot-angle-static/releases/download/chromium%2F6601.2/godot-angle-static-x86_64-msvc-release.zip"
+          bash modules/voxel/.github/actions/retry.sh curl -fsSLO "https://github.com/godotengine/godot-angle-static/releases/download/chromium%2F6601.2/godot-angle-static-x86_64-msvc-release.zip"
           7z x godot-angle-static-x86_64-msvc-release.zip -oangle
           dir
           cd angle
@@ -145,9 +149,12 @@ jobs:
       # Add DirectX 12 support.
       # This is not provided by default.
       # See https://docs.godotengine.org/en/stable/contributing/development/compiling/compiling_for_windows.html#compiling-with-support-for-direct3d-12
+      # The script removes what an earlier try left behind before each download, so it can simply run again.
+      # It installs to another folder than the one SCons looks in if MSYSTEM is set, which Git Bash does.
       - name: Add D3D12
+        shell: bash
         run: |
-          python misc/scripts/install_d3d12_sdk_windows.py
+          bash modules/voxel/.github/actions/retry.sh env -u MSYSTEM python misc/scripts/install_d3d12_sdk_windows.py
 
       # Compile with explicit flags.
       #
