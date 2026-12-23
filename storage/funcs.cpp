@@ -78,16 +78,17 @@ Vector3i get_3d_array_transform_origin(const math::OrthoBasis &basis, const Vect
 	dst_size[ya] = src_size.y;
 	dst_size[za] = src_size.z;
 
-	// If an axis is negative, it means iteration starts from the end
-	const int ox = basis.get_axis(xa).x < 0 ? dst_size.x - 1 : 0;
-	const int oy = basis.get_axis(ya).y < 0 ? dst_size.y - 1 : 0;
-	const int oz = basis.get_axis(za).z < 0 ? dst_size.z - 1 : 0;
+	// If a source axis maps to a negative direction, iteration starts from the end of the destination axis it maps to
+	Vector3i origin;
+	origin[xa] = basis.x[xa] < 0 ? src_size.x - 1 : 0;
+	origin[ya] = basis.y[ya] < 0 ? src_size.y - 1 : 0;
+	origin[za] = basis.z[za] < 0 ? src_size.z - 1 : 0;
 
 	if (out_dst_size != nullptr) {
 		*out_dst_size = dst_size;
 	}
 
-	return Vector3i(ox, oy, oz);
+	return origin;
 }
 
 } // namespace zylann::voxel

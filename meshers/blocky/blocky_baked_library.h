@@ -33,6 +33,8 @@ static constexpr unsigned int MAX_MATERIALS = 65536;
 static const uint16_t AIR_ID = 0;
 static const uint8_t NULL_FLUID_INDEX = 255;
 static constexpr uint32_t MAX_SURFACES = 2;
+// Fork patch: how many UV offsets a model has for the joined tiles of connected textures.
+static constexpr unsigned int CONNECT_UV_OFFSET_COUNT = 4;
 
 // Plain data strictly used by the mesher.
 // It becomes distinct because it's going to be used in a multithread environment,
@@ -115,6 +117,15 @@ struct BakedModel {
 		}
 	};
 
+	// Fork patch: directions followed by the UVs of a side, as `Cube::Side` values.
+	// `Cube::g_side_normals` gives them as vectors.
+	struct SideUVDirections {
+		// Direction in which U increases
+		uint8_t right = 0;
+		// Direction in which V decreases
+		uint8_t up = 0;
+	};
+
 	Model model;
 	Color color;
 	uint8_t transparency_index;
@@ -135,11 +146,26 @@ struct BakedModel {
 	uint8_t light_emission = 0;
 	uint8_t light_opacity = 0;
 
+	// Fork patch: connected textures. If the group is 0, the model does not connect and everything else is zero.
+	uint32_t connect_group = 0;
+	// Added to the UVs of connectable sides. Same order as in `VoxelBlockyModel::set_connect_uv_offsets`.
+	FixedArray<Vector2f, CONNECT_UV_OFFSET_COUNT> connect_uv_offsets;
+	// Sides where each surface is empty or a single quad covering the whole face, with UVs aligned to the axes of the
+	// face. The UVs of all surfaces of a side have the same directions.
+	// Bits are indexed with the Cube::Side enum.
+	uint8_t connectable_sides_mask = 0;
+	// Only meaningful for connectable sides.
+	FixedArray<SideUVDirections, Cube::SIDE_COUNT> side_uv_directions;
+
 	inline void clear() {
 		model.clear();
 		empty = true;
 		light_emission = 0;
 		light_opacity = 0;
+		connect_group = 0;
+		fill(connect_uv_offsets, Vector2f());
+		connectable_sides_mask = 0;
+		fill(side_uv_directions, SideUVDirections());
 	}
 };
 

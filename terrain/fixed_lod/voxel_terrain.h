@@ -73,6 +73,7 @@ public:
 	void set_mesh_block_size(unsigned int p_block_size);
 
 	void post_edit_voxel(Vector3i pos);
+	// `update_mesh` is false if the edit cannot change meshes nor light (voxel metadata)
 	void post_edit_area(Box3i box_in_voxels, bool update_mesh);
 
 	void set_generate_collisions(bool enabled);
@@ -104,6 +105,10 @@ public:
 
 	void set_automatic_loading_enabled(bool enable);
 	bool is_automatic_loading_enabled() const;
+
+	// Fork patch: whether light uses the surface heights of the generator (see `VoxelGenerator::get_surface_heights`).
+	void set_light_surface_heights_enabled(bool enable);
+	bool is_light_surface_heights_enabled() const;
 
 	// Fork patch: block light and sky light, computed on voxel threads (see storage/voxel_light.h).
 	void set_light_enabled(bool enable);
@@ -277,7 +282,7 @@ private:
 	// Fork patch: lighting
 	void queue_light_block(Vector3i bpos);
 	void unqueue_light_block(Vector3i bpos);
-	void queue_light_box(Box3i box_in_voxels, bool update_mesh);
+	void queue_light_box(Box3i box_in_voxels);
 	void update_light_table();
 	void relight_all_blocks();
 	void mesh_late_light_edits();
@@ -472,6 +477,7 @@ private:
 		Box3i footprint;
 		StdVector<uint32_t> edits_to_mesh;
 	};
+	bool _light_surface_heights_enabled = true;
 	bool _light_enabled = false;
 	// Light properties of the library's models, and the bake they come from (see `blocky::BakedLibrary::bake_id`)
 	light::LightTable _light_table;

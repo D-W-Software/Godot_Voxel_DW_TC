@@ -5,8 +5,10 @@
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/print_string.h"
 #include "../../util/godot/core/string.h"
+#include "../../util/math/box3i.h"
 #include "../../util/profiling_clock.h"
 #include "../../util/testing/test_macros.h"
+#include <limits>
 
 namespace zylann::voxel::tests {
 
@@ -129,6 +131,42 @@ void test_mesh_block_visibility_flood() {
 		ZN_TEST_ASSERT(world.flood(Vector3i(10, 0, 0), Vector3i(11, 1, 0)) == 0);
 		ZN_TEST_ASSERT(world.grid.get_reached_count() == 0);
 	}
+}
+
+void test_mesh_block_visibility_flood_far_seeds() {
+	const int int_min = std::numeric_limits<int32_t>::min();
+	const int int_max = std::numeric_limits<int32_t>::max();
+	const Vector3i origin(-2, -2, -2);
+	const int size = 4;
+	const unsigned int volume = size * size * size;
+
+	MeshBlockVisibilityGrid grid;
+	grid.reset(origin, Vector3iUtil::create(size));
+	Box3i(origin, Vector3iUtil::create(size)).for_each_cell([&grid](const Vector3i pos) {
+		grid.set_block(pos, CONNECTIVITY_ALL);
+	});
+
+	// These must end, and find no seed
+	const Vector3i far_min = Vector3iUtil::create(int_min);
+	const Vector3i far_max = Vector3iUtil::create(int_max);
+	ZN_TEST_ASSERT(grid.flood(far_max, far_max) == 0);
+	ZN_TEST_ASSERT(grid.get_reached_count() == 0);
+	ZN_TEST_ASSERT(grid.flood(far_min, far_min) == 0);
+	ZN_TEST_ASSERT(grid.get_reached_count() == 0);
+	ZN_TEST_ASSERT(grid.flood(Vector3i(0, int_max, 0), Vector3i(0, int_max, 0)) == 0);
+	ZN_TEST_ASSERT(grid.flood(Vector3i(int_min, 0, 0), Vector3i(int_min, 0, 0)) == 0);
+
+	// Seeds next to the grid are not in it
+	ZN_TEST_ASSERT(grid.flood(Vector3i(2, 0, 0), Vector3i(3, 0, 0)) == 0);
+	ZN_TEST_ASSERT(grid.flood(Vector3i(-4, 0, 0), Vector3i(-3, 0, 0)) == 0);
+
+	// Seeds that cover more than the grid
+	ZN_TEST_ASSERT(grid.flood(far_min, far_max) == volume);
+	ZN_TEST_ASSERT(grid.get_reached_count() == volume);
+
+	// Seeds partially in the grid reach the rest of it
+	ZN_TEST_ASSERT(grid.flood(Vector3i(1, 0, 0), Vector3i(int_max, 0, 0)) == 1);
+	ZN_TEST_ASSERT(grid.get_reached_count() == volume);
 }
 
 void test_mesh_block_visibility_flood_bench() {

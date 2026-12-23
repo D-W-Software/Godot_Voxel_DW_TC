@@ -1,7 +1,6 @@
 #ifndef VOXEL_NETWORK_TERRAIN_SYNC_H
 #define VOXEL_NETWORK_TERRAIN_SYNC_H
 
-#include "../../storage/voxel_data_block.h"
 #include "../../util/containers/std_unordered_map.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/node.h"
@@ -23,7 +22,8 @@ public:
 
 	bool is_server() const;
 
-	void send_block(int viewer_peer_id, const VoxelDataBlock &data_block, Vector3i bpos);
+	// Fork patch: only queues the position. The block is read when it is sent, so it has the edits done in between.
+	void send_block(int viewer_peer_id, Vector3i bpos);
 	void send_area(Box3i voxel_box);
 
 #ifdef TOOLS_ENABLED
@@ -40,6 +40,9 @@ private:
 
 	void process();
 
+	bool is_block_needed_by_peer(Vector3i bpos, int peer_id) const;
+	bool serialize_block(Vector3i bpos, PackedByteArray &out_message_data) const;
+
 	void _b_receive_blocks(PackedByteArray message_data);
 	void _b_receive_area(PackedByteArray message_data);
 
@@ -48,11 +51,8 @@ private:
 	VoxelTerrain *_terrain = nullptr;
 	int _rpc_channel = 0;
 
-	struct DeferredBlockMessage {
-		PackedByteArray data;
-	};
-
-	StdUnorderedMap<int, StdVector<DeferredBlockMessage>> _deferred_block_messages_per_peer;
+	// Positions of the blocks to send in the next `process()`
+	StdUnorderedMap<int, StdVector<Vector3i>> _deferred_blocks_per_peer;
 };
 
 } // namespace zylann::voxel

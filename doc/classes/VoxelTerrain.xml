@@ -116,6 +116,8 @@
 			<param index="0" name="position" type="Vector3i" />
 			<param index="1" name="voxels" type="VoxelBuffer" />
 			<description>
+				Sets the voxels of a whole data block, replacing them if the block is already loaded. If the block is loading, that is cancelled.
+				Returns [code]false[/code] and does nothing if the block is not in the range of any viewer. Emits [signal block_loaded] if the block was not loaded.
 			</description>
 		</method>
 		<method name="voxel_to_data_block" qualifiers="const">
@@ -161,9 +163,17 @@
 		<member name="light_enabled" type="bool" setter="set_light_enabled" getter="is_light_enabled" default="false">
 			If enabled, block light and sky light are computed for every loaded block, on voxel threads, and stored in [constant VoxelBuffer.CHANNEL_DATA5]: sky light in the high 4 bits and block light in the low 4 bits of each voxel, both from 0 to 15.
 			Block light comes from voxels whose model has a [member VoxelBlockyModel.light_emission]. Sky light comes from unloaded space above loaded blocks (the open sky), and goes straight down at full strength through voxels of [member VoxelBlockyModel.light_opacity] 0. Both spread to neighbor voxels, losing levels according to [member VoxelBlockyModel.light_opacity]. Emission and opacity come from the library of the [VoxelMesherBlocky] used by the terrain.
-			A block is lit after it is loaded and before it is meshed. Edits relight only the area they can affect (including blocks below, for sky light), and the blocks whose light changed are meshed again. Light is not saved: blocks are saved without it and lit again when loaded.
+			A block is lit after it is loaded and before it is meshed. Edits relight only the area they can affect (including blocks below, for sky light), and the blocks whose light changed are meshed again if the mesher shows light (see [member VoxelMesherBlocky.light_enabled]). Voxel metadata does not affect light. Light is not saved: blocks are saved without it and lit again when loaded.
 			Lighting runs as several tasks at once, over columns of blocks far enough apart not to affect each other, nearest to the viewers first (edits before loads). A block waits for the block above it if that one is still loading or waiting for light, so columns are lit from the top down. Relighting works on copies of the blocks it touches, so it holds no lock while light spreads and main-thread reads of voxels do not wait for it.
 			An edit is meshed when its light is computed, usually a frame or two later, or after 100 milliseconds if lighting is busy. If the library is baked again, or the mesher replaced, with other emissions or opacities, every loaded block is lit again. [VoxelTerrainMultiplayerSynchronizer] does not send light: turn this on for each peer that needs it.
+		</member>
+		<member name="light_surface_heights_enabled" type="bool" setter="set_light_surface_heights_enabled" getter="is_light_surface_heights_enabled" default="true">
+			If enabled together with [member light_enabled], unloaded space above a voxel that is below the surface of the generated ground does not count as open sky, so caves are dark even when the ground above them is not loaded. This works with generators that give surface heights: [VoxelGeneratorFlat] and those based on [VoxelGeneratorHeightmap] if they generate [constant VoxelBuffer.CHANNEL_TYPE], and scripts with [method VoxelGeneratorScript._get_surface_heights]. With other generators, or if disabled, all unloaded space above loaded blocks counts as open sky.
+			Surface heights are those of the generator. They do not know about edits, streams or [member bounds]. Turn this off if places that should be under the open sky are dark, which happens in these cases:
+			- The terrain is lower than the ground of the generator, because it comes from a stream or because of large edits. It is dark until the blocks up to the generated surface are loaded, and stays dark if the view distance does not reach them.
+			- [member bounds] end below the generated surface, so the blocks above are never loaded.
+			- An open pit is edited while the blocks at its top are not loaded.
+			This can be changed at any time: every loaded block is then lit again.
 		</member>
 		<member name="material_override" type="Material" setter="set_material_override" getter="get_material_override">
 		</member>
@@ -205,7 +215,7 @@
 		<signal name="block_loaded">
 			<param index="0" name="position" type="Vector3i" />
 			<description>
-				Emitted when a new data block is loaded from stream. This can happen before the mesh or collider becomes available.
+				Emitted when a new data block is loaded from stream, or added with [method try_set_block_data] (such as blocks a client receives from the server). [method try_set_block_data] does not emit it when it replaces the voxels of a loaded block. This can happen before the mesh or collider becomes available.
 			</description>
 		</signal>
 		<signal name="block_unloaded">

@@ -4,6 +4,10 @@ Inherits: [VoxelStream](VoxelStream.md)
 
 Saves voxel data into a single SQLite database file.
 
+## Description: 
+
+Saved blocks are first kept in memory, and written to the database in groups or when [VoxelStream.flush](VoxelStream.md#i_flush) is called. Blocks that cannot be written (for example because the disk is full) stay in memory, where they can still be loaded, and the next flush tries to write them again.
+
 ## Properties: 
 
 
@@ -38,6 +42,10 @@ enum **CoordinateFormat**:
 ### [String](https://docs.godotengine.org/en/stable/classes/class_string.html)<span id="i_database_path"></span> **database_path** = ""
 
 Path to the database file. `res://` and `user://` should work, however `res://` will not work after export (see [ why here](https://docs.godotengine.org/en/stable/tutorials/io/data_paths.html#accessing-persistent-user-data-user)). The path can be relative to the game's executable. Directories in the path must exist. If the file does not exist, it will be created.
+
+Saving a block when no path is set is an error, and the block is not saved.
+
+Before the path changes, blocks waiting in memory are written to the previous database. Those that cannot be written are lost, and an error is printed.
 
 ### [CoordinateFormat](VoxelStreamSQLite.md#enumerations)<span id="i_preferred_coordinate_format"></span> **preferred_coordinate_format** = COORDINATE_FORMAT_STRING_CSD (2)
 

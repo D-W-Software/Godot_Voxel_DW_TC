@@ -6,6 +6,7 @@
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/material.h"
 #include "../../util/godot/classes/mesh.h"
+#include "../../util/godot/core/packed_vector2_array.h"
 #include "../../util/macros.h"
 #include "../../util/math/ortho_basis.h"
 #include "../../util/math/vector2f.h"
@@ -91,6 +92,16 @@ public:
 	// (fork patch).
 	void set_light_opacity(int opacity);
 	int get_light_opacity() const;
+
+	// Connected textures (fork patch): neighbor voxels whose models have the same group can be drawn as joined.
+	// 0 means no group.
+	void set_connect_group(int group);
+	int get_connect_group() const;
+
+	// UV offsets from the regular tile to the joined tiles (fork patch). There are always 4: joined left-right, joined
+	// up-down, joined on both sides with an open inner corner, and joined all round.
+	void set_connect_uv_offsets(const PackedVector2Array &offsets);
+	PackedVector2Array get_connect_uv_offsets() const;
 
 #ifdef TOOLS_ENABLED
 	virtual void get_configuration_warnings(PackedStringArray &out_warnings) const;
@@ -193,6 +204,8 @@ private:
 	uint32_t _tags_mask = 1;
 	uint8_t _light_emission = 0;
 	uint8_t _light_opacity = 15;
+	int _connect_group = 0;
+	FixedArray<Vector2, blocky::CONNECT_UV_OFFSET_COUNT> _connect_uv_offsets;
 	uint8_t _mesh_ortho_rotation = 0;
 
 	bool _lod_skirts = true;

@@ -34,6 +34,7 @@
 #include "../../util/string/format.h"
 #include "../../util/tasks/async_dependency_tracker.h"
 #include "../../util/tasks/threaded_task.h"
+#include "../viewer_position.h"
 #include "../voxel_data_block_enter_info.h"
 #include "../voxel_save_completion_tracker.h"
 #include "voxel_terrain_multiplayer_synchronizer.h"
@@ -61,10 +62,45 @@ struct VoxelTerrainLightTaskOutput {
 
 namespace {
 
+// Surface heights of the generator for one lighting task. Blocks of a column, and those around it, need the same
+// heights, so they are kept.
+class LightTaskSurfaceHint : public light::SurfaceHint {
+public:
+	// Null: no heights, all unloaded space above loaded blocks counts as open sky
+	Ref<VoxelGenerator> generator;
+
+	// `size` is always the size of a block
+	bool get_surface_heights(Vector2i origin, Vector2i size, Span<int32_t> out_heights) override {
+		if (generator.is_null()) {
+			return false;
+		}
+		auto it = _columns.find(origin);
+		if (it == _columns.end()) {
+			StdVector<int32_t> heights;
+			heights.resize(out_heights.size());
+			if (!generator->get_surface_heights(origin, size, 1, to_span(heights))) {
+				heights.clear();
+			}
+			it = _columns.insert({ origin, std::move(heights) }).first;
+		}
+		const StdVector<int32_t> &heights = it->second;
+		if (heights.size() != out_heights.size()) {
+			return false;
+		}
+		to_span(heights).copy_to(out_heights);
+		return true;
+	}
+
+private:
+	// Empty if the generator gave no heights
+	StdUnorderedMap<Vector2i, StdVector<int32_t>> _columns;
+};
+
 class VoxelTerrainLightTask : public IThreadedTask {
 public:
 	std::shared_ptr<VoxelData> data;
 	light::LightTable table;
+	bool use_surface_heights = true;
 	StdVector<Vector3i> blocks;
 	StdVector<Box3i> boxes;
 	// Blocks around not lit yet (see `light::relight_box`), including those of this task
@@ -78,6 +114,10 @@ public:
 		}
 		ProfilingClock clock;
 		StdVector<Vector3i> changed_blocks;
+		LightTaskSurfaceHint surface_hint;
+		if (use_surface_heights) {
+			surface_hint.generator = data->get_generator();
+		}
 		int min_block_y = 0;
 		if (light::get_min_loaded_block_y(*data, min_block_y)) {
 			const int bs = data->get_block_size();
@@ -92,14 +132,15 @@ public:
 						table,
 						min_block_y,
 						changed_blocks,
-						&unlit_blocks
+						&unlit_blocks,
+						&surface_hint
 				);
 			}
 			for (const Box3i &box : boxes) {
 				if (output->cancelled) {
 					return;
 				}
-				light::relight_box(*data, box, table, min_block_y, changed_blocks, &unlit_blocks);
+				light::relight_box(*data, box, table, min_block_y, changed_blocks, &unlit_blocks, &surface_hint);
 			}
 		}
 		std::sort(changed_blocks.begin(), changed_blocks.end(), [](const Vector3i &a, const Vector3i &b) {
@@ -533,6 +574,20 @@ bool VoxelTerrain::is_automatic_loading_enabled() const {
 	return _automatic_loading_enabled;
 }
 
+void VoxelTerrain::set_light_surface_heights_enabled(bool enable) {
+	if (enable == _light_surface_heights_enabled) {
+		return;
+	}
+	_light_surface_heights_enabled = enable;
+	if (_light_enabled) {
+		relight_all_blocks();
+	}
+}
+
+bool VoxelTerrain::is_light_surface_heights_enabled() const {
+	return _light_surface_heights_enabled;
+}
+
 void VoxelTerrain::set_light_enabled(bool enable) {
 	if (enable == _light_enabled) {
 		return;
@@ -697,17 +752,22 @@ void VoxelTerrain::process_occlusion_culling() {
 	_occlusion_culling_has_prev_camera_position = true;
 
 	const Vector3 margin3(margin, margin, margin);
-	const Vector3i seed_min = math::floor_to_int((local_position - margin3) / block_size);
-	const Vector3i seed_max = math::floor_to_int((local_position + margin3) / block_size);
+	// If the camera is too far away, seeds are moved closer, but still outside of any volume, so that the grid can be
+	// computed around them without overflowing
+	const Vector3i max_seed = Vector3iUtil::create(constants::MAX_VOLUME_EXTENT);
+	const Vector3i seed_min =
+			math::clamp(math::floor_to_int((local_position - margin3) / block_size), -max_seed, max_seed);
+	const Vector3i seed_max =
+			math::clamp(math::floor_to_int((local_position + margin3) / block_size), -max_seed, max_seed);
 
 	// The grid covers the blocks the camera can see at most (within the view distance, and the visibility range if
 	// there is one), clipped to the terrain's bounds: blocks outside of it are not culled
-	int view_distance_voxels = static_cast<int>(_max_view_distance_voxels);
+	int64_t view_distance_voxels = _max_view_distance_voxels;
 	if (_mesh_visibility_range > 0) {
 		view_distance_voxels =
-				math::min(view_distance_voxels, static_cast<int>(_mesh_visibility_range) * block_size + block_size);
+				math::min(view_distance_voxels, static_cast<int64_t>(_mesh_visibility_range) * block_size + block_size);
 	}
-	const int radius = (view_distance_voxels + block_size - 1) / block_size + 1;
+	const int radius = static_cast<int>((view_distance_voxels + block_size - 1) / block_size + 1);
 	const Vector3i grid_origin = seed_min - Vector3iUtil::create(radius);
 	Box3i grid_box(grid_origin, seed_max + Vector3iUtil::create(radius + 1) - grid_origin);
 	grid_box = grid_box.clipped(_data->get_bounds().downscaled(block_size));
@@ -840,17 +900,16 @@ void VoxelTerrain::unqueue_light_block(Vector3i bpos) {
 	}
 }
 
-void VoxelTerrain::queue_light_box(Box3i box_in_voxels, bool update_mesh) {
+// Relights an edited box, then updates its meshes.
+void VoxelTerrain::queue_light_box(Box3i box_in_voxels) {
 	const Vector3i bpos = box_in_voxels.position >> get_data_block_size_pow2();
 	LightRegionQueue &queue = _light_queues[get_light_region_key(bpos)];
 	queue.boxes.push_back(box_in_voxels);
 	++_light_queued_count;
-	if (update_mesh) {
-		const uint32_t id = _light_next_edit_id++;
-		queue.edits_to_mesh.push_back(id);
-		_light_edits_to_mesh[id] =
-				LightEditToMesh{ box_in_voxels, Time::get_singleton()->get_ticks_usec() + LIGHT_EDIT_MESH_DELAY_USEC };
-	}
+	const uint32_t id = _light_next_edit_id++;
+	queue.edits_to_mesh.push_back(id);
+	_light_edits_to_mesh[id] =
+			LightEditToMesh{ box_in_voxels, Time::get_singleton()->get_ticks_usec() + LIGHT_EDIT_MESH_DELAY_USEC };
 }
 
 // Lights everything again if the light properties of the models changed (library baked or replaced).
@@ -986,6 +1045,8 @@ void VoxelTerrain::process_light_results() {
 	if (_mesher.is_valid()) {
 		const int bs = get_data_block_size();
 		const int mesh_bs = get_mesh_block_size();
+		// If meshes don't show light, only those that were waiting for it need an update
+		const bool light_in_meshes = (_mesher->get_used_channels_mask() & (1 << light::CHANNEL)) != 0;
 		StdVector<Vector3i> mesh_positions;
 		for (const Vector3i bpos : blocks) {
 			Box3i(bpos * bs, Vector3iUtil::create(bs))
@@ -997,7 +1058,7 @@ void VoxelTerrain::process_light_results() {
 		mesh_positions.erase(std::unique(mesh_positions.begin(), mesh_positions.end()), mesh_positions.end());
 		for (const Vector3i mpos : mesh_positions) {
 			VoxelMeshBlockVT *block = _mesh_map.get_block(mpos);
-			if (block != nullptr) {
+			if (block != nullptr && (light_in_meshes || block->is_waiting_for_light)) {
 				try_schedule_mesh_update(*block);
 			}
 		}
@@ -1148,6 +1209,7 @@ void VoxelTerrain::start_light_tasks() {
 		VoxelTerrainLightTask *task = ZN_NEW(VoxelTerrainLightTask);
 		task->data = _data;
 		task->table = _light_table;
+		task->use_surface_heights = _light_surface_heights_enabled;
 		// Taken blocks leave the queue, each queued copy of them (a block queued twice is lit twice, as the count in
 		// `_light_unlit_blocks` goes down once per lighting)
 		for (size_t i = 0; i < queue.blocks.size();) {
@@ -1247,6 +1309,7 @@ void VoxelTerrain::try_schedule_mesh_update(VoxelMeshBlockVT &mesh_block) {
 
 	if (data_available && _light_enabled && is_light_pending_in_area(data_box)) {
 		// Fork patch: mesh once the light is computed. The lighting task schedules it when done.
+		mesh_block.is_waiting_for_light = true;
 		return;
 	}
 
@@ -1254,6 +1317,7 @@ void VoxelTerrain::try_schedule_mesh_update(VoxelMeshBlockVT &mesh_block) {
 		// Regardless of if the updater is updating the block already,
 		// the block could have been modified again so we schedule another update
 		mesh_block.is_in_update_list = true;
+		mesh_block.is_waiting_for_light = false;
 		_blocks_pending_update.push_back(mesh_block.position);
 	}
 }
@@ -1814,8 +1878,8 @@ void VoxelTerrain::post_edit_area(Box3i box_in_voxels, bool update_mesh) {
 
 	box_in_voxels.clip(_data->get_bounds());
 
-	if (_light_enabled && !box_in_voxels.is_empty()) {
-		queue_light_box(box_in_voxels, update_mesh);
+	if (_light_enabled && update_mesh && !box_in_voxels.is_empty()) {
+		queue_light_box(box_in_voxels);
 	}
 
 	// TODO Maybe remove this in preference for multiplayer synchronizer virtual functions?
@@ -2240,7 +2304,7 @@ void VoxelTerrain::notify_data_block_enter(const VoxelDataBlock &block, Vector3i
 
 	if (_multiplayer_synchronizer != nullptr && !Engine::get_singleton()->is_editor_hint() &&
 		network_peer_id != MultiplayerPeer::TARGET_PEER_SERVER && _multiplayer_synchronizer->is_server()) {
-		_multiplayer_synchronizer->send_block(network_peer_id, block, bpos);
+		_multiplayer_synchronizer->send_block(network_peer_id, bpos);
 	}
 }
 
@@ -2365,10 +2429,10 @@ void VoxelTerrain::process_viewers() {
 				paired_viewer.prev_state = paired_viewer.state;
 				PairedViewer::State &state = paired_viewer.state;
 
-				const unsigned int view_distance_voxels_h = static_cast<unsigned int>(
+				const unsigned int view_distance_voxels_h = math::to_int32_saturated(
 						static_cast<float>(viewer.view_distances.horizontal) * view_distance_scale
 				);
-				const unsigned int view_distance_voxels_v = static_cast<unsigned int>(
+				const unsigned int view_distance_voxels_v = math::to_int32_saturated(
 						static_cast<float>(viewer.view_distances.vertical) * view_distance_scale
 				);
 
@@ -2378,7 +2442,7 @@ void VoxelTerrain::process_viewers() {
 						math::min(view_distance_voxels_h, self._max_view_distance_voxels);
 				state.vertical_view_distance_voxels = math::min(view_distance_voxels_v, self._max_view_distance_voxels);
 
-				state.local_position_voxels = math::floor_to_int(local_position);
+				state.local_position_voxels = get_viewer_position_in_voxels(local_position);
 				state.requires_collisions = VoxelEngine::get_singleton().is_viewer_requiring_collisions(viewer_id);
 				state.requires_meshes =
 						VoxelEngine::get_singleton().is_viewer_requiring_visuals(viewer_id) && self._mesher.is_valid();
@@ -2882,10 +2946,17 @@ bool VoxelTerrain::try_set_block_data(Vector3i position, std::shared_ptr<VoxelBu
 	block.viewers = refcount;
 
 	// Create or update block data
-	_data->try_set_block(position, block, [](VoxelDataBlock &existing_block, const VoxelDataBlock &incoming_block) {
-		existing_block.set_voxels(incoming_block.get_voxels_shared());
-		existing_block.set_edited(incoming_block.is_edited());
-	});
+	const bool is_new = _data->try_set_block(
+			position, block, [](VoxelDataBlock &existing_block, const VoxelDataBlock &incoming_block) {
+				existing_block.set_voxels(incoming_block.get_voxels_shared());
+				existing_block.set_edited(incoming_block.is_edited());
+			}
+	);
+
+	// Fork patch: also sends the block's queued `block_unloaded` first, if any
+	if (is_new) {
+		emit_data_block_loaded(position);
+	}
 
 	if (_light_enabled) {
 		queue_light_block(position);
@@ -3517,6 +3588,10 @@ void VoxelTerrain::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("save_block", "position"), &Self::_b_save_block);
 
 	ClassDB::bind_method(D_METHOD("set_automatic_loading_enabled", "enable"), &Self::set_automatic_loading_enabled);
+	ClassDB::bind_method(
+			D_METHOD("set_light_surface_heights_enabled", "enabled"), &VoxelTerrain::set_light_surface_heights_enabled
+	);
+	ClassDB::bind_method(D_METHOD("is_light_surface_heights_enabled"), &VoxelTerrain::is_light_surface_heights_enabled);
 	ClassDB::bind_method(D_METHOD("set_light_enabled", "enabled"), &VoxelTerrain::set_light_enabled);
 	ClassDB::bind_method(D_METHOD("is_light_enabled"), &VoxelTerrain::is_light_enabled);
 
@@ -3641,6 +3716,11 @@ void VoxelTerrain::_bind_methods() {
 			PropertyInfo(Variant::BOOL, "occlusion_culling_enabled"),
 			"set_occlusion_culling_enabled",
 			"is_occlusion_culling_enabled"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::BOOL, "light_surface_heights_enabled"),
+			"set_light_surface_heights_enabled",
+			"is_light_surface_heights_enabled"
 	);
 	ADD_PROPERTY(
 			PropertyInfo(Variant::BOOL, "occlusion_culling_keep_shadows"),

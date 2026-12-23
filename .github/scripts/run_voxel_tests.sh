@@ -34,8 +34,30 @@ expected_errors=(
 	"ERROR: No compiled graph available"
 	# test_voxel_mesh_sdf_issue463
 	'ERROR: Condition "!zylann::godot::try_get(d, "res", res)" is true.'
+	# test_spot_noise_area_limit
+	"ERROR: Can't search spots, "
 	# test_voxel_stream_sqlite_transaction_recovery
 	"ERROR: cannot start a transaction within a transaction"
+	# test_voxel_stream_sqlite_flush_failure, test_voxel_stream_sqlite_flush_block_failure,
+	# test_voxel_stream_sqlite_change_path_after_flush_failure, test_voxel_stream_sqlite_instances_after_flush_failure
+	"ERROR: database is locked"
+	"ERROR: test_block_failure"
+	"ERROR: VoxelStreamSQLite: flush transaction was aborted, keeping cached blocks"
+	"ERROR: VoxelStreamSQLite: failed to commit flush transaction, keeping cached blocks"
+	"ERROR: VoxelStreamSQLite: some blocks could not be written, keeping them in the cache"
+	"ERROR: VoxelStreamSQLite: failed to save cached data to the previous database before changing the path"
+	# test_blocky_side_connections_properties
+	"ERROR: connect_uv_offsets must have exactly 4 entries"
+	# test_voxel_buffer_sdf_3d_texture_invalid_arguments
+	"ERROR: Image format not supported."
+	"ERROR: Channel depth not supported."
+	"ERROR: Can't create a 3D texture from the SDF channel"
+	"ERROR: Can't update a 3D texture from the SDF channel"
+	# test_voxel_format_invalid_arguments
+	"ERROR: Invalid channel depth"
+	"ERROR: Invalid channel index"
+	# test_voxel_blocky_model_cube_invalid_side
+	"ERROR: Invalid cube side"
 	# test_voxel_terrain_failed_save_keeps_edit
 	'ERROR: Condition "_directory_path.is_empty()" is true.'
 	"ERROR: Could not save block (0, 0, 0)"

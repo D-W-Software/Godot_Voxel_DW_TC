@@ -13,10 +13,12 @@
 #include "../../util/containers/container_funcs.h"
 #include "../../util/godot/core/string.h"
 #include "../../util/profiling.h"
+#include "blocky_connected_textures.h"
 #include "blocky_connectivity.h"
 #include "blocky_fluids_meshing_impl.h"
 #include "blocky_lod_skirts.h"
 #include "blocky_shadow_occluders.h"
+#include "blocky_tangents.h"
 
 #ifdef ZN_GODOT
 #include "../../util/godot/core/class_db.h"
@@ -417,6 +419,8 @@ void generate_mesh(
 						}
 
 						if (side_tangents.size() > 0) {
+							// Fork patch: vertices added before may have no tangents
+							append_missing_tangents(arrays.tangents, to_span_const(arrays.normals));
 							const int append_index = arrays.tangents.size();
 							arrays.tangents.resize(arrays.tangents.size() + vertex_count * 4);
 							memcpy(arrays.tangents.data() + append_index,
@@ -546,6 +550,21 @@ void generate_mesh(
 							collision_surface_index_offset += vertex_count;
 						}
 
+						// Fork patch: connected textures. Cutouts of the side don't connect.
+						if ((voxel.connectable_sides_mask & (1 << side)) != 0 && index_count > 0 &&
+							side_surfaces == &((*model_sides_surfaces)[side])) {
+							index_offset += apply_connected_quarter_tiles(
+									arrays,
+									index_offset,
+									voxel,
+									side,
+									side_surface,
+									get_connected_quarter_tiles(
+											library, voxel, side, type_buffer, voxel_index, side_neighbor_lut
+									)
+							);
+						}
+
 						index_offset += vertex_count;
 					}
 				}
@@ -573,6 +592,8 @@ void generate_mesh(
 					const Vector3f pos(x - 1, y - 1, z - 1);
 
 					if (tangents.size() > 0) {
+						// Fork patch: vertices added before may have no tangents
+						append_missing_tangents(arrays.tangents, to_span_const(arrays.normals));
 						const int append_index = arrays.tangents.size();
 						arrays.tangents.resize(arrays.tangents.size() + vertex_count * 4);
 						memcpy(arrays.tangents.data() + append_index,
@@ -695,6 +716,8 @@ bool VoxelMesherBlocky::get_occlusion_enabled() const {
 }
 
 void VoxelMesherBlocky::set_shadow_occluder_side(Side side, bool enabled) {
+	// Scripts can pass any integer
+	ZN_ASSERT_RETURN_MSG(side >= 0 && side < SIDE_COUNT, "Invalid side");
 	RWLockWrite wlock(_parameters_lock);
 	if (enabled) {
 		_parameters.shadow_occluders_mask |= (1 << side);
@@ -704,6 +727,8 @@ void VoxelMesherBlocky::set_shadow_occluder_side(Side side, bool enabled) {
 }
 
 bool VoxelMesherBlocky::get_shadow_occluder_side(Side side) const {
+	// Scripts can pass any integer
+	ZN_ASSERT_RETURN_V_MSG(side >= 0 && side < SIDE_COUNT, false, "Invalid side");
 	RWLockRead rlock(_parameters_lock);
 	return (_parameters.shadow_occluders_mask & (1 << side)) != 0;
 }
@@ -879,6 +904,13 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 			ZN_PROFILE_SCOPE_NAMED("Connectivity");
 			output.connectivity_mask =
 					blocky::compute_connectivity(raw_channel, channel_depth, block_size, PADDING, library_baked_data);
+		}
+	}
+
+	// Fork patch: vertices added after those having tangents may have none
+	for (Arrays &arrays : arrays_per_material) {
+		if (arrays.tangents.size() > 0) {
+			blocky::append_missing_tangents(arrays.tangents, to_span_const(arrays.normals));
 		}
 	}
 

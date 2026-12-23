@@ -42,6 +42,9 @@ public:
 	// Fork patch: collision viewers came back, but the collision is still disabled until the next mesh update.
 	bool is_collision_outdated = false;
 
+	// Fork patch: a mesh update was asked for while light was not computed yet, and will be scheduled once it is
+	bool is_waiting_for_light = false;
+
 	// Which faces of the block see each other through open voxels, from its last meshing (see
 	// `VoxelMesher::Output::connectivity_mask`). All connected until the block is meshed.
 	uint16_t connectivity_mask = 0x7fff;
