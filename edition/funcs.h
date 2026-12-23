@@ -13,6 +13,7 @@
 #include "../util/math/sdf.h"
 #include "../util/math/vector3.h"
 #include "../util/profiling.h"
+#include <limits>
 
 ZN_GODOT_FORWARD_DECLARE(class Callable);
 ZN_GODOT_FORWARD_DECLARE(class RandomPCG);
@@ -48,7 +49,9 @@ inline float interpolate_trilinear(Span<const float> grid, const Vector3i res, c
 
 template <typename Volume_F>
 float get_sdf_interpolated(const Volume_F &f, Vector3 pos) {
-	const Vector3i c = math::floor_to_int(pos);
+	// The largest integer has no next cell
+	const int max_c = std::numeric_limits<int32_t>::max() - 1;
+	const Vector3i c = math::min(math::floor_to_int(pos), Vector3i(max_c, max_c, max_c));
 
 	const float s000 = f(Vector3i(c.x, c.y, c.z));
 	const float s100 = f(Vector3i(c.x + 1, c.y, c.z));
@@ -302,7 +305,7 @@ struct BlockySetOperation {
 };
 
 inline Box3i get_sdf_sphere_box(Vector3f center, float radius) {
-	return Box3i::from_min_max( //
+	return Box3i::from_min_max_clamped( //
 				   math::floor_to_int(center - Vector3f(radius, radius, radius)),
 				   math::ceil_to_int(center + Vector3f(radius, radius, radius))
 	)
@@ -403,6 +406,16 @@ struct SdfAxisAlignedBox {
 	Vector3f half_size;
 	float sdf_scale;
 
+	inline void set_corners(const Vector3i begin, const Vector3i end) {
+		for (unsigned int axis = 0; axis < 3; ++axis) {
+			// The sum and the difference of large integers do not fit in 32 bits
+			const int64_t b = begin[axis];
+			const int64_t e = end[axis];
+			center[axis] = static_cast<float>(b + e) * 0.5f;
+			half_size[axis] = static_cast<float>(e - b) * 0.5f;
+		}
+	}
+
 	inline float operator()(Vector3f pos) const {
 		return sdf_scale * math::sdf_box(pos - center, half_size);
 	}
@@ -412,7 +425,7 @@ struct SdfAxisAlignedBox {
 	}
 
 	inline Box3i get_box() {
-		return Box3i::from_min_max( //
+		return Box3i::from_min_max_clamped( //
 					   math::floor_to_int(center - half_size),
 					   math::ceil_to_int(center + half_size)
 		)

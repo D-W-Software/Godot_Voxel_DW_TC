@@ -21,7 +21,9 @@ SaveBlockDataTask::SaveBlockDataTask(
 		std::shared_ptr<VoxelBuffer> p_voxels,
 		std::shared_ptr<StreamingDependency> p_stream_dependency,
 		std::shared_ptr<AsyncDependencyTracker> p_tracker,
-		bool flush_on_last_tracked_task
+		bool flush_on_last_tracked_task,
+		std::shared_ptr<std::atomic_uint64_t> p_written_version,
+		uint64_t p_version
 ) :
 		_voxels(p_voxels),
 		_position(p_block_pos),
@@ -30,6 +32,8 @@ SaveBlockDataTask::SaveBlockDataTask(
 		_save_instances(false),
 		_save_voxels(true),
 		_flush_on_last_tracked_task(flush_on_last_tracked_task),
+		_version(p_version),
+		_written_version(p_written_version),
 		_stream_dependency(p_stream_dependency),
 		_tracker(p_tracker) {
 	//
@@ -86,15 +90,24 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 			return;
 		}
 
-		VoxelBuffer voxels_copy(VoxelBuffer::ALLOCATOR_POOL);
-		// Note, we are not locking voxels here. This is supposed to be done at the time this task is scheduled.
-		// If this is not a copy, it means the map it came from is getting unloaded anyways.
-		// TODO Optimization: is that copy necessary? It's possible it was already done while issuing the
-		// request
-		_voxels->copy_to(voxels_copy, true);
+		// Saving tasks run one at a time, so the written version can't change until this save ends.
+		if (_written_version == nullptr || *_written_version <= _version) {
+			VoxelBuffer voxels_copy(VoxelBuffer::ALLOCATOR_POOL);
+			// Note, we are not locking voxels here. This is supposed to be done at the time this task is scheduled.
+			// If this is not a copy, it means the map it came from is getting unloaded anyways.
+			// TODO Optimization: is that copy necessary? It's possible it was already done while issuing the
+			// request
+			_voxels->copy_to(voxels_copy, true);
+			// Not all streams report a result when saving, so it is a success unless they tell otherwise
+			VoxelStream::VoxelQueryData q{ voxels_copy, _position, _lod, VoxelStream::RESULT_BLOCK_FOUND };
+			stream->save_voxel_block(q);
+
+			_voxels_save_failed = q.result == VoxelStream::RESULT_ERROR;
+			if (_written_version != nullptr && !_voxels_save_failed) {
+				*_written_version = _version;
+			}
+		}
 		_voxels = nullptr;
-		VoxelStream::VoxelQueryData q{ voxels_copy, _position, _lod, VoxelStream::RESULT_ERROR };
-		stream->save_voxel_block(q);
 	}
 
 #ifdef VOXEL_ENABLE_INSTANCER
@@ -151,12 +164,13 @@ void SaveBlockDataTask::apply_result() {
 			VoxelEngine::BlockDataOutput o;
 			o.position = _position;
 			o.lod_index = _lod;
-			o.dropped = !_has_run;
+			o.dropped = !_has_run || _voxels_save_failed;
 			o.max_lod_hint = false; // Unused
 			o.initial_load = false; // Unused
 			o.had_instances = _save_instances;
 			o.had_voxels = _save_voxels;
 			o.type = VoxelEngine::BlockDataOutput::TYPE_SAVED;
+			o.saved_version = _version;
 
 			VoxelEngine::VolumeCallbacks callbacks = VoxelEngine::get_singleton().get_volume_callbacks(_volume_id);
 			CRASH_COND(callbacks.data_output_callback == nullptr);

@@ -6,6 +6,7 @@
 #include "../util/containers/span.h"
 #include "../util/containers/std_unordered_map.h"
 #include "../util/math/box3i.h"
+#include "../util/math/box3i_areas.h"
 #include "../util/profiling.h"
 #include "voxel_buffer.h" // Used in template methods
 #include "voxel_data_block.h"
@@ -153,6 +154,13 @@ public:
 		for (auto it = _blocks_map.begin(); it != _blocks_map.end(); ++it) {
 			op(it->first);
 		}
+	}
+
+	// op(Vector3i bpos)
+	// Positions are in ZYX order. `op` must not add or remove blocks. The box can be huge.
+	template <typename Op_T>
+	inline void for_each_block_position_in_box(const Box3i &blocks_box, Op_T op) const {
+		for_each_key_in_box(_blocks_map, blocks_box, op);
 	}
 
 	// op(Vector3i bpos, VoxelDataBlock &block)

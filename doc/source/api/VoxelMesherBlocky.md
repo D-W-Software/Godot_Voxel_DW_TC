@@ -14,8 +14,11 @@ Occluded faces are removed from the result, and some degree of ambient occlusion
 Type                                                                      | Name                                                         | Default       
 ------------------------------------------------------------------------- | ------------------------------------------------------------ | --------------
 [VoxelBlockyLibraryBase](VoxelBlockyLibraryBase.md)                       | [library](#i_library)                                        |               
+[bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)    | [light_enabled](#i_light_enabled)                            | false         
 [float](https://docs.godotengine.org/en/stable/classes/class_float.html)  | [occlusion_darkness](#i_occlusion_darkness)                  | 0.8           
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)    | [occlusion_enabled](#i_occlusion_enabled)                    | true          
+[bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)    | [occlusion_in_color](#i_occlusion_in_color)                  | true          
+[bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)    | [shader_data_enabled](#i_shader_data_enabled)                | false         
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)    | [shadow_occluder_negative_x](#i_shadow_occluder_negative_x)  | false         
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)    | [shadow_occluder_negative_y](#i_shadow_occluder_negative_y)  | false         
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)    | [shadow_occluder_negative_z](#i_shadow_occluder_negative_z)  | false         
@@ -57,6 +60,14 @@ enum **TintMode**:
 
 Library of models that will be used by this mesher. If you are using a mesher without a terrain, make sure you call [VoxelBlockyLibraryBase.bake](VoxelBlockyLibraryBase.md#i_bake) before building meshes, otherwise results will be empty or out-of-date.
 
+### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_light_enabled"></span> **light_enabled** = false
+
+If enabled, the mesher reads block light and sky light from [VoxelBuffer.CHANNEL_DATA5](VoxelBuffer.md#i_CHANNEL_DATA5) (see [VoxelTerrain.light_enabled](VoxelTerrain.md#i_light_enabled), which computes it) and writes them to the `CUSTOM0` vertex attribute, as 2 floats per vertex ([Mesh.ARRAY_CUSTOM_RG_FLOAT](https://docs.godotengine.org/en/stable/classes/class_mesh.html#class-mesh-constant-ARRAY-CUSTOM-RG-FLOAT)): `CUSTOM0.r` is sky light and `CUSTOM0.g` is block light, both from 0 (dark) to 1 (level 15). `COLOR` is unchanged (model color times ambient occlusion), so materials that ignore light keep working.
+
+Light is smoothed like ambient occlusion: each corner of a face averages the light of the 4 voxels touching it in front of the face, skipping voxels whose [VoxelBlockyModel.light_opacity](VoxelBlockyModel.md#i_light_opacity) is 15 (they always hold 0) and the diagonal voxel when both voxels beside it are such; vertices inside a face blend its corners bilinearly. Geometry inside a voxel (not on its sides) takes the light of its voxel, or the brightest of its 6 neighbors if the voxel blocks all light. LOD skirts get full sky light and no block light.
+
+Turn on [VoxelTerrain.light_enabled](VoxelTerrain.md#i_light_enabled) too, otherwise the light channel stays 0 and everything is dark. In a shader: `varying vec2 light; void vertex() { light = CUSTOM0.rg; }`.
+
 ### [float](https://docs.godotengine.org/en/stable/classes/class_float.html)<span id="i_occlusion_darkness"></span> **occlusion_darkness** = 0.8
 
 *(This property has no documentation)*
@@ -64,6 +75,48 @@ Library of models that will be used by this mesher. If you are using a mesher wi
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_occlusion_enabled"></span> **occlusion_enabled** = true
 
 Enables baked ambient occlusion. To render it, you need a material that applies vertex colors.
+
+### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_occlusion_in_color"></span> **occlusion_in_color** = true
+
+If enabled, vertex colors are darkened by ambient occlusion. If disabled, they only have the color of the model and the tint (see [tint_mode](VoxelMesherBlocky.md#i_tint_mode)), so a shader can apply ambient occlusion itself. It then needs [shader_data_enabled](VoxelMesherBlocky.md#i_shader_data_enabled) to get it.
+
+### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_shader_data_enabled"></span> **shader_data_enabled** = false
+
+If enabled, the mesher writes data about the voxel of each vertex to the `CUSTOM1` and `CUSTOM2` vertex attributes, for shaders. This adds 8 bytes per vertex. `CUSTOM0` is only used by [light_enabled](VoxelMesherBlocky.md#i_light_enabled).
+
+`CUSTOM1` has the format [Mesh.ARRAY_CUSTOM_RGBA8_UNORM](https://docs.godotengine.org/en/stable/classes/class_mesh.html#class-mesh-constant-ARRAY-CUSTOM-RGBA8-UNORM):
+
+- R: low byte of [VoxelBlockyModel.shader_data](VoxelBlockyModel.md#i_shader_data), divided by 255
+
+- G: high byte of [VoxelBlockyModel.shader_data](VoxelBlockyModel.md#i_shader_data), divided by 255
+
+- B: ambient occlusion, from 0 (black) to 1 (not darkened). This is what vertex colors are multiplied by if [occlusion_in_color](VoxelMesherBlocky.md#i_occlusion_in_color) is on. It is always 1 if [occlusion_enabled](VoxelMesherBlocky.md#i_occlusion_enabled) is off, on geometry inside a voxel (not on its sides), and on LOD skirts.
+
+- A: [VoxelBlockyModel.light_emission](VoxelBlockyModel.md#i_light_emission), divided by 15
+
+`CUSTOM2` has the format [Mesh.ARRAY_CUSTOM_RGBA8_SNORM](https://docs.godotengine.org/en/stable/classes/class_mesh.html#class-mesh-constant-ARRAY-CUSTOM-RGBA8-SNORM):
+
+- XYZ: offset from the vertex to the center of its voxel. It is stored in steps of 1/64 voxel, and becomes an offset in voxels when multiplied by `127.0 / 64.0`. Offsets are rounded to the nearest step, so they are exact for corners of cubes. They are clamped to 127 steps (almost 2 voxels) on each axis.
+
+- W: reserved, always 0
+
+To unpack them in a shader:
+
+```
+varying flat int shader_data;
+varying float occlusion;
+varying flat float emission;
+
+void vertex() {
+	shader_data = int(round(CUSTOM1.r * 255.0) + round(CUSTOM1.g * 255.0) * 256.0);
+	occlusion = CUSTOM1.b;
+	emission = CUSTOM1.a;
+	vec3 voxel_center = VERTEX + CUSTOM2.xyz * 127.0 / 64.0;
+}
+```
+With LODs, the offset is in voxels of the LOD of the mesh, which are `pow(2.0, lod_index)` units large: multiply the offset by that size before adding it to `VERTEX`.
+
+The Compatibility renderer of Godot 4.7 and older only gives shaders the R component of these formats (G and B are 0, A is 1), so this data needs the Forward+ or Mobile renderer there. This is fixed in Godot 4.8.
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_shadow_occluder_negative_x"></span> **shadow_occluder_negative_x** = false
 
@@ -103,4 +156,4 @@ Configures a way to apply color from voxel data.
 
 *(This method has no documentation)*
 
-_Generated on Aug 20, 2026_
+_Generated on Dec 23, 2026_

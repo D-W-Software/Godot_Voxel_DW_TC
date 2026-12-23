@@ -119,6 +119,13 @@ Ref<VoxelBlockyModelMesh> make_connected_mesh_model(const Array &arrays) {
 	return model;
 }
 
+Ref<VoxelBlockyModelMesh> make_connected_mesh_model(const Array &arrays_0, const Array &arrays_1) {
+	Ref<VoxelBlockyModelMesh> model = make_connected_mesh_model(arrays_0);
+	Ref<ArrayMesh> mesh = model->get_mesh();
+	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays_1);
+	return model;
+}
+
 } // namespace
 
 void test_blocky_side_connections_properties() {
@@ -332,26 +339,96 @@ void test_blocky_side_connections_rotated_mesh() {
 }
 
 void test_blocky_side_connections_two_surfaces() {
-	// The first surface has all sides but the last, the second one has the last two sides. So the last side is a quad
-	// from the second surface only, and the side before it has two quads.
-	const Array arrays = make_cube_mesh_arrays();
-	const PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
+	const Array base_arrays = make_cube_mesh_arrays();
+	const PackedVector2Array base_uvs = base_arrays[Mesh::ARRAY_TEX_UV];
+	const PackedInt32Array base_indices = base_arrays[Mesh::ARRAY_INDEX];
 	const unsigned int indices_per_side = 6;
-	ZN_TEST_ASSERT(indices.size() == indices_per_side * Cube::SIDE_COUNT);
-	const unsigned int doubled_side = Cube::SIDE_COUNT - 2;
+	ZN_TEST_ASSERT(base_uvs.size() == 4 * Cube::SIDE_COUNT);
+	ZN_TEST_ASSERT(base_indices.size() == indices_per_side * Cube::SIDE_COUNT);
 
-	Array arrays_0 = arrays.duplicate();
-	arrays_0[Mesh::ARRAY_INDEX] = indices.slice(0, indices_per_side * (Cube::SIDE_COUNT - 1));
-	Array arrays_1 = arrays.duplicate();
-	arrays_1[Mesh::ARRAY_INDEX] = indices.slice(indices_per_side * doubled_side, indices.size());
+	// Tiles of the overlay have another place and size in its texture
+	PackedVector2Array overlay_uvs;
+	for (int i = 0; i < base_uvs.size(); ++i) {
+		overlay_uvs.push_back(base_uvs[i] * 0.5 + Vector2(0.25, 0.125));
+	}
+	Array overlay_arrays = base_arrays.duplicate();
+	overlay_arrays[Mesh::ARRAY_TEX_UV] = overlay_uvs;
+	{
+		Ref<VoxelBlockyLibrary> library = make_library(make_connected_mesh_model(base_arrays, overlay_arrays));
+		const BakedModel &model = get_baked_model(library);
+		check_group_and_offsets(model);
+		ZN_TEST_ASSERT(model.model.surface_count == 2);
+		ZN_TEST_ASSERT(model.connectable_sides_mask == ALL_SIDES_MASK);
+		for (const ExpectedSide &expected : g_cube_sides) {
+			ZN_TEST_ASSERT(has_uv_directions(model, expected.side, expected.right, expected.up));
+		}
+	}
 
-	Ref<VoxelBlockyModelMesh> mesh_model = make_connected_mesh_model(arrays_0);
-	Ref<ArrayMesh> mesh = mesh_model->get_mesh();
-	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays_1);
-	Ref<VoxelBlockyLibrary> library = make_library(mesh_model);
-	const BakedModel &model = get_baked_model(library);
-	ZN_TEST_ASSERT(model.model.surface_count == 2);
-	ZN_TEST_ASSERT(model.connectable_sides_mask == (ALL_SIDES_MASK & ~(1 << doubled_side)));
+	// Change one side of the overlay in each way
+	const unsigned int smaller_side = Cube::SIDE_POSITIVE_X;
+	const unsigned int mirrored_side = Cube::SIDE_NEGATIVE_X;
+	const unsigned int turned_side = Cube::SIDE_POSITIVE_Y;
+	const unsigned int upside_down_side = Cube::SIDE_NEGATIVE_Y;
+	const unsigned int empty_side = Cube::SIDE_NEGATIVE_Z;
+
+	PackedVector3Array positions = base_arrays[Mesh::ARRAY_VERTEX];
+	const Vector3 face_center = Vector3(0.5, 0.5, 0.5) + Vector3(Cube::g_side_normals[smaller_side]) * 0.5;
+	for (unsigned int i = smaller_side * 4; i < smaller_side * 4 + 4; ++i) {
+		positions.set(i, face_center + (positions[i] - face_center) * 0.5);
+	}
+
+	PackedVector2Array uvs = overlay_uvs;
+	real_t mirrored_u_sum = 0;
+	for (unsigned int i = 0; i < 4; ++i) {
+		mirrored_u_sum += overlay_uvs[mirrored_side * 4 + i].x;
+	}
+	for (unsigned int i = 0; i < 4; ++i) {
+		const Vector2 uv = overlay_uvs[mirrored_side * 4 + i];
+		uvs.set(mirrored_side * 4 + i, Vector2(0.5 * mirrored_u_sum - uv.x, uv.y));
+		// Vertices go around the side
+		uvs.set(turned_side * 4 + i, overlay_uvs[turned_side * 4 + (i + 1) % 4]);
+		uvs.set(upside_down_side * 4 + i, overlay_uvs[upside_down_side * 4 + (i + 2) % 4]);
+	}
+
+	PackedInt32Array indices;
+	for (unsigned int i = 0; i < indices_per_side * Cube::SIDE_COUNT; ++i) {
+		if (i / indices_per_side != empty_side) {
+			indices.push_back(base_indices[i]);
+		}
+	}
+
+	Array changed_arrays = base_arrays.duplicate();
+	changed_arrays[Mesh::ARRAY_VERTEX] = positions;
+	changed_arrays[Mesh::ARRAY_TEX_UV] = uvs;
+	changed_arrays[Mesh::ARRAY_INDEX] = indices;
+
+	const uint8_t expected_mask = (1 << empty_side) | (1 << Cube::SIDE_POSITIVE_Z);
+
+	// The order of surfaces does not matter
+	for (unsigned int changed_surface = 0; changed_surface < 2; ++changed_surface) {
+		Ref<VoxelBlockyLibrary> library = make_library(
+				changed_surface == 0 ? make_connected_mesh_model(changed_arrays, base_arrays)
+									 : make_connected_mesh_model(base_arrays, changed_arrays)
+		);
+		const BakedModel &model = get_baked_model(library);
+		ZN_TEST_ASSERT(model.model.surface_count == 2);
+		for (unsigned int side = 0; side < Cube::SIDE_COUNT; ++side) {
+			const unsigned int index_count = model.model.sides_surfaces[side][changed_surface].indices.size();
+			ZN_TEST_ASSERT(index_count == (side == empty_side ? 0 : indices_per_side));
+		}
+		ZN_TEST_ASSERT(model.connectable_sides_mask == expected_mask);
+		for (const ExpectedSide &expected : g_cube_sides) {
+			if (is_connectable(model, Cube::dir_to_side(expected.side))) {
+				ZN_TEST_ASSERT(has_uv_directions(model, expected.side, expected.right, expected.up));
+			}
+		}
+	}
+	{
+		// Mirrored and turned sides connect if they are the same in both surfaces
+		Ref<VoxelBlockyLibrary> library = make_library(make_connected_mesh_model(changed_arrays, changed_arrays));
+		const BakedModel &model = get_baked_model(library);
+		ZN_TEST_ASSERT(model.connectable_sides_mask == (ALL_SIDES_MASK & ~(1 << smaller_side) & ~(1 << empty_side)));
+	}
 }
 
 void test_blocky_side_connections_rebake() {

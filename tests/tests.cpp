@@ -17,9 +17,14 @@
 #include "voxel/test_block_serializer.h"
 #include "voxel/test_blocky_connected_textures.h"
 #include "voxel/test_blocky_connectivity.h"
+#include "voxel/test_blocky_face_sorter.h"
+#include "voxel/test_blocky_meshing_bench.h"
+#include "voxel/test_blocky_shader_data.h"
 #include "voxel/test_blocky_side_connections.h"
+#include "voxel/test_blocky_tangents.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_edition_funcs.h"
+#include "voxel/test_huge_areas.h"
 #include "voxel/test_mesh_block_visibility.h"
 #include "voxel/test_octree.h"
 #include "voxel/test_raycast.h"
@@ -32,8 +37,14 @@
 #include "voxel/test_voxel_graph.h"
 #include "voxel/test_voxel_instancer.h"
 #include "voxel/test_voxel_light.h"
+#include "voxel/test_voxel_lod_terrain_loading.h"
 #include "voxel/test_voxel_mesher_cubes.h"
+#include "voxel/test_voxel_terrain_saving.h"
 #include "voxel/test_voxel_terrain_visibility_range.h"
+
+#ifdef VOXEL_ENABLE_BASIC_GENERATORS
+#include "voxel/test_surface_heights.h"
+#endif
 
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 #include "voxel/test_transvoxel.h"
@@ -72,10 +83,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_float_vector_to_int_conversions);
 	VOXEL_TEST(test_arithmetic_lshift);
 	VOXEL_TEST(test_spot_noise_range_far_away);
+	VOXEL_TEST(test_vector2i_get_area);
 	VOXEL_TEST(test_color8_from_color);
 	VOXEL_TEST(test_int32_to_string_base10);
 	VOXEL_TEST(test_string_base10_to_int32);
 	VOXEL_TEST(test_voxel_buffer_metadata);
+	VOXEL_TEST(test_voxel_buffer_clear_metadata);
 	VOXEL_TEST(test_voxel_buffer_equals_metadata);
 	VOXEL_TEST(test_voxel_buffer_transform_metadata);
 	VOXEL_TEST(test_voxel_buffer_metadata_gd);
@@ -93,15 +106,36 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_light_open_and_close_wall);
 	VOXEL_TEST(test_voxel_light_sky_under_overhang);
 	VOXEL_TEST(test_voxel_light_remove_source);
+	VOXEL_TEST(test_voxel_light_changed_blocks);
 	VOXEL_TEST(test_voxel_light_across_block_borders);
 	VOXEL_TEST(test_voxel_light_baked_model_properties);
 	VOXEL_TEST(test_voxel_light_surface_hint_deep_cave);
 	VOXEL_TEST(test_voxel_light_surface_hint_open_ground);
 	VOXEL_TEST(test_voxel_light_surface_hint_none);
+#ifdef VOXEL_ENABLE_BASIC_GENERATORS
+	VOXEL_TEST(test_surface_heights_flat);
+	VOXEL_TEST(test_surface_heights_waves);
+	VOXEL_TEST(test_surface_heights_noise_2d);
+	VOXEL_TEST(test_surface_heights_image);
+	VOXEL_TEST(test_surface_heights_none);
+	VOXEL_TEST(test_surface_heights_light);
+	VOXEL_TEST(test_surface_heights_light_load_above);
+#ifdef ZN_GODOT_EXTENSION
+	VOXEL_TEST(test_surface_heights_script);
+#endif
+#endif
 	VOXEL_TEST(test_voxel_mesher_blocky_light);
 	VOXEL_TEST(test_voxel_mesher_blocky_light_disabled);
+	VOXEL_TEST(test_voxel_lod_terrain_dropped_load);
+	VOXEL_TEST(test_voxel_lod_terrain_dropped_load_stays_too_far);
+	VOXEL_TEST(test_voxel_lod_terrain_dropped_generation);
 	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);
 	VOXEL_TEST(test_voxel_mesh_block_visibility_range);
+	VOXEL_TEST(test_voxel_terrain_older_save_completes_before_reload);
+	VOXEL_TEST(test_voxel_terrain_older_save_does_not_overwrite_newer);
+	VOXEL_TEST(test_voxel_terrain_reload_block_saved_while_loaded);
+	VOXEL_TEST(test_voxel_terrain_failed_save_keeps_edit);
+	VOXEL_TEST(test_voxel_terrain_reload_while_saving_with_light);
 	VOXEL_TEST(test_encode_weights_packed_u16);
 	VOXEL_TEST(test_copy_3d_region_zxy);
 	VOXEL_TEST(test_voxel_graph_invalid_connection);
@@ -155,6 +189,10 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_block_serializer_metadata_variants);
 	VOXEL_TEST(test_block_serializer_saved_metadata);
 	VOXEL_TEST(test_block_serializer_invalid_metadata);
+	VOXEL_TEST(test_block_serializer_old_versions);
+	VOXEL_TEST(test_block_serializer_old_versions_invalid);
+	VOXEL_TEST(test_block_serializer_invalid_voxel_data);
+	VOXEL_TEST(test_block_serializer_reused_buffer);
 	VOXEL_TEST(test_decode_variant_invalid);
 	VOXEL_TEST(test_region_file);
 	VOXEL_TEST(test_voxel_stream_region_files);
@@ -171,6 +209,17 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_blocky_connectivity);
 	VOXEL_TEST(test_blocky_connectivity_tall_buffer);
 	VOXEL_TEST(test_blocky_connectivity_bench);
+	VOXEL_TEST(test_blocky_face_sorter_reference);
+	VOXEL_TEST(test_blocky_face_sorter_not_needed);
+	VOXEL_TEST(test_blocky_face_sorter_planes);
+	VOXEL_TEST(test_blocky_face_sorter_cubes);
+	VOXEL_TEST(test_blocky_face_sorter_models);
+	VOXEL_TEST(test_blocky_face_sorter_parallel_faces);
+	VOXEL_TEST(test_blocky_face_sorter_overlays);
+	VOXEL_TEST(test_blocky_face_sorter_inseparable_faces);
+	VOXEL_TEST(test_blocky_face_sorter_unsortable);
+	VOXEL_TEST(test_blocky_face_sorter_mesher);
+	VOXEL_TEST(test_blocky_face_sorter_bench);
 	VOXEL_TEST(test_blocky_side_connections_properties);
 	VOXEL_TEST(test_blocky_side_connections_cube);
 	VOXEL_TEST(test_blocky_side_connections_rotated_cube);
@@ -179,20 +228,38 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_blocky_side_connections_rotated_mesh);
 	VOXEL_TEST(test_blocky_side_connections_two_surfaces);
 	VOXEL_TEST(test_blocky_side_connections_rebake);
+	VOXEL_TEST(test_blocky_tangents_box);
+	VOXEL_TEST(test_blocky_tangents_rotated_cube);
+	VOXEL_TEST(test_blocky_tangents_mirrored_uvs);
+	VOXEL_TEST(test_blocky_tangents_kept_from_mesh);
+	VOXEL_TEST(test_blocky_tangents_shared_vertices);
+	VOXEL_TEST(test_blocky_tangents_uvs_without_area);
+	VOXEL_TEST(test_blocky_tangents_mixed_models);
 	VOXEL_TEST(test_blocky_connected_textures_patterns);
 	VOXEL_TEST(test_blocky_connected_textures_rotations);
 	VOXEL_TEST(test_blocky_connected_textures_groups);
 	VOXEL_TEST(test_blocky_connected_textures_block_borders);
 	VOXEL_TEST(test_blocky_connected_textures_shading);
 	VOXEL_TEST(test_blocky_connected_textures_mesh_models);
+	VOXEL_TEST(test_blocky_connected_textures_overlay);
 	VOXEL_TEST(test_blocky_connected_textures_cutout);
 	VOXEL_TEST(test_blocky_connected_textures_unconnected);
+	VOXEL_TEST(test_blocky_shader_data_properties);
+	VOXEL_TEST(test_blocky_shader_data_vertices);
+	VOXEL_TEST(test_blocky_shader_data_lod_skirts);
+	VOXEL_TEST(test_blocky_shader_data_clamped_offsets);
+	VOXEL_TEST(test_blocky_shader_data_occlusion_options);
+	VOXEL_TEST(test_blocky_shader_data_disabled);
+	VOXEL_TEST(test_blocky_meshing_bench_ungrouped);
+	VOXEL_TEST(test_blocky_meshing_bench_grouped);
 	VOXEL_TEST(test_mesh_block_visibility_flood);
+	VOXEL_TEST(test_mesh_block_visibility_missing_blocks);
 	VOXEL_TEST(test_mesh_block_visibility_flood_far_seeds);
 	VOXEL_TEST(test_mesh_block_visibility_flood_bench);
 	VOXEL_TEST(test_mesh_block_visibility_incremental);
 	VOXEL_TEST(test_threaded_task_runner_misc);
 	VOXEL_TEST(test_threaded_task_runner_debug_names);
+	VOXEL_TEST(test_threaded_task_runner_wake_up);
 	VOXEL_TEST(test_task_priority_values);
 #ifdef VOXEL_ENABLE_MESH_SDF
 	VOXEL_TEST(test_voxel_mesh_sdf_issue463);
@@ -215,6 +282,16 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_sqlite_basic);
 	VOXEL_TEST(test_voxel_stream_sqlite_coordinate_format);
 	VOXEL_TEST(test_voxel_stream_sqlite_transaction_recovery);
+	VOXEL_TEST(test_voxel_stream_sqlite_flush_failure);
+	VOXEL_TEST(test_voxel_stream_sqlite_flush_block_failure);
+	VOXEL_TEST(test_voxel_stream_sqlite_change_path_after_flush_failure);
+	VOXEL_TEST(test_voxel_stream_sqlite_no_database_path);
+	VOXEL_TEST(test_voxel_stream_cache_erase_blocks);
+#ifdef VOXEL_ENABLE_INSTANCER
+	VOXEL_TEST(test_voxel_stream_sqlite_instances_kept_when_saving_voxels);
+	VOXEL_TEST(test_voxel_stream_sqlite_save_empty_instances);
+	VOXEL_TEST(test_voxel_stream_sqlite_instances_after_flush_failure);
+#endif
 #endif
 	VOXEL_TEST(test_sdf_hemisphere);
 	VOXEL_TEST(test_fnl_range);
@@ -231,6 +308,20 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_raycast_blocky_no_cache_graph);
 	VOXEL_TEST(test_raycast_blocky_nearest_box);
 	VOXEL_TEST(test_raycast_blocky_transformed_terrain);
+	VOXEL_TEST(test_raycast_cubes);
+	VOXEL_TEST(test_box3i_huge);
+	VOXEL_TEST(test_get_sdf_interpolated_huge_positions);
+	VOXEL_TEST(test_voxel_raycast_huge_distances);
+	VOXEL_TEST(test_raycast_generic_world_huge_distances);
+	VOXEL_TEST(test_voxel_tool_do_box_huge);
+#ifdef VOXEL_ENABLE_MESH_SDF
+	VOXEL_TEST(test_stamp_sdf_huge);
+#endif
+	VOXEL_TEST(test_voxel_metadata_in_huge_area);
+	VOXEL_TEST(test_blocky_random_tick_huge_area);
+#ifdef VOXEL_ENABLE_MODIFIERS
+	VOXEL_TEST(test_voxel_modifier_huge_area);
+#endif
 	VOXEL_TEST(test_voxel_graph_constant_reduction);
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 	VOXEL_TEST(test_transvoxel_issue772);
@@ -238,7 +329,10 @@ void run_voxel_tests(const testing::TestOptions &options) {
 #ifdef VOXEL_ENABLE_INSTANCER
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
 #endif
+	VOXEL_TEST(test_fnl_fixed_values);
 	VOXEL_TEST(test_spot_noise);
+	VOXEL_TEST(test_spot_noise_fixed_values);
+	VOXEL_TEST(test_spot_noise_far_away);
 	VOXEL_TEST(test_spot_noise_positions_in_area);
 	VOXEL_TEST(test_spot_noise_area_limit);
 	VOXEL_TEST(test_voxel_graph_multiple_function_instances);

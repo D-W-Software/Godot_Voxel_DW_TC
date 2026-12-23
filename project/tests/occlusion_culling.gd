@@ -1,7 +1,9 @@
 extends SceneTree
 ## Scene test for VoxelTerrain.occlusion_culling_enabled (fork addition, see FORK.md). Builds a blocky terrain with
 ## ground below Y = 0 and a closed cave under the camera, and checks that the cave's mesh block is meshed but hidden;
-## then the same with a shaft from the surface into the cave, and checks that it is shown. Exits with 1 on failure.
+## then the same with a shaft from the surface into the cave, and checks that it is shown. Also checks that nothing the
+## camera can see gets hidden with camera offsets, an orthogonal camera, no camera, a camera outside of the blocks and
+## several viewers. Exits with 1 on failure.
 ##   godot --headless --path project -s res://tests/occlusion_culling.gd
 
 const AIR := 0
@@ -13,6 +15,8 @@ const SHAFT_MAX := Vector3i(10, 0, 10)
 const CAMERA_POSITION := Vector3(8, 6, 8)
 ## Mesh block holding the cave's floor below the shaft
 const CAVE_BLOCK := Vector3i(0, -3, 0)
+## Only limits how long a failing check waits
+const TIMEOUT_MSEC := 20000
 
 
 class CaveGenerator extends VoxelGeneratorScript:
@@ -41,6 +45,9 @@ func _initialize() -> void:
 	var failures := 0
 	failures += await _run_case(false)
 	failures += await _run_case(true)
+	failures += await _run_camera_cases()
+	failures += await _run_outside_case()
+	failures += await _run_gap_case()
 	if failures == 0:
 		print("OCCLUSION CULLING OK")
 	quit(1 if failures > 0 else 0)
@@ -118,6 +125,126 @@ func _run_case(with_shaft: bool) -> int:
 	camera.queue_free()
 	await process_frame
 	return failures
+
+
+## Changes of the camera above a closed cave. Each starts with the cave hidden.
+func _run_camera_cases() -> int:
+	var terrain := _make_terrain(false)
+	root.add_child(terrain)
+	var camera := _add_camera(CAMERA_POSITION, 64)
+	var failures := 0
+
+	failures += await _expect_hidden(terrain, true, "perspective camera")
+
+	# The offsets move the viewpoint into the cave, the node stays above the ground
+	camera.v_offset = -48.0
+	failures += await _expect_cave_shown(terrain, "camera with an offset into the cave")
+	camera.v_offset = 0.0
+	failures += await _expect_hidden(terrain, true, "camera without offset")
+
+	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+	failures += await _expect_hidden(terrain, false, "orthogonal camera")
+	camera.projection = Camera3D.PROJECTION_FRUSTUM
+	failures += await _expect_hidden(terrain, true, "frustum camera")
+
+	terrain.occlusion_culling_camera_path = NodePath("NoSuchCamera")
+	failures += await _expect_hidden(terrain, false, "path without a camera")
+	terrain.occlusion_culling_camera_path = terrain.get_path_to(camera)
+	failures += await _expect_hidden(terrain, true, "path to the camera")
+
+	terrain.queue_free()
+	camera.queue_free()
+	await process_frame
+	return failures
+
+
+## The camera leaves the top of the terrain, but stays closer to its blocks than the margin of the search.
+func _run_outside_case() -> int:
+	var terrain := _make_terrain(false)
+	terrain.bounds = AABB(Vector3(-64, -64, -64), Vector3(128, 64, 128))
+	root.add_child(terrain)
+	var camera := _add_camera(Vector3(8, -0.5, 8), 64)
+	var failures := 0
+
+	failures += await _expect_hidden(terrain, true, "camera in the top block")
+	camera.position.y = 0.5
+	failures += await _expect_hidden(terrain, false, "camera just outside of the blocks")
+
+	terrain.queue_free()
+	camera.queue_free()
+	await process_frame
+	return failures
+
+
+## Ground loaded by another viewer, with no blocks between it and the blocks around the camera.
+func _run_gap_case() -> int:
+	var terrain := _make_terrain(false)
+	terrain.max_view_distance = 128
+	root.add_child(terrain)
+	var camera := _add_camera(CAMERA_POSITION, 16)
+	var other_viewer := VoxelViewer.new()
+	other_viewer.view_distance = 16
+	other_viewer.position = CAMERA_POSITION + Vector3(96, 0, 0)
+	root.add_child(other_viewer)
+
+	var failures := 0
+	var meshed := func() -> bool:
+		var names := _mesh_block_names(terrain, VoxelNode.NODE_CONVERSION_INCLUDE_INVISIBLE_BLOCKS)
+		return names.has("Block_0_-1_0") and names.has("Block_6_-1_0")
+	if not await _wait_until(meshed):
+		push_error("gap: terrain not meshed")
+		failures += 1
+	if _mesh_block_names(terrain, VoxelNode.NODE_CONVERSION_INCLUDE_INVISIBLE_BLOCKS).has("Block_3_-1_0"):
+		push_error("gap: there are blocks between the viewers")
+		failures += 1
+	for i in 5:
+		await process_frame
+	if not _mesh_block_names(terrain, 0).has("Block_6_-1_0"):
+		push_error("gap: the ground across the gap is hidden")
+		failures += 1
+
+	terrain.queue_free()
+	camera.queue_free()
+	other_viewer.queue_free()
+	await process_frame
+	return failures
+
+
+func _add_camera(position: Vector3, view_distance: int) -> Camera3D:
+	var camera := Camera3D.new()
+	root.add_child(camera)
+	camera.position = position
+	camera.current = true
+	var viewer := VoxelViewer.new()
+	viewer.view_distance = view_distance
+	camera.add_child(viewer)
+	return camera
+
+
+## Waits until some blocks are hidden, or none.
+func _expect_hidden(terrain: VoxelTerrain, expected: bool, name: String) -> int:
+	var check := func() -> bool: return (terrain.get_statistics().occlusion_culled_blocks > 0) == expected
+	if await _wait_until(check):
+		return 0
+	push_error("%s: %s" % [name, "no block is hidden" if expected else "blocks are hidden"])
+	return 1
+
+
+func _expect_cave_shown(terrain: VoxelTerrain, name: String) -> int:
+	var cave_block := "Block_%d_%d_%d" % [CAVE_BLOCK.x, CAVE_BLOCK.y, CAVE_BLOCK.z]
+	if await _wait_until(func() -> bool: return _mesh_block_names(terrain, 0).has(cave_block)):
+		return 0
+	push_error("%s: the cave block is hidden" % name)
+	return 1
+
+
+func _wait_until(condition: Callable) -> bool:
+	var deadline := Time.get_ticks_msec() + TIMEOUT_MSEC
+	while not condition.call():
+		if Time.get_ticks_msec() > deadline:
+			return false
+		await process_frame
+	return true
 
 
 func _mesh_block_names(terrain: VoxelTerrain, flags: int) -> Dictionary:

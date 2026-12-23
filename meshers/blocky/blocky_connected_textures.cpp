@@ -96,6 +96,9 @@ unsigned int apply_connected_quarter_tiles(
 		if (arrays.light.size() > 0) {
 			split_last_quad(arrays.light, 2, diagonal);
 		}
+		if (arrays.occlusion.size() > 0) {
+			split_last_quad(arrays.occlusion, 1, diagonal);
+		}
 
 		// All vertices of the side have the same normal
 		arrays.normals.resize(arrays.normals.size() + ADDED_VERTEX_COUNT, to_vec3f(Cube::g_side_normals[side]));
