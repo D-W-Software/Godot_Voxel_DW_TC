@@ -566,6 +566,20 @@ bool VoxelTerrain::is_light_enabled() const {
 	return _light_enabled;
 }
 
+// Lighting tasks can write the light channel of blocks they started with even after these blocks were unloaded, or
+// after lighting was turned off. Shared blocks must not be copied with their light meanwhile.
+bool VoxelTerrain::may_light_be_written() const {
+	if (_light_enabled) {
+		return true;
+	}
+	for (const LightRunningTask &task : _light_tasks) {
+		if (!task.output->finished) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // Fork patch: occlusion culling
 
 void VoxelTerrain::set_occlusion_culling_enabled(bool enable) {
@@ -2058,7 +2072,14 @@ void VoxelTerrain::send_data_load_requests() {
 				std::shared_ptr<VoxelBuffer> voxel_data =
 						make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
 				// Duplicating to make sure the saving version doesn't get altered by possible upcoming modifications.
-				saving_block_it->second.voxels->copy_to(*voxel_data, true);
+				const VoxelBuffer &saving_voxels = *saving_block_it->second.voxels;
+				if (may_light_be_written()) {
+					// Fork patch: a lighting task may still be writing the light of the unloaded block. The copy is lit
+					// again once loaded, like any other block.
+					light::copy_without_light(saving_voxels, *voxel_data);
+				} else {
+					saving_voxels.copy_to(*voxel_data, true);
+				}
 				_quick_reloading_blocks.push_back(QuickReloadingBlock{ voxel_data, block_pos });
 				// Don't erase it just yet, we may only do this once we know it is saved
 				// _saving_blocks.erase(saving_block_it);
@@ -2104,7 +2125,7 @@ void VoxelTerrain::consume_block_data_save_requests(
 			ZN_PRINT_VERBOSE(format("Requesting save of block {}", b.position));
 
 			std::shared_ptr<VoxelBuffer> voxels = b.voxels;
-			if (_light_enabled && voxels != nullptr) {
+			if (voxels != nullptr && may_light_be_written()) {
 				// Fork patch: light is recomputed on load, not saved. Save a copy without it (the light channel may
 				// be written by the lighting task meanwhile, so it is not read here).
 				std::shared_ptr<VoxelBuffer> copy = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
