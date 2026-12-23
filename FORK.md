@@ -243,7 +243,8 @@ The view 96-192 runs used to freeze in their second frame (also at d9542e57): th
 
 `tests/voxel/test_blocky_meshing_bench.cpp` meshes 16 blocks of 16^3 voxels (an area of 64x64) many times and prints
 the median time per block and the vertices of all 16 blocks, with ambient occlusion on and off, and without light, with
-light and with colored light. It checks nothing. `test_blocky_meshing_bench_ungrouped` meshes cubes without a `connect_group`: hills made of three cubes with a
+light and with colored light. It checks nothing. `test_blocky_meshing_bench_ungrouped` meshes cubes without a
+`connect_group`: hills made of three cubes with a
 few holes ("terrain"), flat ground, and separate clusters of 2x2x2 cubes. `test_blocky_meshing_bench_grouped` meshes the
 flat ground and the clusters with and without a group. On the flat ground only the sides along the border of the grouped
 area split in four (244 of 4096); in the clusters every side does, which is the worst case.
