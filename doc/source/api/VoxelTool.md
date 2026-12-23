@@ -253,7 +253,9 @@ Returns a result object if a voxel got hit, otherwise returns `null`.
 
 This is useful when colliders cannot be relied upon. It might also be faster (at least at short range), and is more precise to find which voxel is hit. It internally uses the DDA algorithm.
 
-The ray stops after about 10 million units, even if `max_distance` is larger.
+The ray stops after about 10 million units, even if `max_distance` is larger. The same limit applies in voxels, so on a scaled terrain it is reached sooner if voxels are smaller than one unit.
+
+Long rays that hit nothing are slow, because every voxel along the ray is checked. The ray stops when it leaves the bounds of the terrain, so this matters mostly in volumes without small bounds. Prefer a `max_distance` that is not larger than needed.
 
 `collision_mask` is currently only used with blocky voxels. It is combined with [VoxelBlockyModel.collision_mask](VoxelBlockyModel.md#i_collision_mask) to decide which voxel types the ray can collide with.
 
