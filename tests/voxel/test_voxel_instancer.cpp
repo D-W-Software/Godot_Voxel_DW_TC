@@ -1,5 +1,10 @@
 #include "test_voxel_instancer.h"
 #include "../../generators/voxel_generator.h"
+#include "../../meshers/blocky/voxel_blocky_library.h"
+#include "../../meshers/blocky/voxel_blocky_model_cube.h"
+#include "../../meshers/blocky/voxel_blocky_model_empty.h"
+#include "../../meshers/blocky/voxel_mesher_blocky.h"
+#include "../../storage/voxel_buffer.h"
 #include "../../streams/instance_data.h"
 #include "../../terrain/instancing/voxel_instance_generator.h"
 #include "../../util/godot/classes/array_mesh.h"
@@ -217,6 +222,149 @@ void test_instance_generator_material_filter_issue774() {
 	);
 
 	ZN_TEST_ASSERT(transforms.size() > 0);
+}
+
+void test_instance_generator_material_filter_unexpected_data() {
+	// Blocky mesh, where CUSTOM1 can have bytes for shaders instead of texture indices and weights
+	Ref<VoxelBlockyModelEmpty> air;
+	air.instantiate();
+	Ref<VoxelBlockyModelCube> cube;
+	cube.instantiate();
+	cube->set_atlas_size_in_tiles(Vector2i(16, 16));
+	cube->set_shader_data(65535);
+	cube->set_light_emission(15);
+	Ref<VoxelBlockyLibrary> library;
+	library.instantiate();
+	library->add_model(air);
+	library->add_model(cube);
+	library->bake();
+
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	voxels.create(Vector3i(10, 10, 10));
+	voxels.fill_area(1, Vector3i(0, 0, 0), Vector3i(10, 4, 10), VoxelBuffer::CHANNEL_TYPE);
+	voxels.set_voxel(1, Vector3i(4, 4, 4), VoxelBuffer::CHANNEL_TYPE);
+
+	FixedArray<Array, 2> surface_arrays;
+	for (unsigned int i = 0; i < surface_arrays.size(); ++i) {
+		Ref<VoxelMesherBlocky> mesher;
+		mesher.instantiate();
+		mesher->set_library(library);
+		mesher->set_shader_data_enabled(i == 1);
+		VoxelMesher::Output output;
+		const VoxelMesher::Input input{ voxels, nullptr, Vector3i(), 0, false };
+		mesher->build(output, input);
+		ZN_TEST_ASSERT(output.surfaces.size() == 1);
+		surface_arrays[i] = output.surfaces[0].arrays;
+	}
+	const Array arrays_without_data = surface_arrays[0];
+	const Array arrays_with_shader_data = surface_arrays[1];
+	ZN_TEST_ASSERT(arrays_without_data[Mesh::ARRAY_CUSTOM1].get_type() == Variant::NIL);
+	ZN_TEST_ASSERT(arrays_with_shader_data[Mesh::ARRAY_CUSTOM1].get_type() == Variant::PACKED_BYTE_ARRAY);
+
+	const PackedVector3Array vertices = arrays_without_data[Mesh::ARRAY_VERTEX];
+	const PackedInt32Array indices = arrays_without_data[Mesh::ARRAY_INDEX];
+
+	// Every vertex has only texture 0
+	PackedFloat32Array texture_data;
+	const uint32_t attrib[2] = { 0, 255 };
+	float attrib_f[2];
+	static_assert(sizeof(attrib) == sizeof(attrib_f));
+	memcpy(attrib_f, attrib, sizeof(attrib));
+	for (int i = 0; i < vertices.size(); ++i) {
+		texture_data.push_back(attrib_f[0]);
+		texture_data.push_back(attrib_f[1]);
+	}
+	Array arrays_with_texture_data = arrays_without_data.duplicate();
+	arrays_with_texture_data[Mesh::ARRAY_CUSTOM1] = texture_data;
+
+	// Expected type, but not two numbers per vertex
+	PackedFloat32Array short_texture_data = texture_data;
+	short_texture_data.resize(vertices.size());
+	Array arrays_with_short_data = arrays_without_data.duplicate();
+	arrays_with_short_data[Mesh::ARRAY_CUSTOM1] = short_texture_data;
+
+	struct L {
+		static StdVector<Transform3f> generate(
+				VoxelInstanceGenerator &generator,
+				const Array &arrays,
+				const int32_t vertex_range_end,
+				const int32_t index_range_end
+		) {
+			StdVector<Transform3f> transforms;
+			generator.generate_transforms(
+					transforms,
+					Vector3i(0, 0, 0),
+					0,
+					0,
+					arrays,
+					vertex_range_end,
+					index_range_end,
+					UP_MODE_POSITIVE_Y,
+					0xff,
+					16.f,
+					Ref<VoxelGenerator>()
+			);
+			return transforms;
+		}
+
+		static bool equals(const StdVector<Transform3f> &a, const StdVector<Transform3f> &b) {
+			if (a.size() != b.size()) {
+				return false;
+			}
+			for (unsigned int i = 0; i < a.size(); ++i) {
+				if (a[i].origin != b[i].origin) {
+					return false;
+				}
+				for (unsigned int j = 0; j < 3; ++j) {
+					if (a[i].basis.rows[j] != b[i].basis.rows[j]) {
+						return false;
+					}
+				}
+			}
+			return true;
+		}
+	};
+
+	const VoxelInstanceGenerator::EmitMode emit_modes[] = {
+		VoxelInstanceGenerator::EMIT_FROM_VERTICES, //
+		VoxelInstanceGenerator::EMIT_FROM_FACES_FAST, //
+		VoxelInstanceGenerator::EMIT_FROM_FACES, //
+		VoxelInstanceGenerator::EMIT_ONE_PER_TRIANGLE //
+	};
+	for (const VoxelInstanceGenerator::EmitMode emit_mode : emit_modes) {
+		Ref<VoxelInstanceGenerator> generator;
+		generator.instantiate();
+		generator->set_emit_mode(emit_mode);
+		generator->set_density(1.f);
+
+		// Without range, and with one like meshes that also have transitions
+		for (const bool with_range : { false, true }) {
+			const int32_t vertex_end = with_range ? vertices.size() : -1;
+			const int32_t index_end = with_range ? indices.size() : -1;
+
+			generator->set_voxel_material_filter_enabled(false);
+			const StdVector<Transform3f> unfiltered =
+					L::generate(**generator, arrays_without_data, vertex_end, index_end);
+			ZN_TEST_ASSERT(unfiltered.size() > 0);
+			ZN_TEST_ASSERT(
+					L::equals(L::generate(**generator, arrays_with_shader_data, vertex_end, index_end), unfiltered)
+			);
+
+			generator->set_voxel_material_filter_enabled(true);
+			generator->set_voxel_material_filter_threshold(0.f);
+
+			generator->set_voxel_material_filter_mask(1);
+			ZN_TEST_ASSERT(
+					L::equals(L::generate(**generator, arrays_with_texture_data, vertex_end, index_end), unfiltered)
+			);
+
+			// No texture can be found without the expected data
+			generator->set_voxel_material_filter_mask(0xffffffff);
+			ZN_TEST_ASSERT(L::generate(**generator, arrays_without_data, vertex_end, index_end).size() == 0);
+			ZN_TEST_ASSERT(L::generate(**generator, arrays_with_shader_data, vertex_end, index_end).size() == 0);
+			ZN_TEST_ASSERT(L::generate(**generator, arrays_with_short_data, vertex_end, index_end).size() == 0);
+		}
+	}
 }
 
 } // namespace zylann::voxel::tests

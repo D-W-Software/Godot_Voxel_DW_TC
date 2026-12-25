@@ -286,6 +286,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_blocky_shader_data_properties);
 	VOXEL_TEST(test_blocky_shader_data_vertices);
 	VOXEL_TEST(test_blocky_shader_data_lod_skirts);
+	VOXEL_TEST(test_blocky_shader_data_lod_skirts_all_sides);
+	VOXEL_TEST(test_blocky_shader_data_overlays);
+	VOXEL_TEST(test_blocky_shader_data_tangents);
 	VOXEL_TEST(test_blocky_shader_data_clamped_offsets);
 	VOXEL_TEST(test_blocky_shader_data_occlusion_options);
 	VOXEL_TEST(test_blocky_shader_data_disabled);
@@ -370,6 +373,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 #endif
 #ifdef VOXEL_ENABLE_INSTANCER
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
+	VOXEL_TEST(test_instance_generator_material_filter_unexpected_data);
 #endif
 	VOXEL_TEST(test_fnl_fixed_values);
 	VOXEL_TEST(test_spot_noise);
