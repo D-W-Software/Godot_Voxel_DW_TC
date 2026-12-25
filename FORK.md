@@ -147,6 +147,18 @@ CI test job runs it:
 "<godot.exe>" --headless --path project -s res://tests/failed_saves.gd   # prints "Failed saves test passed", exit code 0
 ```
 
+### LOD reset after an edit test
+
+`project/tests/lod_reset_after_edit.gd` edits a `VoxelLodTerrain` and, in the same frame, sets a property that drops its
+voxels (generator, stream, format, streaming system, full load mode, LOD count) or keeps them (mesh block size,
+bounds), with both streaming systems. It checks that this does not crash, that edits done afterwards are meshed and
+saved in each LOD, and that the first edit is too if the voxels were kept. It needs Godot 4.5 or newer (`Logger`).
+`-- N` only runs case N. The CI test job runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/lod_reset_after_edit.gd   # prints "LOD RESET AFTER EDIT OK", exit code 0
+```
+
 ### Multiplayer blocks test
 
 `project/tests/multiplayer_blocks.gd` replicates a `VoxelTerrain` between two peers on localhost (UDP ports 29572 to
@@ -375,6 +387,7 @@ One line per patch: what, why, and whether it should go upstream.
   (`.github/workflows/extension_builds.yml`, `project/tests/runner.gd`, `.gitignore`). Upstream: no (fork-specific).
 - `terrain/fixed_lod/voxel_terrain.cpp`: in the "Cancel missing blocks" loop, a block that was never requested no longer makes the update return early and skip the remaining blocks for that frame (`return` -> `continue`). Bug fix: send upstream.
 - `terrain/variable_lod/voxel_lod_terrain*`, `streams/load_block_data_task.cpp`, `tests/voxel/test_voxel_lod_terrain_loading.*`: `VoxelLodTerrain` loads blocks whose loading or generating task was dropped for being too far from viewers. They stayed marked as loading, so the area kept a low level of detail, or stayed empty, until the terrain restarted. With octree streaming they are requested again once a viewer is close enough for the task not to be dropped again. With clipbox streaming only generating after a load was affected: it now gets the cancellation token of the load. Bug fix: send upstream.
+- `terrain/variable_lod/voxel_lod_terrain.cpp`, `project/tests/lod_reset_after_edit.gd`, CI test job: `VoxelLodTerrain` forgets the edits it did not process yet when it drops its voxels. Setting the stream, generator, format, streaming system, full load mode or LOD count in the same frame as an edit crashed, because the next update looked for the edited blocks. Bug fix: send upstream.
 - GDExtension fixes found by the unit tests. Bug fixes: send upstream.
   - `util/godot/core/variant.cpp`: `decode_variant` returns the size it read. Only the first voxel metadata of a buffer was loaded, the others were lost.
   - `util/godot/core/variant.cpp`, `streams/voxel_block_serializer.cpp`, `streams/sqlite/voxel_stream_sqlite.cpp`, `tests/voxel/test_block_serializer.*`: metadata that cannot be decoded gives an error, and nothing is read past its end. The voxels and the metadata stored before the error are kept. The SQLite stream reports blocks it cannot decode. Blocks saved in format versions 2 and 3 load again: the metadata size and the end marker were read as metadata, and channel 2 of version 2 was converted instead of the SDF channel (1). `util/io/text_writer.cpp`: writing a character without a staging buffer no longer writes out of bounds, which crashed development builds on blocks with a wrong end marker. Voxel data that ends too early, or a block size too large for the data, also gives an error, before memory is allocated for it.

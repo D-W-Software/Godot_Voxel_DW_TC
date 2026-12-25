@@ -887,6 +887,14 @@ void VoxelLodTerrain::reset_maps() {
 
 	_data->reset_maps();
 
+	// Fork patch: forget edits which were not processed yet. The next update would look for their blocks.
+	{
+		VoxelLodTerrainUpdateData::EditNotificationInputs &edits = _update_data->state.edit_notifications;
+		MutexLock lock(edits.mutex);
+		edits.edited_blocks_lod0.clear();
+		edits.edited_voxel_areas_lod0.clear();
+	}
+
 	abort_async_edits();
 
 	reset_mesh_maps();
