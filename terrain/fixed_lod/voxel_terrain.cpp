@@ -1472,6 +1472,7 @@ void VoxelTerrain::view_mesh_block(Vector3i bpos, bool mesh_flag, bool collision
 		if (block->collision_viewers.get() == 0 && _generate_collisions && !block->is_collision_enabled()) {
 			// Fork patch: not usable until the next mesh update
 			block->is_collision_outdated = true;
+			block->collision_mesh_request = VoxelMeshBlockVT::NO_MESH_REQUEST;
 		}
 		block->collision_viewers.add();
 	}
@@ -3127,6 +3128,38 @@ bool VoxelTerrain::has_data_block(Vector3i position) const {
 	return _data->has_block(position, 0);
 }
 
+// Fork patch: returns `true` if the pending mesh request of the block can be used instead of sending a new one
+bool VoxelTerrain::try_merge_mesh_request(
+		VoxelMeshBlockVT &mesh_block,
+		const Span<const std::shared_ptr<VoxelBuffer>> buffers,
+		const bool require_visual,
+		const bool collision_hint
+) const {
+	VoxelMeshBlockVT::PendingMeshRequest &request = mesh_block.pending_mesh_request;
+	if (request.started == nullptr) {
+		return false;
+	}
+	if ((require_visual && !request.require_visual) || (collision_hint && !request.collision_hint)) {
+		return false;
+	}
+	if (request.meshing_dependency != _meshing_dependency.get() || request.buffers.size() != buffers.size()) {
+		return false;
+	}
+	for (unsigned int i = 0; i < buffers.size(); ++i) {
+		// Blocks can be unloaded, loaded or replaced, but the task only knows those it was created with
+		if (request.buffers[i] != buffers[i].get()) {
+			return false;
+		}
+	}
+	// Checked last: if the task has not started, what we compared was alive, so no address was reused.
+	// Voxels are modified under a lock, which the task takes after setting this, so it can't miss an edit made before.
+	if (*request.started) {
+		return false;
+	}
+	request.has_merged_updates = true;
+	return true;
+}
+
 void VoxelTerrain::process_meshing() {
 	ZN_PROFILE_SCOPE();
 	ProfilingClock profiling_clock;
@@ -3173,6 +3206,29 @@ void VoxelTerrain::process_meshing() {
 		}
 #endif
 
+		const bool require_visual = mesh_block->mesh_viewers.get() > 0;
+		const bool collision_hint = _generate_collisions && mesh_block->collision_viewers.get() > 0;
+
+		// This iteration order is specifically chosen to match VoxelEngine and threaded access
+		FixedArray<std::shared_ptr<VoxelBuffer>, constants::MAX_BLOCK_COUNT_PER_REQUEST> blocks;
+		_data->get_blocks_with_voxel_data(data_box, 0, to_span(blocks));
+		const unsigned int blocks_count = Vector3iUtil::get_volume_u64(data_box.size);
+
+		// Fork patch
+		VoxelMeshBlockVT::PendingMeshRequest &request = mesh_block->pending_mesh_request;
+		const bool merged = try_merge_mesh_request(
+				*mesh_block, to_span_const(blocks, blocks_count), require_visual, collision_hint
+		);
+		const uint64_t request_number = merged ? request.number : ++_last_mesh_request;
+		if (mesh_block->is_collision_outdated &&
+			mesh_block->collision_mesh_request == VoxelMeshBlockVT::NO_MESH_REQUEST) {
+			mesh_block->collision_mesh_request = request_number;
+		}
+		if (merged) {
+			mesh_block->is_in_update_list = false;
+			continue;
+		}
+
 		// print_line(String("DDD request {0}").format(varray(mesh_request.render_block_position.to_vec3())));
 		// We'll allocate this quite often. If it becomes a problem, it should be easy to pool.
 		MeshBlockTask *task = ZN_NEW(MeshBlockTask);
@@ -3180,13 +3236,11 @@ void VoxelTerrain::process_meshing() {
 		task->mesh_block_position = mesh_block_pos;
 		task->lod_index = 0;
 		task->meshing_dependency = _meshing_dependency;
-		task->require_visual = mesh_block->mesh_viewers.get() > 0;
-		task->collision_hint = _generate_collisions && mesh_block->collision_viewers.get() > 0;
+		task->require_visual = require_visual;
+		task->collision_hint = collision_hint;
 		task->data = _data;
-
-		// This iteration order is specifically chosen to match VoxelEngine and threaded access
-		_data->get_blocks_with_voxel_data(data_box, 0, to_span(task->blocks));
-		task->blocks_count = Vector3iUtil::get_volume_u64(data_box.size);
+		task->blocks = blocks;
+		task->blocks_count = blocks_count;
 
 #ifdef DEBUG_ENABLED
 		{
@@ -3212,6 +3266,20 @@ void VoxelTerrain::process_meshing() {
 				shared_viewers_data,
 				volume_transform
 		);
+
+		// Fork patch
+		task->request_number = request_number;
+		task->started = make_shared_instance<std::atomic_bool>(false);
+		request.started = task->started;
+		request.number = request_number;
+		request.require_visual = require_visual;
+		request.collision_hint = collision_hint;
+		request.has_merged_updates = false;
+		request.meshing_dependency = _meshing_dependency.get();
+		request.buffers.clear();
+		for (unsigned int i = 0; i < blocks_count; ++i) {
+			request.buffers.push_back(blocks[i].get());
+		}
 
 		scheduler.push_main_task(task);
 
@@ -3240,6 +3308,13 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 		return;
 	}
 
+	// Fork patch
+	bool has_merged_updates = false;
+	if (block->pending_mesh_request.started != nullptr && block->pending_mesh_request.number == ob.request_number) {
+		has_merged_updates = block->pending_mesh_request.has_merged_updates;
+		block->pending_mesh_request = VoxelMeshBlockVT::PendingMeshRequest();
+	}
+
 	// Fork patch: the block is waiting to be freed
 	if (block->mesh_viewers.get() == 0 && block->collision_viewers.get() == 0) {
 		++_stats.dropped_block_meshs;
@@ -3251,6 +3326,10 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 		// TODO Not sure what to do in this case, the code sending update queries has to be tweaked
 		ZN_PRINT_VERBOSE("Received a block mesh drop while we were still expecting it");
 		++_stats.dropped_block_meshs;
+		// Fork patch: other updates relied on that request
+		if (has_merged_updates && _mesher.is_valid()) {
+			try_schedule_mesh_update(*block);
+		}
 		return;
 	}
 
@@ -3259,6 +3338,13 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 		++_stats.dropped_block_meshs;
 		return;
 	}
+
+	// Fork patch: tasks can finish in a different order than they were requested
+	if (ob.request_number < block->applied_mesh_request) {
+		++_stats.dropped_block_meshs;
+		return;
+	}
+	block->applied_mesh_request = ob.request_number;
 
 	if (block->connectivity_mask != ob.surfaces.connectivity_mask) {
 		block->connectivity_mask = ob.surfaces.connectivity_mask;
@@ -3349,7 +3435,10 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 		block->set_material_override(_material_override);
 	}
 
-	const bool gen_collisions = _generate_collisions && block->collision_viewers.get() > 0;
+	// Fork patch: collision viewers may have come back since the update was requested without collisions. The collision
+	// remains disabled until the result of a newer request.
+	const bool gen_collisions = _generate_collisions && block->collision_viewers.get() > 0 &&
+			(ob.collision_was_required || !block->is_collision_outdated);
 	if (gen_collisions) {
 		Ref<Shape3D> collision_shape = make_collision_shape_from_mesher_output(ob.surfaces, **_mesher);
 
@@ -3374,7 +3463,9 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 	// Fork patch: occlusion culling may keep the block hidden
 	update_mesh_block_visibility(*block);
 	block->set_collision_enabled(gen_collisions);
-	block->is_collision_outdated = false;
+	if (ob.request_number >= block->collision_mesh_request) {
+		block->is_collision_outdated = false;
+	}
 	block->set_parent_visible(is_visible());
 	block->set_parent_transform(get_global_transform());
 	// TODO We don't set MESH_UP_TO_DATE anywhere, but it seems to work?

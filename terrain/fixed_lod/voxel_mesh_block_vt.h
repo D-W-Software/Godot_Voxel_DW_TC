@@ -1,11 +1,18 @@
 #ifndef VOXEL_MESH_BLOCK_VT_H
 #define VOXEL_MESH_BLOCK_VT_H
 
+#include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/material.h"
 #include "../../util/profiling.h"
 #include "../voxel_mesh_block.h"
+#include <atomic>
+#include <limits>
+#include <memory>
 
 namespace zylann::voxel {
+
+struct MeshingDependency;
+class VoxelBuffer;
 
 // Stores mesh and collider for one chunk of `VoxelLodTerrain`.
 // It doesn't store voxel data, because it may be using different block size, or different data structure.
@@ -41,6 +48,30 @@ public:
 
 	// Fork patch: collision viewers came back, but the collision is still disabled until the next mesh update.
 	bool is_collision_outdated = false;
+
+	// Fork patch: first mesh request made since `is_collision_outdated` was set. Results of older requests don't clear
+	// it.
+	static constexpr uint64_t NO_MESH_REQUEST = std::numeric_limits<uint64_t>::max();
+	uint64_t collision_mesh_request = NO_MESH_REQUEST;
+
+	// Fork patch: request of the mesh update that was applied last. Results of older requests are ignored.
+	uint64_t applied_mesh_request = 0;
+
+	// Fork patch: last mesh request, until its result comes back. If its task has not started, it will see the latest
+	// voxels, so another one is not needed.
+	struct PendingMeshRequest {
+		// Null if there is no pending request. See `MeshBlockTask::started`
+		std::shared_ptr<std::atomic_bool> started;
+		uint64_t number = 0;
+		bool require_visual = false;
+		bool collision_hint = false;
+		// More updates were asked for since the request was sent. If it gets dropped, they need a new one.
+		bool has_merged_updates = false;
+		// What the task references. Only for comparison: they can be dangling once the task has started.
+		const MeshingDependency *meshing_dependency = nullptr;
+		StdVector<const VoxelBuffer *> buffers;
+	};
+	PendingMeshRequest pending_mesh_request;
 
 	// Fork patch: a mesh update was asked for while light was not computed yet, and will be scheduled once it is
 	bool is_waiting_for_light = false;

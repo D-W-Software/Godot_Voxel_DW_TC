@@ -262,6 +262,12 @@ private:
 	// void process_received_data_blocks();
 	void process_meshing();
 	void apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob);
+	bool try_merge_mesh_request(
+			VoxelMeshBlockVT &mesh_block,
+			const Span<const std::shared_ptr<VoxelBuffer>> buffers,
+			const bool require_visual,
+			const bool collision_hint
+	) const;
 	void apply_data_block_response(VoxelEngine::BlockDataOutput &ob);
 
 	void _on_stream_params_changed();
@@ -413,6 +419,8 @@ private:
 	// Fork patch: unloaded blocks are not searched out of it; entries of blocks that are gone or no longer in the
 	// update list are skipped.
 	StdVector<Vector3i> _blocks_pending_update;
+	// Fork patch: number of the last mesh request, among all blocks (they can be unloaded and loaded again)
+	uint64_t _last_mesh_request = 0;
 	// Fork patch: work left by viewer box changes, done a little each frame under a time budget (oldest first).
 	// Mesh blocks whose mesh or collision viewers reached zero: they are hidden (or their collision disabled) right
 	// away, and their mesh, collider and block are freed from here, unless they are viewed again first.
