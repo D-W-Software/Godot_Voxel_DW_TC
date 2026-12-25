@@ -144,10 +144,17 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_terrain_older_save_does_not_overwrite_newer);
 	VOXEL_TEST(test_voxel_terrain_reload_block_saved_while_loaded);
 	VOXEL_TEST(test_voxel_terrain_failed_save_keeps_edit);
+	VOXEL_TEST(test_voxel_terrain_failed_save_is_saved_again);
+	VOXEL_TEST(test_voxel_terrain_retried_save_does_not_overwrite_newer);
+	VOXEL_TEST(test_voxel_terrain_restart_keeps_pending_saves);
+	VOXEL_TEST(test_voxel_terrain_restart_keeps_failed_saves);
+	VOXEL_TEST(test_voxel_terrain_restart_releases_saved_blocks);
+	VOXEL_TEST(test_voxel_terrain_unsaved_blocks_do_not_go_to_another_stream);
 	VOXEL_TEST(test_voxel_terrain_save_unloaded_blocks_without_automatic_loading);
 	VOXEL_TEST(test_voxel_terrain_failed_save_without_automatic_loading_is_reported);
 	VOXEL_TEST(test_voxel_terrain_reload_while_saving_with_light);
 	VOXEL_TEST(test_block_save_tracker);
+	VOXEL_TEST(test_block_save_tracker_is_failed);
 	VOXEL_TEST(test_block_save_tracker_forgets_saved_blocks);
 	VOXEL_TEST(test_voxel_terrain_failed_save_is_reported_until_saved);
 	VOXEL_TEST(test_voxel_terrain_older_save_after_restart_does_not_overwrite_newer);

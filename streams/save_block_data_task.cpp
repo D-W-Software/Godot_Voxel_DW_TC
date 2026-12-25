@@ -191,25 +191,24 @@ bool SaveBlockDataTask::is_cancelled() {
 
 void SaveBlockDataTask::apply_result() {
 	if (VoxelEngine::get_singleton().is_volume_valid(_volume_id)) {
-		// Fork patch: the instancer keeps a copy of instances until it knows they are saved, also when the terrain
-		// restarts meanwhile. Save IDs prevent it from mixing up saves.
-		if (_stream_dependency->valid || _save_instances) {
-			// TODO Perhaps separate save and load callbacks?
-			VoxelEngine::BlockDataOutput o;
-			o.position = _position;
-			o.lod_index = _lod;
-			o.dropped = !_has_run || _save_failed;
-			o.max_lod_hint = false; // Unused
-			o.initial_load = false; // Unused
-			o.had_instances = _save_instances;
-			o.had_voxels = _save_voxels;
-			o.type = VoxelEngine::BlockDataOutput::TYPE_SAVED;
-			o.save_id = _save_id;
+		// Fork patch: the terrain and its instancer keep a copy of blocks until they know these are saved, also when
+		// the terrain restarts meanwhile, so `_stream_dependency` doesn't have to be valid. Save IDs prevent them from
+		// mixing up saves.
+		// TODO Perhaps separate save and load callbacks?
+		VoxelEngine::BlockDataOutput o;
+		o.position = _position;
+		o.lod_index = _lod;
+		o.dropped = !_has_run || _save_failed;
+		o.max_lod_hint = false; // Unused
+		o.initial_load = false; // Unused
+		o.had_instances = _save_instances;
+		o.had_voxels = _save_voxels;
+		o.type = VoxelEngine::BlockDataOutput::TYPE_SAVED;
+		o.save_id = _save_id;
 
-			VoxelEngine::VolumeCallbacks callbacks = VoxelEngine::get_singleton().get_volume_callbacks(_volume_id);
-			CRASH_COND(callbacks.data_output_callback == nullptr);
-			callbacks.data_output_callback(callbacks.data, o);
-		}
+		VoxelEngine::VolumeCallbacks callbacks = VoxelEngine::get_singleton().get_volume_callbacks(_volume_id);
+		CRASH_COND(callbacks.data_output_callback == nullptr);
+		callbacks.data_output_callback(callbacks.data, o);
 
 	} else {
 		// This can happen if the user removes the volume while requests are still about to return

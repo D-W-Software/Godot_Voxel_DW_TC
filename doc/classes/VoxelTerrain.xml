@@ -107,7 +107,7 @@
 			<return type="void" />
 			<param index="0" name="position" type="Vector3i" />
 			<description>
-				Forces a specific block to be saved.
+				Forces a specific block to be saved, if it was modified or if its last save failed.
 				Note 1: this will only have an effect if the stream setup on this terrain supports saving.
 				Note 2: saving is asynchronous and won't block the game. the save may complete only a short time after you call this method.
 			</description>
@@ -137,7 +137,7 @@
 			The role comes from the multiplayer peer: the terrain is a client once its [MultiplayerPeer] is connected with another ID than 1. It keeps its last role when the peer is closed, loses its connection or is set to [code]null[/code]: a server still saves its edits, and a client still discards them.
 			When the terrain becomes a client, blocks edited before are saved if there is a stream. When a client goes offline ([OfflineMultiplayerPeer]), hosts, or its synchronizer is removed, edits made as client are no longer saved, even on request, but the next ones are. Edits made before the terrain processes this change still count as made by the client. To keep the client's edits, call [method VoxelNode.save_modified_blocks] before the change.
 			The voxels of the server stay loaded after that, and a new edit saves its whole block. Before playing a local world, reload the terrain by assigning another [member VoxelNode.stream], or [code]null[/code] and then the same one.
-			Edits a client discards are not failed saves for [method VoxelSaveCompletionTracker.has_failed]. However, a save that failed before the role changed is still reported, until that block is saved again or another stream is assigned.
+			Edits a client discards are not failed saves for [method VoxelSaveCompletionTracker.has_failed]. However, a save that failed before the role changed is still reported, and tried again by the next [method VoxelNode.save_modified_blocks] whatever the new role is, because it was requested before. This ends when the block is saved or another stream is assigned.
 		</member>
 		<member name="block_enter_notification_enabled" type="bool" setter="set_block_enter_notification_enabled" getter="is_block_enter_notification_enabled" default="false">
 		</member>

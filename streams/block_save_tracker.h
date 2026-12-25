@@ -40,6 +40,9 @@ public:
 
 	bool has_failures() const;
 
+	// Tells if the given save failed and no newer one was scheduled since. If so, its data can be saved again.
+	bool is_failed(const Block &block, uint64_t save_id) const;
+
 	unsigned int debug_get_block_count() const;
 
 private:

@@ -6,6 +6,7 @@
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../storage/voxel_buffer.h"
 #include "../../storage/voxel_data.h"
+#include "../../storage/voxel_format_gd.h"
 #include "../../storage/voxel_light.h"
 #include "../../streams/block_save_tracker.h"
 #include "../../streams/instance_data.h"
@@ -244,6 +245,10 @@ public:
 		_terrain->call("save_modified_blocks");
 	}
 
+	void save_block() {
+		_terrain->call("save_block", Vector3i());
+	}
+
 	Ref<VoxelSaveCompletionTracker> save_modified_blocks_with_tracker(const int expected_tasks) {
 		Ref<VoxelSaveCompletionTracker> tracker = _terrain->call("save_modified_blocks");
 		ZN_TEST_ASSERT(tracker.is_valid());
@@ -261,12 +266,27 @@ public:
 		return tracker;
 	}
 
+	// Tells about earlier saves, without requesting any
+	bool has_failed_saves() const {
+		return _terrain->get_streaming_dependency()->save_tracker->has_failures();
+	}
+
 	void set_stream(Ref<VoxelStream> stream) {
 		_terrain->set_stream(stream);
 	}
 
 	void restart_stream() {
 		_terrain->restart_stream();
+	}
+
+	// This also restarts the terrain
+	void change_format() {
+		Ref<zylann::voxel::godot::VoxelFormat> format;
+		format.instantiate();
+		format->set_channel_depth(
+				zylann::voxel::godot::VoxelBuffer::ChannelId(CHANNEL), zylann::voxel::godot::VoxelBuffer::DEPTH_8_BIT
+		);
+		_terrain->set_format(format);
 	}
 
 	// The save is scheduled now, but doesn't run until the task is pushed
@@ -359,12 +379,8 @@ public:
 		_added_buffers.clear();
 	}
 
-	// With nothing left to save, this only tells about earlier saves
-	bool has_failed_saves() {
-		Ref<VoxelSaveCompletionTracker> tracker = _terrain->call("save_modified_blocks");
-		ZN_TEST_ASSERT(tracker.is_valid());
-		ZN_TEST_ASSERT(tracker->get_total_tasks() == 0);
-		return tracker->has_failed();
+	bool has_failed_saves() const {
+		return _terrain->get_streaming_dependency()->save_tracker->has_failures();
 	}
 
 private:
@@ -542,6 +558,218 @@ void test_voxel_terrain_failed_save_keeps_edit() {
 	ZN_TEST_ASSERT(tester.get_voxel() == 2);
 }
 
+// A save that failed is requested again by the next explicit save, whether the block is still loaded or not
+void test_voxel_terrain_failed_save_is_saved_again() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (int variant = 0; variant < 3; ++variant) {
+		zylann::testing::TestDirectory test_dir;
+		ZN_TEST_ASSERT(test_dir.is_valid());
+		// Every save fails until there is a directory to write to
+		Ref<VoxelStreamRegionFiles> stream;
+		stream.instantiate();
+		TerrainTester tester(*tree, stream);
+
+		tester.edit(1);
+		if (variant == 0) {
+			ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+		} else {
+			tester.unload_block();
+			tester.wait_for_io();
+		}
+		stream->set_directory(test_dir.get_path());
+
+		// Not by itself
+		tester.process();
+		tester.wait_for_io();
+		ZN_TEST_ASSERT(get_saved_voxel(**stream) == -1);
+
+		if (variant == 2) {
+			// Twice, but it must be saved only once
+			tester.save_block();
+			tester.save_block();
+		}
+		ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait()->has_failed());
+		ZN_TEST_ASSERT(get_saved_voxel(**stream) == 1);
+		ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
+	}
+}
+
+void test_voxel_terrain_retried_save_does_not_overwrite_newer() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	{
+		// Every save fails until there is a directory to write to
+		Ref<VoxelStreamRegionFiles> stream;
+		stream.instantiate();
+		TerrainTester tester(*tree, stream);
+
+		// The block has a newer edit that is not saved yet
+		tester.edit(1);
+		ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+		tester.edit(2);
+		ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+
+		// The newer edit is already in the list of blocks to save
+		tester.edit(3);
+		tester.save_block();
+		tester.save_block();
+		stream->set_directory(test_dir.get_path());
+		ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait()->has_failed());
+		ZN_TEST_ASSERT(get_saved_voxel(**stream) == 3);
+	}
+	{
+		Ref<VoxelStreamRegionFiles> stream;
+		stream.instantiate();
+		TerrainTester tester(*tree, stream);
+
+		// The save of the newer edit is pending
+		tester.edit(4);
+		ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+		stream->set_directory(test_dir.get_path());
+		tester.block_io();
+		tester.edit(5);
+		tester.save_modified_blocks_with_tracker(1);
+		tester.save_modified_blocks_with_tracker(0);
+		tester.release_io();
+		tester.wait_for_io();
+		ZN_TEST_ASSERT(get_saved_voxel(**stream) == 5);
+	}
+	{
+		Ref<VoxelStreamRegionFiles> stream;
+		stream.instantiate();
+		TerrainTester tester(*tree, stream);
+
+		// A save older than the one that failed runs after that one was tried again
+		SaveBlockDataTask *older_save = tester.create_save_task(create_block(6), false);
+		tester.edit(7);
+		ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+		stream->set_directory(test_dir.get_path());
+		ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait()->has_failed());
+		VoxelEngine::get_singleton().push_async_io_task(older_save);
+		tester.wait_for_io();
+		ZN_TEST_ASSERT(get_saved_voxel(**stream) == 7);
+		ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
+	}
+}
+
+void test_voxel_terrain_restart_keeps_pending_saves() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (int variant = 0; variant < 3; ++variant) {
+		Ref<VoxelStreamMemory> stream;
+		stream.instantiate();
+		TerrainTester tester(*tree, stream);
+
+		tester.block_io();
+		tester.edit(1);
+		if (variant == 2) {
+			// Only requested: the terrain restarts before it could schedule the save
+			tester.save_block();
+		} else {
+			tester.save_modified_blocks();
+		}
+		if (variant == 1) {
+			tester.change_format();
+		} else {
+			tester.restart_stream();
+		}
+		// The stream can't answer, so this is not the version it has
+		tester.load_block();
+		ZN_TEST_ASSERT(get_saved_voxel(**stream) == -1);
+		ZN_TEST_ASSERT(tester.get_voxel() == 1);
+
+		tester.edit(2);
+		tester.save_modified_blocks();
+		tester.release_io();
+		tester.wait_for_io();
+		ZN_TEST_ASSERT(tester.get_voxel() == 2);
+		ZN_TEST_ASSERT(get_saved_voxel(**stream) == 2);
+		ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
+	}
+}
+
+void test_voxel_terrain_restart_keeps_failed_saves() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	Ref<VoxelStreamRegionFiles> stream;
+	stream.instantiate();
+	TerrainTester tester(*tree, stream);
+
+	tester.edit(1);
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+	tester.restart_stream();
+	tester.load_block();
+	ZN_TEST_ASSERT(tester.get_voxel() == 1);
+
+	stream->set_directory(test_dir.get_path());
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait()->has_failed());
+	ZN_TEST_ASSERT(get_saved_voxel(**stream) == 1);
+}
+
+// The terrain must forget its copy when it is told that a save requested before it restarted is done
+void test_voxel_terrain_restart_releases_saved_blocks() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	Ref<VoxelStreamMemory> stream;
+	stream.instantiate();
+	TerrainTester tester(*tree, stream);
+
+	tester.block_io();
+	tester.edit(1);
+	tester.save_modified_blocks();
+	tester.restart_stream();
+	tester.release_io();
+	tester.wait_for_io();
+
+	// If the copy was still there, the block would not come from the stream
+	std::shared_ptr<VoxelBuffer> other_voxels = create_block(2);
+	VoxelStream::VoxelQueryData q{ *other_voxels, Vector3i(), 0, VoxelStream::RESULT_ERROR };
+	stream->save_voxel_block(q);
+	tester.load_block();
+	tester.unload_block();
+	tester.load_block();
+	ZN_TEST_ASSERT(tester.get_voxel() == 2);
+}
+
+void test_voxel_terrain_unsaved_blocks_do_not_go_to_another_stream() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	Ref<VoxelStreamRegionFiles> failing_stream;
+	failing_stream.instantiate();
+	TerrainTester tester(*tree, failing_stream);
+
+	tester.edit(1);
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+	tester.edit(2);
+	tester.save_block();
+
+	Ref<VoxelStreamMemory> stream;
+	stream.instantiate();
+	tester.set_stream(stream);
+	tester.load_block();
+	ZN_TEST_ASSERT(tester.get_voxel() == 0);
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
+	tester.wait_for_io();
+	ZN_TEST_ASSERT(get_saved_voxel(**stream) == -1);
+}
+
 // Blocks that were edited, then unloaded, used to pile up in memory when automatic loading was off
 void test_voxel_terrain_save_unloaded_blocks_without_automatic_loading() {
 	SceneTree *tree = get_scene_tree();
@@ -659,6 +887,26 @@ void test_block_save_tracker() {
 	ZN_TEST_ASSERT(!tracker.is_newer_save_written(block_instances, instances_id));
 }
 
+void test_block_save_tracker_is_failed() {
+	const BlockSaveTracker::Block block{ Vector3i(1, 2, 3), 0, false };
+	BlockSaveTracker tracker;
+	const uint64_t save1 = tracker.begin_save(block);
+	const uint64_t save2 = tracker.begin_save(block);
+	ZN_TEST_ASSERT(!tracker.is_failed(block, save2));
+	tracker.end_save(block, save2, false);
+	ZN_TEST_ASSERT(tracker.is_failed(block, save2));
+	ZN_TEST_ASSERT(!tracker.is_failed(block, save1));
+	// An older version doesn't replace the one that failed
+	tracker.end_save(block, save1, true);
+	ZN_TEST_ASSERT(tracker.is_failed(block, save2));
+
+	const uint64_t save3 = tracker.begin_save(block);
+	ZN_TEST_ASSERT(!tracker.is_failed(block, save2));
+	ZN_TEST_ASSERT(!tracker.is_failed(block, save3));
+	tracker.end_save(block, save3, true);
+	ZN_TEST_ASSERT(!tracker.is_failed(block, save3));
+}
+
 void test_block_save_tracker_forgets_saved_blocks() {
 	BlockSaveTracker tracker;
 	for (int i = 0; i < 100; ++i) {
@@ -690,19 +938,21 @@ void test_voxel_terrain_failed_save_is_reported_until_saved() {
 	tester.edit(1);
 	tester.unload_block();
 	tester.wait_for_io();
-	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait(0)->has_failed());
+	ZN_TEST_ASSERT(tester.has_failed_saves());
+	// Each save tries again
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
 
 	tester.load_block();
 	tester.edit(2);
 	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
-	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait(0)->has_failed());
+	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
 
 	// Saves would work now, but the block is still not saved
 	stream->set_directory(test_dir.get_path());
-	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait(0)->has_failed());
+	ZN_TEST_ASSERT(tester.has_failed_saves());
 	tester.restart_stream();
 	tester.load_block();
-	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait(0)->has_failed());
+	ZN_TEST_ASSERT(tester.has_failed_saves());
 
 	// A save in progress is not a failure
 	tester.edit(3);
@@ -819,7 +1069,9 @@ void test_voxel_terrain_generator_output_does_not_change_failures() {
 	tester.save_generator_output(generated_value);
 	tester.wait_for_io();
 	ZN_TEST_ASSERT(get_saved_voxel(**stream) == generated_value);
-	ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait(0)->has_failed());
+	ZN_TEST_ASSERT(tester.has_failed_saves());
+	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait()->has_failed());
+	ZN_TEST_ASSERT(get_saved_voxel(**stream) == 1);
 }
 
 void test_voxel_terrain_save_without_voxels_fails() {

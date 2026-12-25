@@ -297,6 +297,10 @@ void VoxelTerrain::set_stream(Ref<VoxelStream> p_stream) {
 
 	StreamingDependency::reset(_streaming_dependency, p_stream, get_generator());
 
+	// Fork patch: blocks of the previous stream must not go to the new one. Pending tasks keep their own stream.
+	_saving_blocks.clear();
+	_blocks_to_save.clear();
+
 #ifdef VOXEL_ENABLE_INSTANCER
 	if (_instancer != nullptr) {
 		_instancer->discard_unsaved_blocks();
@@ -1634,6 +1638,7 @@ void VoxelTerrain::save_all_modified_blocks(bool with_copy, std::shared_ptr<Asyn
 
 	// That may cause a stutter, so should be used when the player won't notice
 	_data->consume_all_modifications(_blocks_to_save, with_copy);
+	queue_failed_saves();
 
 #ifdef VOXEL_ENABLE_INSTANCER
 	if (stream.is_valid() && _instancer != nullptr && stream->supports_instance_blocks()) {
@@ -1910,7 +1915,15 @@ void VoxelTerrain::stop_streamer() {
 	_loading_blocks.clear();
 	_blocks_pending_load.clear();
 	_quick_reloading_blocks.clear();
-	_saving_blocks.clear();
+
+	// Fork patch: the stream is the same (otherwise `set_stream` cleared these lists), so schedule saves that were
+	// requested, and keep blocks that are not saved yet. The stream would give an older version of them. If the format
+	// changed, they keep theirs, like blocks loaded from the stream.
+	if (get_stream().is_valid() && get_stream()->is_runnable()) {
+		BufferedTaskScheduler &task_scheduler = BufferedTaskScheduler::get_for_current_thread();
+		consume_block_data_save_requests(task_scheduler, nullptr, false);
+		task_scheduler.flush();
+	}
 }
 
 void VoxelTerrain::clear_mesh_map() {
@@ -2301,6 +2314,26 @@ void VoxelTerrain::send_data_load_requests() {
 		}
 		scheduler.flush();
 		_blocks_pending_load.clear();
+	}
+}
+
+// Fork patch: requests saving again the blocks of which the last save failed
+void VoxelTerrain::queue_failed_saves() {
+	const BlockSaveTracker &save_tracker = *_streaming_dependency->save_tracker;
+	if (!save_tracker.has_failures()) {
+		return;
+	}
+	// Versions waiting in this list are newer. They must not be followed by an older one, which would overwrite them.
+	StdUnorderedSet<Vector3i> queued_positions;
+	for (const VoxelData::BlockToSave &b : _blocks_to_save) {
+		queued_positions.insert(b.position);
+	}
+	for (auto it = _saving_blocks.begin(); it != _saving_blocks.end(); ++it) {
+		const Vector3i bpos = it->first;
+		if (save_tracker.is_failed({ bpos, 0, false }, it->second.save_id) &&
+			queued_positions.find(bpos) == queued_positions.end()) {
+			_blocks_to_save.push_back(VoxelData::BlockToSave{ it->second.voxels, bpos, 0 });
+		}
 	}
 }
 
@@ -3631,7 +3664,21 @@ void VoxelTerrain::_b_save_block(Vector3i p_block_pos) {
 	VoxelData::BlockToSave to_save;
 	if (_data->consume_block_modifications(p_block_pos, to_save)) {
 		_blocks_to_save.push_back(to_save);
+		return;
 	}
+
+	// Fork patch: save it again if its last save failed, unless a newer version is already in the list
+	auto saving_block_it = _saving_blocks.find(p_block_pos);
+	if (saving_block_it == _saving_blocks.end() ||
+		!_streaming_dependency->save_tracker->is_failed({ p_block_pos, 0, false }, saving_block_it->second.save_id)) {
+		return;
+	}
+	for (const VoxelData::BlockToSave &b : _blocks_to_save) {
+		if (b.position == p_block_pos) {
+			return;
+		}
+	}
+	_blocks_to_save.push_back(VoxelData::BlockToSave{ saving_block_it->second.voxels, p_block_pos, 0 });
 }
 
 void VoxelTerrain::_b_set_bounds(AABB aabb) {

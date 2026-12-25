@@ -52,6 +52,12 @@ bool BlockSaveTracker::has_failures() const {
 	return _failed_count > 0;
 }
 
+bool BlockSaveTracker::is_failed(const Block &block, const uint64_t save_id) const {
+	MutexLock mlock(_mutex);
+	auto it = _blocks.find(block);
+	return it != _blocks.end() && it->second.failed && it->second.last_save_id == save_id;
+}
+
 unsigned int BlockSaveTracker::debug_get_block_count() const {
 	MutexLock mlock(_mutex);
 	return _blocks.size();
