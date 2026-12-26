@@ -140,8 +140,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_lod_terrain_dropped_load);
 	VOXEL_TEST(test_voxel_lod_terrain_dropped_load_stays_too_far);
 	VOXEL_TEST(test_voxel_lod_terrain_dropped_generation);
-	VOXEL_TEST(test_dropped_mesh_tasks_viewer_in_first_frame);
-	VOXEL_TEST(test_dropped_mesh_tasks_viewer_comes_back);
+	VOXEL_TEST(test_dropped_mesh_tasks_viewer_in_first_frame_fixed_lod);
+	VOXEL_TEST(test_dropped_mesh_tasks_viewer_in_first_frame_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_viewer_in_first_frame_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_viewer_comes_back_fixed_lod);
+	VOXEL_TEST(test_dropped_mesh_tasks_viewer_comes_back_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_viewer_comes_back_clipbox);
 	VOXEL_TEST(test_dropped_mesh_tasks_reload);
 	VOXEL_TEST(test_dropped_mesh_tasks_small_view_distance);
 	VOXEL_TEST(test_dropped_mesh_tasks_far_lod_block);

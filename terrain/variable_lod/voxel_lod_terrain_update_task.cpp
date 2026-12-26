@@ -674,7 +674,8 @@ void process_dropped_mesh_blocks(VoxelLodTerrainUpdateData::State &state, const 
 			if (block_it == lod.mesh_map_state.map.end()) {
 				continue;
 			}
-			// Even if the mesh is up to date, because that can be the result of an older request. If the block is not active, octrees will request the update when they need it
+			// Even if the mesh is up to date, because that can be the result of an older request. If the block is not
+			// active, octrees will request the update when they need it
 			VoxelLodTerrainUpdateTask::schedule_mesh_update(
 					block_it->second, bpos, lod.mesh_blocks_pending_update, block_it->second.mesh_viewers.get() > 0
 			);

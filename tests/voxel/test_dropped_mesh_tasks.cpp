@@ -326,24 +326,46 @@ void test_reload(SceneTree &tree, const TerrainType type) {
 
 } // namespace
 
-void test_dropped_mesh_tasks_viewer_in_first_frame() {
+void test_dropped_mesh_tasks_viewer_in_first_frame_fixed_lod() {
 	SceneTree *tree = get_scene_tree();
-	if (tree == nullptr) {
-		return;
+	if (tree != nullptr) {
+		test_viewer_in_first_frame(*tree, TERRAIN_FIXED_LOD);
 	}
-	test_viewer_in_first_frame(*tree, TERRAIN_FIXED_LOD);
-	test_viewer_in_first_frame(*tree, TERRAIN_OCTREE);
-	test_viewer_in_first_frame(*tree, TERRAIN_CLIPBOX);
 }
 
-void test_dropped_mesh_tasks_viewer_comes_back() {
+void test_dropped_mesh_tasks_viewer_in_first_frame_octree() {
 	SceneTree *tree = get_scene_tree();
-	if (tree == nullptr) {
-		return;
+	if (tree != nullptr) {
+		test_viewer_in_first_frame(*tree, TERRAIN_OCTREE);
 	}
-	test_viewer_comes_back(*tree, TERRAIN_FIXED_LOD);
-	test_viewer_comes_back(*tree, TERRAIN_OCTREE);
-	test_viewer_comes_back(*tree, TERRAIN_CLIPBOX);
+}
+
+void test_dropped_mesh_tasks_viewer_in_first_frame_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_viewer_in_first_frame(*tree, TERRAIN_CLIPBOX);
+	}
+}
+
+void test_dropped_mesh_tasks_viewer_comes_back_fixed_lod() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_viewer_comes_back(*tree, TERRAIN_FIXED_LOD);
+	}
+}
+
+void test_dropped_mesh_tasks_viewer_comes_back_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_viewer_comes_back(*tree, TERRAIN_OCTREE);
+	}
+}
+
+void test_dropped_mesh_tasks_viewer_comes_back_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_viewer_comes_back(*tree, TERRAIN_CLIPBOX);
+	}
 }
 
 void test_dropped_mesh_tasks_reload() {
