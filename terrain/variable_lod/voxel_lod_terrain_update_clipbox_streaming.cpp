@@ -1440,6 +1440,12 @@ void set_active(
 			ZN_CRASH();
 			break;
 	}
+
+	// Fork patch: voxels could have been modified while the mesh was inactive, for example while its siblings were
+	// loading. Edits only mark inactive meshes as needing an update, so trigger it now.
+	if (mesh_block.state == VoxelLodTerrainUpdateData::MESH_NEED_UPDATE) {
+		schedule_mesh_load(lod.mesh_blocks_pending_update, bpos, mesh_block, mesh_block.mesh_viewers.get() > 0);
+	}
 }
 
 void set_inactive(
@@ -1642,7 +1648,6 @@ void process_clipbox_streaming(
 	const Box3i bounds_in_voxels = data.get_bounds();
 	const unsigned int data_block_size_po2 = data.get_block_size_po2();
 	const bool streaming_enabled = data.is_streaming_enabled();
-	const bool full_load_completed = data.is_full_load_completed();
 
 	StdVector<unsigned int> unpaired_viewers_to_remove;
 
@@ -1662,14 +1667,6 @@ void process_clipbox_streaming(
 		process_data_blocks_sliding_box(
 				state, data, data_blocks_to_save, data_blocks_to_load, settings, lod_count, can_load
 		);
-	} else {
-		if (full_load_completed == false) {
-			// Don't do anything until things are loaded, because we'll trigger meshing directly when mesh blocks get
-			// created. If we let this happen before, mesh blocks will get created but we won't have a way to tell when
-			// to trigger meshing per block. If we need to do that in the future though, we could diff the "fully
-			// loaded" state and iterate all mesh blocks when it becomes true?
-			return;
-		}
 	}
 
 	process_mesh_blocks_sliding_box(
