@@ -5,6 +5,7 @@ namespace zylann {
 
 void ZN_GodotThreadHelper::run() {
 	ZN_ASSERT_RETURN(_callback != nullptr);
+	_was_run = true;
 	_callback(_callback_data);
 }
 

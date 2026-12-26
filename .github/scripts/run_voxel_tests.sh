@@ -30,6 +30,13 @@ expected_errors=(
 	"ERROR: The graph requires at least one input node matching 'test_input' (InputX)."
 	# test_fast_noise_2_empty_encoded_node_tree (module only)
 	"ERROR: Encoded node tree is empty."
+	# test_threaded_task_runner_failed_thread_start (the first one is printed by Godot, extension only)
+	"ERROR: Could not call function 'testing_failed_start' to start thread "
+	'ERROR: Thread 0 of task runner "Failed start test" did not start'
+	'ERROR: Thread 1 of task runner "Failed start test" did not start'
+	'ERROR: Thread 2 of task runner "Failed start test" did not start'
+	'ERROR: Thread 3 of task runner "Failed start test" did not start'
+	'ERROR: Task runner "Failed start test" has no thread to run the remaining tasks'
 	# test_voxel_graph_empty_image
 	"ERROR: No compiled graph available"
 	# test_voxel_mesh_sdf_issue463

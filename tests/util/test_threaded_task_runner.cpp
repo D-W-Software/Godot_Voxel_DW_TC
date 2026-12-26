@@ -401,6 +401,103 @@ void test_threaded_task_runner_wake_up() {
 	L::run_rounds(1, 50'000);
 }
 
+// Threads that fail to start must be reported, and `wait_for_all_tasks` must not wait for them.
+void test_threaded_task_runner_failed_thread_start() {
+	class CountingTask : public IThreadedTask {
+	public:
+		std::atomic_uint32_t &run_count;
+
+		CountingTask(std::atomic_uint32_t &p_run_count) : run_count(p_run_count) {}
+
+		void run(ThreadedTaskContext &ctx) override {
+			++run_count;
+		}
+	};
+
+	struct Waiter {
+		ThreadedTaskRunner &runner;
+		std::atomic_bool stopped = { false };
+
+		Waiter(ThreadedTaskRunner &p_runner) : runner(p_runner) {}
+
+		static void thread_func(void *p_userdata) {
+			Waiter &self = *static_cast<Waiter *>(p_userdata);
+			self.runner.wait_for_all_tasks();
+			self.stopped = true;
+		}
+	};
+
+	struct L {
+		static void enqueue_tasks(ThreadedTaskRunner &runner, uint32_t count, std::atomic_uint32_t &run_count) {
+			for (uint32_t i = 0; i < count; ++i) {
+				runner.enqueue(ZN_NEW(CountingTask(run_count)), false);
+			}
+		}
+
+		// Waits from another thread, so that an endless wait fails the test instead of blocking it. The time limit only
+		// matters in that case.
+		static void wait_for_all_tasks(ThreadedTaskRunner &runner) {
+			Waiter waiter(runner);
+			Thread waiter_thread;
+			waiter_thread.start(Waiter::thread_func, &waiter);
+
+			const uint64_t time_before = Time::get_singleton()->get_ticks_msec();
+			while (!waiter.stopped) {
+				ZN_TEST_ASSERT_MSG(
+						Time::get_singleton()->get_ticks_msec() - time_before < 60'000,
+						"Waiting for all tasks does not end"
+				);
+				Thread::sleep_usec(1000);
+			}
+			waiter_thread.wait_to_finish();
+		}
+
+		static uint32_t dequeue_tasks(ThreadedTaskRunner &runner) {
+			uint32_t count = 0;
+			runner.dequeue_completed_tasks([&count](IThreadedTask *task) {
+				ZN_DELETE(task);
+				++count;
+			});
+			return count;
+		}
+	};
+
+	const uint32_t thread_count = 4;
+	const uint32_t task_count = 100;
+
+	ThreadedTaskRunner runner;
+	runner.set_name("Failed start test");
+
+	// The other threads run all tasks
+	{
+		std::atomic_uint32_t run_count = { 0 };
+		Thread::testing_fail_next_starts(1);
+		runner.set_thread_count(thread_count);
+		L::enqueue_tasks(runner, task_count, run_count);
+		L::wait_for_all_tasks(runner);
+		ZN_TEST_ASSERT(run_count == task_count);
+		ZN_TEST_ASSERT(L::dequeue_tasks(runner) == task_count);
+	}
+
+	// Without any thread, tasks stay in the queue until there are threads again
+	{
+		std::atomic_uint32_t run_count = { 0 };
+		Thread::testing_fail_next_starts(thread_count);
+		runner.set_thread_count(thread_count);
+		// Nothing to do
+		L::wait_for_all_tasks(runner);
+		L::enqueue_tasks(runner, task_count, run_count);
+		L::wait_for_all_tasks(runner);
+		ZN_TEST_ASSERT(run_count == 0);
+		ZN_TEST_ASSERT(L::dequeue_tasks(runner) == 0);
+
+		runner.set_thread_count(thread_count);
+		L::wait_for_all_tasks(runner);
+		ZN_TEST_ASSERT(run_count == task_count);
+		ZN_TEST_ASSERT(L::dequeue_tasks(runner) == task_count);
+	}
+}
+
 void test_task_priority_values() {
 	ZN_TEST_ASSERT(TaskPriority(0, 0, 0, 0) < TaskPriority(1, 0, 0, 0));
 	ZN_TEST_ASSERT(TaskPriority(0, 0, 0, 0) < TaskPriority(0, 0, 0, 1));
