@@ -1,7 +1,7 @@
 extends SceneTree
 ## Tests VoxelLodTerrain when a property that drops its voxels is set right after an edit (fork addition, see FORK.md):
 ## it does not crash, and edits done afterwards appear and are saved. Also tests that full load mode shows everything
-## when loading takes many updates.
+## when loading takes many updates, and edits done while meshes load.
 ## Prints "LOD RESET AFTER EDIT OK" and exits with 0, or exits with 1. `-- N` only runs case N.
 ##   godot --headless --path project -s res://tests/lod_reset_after_edit.gd
 
@@ -32,6 +32,32 @@ class GateStream extends VoxelStreamScript:
 
 	func is_entered() -> bool:
 		return _entered.try_wait()
+
+	func open() -> void:
+		_opened.post()
+
+
+## Flat ground, of which one LOD 0 block takes until `open` is called to generate. The others are not affected.
+class GateGenerator extends VoxelGeneratorScript:
+	var _mutex := Mutex.new()
+	var _opened := Semaphore.new()
+	var _used := false
+
+	func _generate_block(buffer: VoxelBuffer, origin: Vector3i, lod: int) -> void:
+		var end := ceili((GROUND_HEIGHT - origin.y) / float(1 << lod))
+		if end > 0:
+			var size := buffer.get_size()
+			buffer.fill_area(1, Vector3i(), Vector3i(size.x, mini(end, size.y), size.z), VoxelBuffer.CHANNEL_TYPE)
+		_mutex.lock()
+		var wait := lod == 0 and not _used
+		if wait:
+			_used = true
+		_mutex.unlock()
+		if wait:
+			_opened.wait()
+
+	func _get_used_channels_mask() -> int:
+		return 1 << VoxelBuffer.CHANNEL_TYPE
 
 	func open() -> void:
 		_opened.post()
@@ -99,6 +125,7 @@ func _run() -> void:
 		await _test(system, name + ", bounds", func() -> void:
 			_terrain.voxel_bounds = AABB(Vector3(), Vector3(64, 128, 64)), true)
 		await _test_slow_full_load(system, name + ", slow full load")
+	await _test_edit_while_meshing(VoxelLodTerrain.STREAMING_SYSTEM_CLIPBOX, "clipbox, edit while meshes load")
 	print("LOD RESET AFTER EDIT ", "FAILED" if _failed else "OK")
 	quit(1 if _failed else 0)
 
@@ -154,6 +181,43 @@ func _test_slow_full_load(system: int, what: String) -> void:
 	await _free_terrain()
 
 
+## A mesh block only replaces the one of the parent LOD once its siblings have a mesh too. It must still show edits done
+## before that.
+func _test_edit_while_meshing(system: int, what: String) -> void:
+	if not _begin_case(what):
+		return
+	# The gate keeps one thread busy
+	VoxelEngine.set_thread_count(maxi(VoxelEngine.get_thread_count(), 2))
+	var gate := GateGenerator.new()
+	_create_terrain_nodes(system, gate, true)
+	# One mesh block waits for the generator, so its siblings are not shown yet
+	await _wait_until(func() -> bool: return _count_meshed_blocks() == 4 * 4 * 4 - 1, what + ": the others are meshed")
+
+	var edits: Array[Vector3i] = []
+	for i in 4 * 4 * 4:
+		var origin := Vector3i(i % 4, (i / 4) % 4, i / 16) * BLOCK + Vector3i(4, 10, 4)
+		edits.append(origin)
+		_edit(origin)
+	for i in FRAMES_WHILE_LOADING:
+		await process_frame
+	_check(_count_meshed_blocks() < 4 * 4 * 4, what + ": a mesh is still missing")
+	gate.open()
+
+	await _wait_until(func() -> bool: return edits.all(_is_solid), what + ": all edits are meshed")
+	await _free_terrain()
+
+
+func _count_meshed_blocks() -> int:
+	if not _terrain.is_area_meshed(AABB(Vector3(), Vector3.ONE * 64), 1):
+		return 0
+	var count := 0
+	for i in 4 * 4 * 4:
+		var origin := Vector3(i % 4, (i / 4) % 4, i / 16) * BLOCK
+		if _terrain.is_area_meshed(AABB(origin, Vector3.ONE * BLOCK), 0):
+			count += 1
+	return count
+
+
 ## Tells if the case must run.
 func _begin_case(what: String) -> bool:
 	_case += 1
@@ -165,21 +229,26 @@ func _begin_case(what: String) -> bool:
 
 
 func _create_terrain(system: int, what: String) -> void:
+	_create_terrain_nodes(system, _create_generator(), false)
+	await _wait_until(_is_ready, what + ": loads at the start")
+
+
+func _create_terrain_nodes(system: int, generator: VoxelGenerator, full_load: bool) -> void:
 	_terrain = VoxelLodTerrain.new()
 	_terrain.streaming_system = system
 	_terrain.lod_count = 2
 	_terrain.view_distance = 128
 	_terrain.voxel_bounds = AABB(Vector3(), Vector3(64, 64, 64))
 	_terrain.mesher = _create_mesher()
-	_terrain.generator = _create_generator()
+	_terrain.generator = generator
 	_terrain.stream = VoxelStreamMemory.new()
+	_terrain.full_load_mode_enabled = full_load
 	_viewer = VoxelViewer.new()
 	_viewer.view_distance = 128
 	_viewer.requires_collisions = true
 	_viewer.position = HOME
 	root.add_child(_terrain)
 	root.add_child(_viewer)
-	await _wait_until(_is_ready, what + ": loads at the start")
 
 
 func _free_terrain() -> void:

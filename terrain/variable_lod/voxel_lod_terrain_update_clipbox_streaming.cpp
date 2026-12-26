@@ -1440,6 +1440,12 @@ void set_active(
 			ZN_CRASH();
 			break;
 	}
+
+	// Fork patch: voxels could have been modified while the mesh was inactive, for example while its siblings were
+	// loading. Edits only mark inactive meshes as needing an update, so trigger it now.
+	if (mesh_block.state == VoxelLodTerrainUpdateData::MESH_NEED_UPDATE) {
+		schedule_mesh_load(lod.mesh_blocks_pending_update, bpos, mesh_block, mesh_block.mesh_viewers.get() > 0);
+	}
 }
 
 void set_inactive(
