@@ -187,11 +187,17 @@ func _test_edit_while_meshing(system: int, what: String) -> void:
 	if not _begin_case(what):
 		return
 	# The gate keeps one thread busy
-	VoxelEngine.set_thread_count(maxi(VoxelEngine.get_thread_count(), 2))
+	if VoxelEngine.get_thread_count() < 2:
+		VoxelEngine.set_thread_count(2)
 	var gate := GateGenerator.new()
 	_create_terrain_nodes(system, gate, true)
 	# One mesh block waits for the generator, so its siblings are not shown yet
 	await _wait_until(func() -> bool: return _count_meshed_blocks() == 4 * 4 * 4 - 1, what + ": the others are meshed")
+	if _count_meshed_blocks() != 4 * 4 * 4 - 1:
+		# An edit could generate a block on this thread, which would then wait for the gate forever
+		gate.open()
+		await _free_terrain()
+		return
 
 	var edits: Array[Vector3i] = []
 	for i in 4 * 4 * 4:

@@ -266,7 +266,7 @@ jobs:
         shell: bash
         run: |
           # Fork addition: setting the stream, generator, ... right after an edit does not crash (see FORK.md).
-          "$GODOT" --headless --path project -s res://tests/lod_reset_after_edit.gd 2>&1 | tee lod_reset_after_edit.log
+          timeout 900 "$GODOT" --headless --path project -s res://tests/lod_reset_after_edit.gd 2>&1 | tee lod_reset_after_edit.log
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "LOD RESET AFTER EDIT OK" lod_reset_after_edit.log
 
