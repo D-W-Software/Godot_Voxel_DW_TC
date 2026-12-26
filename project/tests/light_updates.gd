@@ -1,6 +1,7 @@
 extends SceneTree
 ## Lighting regression tests (fork addition, see FORK.md): light follows library and mesher changes, edits are never
-## meshed with light that is not computed yet and get it soon while blocks around them load, edits that change no
+## meshed with light that is not computed yet and get it soon while blocks around them load, blocks beside constant
+## edits get theirs too, edits that change no
 ## visible light mesh nothing else, light is not sent to multiplayer clients, and mesh blocks hidden by
 ## occlusion culling keep casting shadows. Exits with 1 if anything is wrong.
 ##   godot --headless --path project -s res://tests/light_updates.gd [-- --only=library,edit,loading,unchanged,colored,multiplayer,shadows]
@@ -44,6 +45,7 @@ func _run() -> void:
 	if only.has("loading"):
 		await _test_edits_while_loading()
 		await _test_edits_beside_constant_edits()
+		await _test_blocks_beside_constant_edits()
 	if only.has("unchanged"):
 		await _test_unchanged_light()
 	if only.has("colored"):
@@ -349,6 +351,57 @@ func _test_beside_constant_edits(region_count: int, constant_region: int, edited
 			await process_frame
 			after = terrain.get_statistics()
 		_check(after.light_tasks_running == 2, "%s: the region beyond is lit meanwhile" % what)
+	_check(Time.get_ticks_msec() < deadline, "%s: timed out" % what)
+	terrain.queue_free()
+	await process_frame
+
+
+## Blocks waiting for light near a voxel edited every frame get it within a fixed number of lighting tasks.
+func _test_blocks_beside_constant_edits() -> void:
+	var engine := Engine.get_singleton("VoxelEngine")
+	var previous_thread_count: int = engine.get_thread_count()
+	# Several lighting tasks at once, then one at a time: edits can also take the only task there is
+	for thread_count: int in [8, 1]:
+		engine.set_thread_count(thread_count)
+		await _test_blocks_beside_constant_edits_in(1, thread_count)
+		await _test_blocks_beside_constant_edits_in(0, thread_count)
+	engine.set_thread_count(previous_thread_count)
+
+
+## A row of 3 lighting regions (8 by 8 data blocks), of which one is edited every frame.
+func _test_blocks_beside_constant_edits_in(constant_region: int, thread_count: int) -> void:
+	var what := "blocks beside constant edits (region %d, %d threads)" % [constant_region, thread_count]
+	var terrain := _make_terrain(_make_library(14))
+	terrain.max_view_distance = 512
+	terrain.bounds = AABB(Vector3(0, -32, 0), Vector3(128 * 3, 64, 128))
+	root.add_child(terrain)
+	var lamp := Vector3i(128 * constant_region + 64, 8, 64)
+	var viewer := _make_viewer()
+	viewer.view_distance = 512
+	viewer.position = Vector3(lamp)
+	terrain.add_child(viewer)
+	await _settle(terrain)
+
+	# Light everything again. All blocks are loaded, so from here only lighting tasks count, not the speed of loading.
+	terrain.light_surface_heights_enabled = not terrain.light_surface_heights_enabled
+	var before := terrain.get_statistics()
+	_check(before.light_unlit_blocks == 3 * 8 * 8 * 4, "%s: all blocks wait: %d" % [what, before.light_unlit_blocks])
+	# Tasks light 64 blocks, and at most 4 tasks with edits go before each. A few more may be running at the end.
+	var allowed_tasks: int = before.light_unlit_blocks / 64 * 5 + 5
+	var vt := _get_tool(terrain)
+	var deadline := Time.get_ticks_msec() + 60000
+	var after := before
+	while after.light_unlit_blocks > 0 and after.light_tasks - before.light_tasks <= allowed_tasks \
+			and Time.get_ticks_msec() < deadline:
+		vt.value = AIR if vt.get_voxel(lamp) == LAMP else LAMP
+		vt.do_point(lamp)
+		await process_frame
+		after = terrain.get_statistics()
+	var tasks: int = after.light_tasks - before.light_tasks
+	print("Blocks beside constant edits: region ", constant_region, ", threads: ", thread_count, ", lighting tasks: ",
+			tasks, " (", allowed_tasks, " allowed), blocks left: ", after.light_unlit_blocks)
+	_check(after.light_unlit_blocks == 0, "%s: all are lit after %d tasks" % [what, tasks])
+	_check(tasks <= allowed_tasks, "%s: they are lit soon, not after %d tasks" % [what, tasks])
 	_check(Time.get_ticks_msec() < deadline, "%s: timed out" % what)
 	terrain.queue_free()
 	await process_frame
