@@ -1,6 +1,7 @@
 extends SceneTree
 ## Tests VoxelLodTerrain when a property that drops its voxels is set right after an edit (fork addition, see FORK.md):
-## it does not crash, and edits done afterwards appear and are saved.
+## it does not crash, and edits done afterwards appear and are saved. Also tests that full load mode shows everything
+## when loading takes many updates.
 ## Prints "LOD RESET AFTER EDIT OK" and exits with 0, or exits with 1. `-- N` only runs case N.
 ##   godot --headless --path project -s res://tests/lod_reset_after_edit.gd
 
@@ -12,6 +13,28 @@ const SECOND_EDIT := Vector3i(4, 18, 4)
 const EDIT_SIZE := 4
 const BLOCK := 16
 const TIMEOUT_MSEC := 60000
+const FRAMES_WHILE_LOADING := 30
+
+
+## Keeps the thread that loads blocks busy until `open` is called.
+class GateStream extends VoxelStreamScript:
+	var _entered := Semaphore.new()
+	var _opened := Semaphore.new()
+
+	func _load_voxel_block(_buffer: VoxelBuffer, _position_in_blocks: Vector3i, _lod: int) -> int:
+		_entered.post()
+		_opened.wait()
+		_opened.post() # For the next blocks
+		return RESULT_BLOCK_NOT_FOUND
+
+	func _get_used_channels_mask() -> int:
+		return 1 << VoxelBuffer.CHANNEL_TYPE
+
+	func is_entered() -> bool:
+		return _entered.try_wait()
+
+	func open() -> void:
+		_opened.post()
 
 
 ## Counts errors, which can come from any thread. Script errors would otherwise only stop the running function.
@@ -37,6 +60,7 @@ var _errors := ErrorCounter.new()
 var _failed := false
 var _case := 0
 var _terrain: VoxelLodTerrain
+var _viewer: VoxelViewer
 
 
 func _initialize() -> void:
@@ -74,32 +98,15 @@ func _run() -> void:
 		await _test(system, name + ", mesh block size", func() -> void: _terrain.mesh_block_size = 32, true)
 		await _test(system, name + ", bounds", func() -> void:
 			_terrain.voxel_bounds = AABB(Vector3(), Vector3(64, 128, 64)), true)
+		await _test_slow_full_load(system, name + ", slow full load")
 	print("LOD RESET AFTER EDIT ", "FAILED" if _failed else "OK")
 	quit(1 if _failed else 0)
 
 
 func _test(system: int, what: String, change: Callable, keeps_edit := false) -> void:
-	_case += 1
-	var only := OS.get_cmdline_user_args()
-	if not only.is_empty() and only[0] != str(_case):
+	if not _begin_case(what):
 		return
-	print("Case ", _case, ": ", what)
-
-	_terrain = VoxelLodTerrain.new()
-	_terrain.streaming_system = system
-	_terrain.lod_count = 2
-	_terrain.view_distance = 128
-	_terrain.voxel_bounds = AABB(Vector3(), Vector3(64, 64, 64))
-	_terrain.mesher = _create_mesher()
-	_terrain.generator = _create_generator()
-	_terrain.stream = VoxelStreamMemory.new()
-	var viewer := VoxelViewer.new()
-	viewer.view_distance = 128
-	viewer.requires_collisions = true
-	viewer.position = HOME
-	root.add_child(_terrain)
-	root.add_child(viewer)
-	await _wait_until(_is_ready, what + ": loads at the start")
+	await _create_terrain(system, what)
 
 	# In the same frame, so the terrain did not process the edit yet
 	_edit(FIRST_EDIT)
@@ -111,7 +118,72 @@ func _test(system: int, what: String, change: Callable, keeps_edit := false) -> 
 	_edit(SECOND_EDIT)
 	await _check_edit(SECOND_EDIT, what + ", edit after the change")
 
-	viewer.queue_free()
+	await _free_terrain()
+
+
+## Full load mode loads all blocks with one task. The terrain updates many times before that task is done, and must still
+## show everything afterwards, including blocks that were saved.
+func _test_slow_full_load(system: int, what: String) -> void:
+	if not _begin_case(what):
+		return
+	await _create_terrain(system, what)
+	_edit(FIRST_EDIT)
+	await _check_edit(FIRST_EDIT, what + ", edit before the change")
+
+	# All terrains share the thread that loads blocks, so another one can keep it busy
+	var gate := GateStream.new()
+	var other_terrain := VoxelTerrain.new()
+	other_terrain.stream = gate
+	root.add_child(other_terrain)
+	await _wait_until(gate.is_entered, what + ": the loading thread is busy")
+
+	# Updates run in each frame, whatever the other threads do
+	_terrain.threaded_update_enabled = false
+	_terrain.full_load_mode_enabled = true
+	for i in FRAMES_WHILE_LOADING:
+		await process_frame
+	_check(not _get_tool().is_area_editable(AABB(Vector3(), Vector3.ONE)), what + ": it is still loading")
+	gate.open()
+
+	await _wait_until(_is_ready, what + ": loads after the change")
+	await _check_edit(FIRST_EDIT, what + ", saved edit")
+	_edit(SECOND_EDIT)
+	await _check_edit(SECOND_EDIT, what + ", edit after the change")
+
+	other_terrain.queue_free()
+	await _free_terrain()
+
+
+## Tells if the case must run.
+func _begin_case(what: String) -> bool:
+	_case += 1
+	var only := OS.get_cmdline_user_args()
+	if not only.is_empty() and only[0] != str(_case):
+		return false
+	print("Case ", _case, ": ", what)
+	return true
+
+
+func _create_terrain(system: int, what: String) -> void:
+	_terrain = VoxelLodTerrain.new()
+	_terrain.streaming_system = system
+	_terrain.lod_count = 2
+	_terrain.view_distance = 128
+	_terrain.voxel_bounds = AABB(Vector3(), Vector3(64, 64, 64))
+	_terrain.mesher = _create_mesher()
+	_terrain.generator = _create_generator()
+	_terrain.stream = VoxelStreamMemory.new()
+	_viewer = VoxelViewer.new()
+	_viewer.view_distance = 128
+	_viewer.requires_collisions = true
+	_viewer.position = HOME
+	root.add_child(_terrain)
+	root.add_child(_viewer)
+	await _wait_until(_is_ready, what + ": loads at the start")
+
+
+func _free_terrain() -> void:
+	_viewer.queue_free()
 	_terrain.queue_free()
 	await process_frame
 
