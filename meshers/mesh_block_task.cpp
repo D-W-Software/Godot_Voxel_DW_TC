@@ -667,6 +667,7 @@ void MeshBlockTask::apply_result() {
 			o.request_number = request_number;
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 			o.detail_textures = _detail_textures;
+			o.detail_texture_was_required = require_detail_texture;
 #endif
 
 			VoxelEngine::VolumeCallbacks callbacks = VoxelEngine::get_singleton().get_volume_callbacks(volume_id);

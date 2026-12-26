@@ -23,6 +23,7 @@
 #include "voxel/test_blocky_side_connections.h"
 #include "voxel/test_blocky_tangents.h"
 #include "voxel/test_curve_range.h"
+#include "voxel/test_dropped_mesh_tasks.h"
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_huge_areas.h"
 #include "voxel/test_mesh_block_visibility.h"
@@ -139,6 +140,11 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_lod_terrain_dropped_load);
 	VOXEL_TEST(test_voxel_lod_terrain_dropped_load_stays_too_far);
 	VOXEL_TEST(test_voxel_lod_terrain_dropped_generation);
+	VOXEL_TEST(test_dropped_mesh_tasks_viewer_in_first_frame);
+	VOXEL_TEST(test_dropped_mesh_tasks_viewer_comes_back);
+	VOXEL_TEST(test_dropped_mesh_tasks_reload);
+	VOXEL_TEST(test_dropped_mesh_tasks_small_view_distance);
+	VOXEL_TEST(test_dropped_mesh_tasks_far_lod_block);
 	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);
 	VOXEL_TEST(test_voxel_terrain_older_mesh_result_is_ignored);
 	VOXEL_TEST(test_voxel_terrain_older_mesh_result_does_not_validate_collision);

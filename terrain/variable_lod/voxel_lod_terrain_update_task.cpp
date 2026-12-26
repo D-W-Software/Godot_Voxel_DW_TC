@@ -442,6 +442,8 @@ void send_mesh_requests(
 					volume_transform,
 					settings.lod_distance
 			);
+			// Fork patch: blocks can be needed further than that, for example if there is only one LOD
+			task->priority_dependency.include_current_distance(mesh_block_size << lod_index);
 
 			task_scheduler.push_main_task(task);
 
@@ -659,6 +661,26 @@ void process_changed_generated_areas(
 	}
 
 	state.changed_generated_areas.clear();
+}
+
+// Fork patch: updates mesh blocks whose task was dropped, if they still exist
+void process_dropped_mesh_blocks(VoxelLodTerrainUpdateData::State &state, const unsigned int lod_count) {
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+		MutexLock mlock(lod.dropped_mesh_blocks_mutex);
+
+		for (const Vector3i bpos : lod.dropped_mesh_blocks) {
+			auto block_it = lod.mesh_map_state.map.find(bpos);
+			if (block_it == lod.mesh_map_state.map.end()) {
+				continue;
+			}
+			// Even if the mesh is up to date, because that can be the result of an older request. If the block is not active, octrees will request the update when they need it
+			VoxelLodTerrainUpdateTask::schedule_mesh_update(
+					block_it->second, bpos, lod.mesh_blocks_pending_update, block_it->second.mesh_viewers.get() > 0
+			);
+		}
+		lod.dropped_mesh_blocks.clear();
+	}
 }
 
 } // namespace
@@ -1001,6 +1023,7 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 
 	// Other mesh updates
 	process_changed_generated_areas(state, settings, lod_count);
+	process_dropped_mesh_blocks(state, lod_count);
 
 	static thread_local StdVector<VoxelData::BlockToSave> tls_data_blocks_to_save;
 	static thread_local StdVector<VoxelLodTerrainUpdateData::BlockToLoad> tls_data_blocks_to_load;

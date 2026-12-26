@@ -72,10 +72,15 @@ public:
 		if (block.state != VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT) {
 			if (block.visual_active || block.collision_active) {
 				// Schedule an update
+				// Fork patch: if the block uses cancellation tokens (clipbox streaming), its updates must too, otherwise
+				// they can be dropped for being too far from viewers. It is a new one, like in `schedule_mesh_load`.
+				if (block.cancellation_token.is_valid()) {
+					block.cancellation_token = TaskCancellationToken::create();
+				}
 				block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
 				block.update_list_index = blocks_pending_update.size();
 				blocks_pending_update.push_back(
-						VoxelLodTerrainUpdateData::MeshToUpdate{ bpos, TaskCancellationToken(), require_visual }
+						VoxelLodTerrainUpdateData::MeshToUpdate{ bpos, block.cancellation_token, require_visual }
 				);
 			} else {
 				// Just mark it as needing update, so the visibility system will schedule its update when needed.
