@@ -56,6 +56,17 @@ void ThreadedTaskRunner::destroy_all_threads() {
 	}
 }
 
+// Returns true if the thread will never run because it could not start. Reports it the first time.
+bool ThreadedTaskRunner::check_start_failure(ThreadData &d) {
+	if (!d.thread.has_failed_to_start()) {
+		return false;
+	}
+	if (!d.start_failure_reported.exchange(true)) {
+		ZN_PRINT_ERROR(format("Thread {} of task runner \"{}\" did not start", d.index, d.pool->_name));
+	}
+	return true;
+}
+
 #ifdef ZN_THREADED_TASK_RUNNER_CHECK_DUPLICATE_TASKS
 
 void ThreadedTaskRunner::debug_add_owned_task(IThreadedTask *task) {
@@ -438,6 +449,17 @@ void ThreadedTaskRunner::wait_for_all_tasks() {
 			}
 		}
 
+		bool any_usable_thread = false;
+		for (size_t i = 0; i < _thread_count; ++i) {
+			if (!check_start_failure(_threads[i])) {
+				any_usable_thread = true;
+			}
+		}
+		if (!any_usable_thread) {
+			ZN_PRINT_ERROR(format("Task runner \"{}\" has no thread to run the remaining tasks", _name));
+			return;
+		}
+
 		Thread::sleep_usec(2000);
 
 		if (!error1_reported && Time::get_singleton()->get_ticks_msec() - before > suspicious_delay_msec) {
@@ -454,8 +476,8 @@ void ThreadedTaskRunner::wait_for_all_tasks() {
 	while (any_working_thread) {
 		any_working_thread = false;
 		for (size_t i = 0; i < _thread_count; ++i) {
-			const ThreadData &t = _threads[i];
-			if (t.waiting == false) {
+			ThreadData &t = _threads[i];
+			if (t.waiting == false && !check_start_failure(t)) {
 				any_working_thread = true;
 				break;
 			}
