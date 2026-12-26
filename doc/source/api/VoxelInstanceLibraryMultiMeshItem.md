@@ -158,6 +158,8 @@ Scene that will be used as configuration instead of manual properties. It should
 
 This method will be called if you set [removal_behavior](VoxelInstanceLibraryMultiMeshItem.md#i_removal_behavior) to [REMOVAL_BEHAVIOR_CALLBACK](VoxelInstanceLibraryMultiMeshItem.md#i_REMOVAL_BEHAVIOR_CALLBACK).
 
+The method is called once for each removed instance, after all instances of the operation have been removed (an edit of the terrain, [VoxelInstancer.remove_instances_in_sphere](VoxelInstancer.md#i_remove_instances_in_sphere) or the removal of one body). So it can edit the terrain, remove more instances, unload blocks or remove the item from the library.
+
 Note: this method can be called from within the removal of a node that is child of [VoxelInstancer](VoxelInstancer.md). In this context, Godot will prevent you from adding new child nodes. You can workaround that by using [Object.call_deferred](https://docs.godotengine.org/en/stable/classes/class_object.html#class-object-method-call-deferred). See also [VoxelInstancerRigidBody.queue_free_and_notify_instancer](VoxelInstancerRigidBody.md#i_queue_free_and_notify_instancer).
 
 ### [StringName[]](https://docs.godotengine.org/en/stable/classes/class_stringname[].html)<span id="i_get_collider_group_names"></span> **get_collider_group_names**( ) 
