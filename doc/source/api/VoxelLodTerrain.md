@@ -308,6 +308,8 @@ Note, because this volume uses chunks with LOD, these bounds are rounded outward
 
 If [lod_count](VoxelLodTerrain.md#i_lod_count) or [mesh_block_size](VoxelLodTerrain.md#i_mesh_block_size) change later, the bounds you set are rounded again. They can become larger if the LOD count is raised, and return to their previous size if it is lowered. Scenes store the rounded bounds, so bounds that became larger stay so after the scene is saved and loaded.
 
+If the bounds change while the terrain is running, blocks outside the new bounds are unloaded. Their edits are saved if there is a stream, otherwise they are lost. When [full_load_mode_enabled](VoxelLodTerrain.md#i_full_load_mode_enabled) is enabled, voxels outside remain loaded, only their meshes are removed.
+
 ## Method Descriptions
 
 ### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_debug_dump_as_scene"></span> **debug_dump_as_scene**( [String](https://docs.godotengine.org/en/stable/classes/class_string.html) path, [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html) include_instancer ) 

@@ -954,10 +954,6 @@ void VoxelLodTerrain::reset_maps() {
 
 	_data->reset_maps();
 
-	// Fork patch: forget which voxels were around viewers. Not needed if only meshes are reset, see `reset_mesh_maps`.
-	for (VoxelLodTerrainUpdateData::Lod &lod : _update_data->state.lods) {
-		lod.last_view_distance_data_blocks = 0;
-	}
 	// No need to care about refcounts, we drop everything anyways. Will pair it back on next process.
 	_update_data->state.clipbox_streaming.paired_viewers.clear();
 
@@ -1000,7 +996,7 @@ void VoxelLodTerrain::reset_mesh_maps() {
 		if (lod_index < lod_count) {
 			mesh_map.clear();
 			// Reset view distance cache so blocks will be re-entered due to the difference
-			// Fork patch: not the one of voxels. They remain loaded, and must be unloaded when viewers leave them.
+			lod.last_view_distance_data_blocks = 0;
 			lod.last_view_distance_mesh_blocks = 0;
 		} else {
 			mesh_map.clear();

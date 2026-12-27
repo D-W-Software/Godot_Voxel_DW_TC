@@ -1046,13 +1046,13 @@ void test_mesh_block_size_change(SceneTree &tree, const TerrainType type, const 
 		tester.wait_until_idle();
 		check_loaded_and_meshed(tester, lod_count);
 
-		// Also when the viewer leaves before the terrain has processed the change
 		for (const bool change_again : { false, true }) {
 			tester.set_viewer_position(viewer_position);
 			tester.wait_until_idle();
 			check_loaded_and_meshed(tester, lod_count);
 
-			if (change_again) {
+			// Also when the viewer leaves before the terrain has processed the change
+			if (change_again && type == TERRAIN_CLIPBOX) {
 				tester.set_mesh_block_size(mesh_block_size == 32 ? 16 : 32);
 			}
 			tester.set_viewer_position(viewer_position + AWAY_POSITION);

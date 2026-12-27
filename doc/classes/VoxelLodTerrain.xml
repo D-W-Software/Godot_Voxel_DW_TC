@@ -346,6 +346,7 @@
 			Bounds within which volume data can exist (loaded or not), in voxels. By default, it is pseudo-infinite. If you make a planet, island or some sort of arena, you may want to choose a finite size.
 			Note, because this volume uses chunks with LOD, these bounds are rounded outwards to multiples of the largest mesh block, which spans [code]mesh_block_size * 2^(lod_count - 1)[/code] voxels. They are at least as big as one of these blocks. Reading this property returns the rounded bounds.
 			If [member lod_count] or [member mesh_block_size] change later, the bounds you set are rounded again. They can become larger if the LOD count is raised, and return to their previous size if it is lowered. Scenes store the rounded bounds, so bounds that became larger stay so after the scene is saved and loaded.
+			If the bounds change while the terrain is running, blocks outside the new bounds are unloaded. Their edits are saved if there is a stream, otherwise they are lost. When [member full_load_mode_enabled] is enabled, voxels outside remain loaded, only their meshes are removed.
 		</member>
 	</members>
 	<constants>
