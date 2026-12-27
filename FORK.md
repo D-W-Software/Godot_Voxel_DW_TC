@@ -61,6 +61,21 @@ with the Linux editor build and the official editor) and as a module (the Linux 
 `.github/scripts/run_voxel_tests.sh`, which also fails on errors printed by the tests, except the expected ones it
 lists. A new test that prints an error on purpose needs an entry there.
 
+The scene tests described below are scripts in `project/tests/` that run without a scene file. The CI test job runs each
+one with `.github/scripts/run_scene_test.sh`, which takes the name of the test, a time limit in seconds and the line the
+test prints when it passes:
+
+```sh
+GODOT="<godot.exe>" bash .github/scripts/run_scene_test.sh light_api 300 "Light API test passed"
+```
+
+It writes the output to `<name>.log` and fails when the test exits with an error code, does not print that line, is still
+running at the time limit, or prints a script error. A script error only stops the function it happens in, so the test
+could still print its line, or wait forever. A test that causes a script error on purpose must name it with
+`--expect-script-error "<text of its line>"`. `--no-errors` fails on other errors too. Arguments after the line are
+passed to the test (such as `--only=...`). It also works in Git Bash on Windows. A new scene test needs a step in
+`extension_builds.yml` that uses the script.
+
 `project/tests/occlusion_culling.gd` is a scene test of `VoxelTerrain.occlusion_culling_enabled` (a closed cave
 below the camera is hidden, a cave seen through a shaft is shown, and nothing visible is hidden with camera offsets, an
 orthogonal camera, no camera, a camera outside of the blocks, several viewers or blocks with only collision, and the
@@ -397,7 +412,8 @@ One line per patch: what, why, and whether it should go upstream.
 
 - CI keeps per-platform artifacts 30 days and runs the unit and scene tests with the Windows editor build; the test
   runner takes `--include`/`--exclude`; `thirdparty/godot-cpp` and `doc_data.gen.cpp` ignored
-  (`.github/workflows/extension_builds.yml`, `project/tests/runner.gd`, `.gitignore`). Upstream: no (fork-specific).
+  (`.github/workflows/extension_builds.yml`, `project/tests/runner.gd`, `.gitignore`). `.github/scripts/run_scene_test.sh`
+  runs the scene tests with a time limit and fails on script errors. Upstream: no (fork-specific).
 - `terrain/fixed_lod/voxel_terrain.cpp`: in the "Cancel missing blocks" loop, a block that was never requested no longer makes the update return early and skip the remaining blocks for that frame (`return` -> `continue`). Bug fix: send upstream.
 - `terrain/variable_lod/voxel_lod_terrain*`, `streams/load_block_data_task.cpp`, `tests/voxel/test_voxel_lod_terrain_loading.*`: `VoxelLodTerrain` loads blocks whose loading or generating task was dropped for being too far from viewers. They stayed marked as loading, so the area kept a low level of detail, or stayed empty, until the terrain restarted. With octree streaming they are requested again once a viewer is close enough for the task not to be dropped again. With clipbox streaming only generating after a load was affected: it now gets the cancellation token of the load. Bug fix: send upstream.
 - `terrain/variable_lod/voxel_lod_terrain.cpp`, `project/tests/lod_reset_after_edit.gd`, CI test job: `VoxelLodTerrain` forgets the edits it did not process yet when it drops its voxels. Setting the stream, generator, format, streaming system, full load mode or LOD count in the same frame as an edit crashed, because the next update looked for the edited blocks. Bug fix: send upstream.
