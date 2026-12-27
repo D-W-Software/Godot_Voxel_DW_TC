@@ -10,29 +10,34 @@ void GenerateInstancesBlockTask::run(ThreadedTaskContext &ctx) {
 	ZN_ASSERT(output_queue != nullptr);
 
 	PackedVector3Array vertices = surface_arrays[ArrayMesh::ARRAY_VERTEX];
-	ZN_ASSERT_RETURN(vertices.size() > 0);
 
 	PackedVector3Array normals = surface_arrays[ArrayMesh::ARRAY_NORMAL];
-	ZN_ASSERT_RETURN(normals.size() > 0);
+	const bool can_generate = vertices.size() > 0 && normals.size() > 0;
+	if (!can_generate) {
+		// The result must still be posted, because the block waits for it, and it can have edited transforms
+		ZN_PRINT_ERROR("Can't generate instances, the mesh has no vertices or no normals");
+	}
 
 	static thread_local StdVector<Transform3f> tls_generated_transforms;
 	tls_generated_transforms.clear();
 
 	const uint8_t gen_octant_mask = ~edited_mask;
 
-	generator->generate_transforms(
-			tls_generated_transforms,
-			mesh_block_grid_position,
-			lod_index,
-			layer_id,
-			surface_arrays,
-			vertex_range_end,
-			index_range_end,
-			up_mode,
-			gen_octant_mask,
-			mesh_block_size,
-			voxel_generator
-	);
+	if (can_generate) {
+		generator->generate_transforms(
+				tls_generated_transforms,
+				mesh_block_grid_position,
+				lod_index,
+				layer_id,
+				surface_arrays,
+				vertex_range_end,
+				index_range_end,
+				up_mode,
+				gen_octant_mask,
+				mesh_block_size,
+				voxel_generator
+		);
+	}
 
 	for (const Transform3f &t : tls_generated_transforms) {
 		transforms.push_back(t);
@@ -42,6 +47,7 @@ void GenerateInstancesBlockTask::run(ThreadedTaskContext &ctx) {
 		MutexLock mlock(output_queue->mutex);
 		output_queue->results.push_back(InstanceLoadingTaskOutput());
 		InstanceLoadingTaskOutput &o = output_queue->results.back();
+		o.load_id = load_id;
 		o.layer_id = layer_id;
 		o.edited_mask = edited_mask;
 		o.render_block_position = mesh_block_grid_position;

@@ -11,7 +11,11 @@ namespace zylann::voxel {
 
 struct InstanceLoadingTaskOutput {
 	Vector3i render_block_position;
-	uint8_t layer_id;
+	// Load that this result comes from. See `VoxelInstancer::Block::pending_load_id`.
+	uint32_t load_id = 0;
+	uint16_t layer_id;
+	// If true, there was nothing to load and nothing to generate. Only tells that loading is done.
+	bool nothing_to_load = false;
 	// Tells which parts of the block contain edited data (non-generated).
 	// When data chunks are half the size of render chunks, this is 8 bits in XYZ order.
 	uint8_t edited_mask;

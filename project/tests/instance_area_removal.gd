@@ -1,15 +1,19 @@
 extends SceneTree
 ## Test of removing instances of VoxelInstancer in an area, in a sphere or by editing the terrain (fork addition, see
 ## FORK.md). The right ones must be removed, and after saving and loading, the others must be where they were. This must
-## also work without a renderer, where Godot does not store the transforms of multimeshes. Exits with 1 if anything is
-## wrong. `-- N` only runs case N.
+## also work without a renderer, where Godot does not store the transforms of multimeshes. Edits made while instances are
+## still loading must not lose saved instances. Exits with 1 if anything is wrong. `-- N` only runs case N.
 ##   godot --headless --path project -s res://tests/instance_area_removal.gd
 
 ## NO_BODY and DISTANT_BODY are multimesh items without collision, and with collision only near the camera
 enum Kind { BODY, NO_BODY, DISTANT_BODY, SCENE }
 enum Operation { SPHERE, EDIT }
+## What happens after an edit, before the instances around it are loaded
+enum Then { SAVE, UNLOAD, SAVE_AND_UNLOAD }
 
 const ITEM_ID := 1
+## An item that never has instances
+const EMPTY_ITEM_ID := 2
 const LOD_COUNT := 2
 const DENSITY := 0.03
 const HALF_SIDE := 64
@@ -17,6 +21,9 @@ const GROUND_HEIGHT := 8.5
 ## Where instances are removed. Each is in one data block, and they are in different mesh blocks.
 const AREAS: Array[Vector2] = [Vector2(8, 8), Vector2(56, 24), Vector2(-24, -40), Vector2(24, -56)]
 const RADIUS := 6
+## Edited while instances load. The first is in a data block without saved instances, but with mesh blocks of 32 voxels
+## and at LOD 1, one of `AREAS` is in the same mesh block. The second is in the same data block as one of them.
+const LOADING_AREAS: Array[Vector2] = [Vector2(40, 8), Vector2(-28, -44)]
 ## Instances closer than this to the border of an edit can be removed or not
 const EDIT_MARGIN := 2.0
 ## Saved positions are slightly rounded
@@ -90,6 +97,15 @@ func _run() -> void:
 				await _test("fixed", mesh_block_size, 0, kind, operation)
 				await _test("octree", mesh_block_size, 1, kind, operation)
 				await _test("clipbox", mesh_block_size, 1, kind, operation)
+	for mesh_block_size: int in [16, 32]:
+		for kind: Kind in [Kind.BODY, Kind.SCENE]:
+			for with_saved_blocks: bool in [false, true]:
+				for then: Then in Then.values():
+					await _test_edit_while_loading("fixed", mesh_block_size, 0, kind, with_saved_blocks, then)
+					await _test_edit_while_loading("octree", mesh_block_size, 1, kind, with_saved_blocks, then)
+					await _test_edit_while_loading("clipbox", mesh_block_size, 1, kind, with_saved_blocks, then)
+	for mesh_block_size: int in [16, 32]:
+		await _test_scenes_without_sdf(mesh_block_size)
 	print("Instance area removal test ", "FAILED" if _failed else "passed")
 	quit(1 if _failed else 0)
 
@@ -100,15 +116,22 @@ func _check(ok: bool, what: String) -> void:
 		printerr("FAIL: ", _case, ": ", what)
 
 
-func _test(terrain_type: String, mesh_block_size: int, lod_index: int, kind: Kind, operation: Operation) -> void:
+## Returns false if the case must not run
+func _begin_case(description: String) -> bool:
 	_case_number += 1
 	var only := OS.get_cmdline_user_args()
 	if not only.is_empty() and only[0] != str(_case_number):
-		return
-	_case = "case %d (%s, mesh blocks of %d, LOD %d, %s, %s)" % [
-		_case_number, terrain_type, mesh_block_size, lod_index, Kind.find_key(kind), Operation.find_key(operation)
-	]
+		return false
+	_case = "case %d (%s)" % [_case_number, description]
 	print(_case)
+	return true
+
+
+func _test(terrain_type: String, mesh_block_size: int, lod_index: int, kind: Kind, operation: Operation) -> void:
+	if not _begin_case("%s, mesh blocks of %d, LOD %d, %s, %s" % [
+		terrain_type, mesh_block_size, lod_index, Kind.find_key(kind), Operation.find_key(operation)
+	]):
+		return
 
 	# Where instances are. The same with every kind, but only bodies and scenes show it.
 	await _create_terrain(terrain_type, mesh_block_size, _create_item(Kind.BODY, lod_index))
@@ -143,13 +166,7 @@ func _test(terrain_type: String, mesh_block_size: int, lod_index: int, kind: Kin
 		if operation == Operation.SPHERE:
 			_instancer.remove_instances_in_sphere(Vector3(area.x, before[0].y, area.y), RADIUS)
 		else:
-			var tool := _terrain.get_voxel_tool()
-			tool.channel = VoxelBuffer.CHANNEL_SDF
-			tool.mode = VoxelTool.MODE_REMOVE
-			tool.do_box(
-				Vector3i(int(area.x) - RADIUS, 0, int(area.y) - RADIUS),
-				Vector3i(int(area.x) + RADIUS, 12, int(area.y) + RADIUS)
-			)
+			_dig(area)
 	await _settle()
 
 	var count := _get_count()
@@ -178,6 +195,119 @@ func _test(terrain_type: String, mesh_block_size: int, lod_index: int, kind: Kin
 		await _reload_blocks()
 		_check_positions(_get_positions(), removed, kept, "after loading with bodies")
 	await _remove_terrain()
+
+
+## Edits the terrain after its mesh blocks are there, but before their instances are
+func _test_edit_while_loading(
+	terrain_type: String, mesh_block_size: int, lod_index: int, kind: Kind, with_saved_blocks: bool, then: Then
+) -> void:
+	if not _begin_case("%s, mesh blocks of %d, LOD %d, %s, edit while %s instances load, %s" % [
+		terrain_type, mesh_block_size, lod_index, Kind.find_key(kind), "saved" if with_saved_blocks else "generated",
+		Then.find_key(then)
+	]):
+		return
+
+	await _create_terrain(terrain_type, mesh_block_size, _create_item(kind, lod_index))
+	# Only blocks where instances were removed are saved
+	var saved_areas: Array[Vector2] = []
+	if with_saved_blocks:
+		for area in AREAS:
+			var initial_count := _get_count()
+			_instancer.remove_instances_in_sphere(Vector3(area.x, _get_positions()[0].y, area.y), RADIUS)
+			if _get_count() < initial_count:
+				saved_areas.append(area)
+		_check(saved_areas.size() > 1, "instances were removed before")
+		await _reload_blocks()
+	var before := _get_positions()
+	var removed: Array[Vector3] = []
+	var kept: Array[Vector3] = []
+	for position in before:
+		var distance := INF
+		var is_in_saved_block := false
+		for area in LOADING_AREAS:
+			var offset := (Vector2(position.x, position.z) - area).abs()
+			distance = minf(distance, maxf(offset.x, offset.y) - RADIUS)
+		var data_block_size := float(16 << lod_index)
+		for area in saved_areas:
+			is_in_saved_block = is_in_saved_block or (
+				(Vector2(position.x, position.z) / data_block_size).floor() == (area / data_block_size).floor()
+			)
+		if distance < -EDIT_MARGIN:
+			removed.append(position)
+		elif distance > EDIT_MARGIN:
+			# If blocks unload before their instances were there, those that were not saved are generated on the new mesh
+			if then == Then.SAVE or is_in_saved_block:
+				kept.append(position)
+	_check(removed.size() > 0, "there are instances to remove")
+	_check(kept.size() > 0 or (then != Then.SAVE and not with_saved_blocks), "there are instances to keep")
+
+	_viewer.position.x = 100000.0
+	await _settle()
+	_change_stream()
+	# Loading tasks finish, but the instancer does not get their results
+	_instancer.set_process_internal(false)
+	_viewer.position.x = 0.0
+	await _settle()
+	_check(_instancer.debug_get_block_count() > 0 and _get_count() == 0, "instances are still loading")
+	for area in LOADING_AREAS:
+		_dig(area)
+	await _settle()
+	if then != Then.UNLOAD:
+		var tracker := _terrain.save_modified_blocks()
+		await _settle()
+		_check(tracker.is_complete() and not tracker.has_failed(), "saving completes")
+	if then != Then.SAVE:
+		_viewer.position.x = 100000.0
+		await _settle()
+		_check(_instancer.debug_get_block_count() == 0, "blocks unload while loading")
+	_instancer.set_process_internal(true)
+	_viewer.position.x = 0.0
+	await _settle()
+
+	_check_positions(_get_positions(), removed, kept, "after loading")
+	var count := _get_count()
+	await _reload_blocks()
+	_check(_get_count() == count, "%d instances instead of %d after loading again" % [_get_count(), count])
+	_check_positions(_get_positions(), removed, kept, "after loading again")
+	await _remove_terrain()
+
+
+## Edits cannot tell if scenes still have ground if the terrain does not use SDF, so they must stay
+func _test_scenes_without_sdf(mesh_block_size: int) -> void:
+	if not _begin_case("blocky, mesh blocks of %d" % mesh_block_size):
+		return
+	var item := _create_item(Kind.SCENE, 0)
+	# The faces of voxels are too small for this density
+	item.generator.emit_mode = VoxelInstanceGenerator.EMIT_FROM_VERTICES
+	item.generator.density = DENSITY / 4.0
+	await _create_terrain("blocky", mesh_block_size, item)
+	var before := _get_positions()
+	_check(before.size() > 100, "there are enough instances (%d)" % before.size())
+	for area in AREAS:
+		var tool := _terrain.get_voxel_tool()
+		tool.channel = VoxelBuffer.CHANNEL_TYPE
+		# Up to the surface, but only air changes
+		tool.value = 0
+		tool.do_box(
+			Vector3i(int(area.x) - RADIUS, int(before[0].y), int(area.y) - RADIUS),
+			Vector3i(int(area.x) + RADIUS, 12, int(area.y) + RADIUS)
+		)
+	await _settle()
+	_check(_get_count() == before.size(), "%d instances instead of %d" % [_get_count(), before.size()])
+	await _reload_blocks()
+	_check(_get_count() == before.size(), "%d instances instead of %d after loading" % [_get_count(), before.size()])
+	_check_positions(_get_positions(), [], before, "after loading")
+	await _remove_terrain()
+
+
+func _dig(area: Vector2) -> void:
+	var tool := _terrain.get_voxel_tool()
+	tool.channel = VoxelBuffer.CHANNEL_SDF
+	tool.mode = VoxelTool.MODE_REMOVE
+	tool.do_box(
+		Vector3i(int(area.x) - RADIUS, 0, int(area.y) - RADIUS),
+		Vector3i(int(area.x) + RADIUS, 12, int(area.y) + RADIUS)
+	)
 
 
 func _check_positions(
@@ -229,7 +359,7 @@ func _create_item(kind: Kind, lod_index: int) -> VoxelInstanceLibraryItem:
 
 func _create_terrain(terrain_type: String, mesh_block_size: int, item: VoxelInstanceLibraryItem) -> void:
 	var bounds := AABB(Vector3(-HALF_SIDE, -64, -HALF_SIDE), Vector3(HALF_SIDE * 2, 128, HALF_SIDE * 2))
-	if terrain_type == "fixed":
+	if terrain_type in ["fixed", "blocky"]:
 		var terrain := VoxelTerrain.new()
 		terrain.max_view_distance = 256
 		terrain.bounds = bounds
@@ -250,17 +380,32 @@ func _create_terrain(terrain_type: String, mesh_block_size: int, item: VoxelInst
 		terrain.mesh_block_size = mesh_block_size
 		_terrain = terrain
 	var generator := VoxelGeneratorFlat.new()
-	generator.channel = VoxelBuffer.CHANNEL_SDF
+	generator.channel = VoxelBuffer.CHANNEL_TYPE if terrain_type == "blocky" else VoxelBuffer.CHANNEL_SDF
+	generator.voxel_type = 1
 	generator.height = GROUND_HEIGHT
 	_terrain.generator = generator
 	DirAccess.remove_absolute(_database_path)
 	_terrain.stream = VoxelStreamSQLite.new()
 	_terrain.stream.database_path = _database_path
-	_terrain.mesher = VoxelMesherTransvoxel.new()
+	if terrain_type == "blocky":
+		var blocky_library := VoxelBlockyLibrary.new()
+		blocky_library.add_model(VoxelBlockyModelEmpty.new())
+		blocky_library.add_model(VoxelBlockyModelCube.new())
+		blocky_library.bake()
+		_terrain.mesher = VoxelMesherBlocky.new()
+		_terrain.mesher.library = blocky_library
+	else:
+		_terrain.mesher = VoxelMesherTransvoxel.new()
 	_terrain.generate_collisions = false
 
 	var library := VoxelInstanceLibrary.new()
 	library.add_item(ITEM_ID, item)
+	# Nothing to load and nothing to generate, which must not keep blocks waiting
+	var empty_item := VoxelInstanceLibrarySceneItem.new()
+	empty_item.scene = PackedScene.new()
+	empty_item.persistent = true
+	empty_item.lod_index = item.lod_index
+	library.add_item(EMPTY_ITEM_ID, empty_item)
 	_instancer = VoxelInstancer.new()
 	_instancer.library = library
 	_terrain.add_child(_instancer)
@@ -283,15 +428,19 @@ func _reload_blocks() -> void:
 	_viewer.position.x = 100000.0
 	await _settle()
 	_check(_get_count() == 0, "blocks unload")
-	# Load from the file and not from a cache
+	_change_stream()
+	_viewer.position.x = 0.0
+	await _settle()
+
+
+## Next blocks load from the file and not from a cache
+func _change_stream() -> void:
 	var stream: VoxelStreamSQLite = _terrain.stream
 	stream.flush()
 	stream.database_path = ""
 	stream = VoxelStreamSQLite.new()
 	stream.database_path = _database_path
 	_terrain.stream = stream
-	_viewer.position.x = 0.0
-	await _settle()
 
 
 ## Waits until the terrain has nothing left to do, however slow the machine is

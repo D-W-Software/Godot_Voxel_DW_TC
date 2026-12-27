@@ -25,7 +25,9 @@ LoadInstanceChunkTask::LoadInstanceChunkTask(
 		const uint8_t lod_index,
 		const uint8_t instance_block_size,
 		const uint8_t data_block_size,
-		const UpMode up_mode
+		const UpMode up_mode,
+		const uint32_t load_id,
+		StdVector<uint16_t> &&pending_layer_ids
 ) :
 		_output_queue(output_queue),
 		_stream(stream),
@@ -39,7 +41,9 @@ LoadInstanceChunkTask::LoadInstanceChunkTask(
 		_lod_index(lod_index),
 		_instance_block_size(instance_block_size),
 		_data_block_size(data_block_size),
-		_up_mode(up_mode) //
+		_up_mode(up_mode),
+		_load_id(load_id),
+		_pending_layer_ids(std::move(pending_layer_ids)) //
 {
 #ifdef DEBUG_ENABLED
 	ZN_ASSERT(_output_queue != nullptr);
@@ -200,7 +204,9 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 	}
 
 	// Generate the rest
-	if (_mesh_arrays.size() != 0 && _library.is_valid()) {
+	const bool has_vertices =
+			_mesh_arrays.size() != 0 && PackedVector3Array(_mesh_arrays[ArrayMesh::ARRAY_VERTEX]).size() != 0;
+	if (has_vertices && _library.is_valid()) {
 		ZN_PROFILE_SCOPE();
 
 		// TODO Cache memory
@@ -235,6 +241,7 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 						// we figure out how to make VoxelStream I/Os parallel enough)
 						GenerateInstancesBlockTask *task = ZN_NEW(GenerateInstancesBlockTask);
 						task->mesh_block_grid_position = _render_grid_position;
+						task->load_id = _load_id;
 						task->layer_id = item.id;
 						task->mesh_block_size = static_cast<int>(_instance_block_size) << _lod_index;
 						task->lod_index = _lod_index;
@@ -249,6 +256,7 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 						task->output_queue = _output_queue;
 
 						task_scheduler.push_main_task(task);
+						unordered_remove_value(_pending_layer_ids, static_cast<uint16_t>(item.id));
 					}
 
 					// We delegated the rest of loading to another task so we remove it from our list.
@@ -264,11 +272,27 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 	// Post results
 	for (Layer &layer : layers) {
 		InstanceLoadingTaskOutput o;
+		o.load_id = _load_id;
 		o.layer_id = layer.id;
+		unordered_remove_value(_pending_layer_ids, o.layer_id);
 		// Will normally be full
 		o.edited_mask = layer.edited_mask;
 		o.render_block_position = _render_grid_position;
 		o.transforms = std::move(layer.transforms);
+		{
+			MutexLock mlock(_output_queue->mutex);
+			_output_queue->results.push_back(std::move(o));
+		}
+	}
+
+	// Layers without anything to load or to generate
+	for (const uint16_t layer_id : _pending_layer_ids) {
+		InstanceLoadingTaskOutput o;
+		o.load_id = _load_id;
+		o.layer_id = layer_id;
+		o.nothing_to_load = true;
+		o.edited_mask = 0;
+		o.render_block_position = _render_grid_position;
 		{
 			MutexLock mlock(_output_queue->mutex);
 			_output_queue->results.push_back(std::move(o));

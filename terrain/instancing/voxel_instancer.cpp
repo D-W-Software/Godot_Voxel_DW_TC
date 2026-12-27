@@ -93,6 +93,7 @@ void VoxelInstancer::clear_blocks() {
 		Lod &lod = _lods[lod_index];
 		lod.modified_blocks.clear();
 		lod.saved_blocks.clear();
+		lod.edits_while_loading.clear();
 	}
 }
 
@@ -126,6 +127,7 @@ void VoxelInstancer::discard_unsaved_blocks() {
 		// Blocks unload after this, and must not find edits of the previous stream
 		lod.edited_data_blocks.clear();
 		lod.saved_blocks.clear();
+		lod.edits_while_loading.clear();
 		// Loading tasks can still be using the previous cache
 		lod.quick_reload_cache = nullptr;
 	}
@@ -251,6 +253,9 @@ void VoxelInstancer::process() {
 	}
 
 	process_fading();
+
+	// Last, because it can run user code
+	apply_edits_made_while_loading();
 }
 
 void VoxelInstancer::process_task_results() {
@@ -306,6 +311,17 @@ void VoxelInstancer::process_task_results() {
 		if (block_it == layer.blocks.end()) {
 			// The block was removed while the generation process was running?
 			ZN_PRINT_VERBOSE("Processing async instance generator results, but the block was removed.");
+			continue;
+		}
+
+		Block &block = *_blocks[block_it->second];
+		if (block.pending_load_id != 0 && block.pending_load_id != output.load_id) {
+			// The block unloaded before it was done, and is loading again. This result can be out of date.
+			continue;
+		}
+		block.pending_load_id = 0;
+
+		if (output.nothing_to_load) {
 			continue;
 		}
 
@@ -968,7 +984,7 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 				continue;
 			}
 
-			create_block(layer, layer_id, pos, false);
+			create_block(layer, layer_id, pos, 0);
 		}
 	}
 
@@ -1399,7 +1415,10 @@ void VoxelInstancer::on_mesh_block_exit(const Vector3i render_grid_position, con
 
 	BufferedTaskScheduler &scheduler = BufferedTaskScheduler::get_for_current_thread();
 
-	const bool can_save = _parent != nullptr && _parent->get_stream().is_valid();
+	// Blocks that are still loading look as if they had no instances, so saving them would overwrite the saved ones.
+	// Areas edited in the meantime stay in `edits_while_loading`.
+	const bool can_save = _parent != nullptr && _parent->get_stream().is_valid() &&
+			get_render_block_state(lod_index, render_grid_position, true) != RENDER_BLOCK_LOADING;
 
 	// Remove data blocks
 	const int render_to_data_factor = 1 << (_parent_mesh_block_size_po2 - _parent_data_block_size_po2);
@@ -1469,17 +1488,31 @@ void VoxelInstancer::save_all_modified_blocks(
 		}
 	}
 
+	const int render_to_data_factor = 1 << (_parent_mesh_block_size_po2 - _parent_data_block_size_po2);
+
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
+		StdUnorderedSet<Vector3i> loading_blocks;
 		for (auto it = lod.modified_blocks.begin(); it != lod.modified_blocks.end(); ++it) {
+			const Vector3i render_block_pos = math::floordiv(*it, render_to_data_factor);
+			if (get_render_block_state(lod_index, render_block_pos, true) == RENDER_BLOCK_LOADING) {
+				// Looks as if it had no instances, so saving it would overwrite the saved ones. Stays modified, to be
+				// saved the next time or when it unloads.
+				loading_blocks.insert(*it);
+				continue;
+			}
 			// Cached too, because the save can fail, and the block can unload before we know
 			SaveBlockDataTask *task = save_block(*it, lod_index, tracker, with_flush, true);
 			if (task != nullptr) {
 				tasks.push_io_task(task);
 			}
 		}
-		lod.saved_blocks.insert(lod.modified_blocks.begin(), lod.modified_blocks.end());
-		lod.modified_blocks.clear();
+		for (const Vector3i &data_block_pos : lod.modified_blocks) {
+			if (loading_blocks.find(data_block_pos) == loading_blocks.end()) {
+				lod.saved_blocks.insert(data_block_pos);
+			}
+		}
+		lod.modified_blocks = std::move(loading_blocks);
 	}
 }
 
@@ -1685,14 +1718,14 @@ unsigned int VoxelInstancer::create_block(
 		Layer &layer,
 		const uint16_t layer_id,
 		const Vector3i grid_position,
-		const bool pending_instances
+		const uint32_t pending_load_id
 ) {
 	UniquePtr<Block> block = make_unique_instance<Block>();
 	block->layer_id = layer_id;
 	block->current_mesh_lod = 0;
 	block->lod_index = layer.lod_index;
 	block->grid_position = grid_position;
-	block->pending_instances = pending_instances;
+	block->pending_load_id = pending_load_id;
 	const unsigned int block_index = _blocks.size();
 	_blocks.push_back(std::move(block));
 #ifdef DEBUG_ENABLED
@@ -1718,7 +1751,7 @@ void VoxelInstancer::update_block_from_transforms(
 
 	// Get or create block
 	if (block_index == -1) {
-		block_index = create_block(layer, layer_id, grid_position, false);
+		block_index = create_block(layer, layer_id, grid_position, 0);
 	}
 #ifdef DEBUG_ENABLED
 	ERR_FAIL_COND(block_index < 0 || block_index >= static_cast<int>(_blocks.size()));
@@ -1971,6 +2004,13 @@ void VoxelInstancer::create_render_blocks(
 
 	Lod &lod = _lods[lod_index];
 
+	++_last_load_id;
+	if (_last_load_id == 0) {
+		// 0 means not loading
+		++_last_load_id;
+	}
+	StdVector<uint16_t> pending_layer_ids;
+
 	// Create empty blocks in pending state
 	for (auto layer_it = lod.layers.begin(); layer_it != lod.layers.end(); ++layer_it) {
 		const int layer_id = *layer_it;
@@ -1982,7 +2022,8 @@ void VoxelInstancer::create_render_blocks(
 			continue;
 		}
 
-		create_block(layer, layer_id, render_grid_position, true);
+		create_block(layer, layer_id, render_grid_position, _last_load_id);
+		pending_layer_ids.push_back(layer_id);
 	}
 
 	LoadInstanceChunkTask *task = ZN_NEW(LoadInstanceChunkTask(
@@ -1998,7 +2039,9 @@ void VoxelInstancer::create_render_blocks(
 			lod_index,
 			render_block_size,
 			data_block_size,
-			_up_mode
+			_up_mode,
+			_last_load_id,
+			std::move(pending_layer_ids)
 	));
 
 	VoxelEngine::get_singleton().push_async_io_task(task);
@@ -2646,12 +2689,94 @@ void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &
 }
 
 void VoxelInstancer::on_area_edited(Box3i p_voxel_box) {
-	remove_floating_instances(p_voxel_box);
+	const int render_block_size = 1 << _parent_mesh_block_size_po2;
+
+	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
+		Lod &lod = _lods[lod_index];
+		if (lod.layers.size() == 0) {
+			continue;
+		}
+		const int lod_block_size = render_block_size << lod_index;
+
+		p_voxel_box.downscaled(lod_block_size).for_each_cell([&](const Vector3i render_block_pos) {
+			if (get_render_block_state(lod_index, render_block_pos, false) != RENDER_BLOCK_LOADING) {
+				return;
+			}
+			const Box3i box =
+					p_voxel_box.clipped(Box3i(render_block_pos * lod_block_size, Vector3iUtil::create(lod_block_size)));
+			StdVector<Box3i> &edits = lod.edits_while_loading[render_block_pos];
+			for (const Box3i &edit : edits) {
+				if (edit.contains(box)) {
+					return;
+				}
+			}
+			edits.push_back(box);
+		});
+	}
+
+	PendingRemovalActions pending_actions;
+	remove_floating_instances(p_voxel_box, -1, pending_actions);
+	pending_actions.run();
+}
+
+VoxelInstancer::RenderBlockState VoxelInstancer::get_render_block_state(
+		const unsigned int lod_index,
+		const Vector3i render_grid_position,
+		const bool only_persistent
+) const {
+	RenderBlockState state = RENDER_BLOCK_NOT_LOADED;
+	for (const int layer_id : _lods[lod_index].layers) {
+		const Layer &layer = get_layer_const(layer_id);
+		const auto block_it = layer.blocks.find(render_grid_position);
+		if (block_it == layer.blocks.end()) {
+			continue;
+		}
+		if (only_persistent) {
+			const VoxelInstanceLibraryItem *item = _library->get_item_const(layer_id);
+			if (item == nullptr || !item->is_persistent()) {
+				continue;
+			}
+		}
+		if (_blocks[block_it->second]->pending_load_id != 0) {
+			return RENDER_BLOCK_LOADING;
+		}
+		state = RENDER_BLOCK_LOADED;
+	}
+	return state;
+}
+
+// Instances that were loading during an edit can come from a save, or from the mesh as it was before
+void VoxelInstancer::apply_edits_made_while_loading() {
+	if (_parent == nullptr || _library.is_null()) {
+		return;
+	}
+	PendingRemovalActions pending_actions;
+
+	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
+		StdUnorderedMap<Vector3i, StdVector<Box3i>> &edits_while_loading = _lods[lod_index].edits_while_loading;
+		for (auto it = edits_while_loading.begin(); it != edits_while_loading.end();) {
+			if (get_render_block_state(lod_index, it->first, false) != RENDER_BLOCK_LOADED) {
+				// Still loading, or unloaded before it was done
+				++it;
+				continue;
+			}
+			for (const Box3i &box : it->second) {
+				remove_floating_instances(box, lod_index, pending_actions);
+			}
+			it = edits_while_loading.erase(it);
+		}
+	}
+
+	pending_actions.run();
 }
 
 #ifdef VOXEL_INSTANCER_USE_SPECIALIZED_FLOATING_INSTANCE_REMOVAL_IMPLEMENTATION
 
-void VoxelInstancer::remove_floating_instances(const Box3i p_voxel_box) {
+void VoxelInstancer::remove_floating_instances(
+		const Box3i p_voxel_box,
+		const int only_lod_index,
+		PendingRemovalActions &pending_actions
+) {
 	ZN_PROFILE_SCOPE();
 	ZN_PROFILE_MESSAGE("RemoveFloatingInstances");
 
@@ -2667,12 +2792,15 @@ void VoxelInstancer::remove_floating_instances(const Box3i p_voxel_box) {
 
 	const Transform3D parent_transform = get_global_transform();
 	const int base_block_size_po2 = _parent_mesh_block_size_po2;
-	PendingRemovalActions pending_actions;
+
+	// Without SDF, the whole terrain looks like air
+	Ref<VoxelMesher> mesher = _parent->get_mesher();
+	const bool has_sdf = mesher.is_null() || (mesher->get_used_channels_mask() & (1 << VoxelBuffer::CHANNEL_SDF)) != 0;
 
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
 
-		if (lod.layers.size() == 0) {
+		if (lod.layers.size() == 0 || (only_lod_index != -1 && only_lod_index != static_cast<int>(lod_index))) {
 			continue;
 		}
 
@@ -2726,9 +2854,11 @@ void VoxelInstancer::remove_floating_instances(const Box3i p_voxel_box) {
 						}
 
 						if (block.scene_instances.size() > 0) {
-							remove_floating_scene_instances(
-									block, p_voxel_box, voxel_tool, sd_threshold, sd_offset, bidirectional
-							);
+							if (has_sdf) {
+								remove_floating_scene_instances(
+										block, p_voxel_box, voxel_tool, sd_threshold, sd_offset, bidirectional
+								);
+							}
 
 						} else {
 							if (mm_item == nullptr) {
@@ -2769,8 +2899,6 @@ void VoxelInstancer::remove_floating_instances(const Box3i p_voxel_box) {
 			lod.modified_blocks.insert(data_block_pos);
 		});
 	}
-
-	pending_actions.run();
 }
 
 void VoxelInstancer::remove_floating_multimesh_instances(
@@ -2962,7 +3090,11 @@ void VoxelInstancer::remove_floating_scene_instances(
 
 #else // VOXEL_INSTANCER_USE_SPECIALIZED_FLOATING_INSTANCE_REMOVAL_IMPLEMENTATION
 
-void VoxelInstancer::remove_floating_instances(const Box3i voxel_box) {
+void VoxelInstancer::remove_floating_instances(
+		const Box3i voxel_box,
+		const int only_lod_index,
+		PendingRemovalActions &pending_actions
+) {
 	ZN_PROFILE_SCOPE();
 	ZN_PROFILE_MESSAGE("RemoveFloatingInstances");
 
@@ -3084,12 +3216,9 @@ void VoxelInstancer::remove_floating_instances(const Box3i voxel_box) {
 	Ref<VoxelTool> maybe_voxel_tool = _parent->get_voxel_tool();
 	ZN_ASSERT_RETURN(maybe_voxel_tool.is_valid());
 
-	PendingRemovalActions pending_actions;
 	RemoveFloatingInstances op(*this, 1 << _parent_mesh_block_size_po2, **maybe_voxel_tool, voxel_box, pending_actions);
 
 	do_area_operation(voxel_box, op);
-
-	pending_actions.run();
 }
 
 #endif
@@ -3221,6 +3350,10 @@ void VoxelInstancer::on_data_block_saved(Vector3i data_grid_position, unsigned i
 
 void VoxelInstancer::set_mesh_block_size_po2(unsigned int p_mesh_block_size_po2) {
 	_parent_mesh_block_size_po2 = p_mesh_block_size_po2;
+	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
+		// Keys are not valid with another size
+		_lods[lod_index].edits_while_loading.clear();
+	}
 }
 
 void VoxelInstancer::set_data_block_size_po2(unsigned int p_data_block_size_po2) {
