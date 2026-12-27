@@ -393,6 +393,35 @@ void test_mesher_change(SceneTree &tree, const TerrainType type, const unsigned 
 	ZN_TEST_ASSERT(tester.mesher->count == lod0_block_count + 1);
 }
 
+// Voxels are updated while blocks wait for their first mesh, then the mesher changes. These blocks are not active yet.
+void test_mesher_change_after_update(SceneTree &tree, const TerrainType type, const unsigned int lod_count) {
+	for (const bool update_all : { false, true }) {
+		DroppedMeshTester tester(tree, type, BOUNDS_IN_BLOCKS, 512, NEAR_POSITION, lod_count);
+		tester.process_terrain();
+		tester.process_terrain();
+		ZN_TEST_ASSERT(VoxelEngine::get_singleton().get_stats().meshing_tasks >= int(tester.get_block_count()));
+		if (update_all) {
+			tester.remesh_all_blocks();
+		} else {
+			tester.edit_block(Vector3i(1, 1, 1));
+		}
+		tester.process_terrain();
+
+		Ref<CountingMesher> old_mesher = tester.mesher;
+		tester.change_mesher();
+		tester.run_tasks();
+		tester.wait_until_idle();
+		ZN_TEST_ASSERT(old_mesher->count == 0);
+		unsigned int block_count = 0;
+		for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+			ZN_TEST_ASSERT(tester.is_meshed(lod_index));
+			block_count += tester.get_block_count() >> (3 * lod_index);
+		}
+		// Once each
+		ZN_TEST_ASSERT(tester.mesher->count == block_count);
+	}
+}
+
 } // namespace
 
 void test_dropped_mesh_tasks_viewer_in_first_frame_fixed_lod() {
@@ -468,6 +497,47 @@ void test_dropped_mesh_tasks_mesher_change_clipbox_lods() {
 	if (tree != nullptr) {
 		test_mesher_change(*tree, TERRAIN_CLIPBOX, 2);
 	}
+}
+
+void test_dropped_mesh_tasks_mesher_change_after_update_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_mesher_change_after_update(*tree, TERRAIN_OCTREE, 1);
+	}
+}
+
+void test_dropped_mesh_tasks_mesher_change_after_update_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_mesher_change_after_update(*tree, TERRAIN_CLIPBOX, 1);
+	}
+}
+
+void test_dropped_mesh_tasks_mesher_change_after_update_clipbox_lods() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_mesher_change_after_update(*tree, TERRAIN_CLIPBOX, 2);
+	}
+}
+
+// With clipbox streaming, blocks whose voxels are not loaded yet must keep waiting for them when the mesher changes
+void test_dropped_mesh_tasks_mesher_change_before_loading_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	// Blocks load in threads if there is a stream
+	Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+	DroppedMeshTester tester(*tree, TERRAIN_CLIPBOX, BOUNDS_IN_BLOCKS, VIEW_DISTANCE, NEAR_POSITION, 1, stream);
+	tester.process_terrain();
+	tester.remesh_all_blocks();
+	tester.change_mesher();
+	tester.process_terrain();
+	ZN_TEST_ASSERT(VoxelEngine::get_singleton().get_stats().meshing_tasks == 0);
+	tester.run_tasks();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_meshed());
+	ZN_TEST_ASSERT(tester.mesher->count == tester.get_block_count());
 }
 
 // Changing the generator removes all blocks, so those that waited for a mesh must be forgotten. If that goes wrong,

@@ -703,27 +703,48 @@ void VoxelLodTerrain::stop_updater() {
 
 	_update_data->wait_for_end_of_task();
 
+	const bool is_clipbox =
+			_update_data->settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_CLIPBOX;
+	const int mesh_to_data_factor = get_mesh_block_size() / get_data_block_size();
+
 	for (unsigned int i = 0; i < _update_data->state.lods.size(); ++i) {
 		VoxelLodTerrainUpdateData::Lod &lod = _update_data->state.lods[i];
+		const Box3i bounds_in_data_blocks = _data->get_bounds().downscaled(get_data_block_size() << i);
 
-		// Fork patch: fill the list again with all blocks that wait for a mesh, including those whose task was
-		// invalidated above. Nothing else would request them: blocks in `MESH_UPDATE_NOT_SENT` state are expected to be
-		// in the list, and blocks waiting for their first mesh are not active, so `remesh_all_blocks` skips them.
+		// Fork patch: fill the list again with blocks whose mesh was requested, including those whose task was
+		// invalidated above, because nothing else would request them. Blocks in `MESH_UPDATE_NOT_SENT` state are
+		// expected to be in the list, and `remesh_all_blocks` does not request meshes of blocks that are not active.
 		lod.mesh_blocks_pending_update.clear();
 
 		for (auto it = lod.mesh_map_state.map.begin(); it != lod.mesh_map_state.map.end(); ++it) {
 			VoxelLodTerrainUpdateData::MeshBlockState &mesh_block = it->second;
 			// We cleared the list so we may clear this index
 			mesh_block.update_list_index = -1;
-
-			if (mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_SENT) {
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
-				// The invalidated task will not request it
-				mesh_block.detail_texture_state = VoxelLodTerrainUpdateData::DETAIL_TEXTURE_IDLE;
+			// Invalidated tasks will not provide it, and the one of an old mesh doesn't match the next mesh
+			mesh_block.detail_texture_state = VoxelLodTerrainUpdateData::DETAIL_TEXTURE_IDLE;
 #endif
-				mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
+			bool needs_request = mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_SENT ||
+					mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
+
+			if (!needs_request && is_clipbox) {
+				// The first mesh can have been requested in other states too, for example if voxels changed since.
+				// With clipbox streaming, the block doesn't become active without it, so it would never be requested.
+				// If voxels are still loading, it will be requested when they are loaded.
+				const bool needs_first_mesh = (mesh_block.mesh_viewers.get() > 0 && !mesh_block.visual_loaded) ||
+						(mesh_block.collision_viewers.get() > 0 && !mesh_block.collision_loaded);
+				if (needs_first_mesh) {
+					const Box3i data_box =
+							Box3i(it->first * mesh_to_data_factor, Vector3iUtil::create(mesh_to_data_factor))
+									.padded(1)
+									.clipped(bounds_in_data_blocks);
+					needs_request =
+							!_data->is_streaming_enabled() || _data->has_all_blocks_in_area_unbound(data_box, i);
+				}
 			}
-			if (mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT) {
+
+			if (needs_request) {
+				mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
 				mesh_block.update_list_index = lod.mesh_blocks_pending_update.size();
 				lod.mesh_blocks_pending_update.push_back(
 						VoxelLodTerrainUpdateData::MeshToUpdate{
