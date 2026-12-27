@@ -22,6 +22,7 @@
 #include "../../util/thread/thread.h"
 #include <algorithm>
 #include <atomic>
+#include <thread>
 
 // Fork patch: blocks in range of a viewer get a mesh, even if one of their tasks was dropped for being too far from
 // viewers
@@ -408,6 +409,12 @@ public:
 		ZN_TEST_ASSERT(_lod_terrain != nullptr);
 		ZN_TEST_ASSERT(_lod_terrain->get_storage().try_set_voxel(value, position, VoxelBuffer::CHANNEL_TYPE));
 		_lod_terrain->post_edit_area(Box3i(position, Vector3i(1, 1, 1)), true);
+	}
+
+	// Only for `VoxelLodTerrain`
+	void set_loading_test_hook(const VoxelLodTerrainUpdateData::LoadingTestHook hook) {
+		ZN_TEST_ASSERT(_lod_terrain != nullptr);
+		_lod_terrain->set_loading_test_hook(hook);
 	}
 
 	uint64_t get_voxel(const Vector3i position) const {
@@ -2912,6 +2919,187 @@ void test_dropped_mesh_tasks_leave_after_updates_clipbox() {
 	tester.run_tasks();
 	tester.wait_until_idle();
 	ZN_TEST_ASSERT(tester.mesher->count == mesh_count);
+}
+
+namespace {
+
+// The update task and the result of a load, which the main thread applies, both change blocks. Runs one of them in the
+// middle of the other, where the locks allow it.
+class LoadingInterrupter {
+public:
+	typedef VoxelLodTerrainUpdateData::LoadingTestHook Hook;
+
+	LoadingInterrupter(DroppedMeshTester &tester, const Hook::Step step) : _tester(tester), _step(step) {
+		tester.set_loading_test_hook(Hook{ on_step, this });
+	}
+
+	~LoadingInterrupter() {
+		_tester.set_loading_test_hook(Hook());
+	}
+
+	bool was_reached() const {
+		return _reached;
+	}
+
+private:
+	static void on_step(void *context, const Hook::Step step, const BinaryMutex &loading_blocks_mutex) {
+		LoadingInterrupter &self = *static_cast<LoadingInterrupter *>(context);
+		if (step != self._step || self._reached) {
+			return;
+		}
+		self._reached = true;
+		// What the other thread would find
+		bool can_run = false;
+		std::thread other_thread([&loading_blocks_mutex, &can_run]() {
+			if (loading_blocks_mutex.try_lock()) {
+				loading_blocks_mutex.unlock();
+				can_run = true;
+			}
+		});
+		other_thread.join();
+		if (!can_run) {
+			return;
+		}
+		if (step == Hook::STEP_APPLY_RESPONSE) {
+			// The update task waits in the queue. Runs it until the end.
+			self._tester.run_tasks();
+		} else {
+			// The update runs in this thread, results of loads are waiting. Nothing is locked, so this is the same as
+			// applying them in another thread.
+			VoxelEngine::get_singleton().process();
+		}
+	}
+
+	DroppedMeshTester &_tester;
+	const Hook::Step _step;
+	bool _reached = false;
+};
+
+void test_viewer_change_while_applying_load(
+		SceneTree &tree,
+		const TerrainType type,
+		const LoadingInterrupter::Hook::Step step,
+		// If false, the only viewer leaves
+		const bool second_viewer_joins
+) {
+	Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+	const Vector3 viewer_position = get_center(BOUNDS_IN_BLOCKS);
+	DroppedMeshTester tester(tree, type, BOUNDS_IN_BLOCKS, BOUNDS_VIEW_DISTANCE, viewer_position, 1, stream);
+	tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+	tester.process_terrain();
+	tester.process_terrain();
+	// All blocks are loaded, but the main thread doesn't know it yet
+	tester.run_tasks();
+	ZN_TEST_ASSERT(tester.get_data().get_block_count() == 0);
+
+	if (second_viewer_joins) {
+		tester.add_second_viewer(viewer_position, BOUNDS_VIEW_DISTANCE);
+	} else {
+		tester.set_viewer_position(AWAY_POSITION);
+	}
+	{
+		LoadingInterrupter interrupter(tester, step);
+		if (step == LoadingInterrupter::Hook::STEP_APPLY_RESPONSE) {
+			tester.block_threads();
+			tester.set_threaded_update_enabled(true);
+			tester.process_terrain();
+			VoxelEngine::get_singleton().process();
+			tester.run_tasks();
+			tester.set_threaded_update_enabled(false);
+		} else {
+			tester.process_terrain();
+		}
+		ZN_TEST_ASSERT(interrupter.was_reached());
+	}
+	tester.wait_until_idle();
+
+	if (second_viewer_joins) {
+		ZN_TEST_ASSERT(tester.are_only_bounds_loaded(1));
+		tester.set_viewer_position(AWAY_POSITION);
+		tester.wait_until_idle();
+		// The second viewer still needs them
+		ZN_TEST_ASSERT(tester.are_only_bounds_loaded(1));
+		tester.set_second_viewer_position(AWAY_POSITION);
+		tester.wait_until_idle();
+	}
+	ZN_TEST_ASSERT(tester.get_data().get_block_count() == 0);
+
+	// Also after coming back
+	tester.set_viewer_position(viewer_position);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.are_only_bounds_loaded(1));
+	tester.set_viewer_position(AWAY_POSITION);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.get_data().get_block_count() == 0);
+}
+
+} // namespace
+
+void test_dropped_mesh_tasks_leave_while_applying_load_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_viewer_change_while_applying_load(
+				*tree, TERRAIN_CLIPBOX, LoadingInterrupter::Hook::STEP_APPLY_RESPONSE, false
+		);
+	}
+}
+
+void test_dropped_mesh_tasks_leave_while_applying_load_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_viewer_change_while_applying_load(
+				*tree, TERRAIN_OCTREE, LoadingInterrupter::Hook::STEP_APPLY_RESPONSE, false
+		);
+	}
+}
+
+void test_dropped_mesh_tasks_apply_load_while_leaving_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_viewer_change_while_applying_load(*tree, TERRAIN_CLIPBOX, LoadingInterrupter::Hook::STEP_UNVIEW, false);
+	}
+}
+
+void test_dropped_mesh_tasks_join_while_applying_load_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_viewer_change_while_applying_load(
+				*tree, TERRAIN_CLIPBOX, LoadingInterrupter::Hook::STEP_APPLY_RESPONSE, true
+		);
+	}
+}
+
+void test_dropped_mesh_tasks_apply_load_while_joining_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_viewer_change_while_applying_load(*tree, TERRAIN_CLIPBOX, LoadingInterrupter::Hook::STEP_VIEW, true);
+	}
+}
+
+// Octrees request blocks they miss. If the blocks finish loading at that moment, they must not be loaded again.
+void test_dropped_mesh_tasks_apply_load_while_requesting_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	Ref<CountingStream> stream(memnew(CountingStream));
+	const Vector3 viewer_position = get_center(BOUNDS_IN_BLOCKS);
+	DroppedMeshTester tester(*tree, TERRAIN_OCTREE, BOUNDS_IN_BLOCKS, BOUNDS_VIEW_DISTANCE, viewer_position, 1, stream);
+	tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+	tester.process_terrain();
+	tester.process_terrain();
+	// Blocks are loaded, but the main thread doesn't know it yet
+	tester.run_tasks();
+	ZN_TEST_ASSERT(tester.get_data().get_block_count() == 0);
+	{
+		LoadingInterrupter interrupter(tester, LoadingInterrupter::Hook::STEP_REQUEST_MISSING);
+		tester.process_terrain();
+		ZN_TEST_ASSERT(interrupter.was_reached());
+	}
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.are_only_bounds_loaded(1));
+	ZN_TEST_ASSERT(tester.is_meshed());
+	ZN_TEST_ASSERT(!stream->loaded_again);
 }
 
 } // namespace zylann::voxel::tests

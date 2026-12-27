@@ -564,13 +564,22 @@ void process_data_blocks_sliding_box(
 				if (can_load) {
 					tls_missing_blocks.clear();
 
+					// Fork patch: locked before looking for blocks, otherwise the main thread could load the missing
+					// ones before their viewers are counted
+					MutexLock mlock(lod.loading_blocks_mutex);
+
 					new_data_box.difference(prev_data_box, [&data, lod_index](Box3i box_to_load) {
 						data.view_area(box_to_load, lod_index, &tls_missing_blocks, nullptr, nullptr);
 					});
 
+#ifdef VOXEL_TESTS
+					state.loading_test_hook.run(
+							VoxelLodTerrainUpdateData::LoadingTestHook::STEP_VIEW, lod.loading_blocks_mutex
+					);
+#endif
+
 					{
 						ZN_PROFILE_SCOPE_NAMED("Add loading blocks");
-						MutexLock mlock(lod.loading_blocks_mutex);
 						for (const Vector3i bpos : tls_missing_blocks) {
 							add_loading_block(lod, bpos, lod_index, data_blocks_to_load);
 						}
@@ -584,6 +593,9 @@ void process_data_blocks_sliding_box(
 
 					const unsigned int to_save_index0 = blocks_to_save != nullptr ? blocks_to_save->size() : 0;
 
+					// Fork patch: locked before looking for blocks, see above
+					MutexLock mlock(lod.loading_blocks_mutex);
+
 					prev_data_box.difference(new_data_box, [&data, blocks_to_save, lod_index](Box3i box_to_remove) {
 						data.unview_area(
 								box_to_remove,
@@ -594,6 +606,12 @@ void process_data_blocks_sliding_box(
 						);
 					});
 
+#ifdef VOXEL_TESTS
+					state.loading_test_hook.run(
+							VoxelLodTerrainUpdateData::LoadingTestHook::STEP_UNVIEW, lod.loading_blocks_mutex
+					);
+#endif
+
 					if (blocks_to_save != nullptr && blocks_to_save->size() > to_save_index0) {
 						add_unloaded_saving_blocks(lod, to_span(*blocks_to_save).sub(to_save_index0));
 					}
@@ -601,7 +619,6 @@ void process_data_blocks_sliding_box(
 					// Remove loading blocks regardless of refcount (those were loaded and had their refcount reach
 					// zero)
 					if (tls_found_blocks_positions.size() > 0) {
-						MutexLock mlock(lod.loading_blocks_mutex);
 						for (const Vector3i bpos : tls_found_blocks_positions) {
 							// emit_data_block_unloaded(bpos);
 
@@ -613,7 +630,6 @@ void process_data_blocks_sliding_box(
 
 					// Remove refcount from loading blocks, and cancel loading if it reaches zero
 					if (tls_missing_blocks.size() > 0) {
-						MutexLock mlock(lod.loading_blocks_mutex);
 						for (const Vector3i bpos : tls_missing_blocks) {
 							unreference_data_block_from_loading_lists(
 									lod.loading_blocks, data_blocks_to_load, bpos, lod_index

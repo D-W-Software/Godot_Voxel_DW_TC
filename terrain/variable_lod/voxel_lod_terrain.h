@@ -282,6 +282,12 @@ public:
 
 	void get_meshed_block_positions_at_lod(int lod_index, StdVector<Vector3i> &out_positions) const;
 
+#ifdef VOXEL_TESTS
+	void set_loading_test_hook(const VoxelLodTerrainUpdateData::LoadingTestHook hook) {
+		_update_data->state.loading_test_hook = hook;
+	}
+#endif
+
 	VoxelData &get_storage() const override;
 
 	inline std::shared_ptr<VoxelData> get_storage_shared() const {

@@ -1803,6 +1803,9 @@ void VoxelLodTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob
 	}
 
 	VoxelLodTerrainUpdateData::Lod &lod = _update_data->state.lods[ob.lod_index];
+	// Fork patch: locked until the block is in the map. The threaded update task can run at the same time: if viewers
+	// changed in between, the block would have the wrong viewer count, and could stay loaded without any viewer.
+	MutexLock loading_blocks_lock(lod.loading_blocks_mutex);
 	RefCount viewers;
 	// Initial load will be true when we requested data without specifying specific positions,
 	// so we wouldn't know which ones to expect. This is the case of full load mode.
@@ -1812,7 +1815,6 @@ void VoxelLodTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob
 	if (_data->is_streaming_enabled()) {
 		bool was_loading = false;
 		{
-			MutexLock lock(lod.loading_blocks_mutex);
 			auto it = lod.loading_blocks.find(ob.position);
 			if (it != lod.loading_blocks.end()) {
 				was_loading = true;
@@ -1844,13 +1846,18 @@ void VoxelLodTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob
 		// Fork patch: the update task does it. Clipbox streaming cancels tasks explicitly, so there it can only be an
 		// older request of the block, which must not affect the current one.
 		if (_update_data->settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
-			MutexLock lock(lod.loading_blocks_mutex);
 			lod.dropped_loading_blocks.push_back(ob.position);
 		}
 
 		++_stats.dropped_block_loads;
 		return;
 	}
+
+#ifdef VOXEL_TESTS
+	_update_data->state.loading_test_hook.run(
+			VoxelLodTerrainUpdateData::LoadingTestHook::STEP_APPLY_RESPONSE, lod.loading_blocks_mutex
+	);
+#endif
 
 	VoxelDataBlock block(ob.voxels, ob.lod_index);
 	block.set_edited(ob.type == VoxelEngine::BlockDataOutput::TYPE_LOADED);
@@ -1874,7 +1881,6 @@ void VoxelLodTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob
 		// We have to do this after adding the block to the map, otherwise there would be a small period of time where
 		// the threaded update task could request the block again needlessly
 		// TODO In full load mode, this might be unnecessary, since it's not populated
-		MutexLock lock(lod.loading_blocks_mutex);
 		lod.loading_blocks.erase(ob.position);
 	}
 

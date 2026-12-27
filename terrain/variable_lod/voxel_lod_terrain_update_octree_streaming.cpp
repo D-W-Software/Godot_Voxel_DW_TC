@@ -546,7 +546,8 @@ bool check_block_mesh_updated(
 				// Schedule loading for missing blocks
 				MutexLock lock(lod.loading_blocks_mutex);
 				for (const Vector3i &missing_pos : tls_missing) {
-					if (add_loading_block(lod, missing_pos)) {
+					// Fork patch: checked again, the main thread can have loaded it before the lock
+					if (!data.has_block(missing_pos, lod_index) && add_loading_block(lod, missing_pos)) {
 						blocks_to_load.push_back(
 								VoxelLodTerrainUpdateData::BlockToLoad{
 										VoxelLodTerrainUpdateData::BlockLocation{ missing_pos, lod_index },
@@ -643,9 +644,15 @@ bool check_block_loaded_and_meshed(
 
 		if (tls_missing.size() > 0) {
 			VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+#ifdef VOXEL_TESTS
+			state.loading_test_hook.run(
+					VoxelLodTerrainUpdateData::LoadingTestHook::STEP_REQUEST_MISSING, lod.loading_blocks_mutex
+			);
+#endif
 			MutexLock mlock(lod.loading_blocks_mutex);
 			for (const Vector3i &missing_bpos : tls_missing) {
-				if (add_loading_block(lod, missing_bpos)) {
+				// Fork patch: checked again, the main thread can have loaded it before the lock
+				if (!data.has_block(missing_bpos, lod_index) && add_loading_block(lod, missing_bpos)) {
 					blocks_to_load.push_back(
 							VoxelLodTerrainUpdateData::BlockToLoad{
 									VoxelLodTerrainUpdateData::BlockLocation{ missing_bpos, lod_index },

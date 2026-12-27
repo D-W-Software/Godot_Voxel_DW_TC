@@ -196,6 +196,9 @@ struct VoxelLodTerrainUpdateData {
 	struct Lod {
 		// Keeping track of asynchronously loading blocks so we don't try to redundantly load them
 		StdUnorderedMap<Vector3i, LoadingDataBlock> loading_blocks;
+		// Fork patch: also keep it locked between checking if voxels are loaded and changing `loading_blocks`, because
+		// the main thread moves blocks from here to the map of voxels while the update task runs.
+		// To avoid deadlocks, lock it before the locks of `VoxelData` and the other mutexes of streaming, never after.
 		BinaryMutex loading_blocks_mutex;
 		// Fork patch: blocks still in `loading_blocks` although their task was dropped for being too far from viewers.
 		// Only used by octree streaming. Protected by `loading_blocks_mutex`.
@@ -355,8 +358,34 @@ struct VoxelLodTerrainUpdateData {
 		BinaryMutex mutex;
 	};
 
+#ifdef VOXEL_TESTS
+	// Fork patch: lets tests run code between two steps that use `Lod::loading_blocks`, as if another thread did it at
+	// that moment
+	struct LoadingTestHook {
+		enum Step { //
+			STEP_APPLY_RESPONSE,
+			// Clipbox streaming
+			STEP_VIEW,
+			STEP_UNVIEW,
+			// Octree streaming
+			STEP_REQUEST_MISSING
+		};
+		void (*callback)(void *context, const Step step, const BinaryMutex &loading_blocks_mutex) = nullptr;
+		void *context = nullptr;
+
+		void run(const Step step, const BinaryMutex &loading_blocks_mutex) const {
+			if (callback != nullptr) {
+				callback(context, step, loading_blocks_mutex);
+			}
+		}
+	};
+#endif
+
 	// Data modified by the update task
 	struct State {
+#ifdef VOXEL_TESTS
+		LoadingTestHook loading_test_hook;
+#endif
 		OctreeStreamingState octree_streaming;
 		ClipboxStreamingState clipbox_streaming;
 
