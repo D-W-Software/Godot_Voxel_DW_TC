@@ -421,7 +421,8 @@ void send_mesh_requests(
 			task->lod_hint = true;
 			task->meshing_dependency = meshing_dependency;
 			task->data = data_ptr;
-			task->require_visual = mesh_to_update.require_visual;
+			// Fork patch: always make visuals if they are needed, because an older result that has them can be ignored
+			task->require_visual = mesh_to_update.require_visual || mesh_block.mesh_viewers.get() > 0;
 			task->collision_hint = settings.collision_enabled;
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 			task->detail_texture_settings = settings.detail_texture_settings;
@@ -464,9 +465,16 @@ void send_mesh_requests(
 			// Fork patch: blocks can be needed further than that, for example if there is only one LOD
 			task->priority_dependency.include_current_distance(mesh_block_size << lod_index);
 
+			// Fork patch: tasks can finish in any order, so results are numbered
+			task->request_number = ++state.last_mesh_request;
+
 			task_scheduler.push_main_task(task);
 
-			mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_SENT;
+			{
+				RWLockWrite wlock(lod.mesh_map_state.map_lock);
+				mesh_block.last_mesh_request = state.last_mesh_request;
+				mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_SENT;
+			}
 		}
 
 		lod.mesh_blocks_pending_update.clear();
@@ -693,8 +701,8 @@ void process_dropped_mesh_blocks(VoxelLodTerrainUpdateData::State &state, const 
 			if (block_it == lod.mesh_map_state.map.end()) {
 				continue;
 			}
-			// Even if the mesh is up to date, because that can be the result of an older request. If the block is not
-			// active, octrees will request the update when they need it
+			// Even if the mesh is up to date, because the dropped task can have been the one that makes its detail
+			// textures. If the block is not active, octrees will request the update when they need it
 			VoxelLodTerrainUpdateTask::schedule_mesh_update(
 					block_it->second, bpos, lod.mesh_blocks_pending_update, block_it->second.mesh_viewers.get() > 0
 			);

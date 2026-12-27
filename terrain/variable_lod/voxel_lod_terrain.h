@@ -304,6 +304,7 @@ private:
 	void apply_quick_reloading_blocks();
 	void apply_main_thread_update_tasks();
 
+	bool is_mesh_result_outdated(const VoxelEngine::BlockMeshOutput &ob) const;
 	void apply_mesh_update(VoxelEngine::BlockMeshOutput &ob);
 	void apply_data_block_response(VoxelEngine::BlockDataOutput &ob);
 
@@ -441,7 +442,8 @@ private:
 		VoxelEngine::BlockMeshOutput data;
 	};
 
-	FixedArray<StdUnorderedMap<Vector3i, RefCount>, constants::MAX_LOD> _queued_main_thread_mesh_updates;
+	// Fork patch: number of the newest request among queued results of each block
+	FixedArray<StdUnorderedMap<Vector3i, uint64_t>, constants::MAX_LOD> _queued_main_thread_mesh_updates;
 
 #ifdef TOOLS_ENABLED
 	bool _debug_draw_enabled = false;
