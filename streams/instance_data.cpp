@@ -63,7 +63,14 @@ bool serialize_instance_block_data(const InstanceBlockData &src, StdVector<uint8
 	zylann::MemoryWriter w(dst, zylann::ENDIANNESS_LITTLE_ENDIAN);
 
 	ZN_ASSERT_RETURN_V(src.position_range >= 0.f, false);
-	const float position_range = math::max(src.position_range, InstanceBlockData::POSITION_RANGE_MINIMUM);
+	float position_range = math::max(src.position_range, InstanceBlockData::POSITION_RANGE_MINIMUM);
+	// Instances can be outside of the block that spawned them. Extend the range, otherwise their position wraps around.
+	for (const InstanceBlockData::LayerData &layer : src.layers) {
+		for (const InstanceBlockData::InstanceData &instance : layer.instances) {
+			const Vector3f &origin = instance.transform.origin;
+			position_range = math::max(position_range, math::max(origin.x, math::max(origin.y, origin.z)));
+		}
+	}
 
 	w.store_8(INSTANCE_BLOCK_FORMAT_VERSION_1);
 	w.store_8(src.layers.size());
@@ -96,9 +103,10 @@ bool serialize_instance_block_data(const InstanceBlockData &src, StdVector<uint8
 		for (size_t j = 0; j < layer.instances.size(); ++j) {
 			const InstanceBlockData::InstanceData &instance = layer.instances[j];
 
-			w.store_16(static_cast<uint16_t>(pos_norm_scale * instance.transform.origin.x * 0xffff));
-			w.store_16(static_cast<uint16_t>(pos_norm_scale * instance.transform.origin.y * 0xffff));
-			w.store_16(static_cast<uint16_t>(pos_norm_scale * instance.transform.origin.z * 0xffff));
+			// The format has no negative positions
+			w.store_16(static_cast<uint16_t>(pos_norm_scale * math::max(instance.transform.origin.x, 0.f) * 0xffff));
+			w.store_16(static_cast<uint16_t>(pos_norm_scale * math::max(instance.transform.origin.y, 0.f) * 0xffff));
+			w.store_16(static_cast<uint16_t>(pos_norm_scale * math::max(instance.transform.origin.z, 0.f) * 0xffff));
 
 			const float scale = instance.transform.basis.get_scale_abs().y;
 			w.store_8(static_cast<uint8_t>(scale_norm_scale * (scale - scale_min) * 0xff));

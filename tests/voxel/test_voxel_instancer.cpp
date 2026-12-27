@@ -14,6 +14,35 @@
 
 namespace zylann::voxel::tests {
 
+void test_instance_data_positions_outside_of_block() {
+	const Vector3f positions[] = { Vector3f(1, 17, 2), Vector3f(3, 4, 5), Vector3f(-2, 8, 16) };
+	InstanceBlockData src_data;
+	src_data.position_range = 16;
+	InstanceBlockData::LayerData layer;
+	layer.id = 1;
+	layer.scale_min = 1.f;
+	layer.scale_max = 1.f;
+	for (const Vector3f &position : positions) {
+		InstanceBlockData::InstanceData d;
+		d.transform.origin = position;
+		layer.instances.push_back(d);
+	}
+	src_data.layers.push_back(layer);
+
+	StdVector<uint8_t> serialized_data;
+	ZN_TEST_ASSERT(serialize_instance_block_data(src_data, serialized_data));
+	InstanceBlockData dst_data;
+	ZN_TEST_ASSERT(deserialize_instance_block_data(dst_data, to_span_const(serialized_data)));
+
+	ZN_TEST_ASSERT(dst_data.layers.size() == 1);
+	ZN_TEST_ASSERT(dst_data.layers[0].instances.size() == layer.instances.size());
+	for (unsigned int i = 0; i < layer.instances.size(); ++i) {
+		// Negative positions are not supported by the format, they move to the side of the block
+		const Vector3f expected = math::max(positions[i], Vector3f(0, 0, 0));
+		ZN_TEST_ASSERT(math::distance(dst_data.layers[0].instances[i].transform.origin, expected) < 0.01f);
+	}
+}
+
 void test_instance_data_serialization() {
 	struct L {
 		static InstanceBlockData::InstanceData create_instance(

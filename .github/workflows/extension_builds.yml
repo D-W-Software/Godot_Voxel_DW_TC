@@ -299,6 +299,15 @@ jobs:
           grep -q -- "Instance removal callbacks test passed" instance_removal.log
           ! grep -E "^(SCRIPT )?ERROR" instance_removal.log
 
+      - name: Check that removed instances stay removed
+        shell: bash
+        run: |
+          # Fork addition: instances removed through their body or scene are saved in the right block (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/instance_removal_saves.gd 2>&1 | tee instance_removal_saves.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Instance removal saves test passed" instance_removal_saves.log
+          ! grep -E "^(SCRIPT )?ERROR" instance_removal_saves.log
+
       - name: Check raycasts with huge distances
         shell: bash
         run: |
