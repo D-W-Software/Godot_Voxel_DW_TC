@@ -247,6 +247,15 @@ jobs:
           # Fork addition: mesh blocks without viewers stop counting as loaded at once and are all freed (see FORK.md).
           bash .github/scripts/run_scene_test.sh mesh_block_unload 300 "MESH BLOCK UNLOAD OK"
 
+      - name: Check VoxelTerrain's changed bounds
+        shell: bash
+        run: |
+          # Fork addition: meshes, collisions, instances and light at the edge after bounds change (see FORK.md).
+          timeout 600 "$GODOT" --headless --path project -s res://tests/bounds_shrink.gd 2>&1 | tee bounds_shrink.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "BOUNDS SHRINK OK" bounds_shrink.log
+          if grep "SCRIPT ERROR" bounds_shrink.log; then exit 1; fi
+
       - name: Check VoxelTerrain's block signals
         shell: bash
         run: |
