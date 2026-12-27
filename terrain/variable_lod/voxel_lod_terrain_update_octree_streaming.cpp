@@ -27,6 +27,104 @@ Box3i get_data_blocks_of_mesh_block(
 			.clipped(bounds_in_data_blocks);
 }
 
+// Gets the box of octrees around the viewer, which can reach out of the bounds
+Box3i get_octree_region_box(
+		const VoxelLodTerrainUpdateData::Settings &settings,
+		const unsigned int lod_count,
+		const Vector3 viewer_pos
+) {
+	const unsigned int octree_size_po2 = LodOctree::get_octree_size_po2(settings.mesh_block_size_po2, lod_count);
+	const unsigned int octree_size = 1 << octree_size_po2;
+	const unsigned int octree_region_extent = 1 + settings.view_distance_voxels / octree_size;
+	const Vector3i viewer_octree_pos =
+			(get_viewer_position_in_voxels(viewer_pos) + Vector3iUtil::create(octree_size / 2)) >> octree_size_po2;
+	return Box3i::from_center_extents(viewer_octree_pos, Vector3iUtil::create(octree_region_extent));
+}
+
+// Fork patch: gets the box in which voxels of the last LOD remain loaded, in blocks of voxels. It can reach out of the
+// bounds.
+Box3i get_last_lod_data_box(
+		const VoxelLodTerrainUpdateData::Settings &settings,
+		const VoxelData &data,
+		const Vector3 viewer_pos
+) {
+	const unsigned int lod_count = data.get_lod_count();
+	const int data_block_size = data.get_block_size();
+	const int factor = (1 << settings.mesh_block_size_po2) / data_block_size;
+
+	// Keeping one more octree on each side prevents blocks from loading again and again when a viewer moves back and
+	// forth between two octrees. Octrees also need the blocks next to them.
+	Box3i box = get_octree_region_box(settings, lod_count, viewer_pos).padded(1).scaled(factor).padded(1);
+
+	if (lod_count > 1) {
+		// Voxels of the previous LOD can remain loaded further than octrees. If they are edited, their parents are
+		// needed.
+		const Vector3i viewer_block_pos = VoxelDataMap::voxel_to_block_b(
+				get_viewer_position_in_voxels(viewer_pos), data.get_block_size_po2() + lod_count - 2
+		);
+		// Bigger mesh blocks need voxels further, see `get_outer_data_box`
+		const int extent =
+				VoxelEngine::get_octree_lod_block_region_extent(settings.lod_distance, data_block_size) + factor - 1;
+		box.merge_with(Box3i::from_center_extents(viewer_block_pos, Vector3iUtil::create(extent)).downscaled(2));
+	}
+	return box;
+}
+
+// Fork patch: gets the box out of which octrees never load voxels of a LOD, except the last one. In blocks of voxels.
+// It can reach out of the bounds.
+Box3i get_outer_data_box(
+		const VoxelLodTerrainUpdateData::Settings &settings,
+		const VoxelData &data,
+		const unsigned int lod_index,
+		const Vector3 viewer_pos,
+		// Box in which voxels are usually kept
+		const Box3i data_box
+) {
+	const int mesh_block_size = 1 << settings.mesh_block_size_po2;
+	const int factor = mesh_block_size / data.get_block_size();
+	if (lod_index == 0) {
+		// With mesh blocks bigger than blocks of voxels, octrees can need voxels one block further
+		return data_box.padded(factor - 1);
+	}
+	// Before a hidden parent replaces its children, its mesh can need an update, which loads the voxels in and around
+	// it. That can happen wherever meshes are kept, see `process_unload_mesh_blocks_sliding_box`.
+	const Vector3i viewer_mesh_block_pos =
+			get_viewer_position_in_voxels(viewer_pos) >> (settings.mesh_block_size_po2 + lod_index);
+	const int extent = VoxelEngine::get_octree_lod_block_region_extent(settings.lod_distance, mesh_block_size);
+	return Box3i::from_center_extents(viewer_mesh_block_pos, Vector3iUtil::create(extent)).scaled(factor).padded(1);
+}
+
+// Unloads voxels that are in the previous box but not in the new one. If they are still loading, they will be ignored.
+void unload_data_blocks_out_of_box(
+		VoxelLodTerrainUpdateData::Lod &lod,
+		VoxelData &data,
+		const unsigned int lod_index,
+		const Box3i prev_box,
+		const Box3i new_box,
+		StdVector<VoxelData::BlockToSave> *blocks_to_save
+) {
+	{
+		MutexLock mlock(lod.loading_blocks_mutex);
+		for (auto it = lod.loading_blocks.begin(); it != lod.loading_blocks.end();) {
+			if (prev_box.contains(it->first) && !new_box.contains(it->first)) {
+				it = lod.loading_blocks.erase(it);
+			} else {
+				++it;
+			}
+		}
+	}
+
+	const unsigned int to_save_index0 = blocks_to_save != nullptr ? blocks_to_save->size() : 0;
+
+	prev_box.difference(new_box, [&data, &blocks_to_save, lod_index](Box3i box_to_remove) {
+		data.unload_blocks(box_to_remove, lod_index, blocks_to_save);
+	});
+
+	if (blocks_to_save != nullptr && blocks_to_save->size() > to_save_index0) {
+		add_unloaded_saving_blocks(lod, to_span(*blocks_to_save).sub(to_save_index0));
+	}
+}
+
 void process_unload_data_blocks_sliding_box(
 		VoxelLodTerrainUpdateData::State &state,
 		VoxelData &data,
@@ -52,10 +150,27 @@ void process_unload_data_blocks_sliding_box(
 
 	const int lod_count = data.get_lod_count();
 
-	// Ignore largest lod because it can extend a little beyond due to the view distance setting.
-	// Instead, those blocks are unloaded by the octree forest management.
-	// TODO Where?
-	//
+	{
+		// Fork patch: the largest LOD can extend a little beyond due to the view distance setting, so it has its own
+		// box
+		const unsigned int last_lod_index = lod_count - 1;
+		const Box3i new_box = p_viewer_pos_valid ? get_last_lod_data_box(settings, data, p_viewer_pos) : Box3i();
+		const Box3i prev_box = state.octree_streaming.last_lod_data_box;
+
+		if (prev_box != new_box) {
+			const Box3i bounds_in_blocks = bounds_in_voxels.downscaled(data_block_size << last_lod_index);
+			unload_data_blocks_out_of_box(
+					state.lods[last_lod_index],
+					data,
+					last_lod_index,
+					prev_box.clipped(bounds_in_blocks),
+					new_box.clipped(bounds_in_blocks),
+					blocks_to_save
+			);
+			state.octree_streaming.last_lod_data_box = new_box;
+		}
+	}
+
 	// Iterating from big to small LOD so we can exit earlier if bounds don't intersect.
 	for (int lod_index = lod_count - 2; lod_index >= 0; --lod_index) {
 		ZN_PROFILE_SCOPE();
@@ -79,7 +194,13 @@ void process_unload_data_blocks_sliding_box(
 				lod.last_viewer_data_block_pos, Vector3iUtil::create(lod.last_view_distance_data_blocks)
 		);
 
-		if (!new_box.intersects(bounds_in_blocks) && !prev_box.intersects(bounds_in_blocks)) {
+		// Fork patch: some voxels load out of the boxes above
+		const Box3i new_outer_box =
+				p_viewer_pos_valid ? get_outer_data_box(settings, data, lod_index, p_viewer_pos, new_box) : Box3i();
+		const Box3i prev_outer_box = lod.last_outer_data_box;
+
+		if (!new_box.intersects(bounds_in_blocks) && !prev_box.intersects(bounds_in_blocks) &&
+			!new_outer_box.intersects(bounds_in_blocks) && !prev_outer_box.intersects(bounds_in_blocks)) {
 			// If this box doesn't intersect either now or before, there is no chance a smaller one will
 			break;
 		}
@@ -88,18 +209,13 @@ void process_unload_data_blocks_sliding_box(
 			// Eliminate pending blocks that aren't needed
 			ZN_PROFILE_SCOPE_NAMED("Unload data");
 
-			// VoxelDataLodMap::Lod &data_lod = data.lods[lod_index];
-			// RWLockWrite wlock(data_lod.map_lock);
+			unload_data_blocks_out_of_box(lod, data, lod_index, prev_box, new_box, blocks_to_save);
+		}
 
-			const unsigned int to_save_index0 = blocks_to_save != nullptr ? blocks_to_save->size() : 0;
-
-			prev_box.difference(new_box, [&data, &blocks_to_save, lod_index](Box3i box_to_remove) {
-				data.unload_blocks(box_to_remove, lod_index, blocks_to_save);
-			});
-
-			if (blocks_to_save != nullptr && blocks_to_save->size() > to_save_index0) {
-				add_unloaded_saving_blocks(lod, to_span(*blocks_to_save).sub(to_save_index0));
-			}
+		if (prev_outer_box != new_outer_box) {
+			// Fork patch: comparing with the box of the last update, because the size of mesh blocks can have changed
+			unload_data_blocks_out_of_box(lod, data, lod_index, prev_outer_box, new_outer_box, blocks_to_save);
+			lod.last_outer_data_box = new_outer_box;
 		}
 
 		{
@@ -234,19 +350,13 @@ void process_octrees_sliding_box(
 	// TODO Investigate if multi-octree can produce cracks in the terrain (so far I haven't noticed)
 
 	const unsigned int lod_count = data.get_lod_count();
-	const unsigned int mesh_block_size_po2 = settings.mesh_block_size_po2;
-	const unsigned int octree_size_po2 = LodOctree::get_octree_size_po2(mesh_block_size_po2, lod_count);
-	const unsigned int octree_size = 1 << octree_size_po2;
-	const unsigned int octree_region_extent =
-			p_viewer_pos_valid ? (1 + settings.view_distance_voxels / (1 << octree_size_po2)) : 0;
-
-	const Vector3i viewer_octree_pos =
-			(get_viewer_position_in_voxels(p_viewer_pos) + Vector3iUtil::create(octree_size / 2)) >> octree_size_po2;
+	const unsigned int octree_size = 1 << LodOctree::get_octree_size_po2(settings.mesh_block_size_po2, lod_count);
 
 	const Box3i bounds_in_octrees = data.get_bounds().downscaled(octree_size);
 
-	const Box3i new_box = Box3i::from_center_extents(viewer_octree_pos, Vector3iUtil::create(octree_region_extent))
-								  .clipped(bounds_in_octrees);
+	const Box3i new_box = p_viewer_pos_valid
+			? get_octree_region_box(settings, lod_count, p_viewer_pos).clipped(bounds_in_octrees)
+			: Box3i();
 	const Box3i prev_box = state.octree_streaming.last_octree_region_box;
 
 	if (new_box != prev_box) {
@@ -332,6 +442,14 @@ void process_octrees_sliding_box(
 			prev_box.difference(new_box, [exit_action](Box3i out_of_range_box) { //
 				out_of_range_box.for_each_cell(exit_action);
 			});
+
+			// Fork patch: updates can be pending since before the viewer moved, for example after an edit
+			unordered_remove_if(
+					last_lod.mesh_blocks_pending_update,
+					[new_box](const VoxelLodTerrainUpdateData::MeshToUpdate &mtu) { //
+						return !new_box.contains(mtu.position);
+					}
+			);
 		}
 		{
 			ZN_PROFILE_SCOPE_NAMED("Load octrees");

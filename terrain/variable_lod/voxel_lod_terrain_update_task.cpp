@@ -1089,6 +1089,7 @@ void unload_mesh_blocks_outside_bounds(
 }
 
 // Meshes at the edge of smaller bounds were made without the voxels around them. Updates them after these are loaded.
+// When bounds shrink, meshes at the new edge were made with voxels that no longer exist.
 // Meshes that wait for voxels outside of the new bounds are checked again, because these voxels will not be loaded.
 void update_mesh_blocks_at_changed_bounds(
 		VoxelLodTerrainUpdateData::State &state,
@@ -1117,17 +1118,7 @@ void update_mesh_blocks_at_changed_bounds(
 				continue;
 			}
 			const Box3i padded_data_box = data_box.padded(1);
-			if (old_bounds_in_blocks.contains(padded_data_box.clipped(new_bounds_in_blocks))) {
-				// Octrees check it on every update. In full load mode, there is nothing to wait for.
-				if (!is_octree && data.is_streaming_enabled() &&
-					(it->second.state == VoxelLodTerrainUpdateData::MESH_NEVER_UPDATED ||
-					 it->second.state == VoxelLodTerrainUpdateData::MESH_NEED_UPDATE) &&
-					!new_bounds_in_blocks.contains(padded_data_box.clipped(old_bounds_in_blocks))) {
-					blocks_to_check.push_back(
-							VoxelLodTerrainUpdateData::BlockLocation{ data_box.position,
-																	  static_cast<uint8_t>(lod_index) }
-					);
-				}
+			if (padded_data_box.clipped(old_bounds_in_blocks) == padded_data_box.clipped(new_bounds_in_blocks)) {
 				continue;
 			}
 			if (is_octree && data.is_streaming_enabled()) {
@@ -1138,6 +1129,13 @@ void update_mesh_blocks_at_changed_bounds(
 				VoxelLodTerrainUpdateTask::schedule_mesh_update(
 						it->second, bpos, lod.mesh_blocks_pending_update, it->second.mesh_viewers.get() > 0
 				);
+				// Blocks that are not shown yet are not scheduled. In full load mode, there is nothing to wait for.
+				if (data.is_streaming_enabled() && it->second.state == VoxelLodTerrainUpdateData::MESH_NEED_UPDATE) {
+					blocks_to_check.push_back(
+							VoxelLodTerrainUpdateData::BlockLocation{ data_box.position,
+																	  static_cast<uint8_t>(lod_index) }
+					);
+				}
 			}
 		}
 	}

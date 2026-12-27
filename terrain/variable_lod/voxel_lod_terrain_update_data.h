@@ -215,6 +215,9 @@ struct VoxelLodTerrainUpdateData {
 		// These are relative to this LOD, in block coordinates
 		Vector3i last_viewer_data_block_pos;
 		int last_view_distance_data_blocks = 0;
+		// Fork patch: box out of which no voxels remained loaded in the last update, in blocks of voxels. Not used by
+		// the last LOD. Only used by octree streaming.
+		Box3i last_outer_data_box;
 
 		MeshMapState mesh_map_state;
 
@@ -280,6 +283,8 @@ struct VoxelLodTerrainUpdateData {
 		// TODO Optimization: could be replaced with a grid data structure
 		StdMap<Vector3i, OctreeItem> lod_octrees;
 		Box3i last_octree_region_box;
+		// Fork patch: box in which voxels of the last LOD remained loaded in the last update, in blocks of voxels
+		Box3i last_lod_data_box;
 		Vector3i local_viewer_pos_previous_octree_update;
 
 		// Tells if there were nodes that needed to split or merge but could not due to pending dependencies.
