@@ -51,6 +51,9 @@ struct InstanceBlockData {
 
 	float position_range;
 	StdVector<LayerData> layers;
+	// Layers that are not in `layers` because they were not known when saving. The ones in the stream must be kept.
+	// Not serialized.
+	StdVector<uint16_t> layer_ids_to_keep;
 
 	void copy_to(InstanceBlockData &dst) const {
 		// It's all POD so it should work for now

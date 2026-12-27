@@ -145,7 +145,7 @@ func _test(
 		removed.append(position)
 		instance.free()
 		if kind == Kind.BODY:
-			_check_callback((item as CallbackItem).positions, position, offset, block_size)
+			_check_callback((item as CallbackItem).positions, position)
 	_check(_get_instances().size() == before.size() - TARGETS.size(), "the instances are removed")
 
 	_viewer.position.x = 100000.0
@@ -162,16 +162,12 @@ func _test(
 	var after := _get_positions()
 	for position in removed:
 		_check(not _has_near(after, position), "the instance removed at %s is back" % position)
-	# Without a renderer, Godot does not store the transforms of multimeshes, so they are saved at the origin of blocks
-	if kind == Kind.SCENE or DisplayServer.get_name() != "headless":
-		_check(after.size() == kept.size(), "%d instances instead of %d" % [after.size(), kept.size()])
-		var lost := 0
-		for position in kept:
-			if not _has_near(after, position):
-				lost += 1
-		_check(lost == 0, "%d other instances are lost" % lost)
-	elif mesh_block_size == 16:
-		_check(after.size() == kept.size(), "%d instances instead of %d" % [after.size(), kept.size()])
+	_check(after.size() == kept.size(), "%d instances instead of %d" % [after.size(), kept.size()])
+	var lost := 0
+	for position in kept:
+		if not _has_near(after, position):
+			lost += 1
+	_check(lost == 0, "%d other instances are lost" % lost)
 
 	(_terrain.stream as VoxelStreamSQLite).database_path = ""
 	_viewer.queue_free()
@@ -296,15 +292,11 @@ func _has_near(positions: Array[Vector3], position: Vector3) -> bool:
 	return positions.any(func(p: Vector3) -> bool: return p.distance_to(position) < TOLERANCE)
 
 
-func _check_callback(callbacks: Array[Vector3], position: Vector3, offset: float, block_size: int) -> void:
+func _check_callback(callbacks: Array[Vector3], position: Vector3) -> void:
 	_check(callbacks.size() == 1, "%d callbacks instead of 1" % callbacks.size())
-	var expected := position
-	if DisplayServer.get_name() == "headless":
-		# Without a renderer, the instancer finds every instance at the origin of its block
-		expected = ((position - Vector3(0, offset, 0)) / block_size).floor() * block_size
 	for callback in callbacks:
 		_check(
-			callback.distance_to(expected) < TOLERANCE,
-			"callback at %s instead of %s, for the instance at %s" % [callback, expected, position]
+			callback.distance_to(position) < TOLERANCE,
+			"callback at %s instead of %s" % [callback, position]
 		)
 	callbacks.clear()

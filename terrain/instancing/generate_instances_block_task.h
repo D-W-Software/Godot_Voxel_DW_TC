@@ -18,6 +18,7 @@ namespace zylann::voxel {
 class GenerateInstancesBlockTask : public IThreadedTask {
 public:
 	Vector3i mesh_block_grid_position;
+	uint32_t load_id = 0;
 	uint16_t layer_id;
 	uint8_t lod_index;
 	uint8_t edited_mask;

@@ -6,7 +6,10 @@
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../storage/voxel_buffer.h"
 #include "../../streams/instance_data.h"
+#include "../../streams/save_block_data_task.h"
 #include "../../streams/voxel_stream_memory.h"
+#include "../../terrain/instancing/instancer_quick_reloading_cache.h"
+#include "../../terrain/instancing/load_instance_block_task.h"
 #include "../../terrain/instancing/voxel_instance_generator.h"
 #include "../../util/godot/classes/array_mesh.h"
 #include "../../util/godot/core/packed_arrays.h"
@@ -235,6 +238,93 @@ void test_voxel_stream_memory_instances() {
 
 	const VoxelStream::InstancesQueryData not_saved = L::load(**stream, Vector3i());
 	ZN_TEST_ASSERT(not_saved.result == VoxelStream::RESULT_BLOCK_NOT_FOUND);
+}
+
+// A block can be saved while some of its items are still loading. The saved instances of these must not get lost, also
+// if the block loads again from the cache.
+void test_instance_layers_to_keep() {
+	const Vector3i block_pos(1, 2, 3);
+	const unsigned int block_size = 16;
+
+	struct L {
+		static void add_layer(InstanceBlockData &data, const uint16_t id, const unsigned int instance_count) {
+			InstanceBlockData::LayerData layer;
+			layer.id = id;
+			layer.scale_min = 1.f;
+			layer.scale_max = 1.f;
+			layer.instances.resize(instance_count);
+			data.layers.push_back(layer);
+		}
+	};
+
+	Ref<VoxelStreamMemory> stream;
+	stream.instantiate();
+	{
+		VoxelStream::InstancesQueryData query{
+			make_unique_instance<InstanceBlockData>(), block_pos, 0, VoxelStream::RESULT_BLOCK_FOUND
+		};
+		query.data->position_range = block_size;
+		L::add_layer(*query.data, 1, 10);
+		L::add_layer(*query.data, 2, 20);
+		stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&query, 1));
+	}
+
+	// Item 1 changed, item 2 was loading, item 3 was loading and has nothing saved
+	InstanceBlockData data;
+	data.position_range = block_size;
+	L::add_layer(data, 1, 5);
+	data.layer_ids_to_keep.push_back(2);
+	data.layer_ids_to_keep.push_back(3);
+
+	{
+		std::shared_ptr<InstancerQuickReloadingCache> cache = make_shared_instance<InstancerQuickReloadingCache>();
+		UniquePtr<InstanceBlockData> cached_data = make_unique_instance<InstanceBlockData>();
+		data.copy_to(*cached_data);
+		cache->map[block_pos] = { std::move(cached_data), 1 };
+
+		std::shared_ptr<InstancerTaskOutputQueue> output_queue = make_shared_instance<InstancerTaskOutputQueue>();
+		StdVector<uint16_t> pending_layer_ids;
+		pending_layer_ids.push_back(1);
+		pending_layer_ids.push_back(2);
+		pending_layer_ids.push_back(3);
+		LoadInstanceChunkTask task(
+				output_queue,
+				stream,
+				Ref<VoxelGenerator>(),
+				cache,
+				Ref<VoxelInstanceLibrary>(),
+				Array(),
+				-1,
+				-1,
+				block_pos,
+				0,
+				block_size,
+				block_size,
+				UP_MODE_POSITIVE_Y,
+				1,
+				std::move(pending_layer_ids)
+		);
+		ThreadedTaskContext context(0, TaskPriority());
+		task.run(context);
+
+		ZN_TEST_ASSERT(output_queue->results.size() == 3);
+		for (const InstanceLoadingTaskOutput &output : output_queue->results) {
+			ZN_TEST_ASSERT(output.nothing_to_load == (output.layer_id == 3));
+			if (output.layer_id == 1) {
+				ZN_TEST_ASSERT(output.transforms.size() == 5);
+			} else if (output.layer_id == 2) {
+				ZN_TEST_ASSERT(output.transforms.size() == 20);
+			}
+		}
+	}
+
+	ZN_TEST_ASSERT(load_instance_layers_to_keep(**stream, block_pos, 0, data));
+	ZN_TEST_ASSERT(data.layer_ids_to_keep.size() == 0);
+	ZN_TEST_ASSERT(data.layers.size() == 2);
+	ZN_TEST_ASSERT(data.layers[0].id == 1);
+	ZN_TEST_ASSERT(data.layers[0].instances.size() == 5);
+	ZN_TEST_ASSERT(data.layers[1].id == 2);
+	ZN_TEST_ASSERT(data.layers[1].instances.size() == 20);
 }
 
 void test_instance_generator_material_filter_issue774() {

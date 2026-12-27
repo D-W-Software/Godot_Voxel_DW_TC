@@ -153,12 +153,6 @@ func _get_block_origin(position: Vector3) -> Vector3:
 	return (position / BLOCK_SIZE).floor() * BLOCK_SIZE
 
 
-## Without a renderer, Godot does not store the transforms of multimeshes. The instancer then finds every instance at the
-## origin of its block.
-func _get_known_position(position: Vector3) -> Vector3:
-	return _get_block_origin(position) if DisplayServer.get_name() == "headless" else position
-
-
 ## Digs the ground of a block, but not at the origins of the next ones
 func _dig(position: Vector3) -> void:
 	var tool := _terrain.get_voxel_tool()
@@ -246,7 +240,7 @@ func _test_callback(trigger: String, reaction: String) -> bool:
 	for body in bodies:
 		if target == -1 and _get_block_origin(body.position) == Vector3():
 			target = positions.size()
-		positions.append(_get_known_position(body.position))
+		positions.append(body.position)
 	_check(bodies.size() > 50 and target != -1, "there are enough instances")
 	_check(bodies.size() == _get_instance_count(), "every instance has a body")
 	var expected := _get_expected_removals(positions, trigger, reaction, target)
@@ -276,7 +270,7 @@ func _test_callback(trigger: String, reaction: String) -> bool:
 			_check(body.get_library_item_id() == ITEM_ID, "bodies know their item")
 
 	# Which instances are at the edge of a hole depends on the shape of the ground
-	if DisplayServer.get_name() == "headless" or (trigger != "dig" and reaction != "dig"):
+	if trigger != "dig" and reaction != "dig":
 		_check(
 			_callbacks.size() == expected.size(),
 			"%d callbacks instead of %d" % [_callbacks.size(), expected.size()]

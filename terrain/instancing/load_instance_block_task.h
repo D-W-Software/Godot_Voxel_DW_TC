@@ -32,7 +32,9 @@ public:
 			const uint8_t lod_index,
 			const uint8_t instance_block_size,
 			const uint8_t data_block_size,
-			const UpMode up_mode
+			const UpMode up_mode,
+			const uint32_t load_id,
+			StdVector<uint16_t> &&pending_layer_ids
 	);
 
 	const char *get_debug_name() const override {
@@ -55,6 +57,9 @@ private:
 	uint8_t _instance_block_size;
 	uint8_t _data_block_size;
 	UpMode _up_mode;
+	uint32_t _load_id;
+	// Layers with a block that waits for this task. Each must get a result, even if there is nothing to load.
+	StdVector<uint16_t> _pending_layer_ids;
 };
 
 } // namespace zylann::voxel

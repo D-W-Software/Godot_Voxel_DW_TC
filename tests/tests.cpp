@@ -480,6 +480,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 #endif
 #ifdef VOXEL_ENABLE_INSTANCER
 	VOXEL_TEST(test_voxel_stream_memory_instances);
+	VOXEL_TEST(test_instance_layers_to_keep);
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
 	VOXEL_TEST(test_instance_generator_material_filter_unexpected_data);
 	VOXEL_TEST(test_instance_generator_octants);

@@ -22,6 +22,7 @@
 		- Voxels of a [VoxelTerrain] that the stream did not accept are kept in memory. Calling it again tries to save them again, which works once the cause is gone, for example when there is space on the disk again.
 		- Voxels of a [VoxelLodTerrain] and instances of a [VoxelInstancer] that the stream did not accept are not saved again until they are modified again. Calling it again does not help, and keeps returning [code]false[/code].
 		So don't repeat it until it works: let the player choose to quit anyway.
+		This does not tell about instances of a [VoxelInstancer] that are still loading. If the terrain was edited around them, the stream keeps the ones it has, also those that lost their ground.
 	</description>
 	<tutorials>
 	</tutorials>
