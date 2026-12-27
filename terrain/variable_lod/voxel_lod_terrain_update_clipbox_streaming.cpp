@@ -777,6 +777,9 @@ void view_mesh_box(
 		if (mesh_block_it == lod.mesh_map_state.map.end()) {
 			// RWLockWrite wlock(lod.mesh_map_state.map_lock);
 			mesh_block = &insert_new(lod.mesh_map_state.map, bpos);
+			// Fork patch: always have a token, so no mesh request of this block can be dropped for being too far from
+			// viewers. `schedule_mesh_update` can request a mesh before `schedule_mesh_load` does.
+			mesh_block->cancellation_token = TaskCancellationToken::create();
 
 			// if (is_full_load_mode) {
 			// 	// Everything is loaded up-front, so we directly trigger meshing instead of
@@ -1052,11 +1055,9 @@ void unview_mesh_box(
 				// individually, it doesn't exploit the shape of the loaded area at all (which is partly what makes
 				// it slower)
 				if (mesh_block.state == VoxelLodTerrainUpdateData::MESH_NEED_UPDATE) {
-					mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
-					mesh_block.update_list_index = parent_lod.mesh_blocks_pending_update.size();
-					parent_lod.mesh_blocks_pending_update.push_back(
-							VoxelLodTerrainUpdateData::MeshToUpdate{
-									bpos, TaskCancellationToken(), mesh_block.mesh_viewers.get() > 0 }
+					// Fork patch: use a cancellation token, otherwise distance can drop the task
+					schedule_mesh_load(
+							parent_lod.mesh_blocks_pending_update, bpos, mesh_block, mesh_block.mesh_viewers.get() > 0
 					);
 				}
 			}

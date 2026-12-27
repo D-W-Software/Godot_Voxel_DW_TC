@@ -149,6 +149,10 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_dropped_mesh_tasks_reload);
 	VOXEL_TEST(test_dropped_mesh_tasks_small_view_distance);
 	VOXEL_TEST(test_dropped_mesh_tasks_far_lod_block);
+	VOXEL_TEST(test_dropped_mesh_tasks_far_parent_lod_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_remesh_while_loading_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_leave_after_drop_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_leave_after_updates_clipbox);
 	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);
 	VOXEL_TEST(test_voxel_terrain_older_mesh_result_is_ignored);
 	VOXEL_TEST(test_voxel_terrain_older_mesh_result_does_not_validate_collision);

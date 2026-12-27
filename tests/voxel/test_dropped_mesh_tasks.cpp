@@ -2,6 +2,7 @@
 #include "../../engine/voxel_engine.h"
 #include "../../generators/voxel_generator.h"
 #include "../../meshers/voxel_mesher.h"
+#include "../../streams/voxel_stream_memory.h"
 #include "../../terrain/fixed_lod/voxel_terrain.h"
 #include "../../terrain/variable_lod/voxel_lod_terrain.h"
 #include "../../util/containers/std_vector.h"
@@ -96,7 +97,10 @@ public:
 			const TerrainType type,
 			const Box3i bounds_in_blocks,
 			const unsigned int view_distance,
-			const Vector3 viewer_position
+			const Vector3 viewer_position,
+			// Only for `VoxelLodTerrain`
+			const unsigned int lod_count = 1,
+			const Ref<VoxelStream> stream = Ref<VoxelStream>()
 	) :
 			_bounds_in_blocks(bounds_in_blocks) {
 		generator = Ref<CountingGenerator>(memnew(CountingGenerator));
@@ -118,13 +122,14 @@ public:
 					type == TERRAIN_OCTREE ? VoxelLodTerrain::STREAMING_SYSTEM_LEGACY_OCTREE
 										   : VoxelLodTerrain::STREAMING_SYSTEM_CLIPBOX
 			);
-			_lod_terrain->set_lod_count(1);
+			_lod_terrain->set_lod_count(lod_count);
 			_lod_terrain->set_view_distance(view_distance);
 			// So requests are sent before `process` returns
 			_lod_terrain->set_threaded_update_enabled(false);
 			_lod_terrain->set_voxel_bounds(bounds);
 			_terrain = _lod_terrain;
 		}
+		_terrain->set_stream(stream);
 		_terrain->set_generator(generator);
 		_terrain->set_mesher(mesher);
 		tree.get_root()->add_child(_terrain);
@@ -164,10 +169,10 @@ public:
 		return Vector3iUtil::get_volume_u64(_bounds_in_blocks.size);
 	}
 
-	bool is_meshed() const {
+	bool is_meshed(const int lod_index = 0) const {
 		const AABB aabb(_bounds_in_blocks.position * BLOCK_SIZE, _bounds_in_blocks.size * BLOCK_SIZE);
 		if (_lod_terrain != nullptr) {
-			return _lod_terrain->call("is_area_meshed", aabb, 0);
+			return _lod_terrain->call("is_area_meshed", aabb, lod_index);
 		}
 		return _terrain->call("is_area_meshed", aabb);
 	}
@@ -409,6 +414,125 @@ void test_dropped_mesh_tasks_far_lod_block() {
 	tester.wait_until_idle();
 	ZN_TEST_ASSERT(tester.is_meshed());
 	ZN_TEST_ASSERT(tester.mesher->count == tester.get_block_count());
+}
+
+namespace {
+
+// Positions for terrains with 2 LODs and `BOUNDS_IN_BLOCKS`. In both, LOD 0 is unloaded and LOD 1 remains in range, but
+// only from the second one, LOD 1 is further than the distance where tasks without a cancellation token are dropped.
+const unsigned int FAR_VIEW_DISTANCE = 512;
+const Vector3 PARENT_LOD_POSITION(440, 8, 8);
+const Vector3 FAR_PARENT_LOD_POSITION(505, 8, 8);
+const unsigned int LOD1_BLOCK_COUNT = 2 * 2 * 2;
+
+} // namespace
+
+// With clipbox streaming, a parent LOD that was edited while it was hidden is updated when it gets shown again
+void test_dropped_mesh_tasks_far_parent_lod_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	DroppedMeshTester tester(*tree, TERRAIN_CLIPBOX, BOUNDS_IN_BLOCKS, FAR_VIEW_DISTANCE, NEAR_POSITION, 2);
+	tester.release_threads();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_meshed(0));
+	ZN_TEST_ASSERT(tester.is_meshed(1));
+
+	// Only updates LOD 0, which is the one shown
+	tester.remesh_all_blocks();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_meshed(0));
+	ZN_TEST_ASSERT(!tester.is_meshed(1));
+	const unsigned int mesh_count = tester.mesher->count;
+
+	tester.block_threads();
+	tester.set_viewer_position(PARENT_LOD_POSITION);
+	tester.process_terrain();
+	// Tasks see the viewer move, but the terrain does not
+	tester.set_viewer_position(FAR_PARENT_LOD_POSITION);
+	VoxelEngine::get_singleton().sync_viewers_task_priority_data();
+	tester.run_tasks();
+
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_meshed(1));
+	ZN_TEST_ASSERT(tester.mesher->count == mesh_count + LOD1_BLOCK_COUNT);
+}
+
+// With clipbox streaming, a parent LOD can be shown before its first mesh was requested. Its first request can then
+// come from an update of the whole terrain.
+void test_dropped_mesh_tasks_remesh_while_loading_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	// Blocks load in threads if there is a stream
+	Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+	DroppedMeshTester tester(*tree, TERRAIN_CLIPBOX, BOUNDS_IN_BLOCKS, FAR_VIEW_DISTANCE, NEAR_POSITION, 2, stream);
+	tester.process_terrain();
+	tester.set_viewer_position(PARENT_LOD_POSITION);
+	tester.process_terrain();
+	tester.remesh_all_blocks();
+	tester.process_terrain();
+	// Tasks see the viewer move, but the terrain does not
+	tester.set_viewer_position(FAR_PARENT_LOD_POSITION);
+	VoxelEngine::get_singleton().sync_viewers_task_priority_data();
+	tester.run_tasks();
+
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_meshed(1));
+}
+
+// With octree streaming, blocks can be removed in the same update that would request their dropped mesh again. If that
+// goes wrong, errors are printed, which makes the test run fail.
+void test_dropped_mesh_tasks_leave_after_drop_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	DroppedMeshTester tester(*tree, TERRAIN_OCTREE, BOUNDS_IN_BLOCKS, VIEW_DISTANCE, NEAR_POSITION);
+	tester.release_threads();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_meshed());
+
+	tester.block_threads();
+	tester.remesh_all_blocks();
+	tester.process_terrain();
+	tester.set_viewer_position(AWAY_POSITION);
+	VoxelEngine::get_singleton().sync_viewers_task_priority_data();
+	tester.run_tasks();
+	// The terrain receives the dropped tasks before it sees the viewer move
+	VoxelEngine::get_singleton().process();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(!tester.is_meshed());
+
+	tester.set_viewer_position(NEAR_POSITION);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_meshed());
+}
+
+// With clipbox streaming, all mesh tasks of a block are cancelled when it is removed, not only the last one
+void test_dropped_mesh_tasks_leave_after_updates_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	DroppedMeshTester tester(*tree, TERRAIN_CLIPBOX, BOUNDS_IN_BLOCKS, VIEW_DISTANCE, NEAR_POSITION);
+	tester.release_threads();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_meshed());
+	const unsigned int mesh_count = tester.mesher->count;
+
+	tester.block_threads();
+	for (unsigned int i = 0; i < 2; ++i) {
+		tester.remesh_all_blocks();
+		tester.process_terrain();
+	}
+	tester.set_viewer_position(AWAY_POSITION);
+	tester.process_terrain();
+	tester.run_tasks();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.mesher->count == mesh_count);
 }
 
 } // namespace zylann::voxel::tests

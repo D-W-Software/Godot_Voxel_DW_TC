@@ -12,6 +12,10 @@ void test_dropped_mesh_tasks_viewer_comes_back_clipbox();
 void test_dropped_mesh_tasks_reload();
 void test_dropped_mesh_tasks_small_view_distance();
 void test_dropped_mesh_tasks_far_lod_block();
+void test_dropped_mesh_tasks_far_parent_lod_clipbox();
+void test_dropped_mesh_tasks_remesh_while_loading_clipbox();
+void test_dropped_mesh_tasks_leave_after_drop_octree();
+void test_dropped_mesh_tasks_leave_after_updates_clipbox();
 
 } // namespace zylann::voxel::tests
 

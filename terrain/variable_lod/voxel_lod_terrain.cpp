@@ -933,6 +933,10 @@ void VoxelLodTerrain::reset_mesh_maps() {
 		}
 
 		lod.mesh_map_state.map.clear();
+		{
+			MutexLock mlock(lod.dropped_mesh_blocks_mutex);
+			lod.dropped_mesh_blocks.clear();
+		}
 
 		// Clear temporal lists
 		lod.mesh_blocks_to_activate_visuals.clear();
@@ -1864,8 +1868,9 @@ void VoxelLodTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 		if (ob.type == VoxelEngine::BlockMeshOutput::TYPE_DROPPED) {
 			// That block is loaded, but its meshing request was dropped.
 			ZN_PRINT_VERBOSE("Received a block mesh drop while we were still expecting it");
-			// Fork patch: the update task will request it again. Clipbox streaming cancels tasks explicitly, so there
-			// it can only be an older request, which must not affect the current one.
+			// Fork patch: the update task will request it again. With clipbox streaming, all mesh tasks have a
+			// cancellation token, which is only cancelled when the block is removed. So there it can only be a request
+			// made before the block was removed and added again, which must not affect the current one.
 			if (update_data.settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 				if (ob.detail_texture_was_required) {

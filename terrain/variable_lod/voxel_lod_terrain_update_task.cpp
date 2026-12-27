@@ -1024,7 +1024,6 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 
 	// Other mesh updates
 	process_changed_generated_areas(state, settings, lod_count);
-	process_dropped_mesh_blocks(state, lod_count);
 
 	static thread_local StdVector<VoxelData::BlockToSave> tls_data_blocks_to_save;
 	static thread_local StdVector<VoxelLodTerrainUpdateData::BlockToLoad> tls_data_blocks_to_load;
@@ -1080,6 +1079,9 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 			_volume_transform,
 			task_scheduler
 	);
+
+	// Fork patch: after streaming, because it can remove some of these blocks
+	process_dropped_mesh_blocks(state, lod_count);
 
 	profiling_clock.restart();
 	{

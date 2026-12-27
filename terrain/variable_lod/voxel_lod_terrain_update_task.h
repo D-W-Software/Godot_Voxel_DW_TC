@@ -73,9 +73,9 @@ public:
 			if (block.visual_active || block.collision_active) {
 				// Schedule an update
 				// Fork patch: if the block uses cancellation tokens (clipbox streaming), its updates must too,
-				// otherwise they can be dropped for being too far from viewers. It is a new one, like in
-				// `schedule_mesh_load`.
-				if (block.cancellation_token.is_valid()) {
+				// otherwise they can be dropped for being too far from viewers. Older tasks can share it, because all
+				// of them must be cancelled when the block is removed.
+				if (block.cancellation_token.is_valid() && block.cancellation_token.is_cancelled()) {
 					block.cancellation_token = TaskCancellationToken::create();
 				}
 				block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
