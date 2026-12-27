@@ -961,6 +961,8 @@ static constexpr int LIGHT_REGION_SIZE_PO2 = 3;
 static constexpr unsigned int LIGHT_TASK_MAX_BLOCKS = 64;
 // How long the mesh update of an edit waits for its light
 static constexpr uint64_t LIGHT_EDIT_MESH_DELAY_USEC = 100000;
+// How many times edits can be lit instead of the blocks waiting in a region, before these go first
+static constexpr uint32_t LIGHT_MAX_TIMES_PASSED_BY_EDITS = 4;
 
 inline Vector3i get_light_region_key(Vector3i bpos) {
 	return Vector3i(bpos.x >> LIGHT_REGION_SIZE_PO2, 0, bpos.z >> LIGHT_REGION_SIZE_PO2);
@@ -1161,8 +1163,8 @@ void VoxelTerrain::process_light_results() {
 	}
 }
 
-// Starts lighting tasks for the queued blocks and boxes, nearest regions first, several at once as long as the parts
-// of the terrain they touch don't overlap.
+// Starts lighting tasks for the queued blocks and boxes, edits first, then the nearest regions, several at once as long
+// as the parts of the terrain they touch don't overlap.
 void VoxelTerrain::start_light_tasks() {
 	ZN_PROFILE_SCOPE();
 	if (_light_queues.empty()) {
@@ -1189,8 +1191,22 @@ void VoxelTerrain::start_light_tasks() {
 		return viewer_positions.empty() ? 0 : d;
 	};
 
-	// Regions by priority: edits first, from the oldest, then the nearest
+	// Columns of blocks a task reads and writes to light blocks of a region: the region's columns, padded
+	const auto get_region_footprint = [padding](Vector3i key) {
+		const int region_size = 1 << LIGHT_REGION_SIZE_PO2;
+		return Box3i(key * region_size, Vector3i(region_size, 1, region_size)).padded(padding);
+	};
+	// Tells if nothing above a block is still to be loaded or lit
+	const auto is_block_above_done = [this](Vector3i bpos) {
+		const Vector3i above = bpos + Vector3i(0, 1, 0);
+		return _light_unlit_blocks.find(above) == _light_unlit_blocks.end() &&
+				_loading_blocks.find(above) == _loading_blocks.end();
+	};
+
+	// Regions by priority: those that edits passed too often, then edits from the oldest, then the nearest
+	enum CandidateType { CANDIDATE_OVERDUE, CANDIDATE_EDITED, CANDIDATE_WAITING };
 	struct Candidate {
+		CandidateType type;
 		int64_t priority;
 		Vector3i key;
 	};
@@ -1204,23 +1220,33 @@ void VoxelTerrain::start_light_tasks() {
 		} else if (!viewer_positions.empty()) {
 			center.y = viewer_positions[0].y;
 		}
+		CandidateType type = CANDIDATE_EDITED;
 		int64_t priority = 0;
 		if (it.second.boxes.empty()) {
+			type = it.second.times_passed_by_edits >= LIGHT_MAX_TIMES_PASSED_BY_EDITS ? CANDIDATE_OVERDUE
+																					  : CANDIDATE_WAITING;
 			priority = distance_sq(center);
 		} else {
 			// Each box was queued with an id, in increasing order. The difference also works when ids wrap around.
 			const uint32_t age = _light_next_edit_id - it.second.edits_to_mesh.front();
 			priority = -int64_t(age);
 		}
-		candidates.push_back(Candidate{ priority, key });
+		candidates.push_back(Candidate{ type, priority, key });
 	}
 	std::sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) {
-		return a.priority < b.priority;
+		if (a.type != b.type) {
+			return a.type < b.type;
+		}
+		if (a.priority != b.priority) {
+			return a.priority < b.priority;
+		}
+		return a.key < b.key;
 	});
 
-	// Parts of the terrain kept free for edits that wait for running tasks. Otherwise, less important regions around
-	// them could start again and again, and the edits would wait until these are all lit.
+	// Parts of the terrain kept free for edits and overdue regions that wait for running tasks. Otherwise, less
+	// important regions around them could start again and again, and the edits would wait until these are all lit.
 	StdVector<Box3i> reserved_footprints;
+	StdVector<Box3i> started_edit_footprints;
 	StdVector<Vector3i> missing_blocks;
 
 	for (const Candidate &candidate : candidates) {
@@ -1231,10 +1257,8 @@ void VoxelTerrain::start_light_tasks() {
 		ZN_ASSERT_CONTINUE(it != _light_queues.end());
 		LightRegionQueue &queue = it->second;
 
-		// Columns of blocks the task reads and writes: the region's columns, padded, and those of the edited boxes
-		const int region_size = 1 << LIGHT_REGION_SIZE_PO2;
-		Box3i footprint(candidate.key * region_size, Vector3i(region_size, 1, region_size));
-		footprint = footprint.padded(padding);
+		// Columns of blocks the task reads and writes: those of the region and those of the edited boxes
+		Box3i footprint = get_region_footprint(candidate.key);
 		for (const Box3i &box : queue.boxes) {
 			footprint.merge_with(box.downscaled(get_data_block_size()).padded(padding));
 		}
@@ -1246,7 +1270,7 @@ void VoxelTerrain::start_light_tasks() {
 			}
 		}
 		if (overlaps) {
-			if (!queue.boxes.empty()) {
+			if (candidate.type != CANDIDATE_WAITING) {
 				reserved_footprints.push_back(footprint);
 			}
 			continue;
@@ -1296,14 +1320,14 @@ void VoxelTerrain::start_light_tasks() {
 		StdVector<Vector3i> ready;
 		for (const Vector3i bpos : queue.blocks) {
 			const Vector3i above = bpos + Vector3i(0, 1, 0);
-			const bool is_ready = ready_set.find(above) != ready_set.end() ||
-					(_light_unlit_blocks.find(above) == _light_unlit_blocks.end() &&
-					 _loading_blocks.find(above) == _loading_blocks.end());
+			const bool is_ready = ready_set.find(above) != ready_set.end() || is_block_above_done(bpos);
 			if (is_ready && ready_set.insert(bpos).second) {
 				ready.push_back(bpos);
 			}
 		}
 		if (ready.empty() && queue.boxes.empty()) {
+			// Not waiting because of edits
+			queue.times_passed_by_edits = 0;
 			continue;
 		}
 
@@ -1375,10 +1399,60 @@ void VoxelTerrain::start_light_tasks() {
 		task->output = make_shared_instance<VoxelTerrainLightTaskOutput>();
 		_light_tasks.push_back(LightRunningTask{ task->output, footprint, std::move(queue.edits_to_mesh) });
 		queue.edits_to_mesh.clear();
+		queue.times_passed_by_edits = 0;
+		if (candidate.type == CANDIDATE_EDITED) {
+			started_edit_footprints.push_back(footprint);
+		}
 		if (queue.blocks.empty()) {
 			_light_queues.erase(it);
 		}
 		VoxelEngine::get_singleton().push_async_task(task);
+	}
+
+	if (started_edit_footprints.empty()) {
+		return;
+	}
+	// Count the regions that edits passed: those whose blocks would be next if there were no edits, but have to wait
+	// for the edits just started. Regions that wait for nearer ones are not counted, so loading does not delay edits
+	// more often than needed. Without this, regions beside one that is edited all the time would never be lit.
+	const auto overlaps_any = [](const StdVector<Box3i> &footprints, const Box3i &footprint) {
+		for (const Box3i &other : footprints) {
+			if (light_footprints_overlap(other, footprint)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	StdVector<Box3i> running_footprints;
+	for (const LightRunningTask &running : _light_tasks) {
+		running_footprints.push_back(running.footprint);
+	}
+	StdVector<Box3i> next_footprints;
+	for (const Candidate &candidate : candidates) {
+		if (next_footprints.size() >= max_tasks) {
+			break;
+		}
+		if (candidate.type == CANDIDATE_EDITED) {
+			continue;
+		}
+		auto it = _light_queues.find(candidate.key);
+		if (it == _light_queues.end()) {
+			continue;
+		}
+		const Box3i footprint = get_region_footprint(candidate.key);
+		if (overlaps_any(next_footprints, footprint)) {
+			continue;
+		}
+		LightRegionQueue &queue = it->second;
+		if (std::find_if(queue.blocks.begin(), queue.blocks.end(), is_block_above_done) == queue.blocks.end()) {
+			continue;
+		}
+		next_footprints.push_back(footprint);
+		// Either edits are lit in its way, or they took the last task it could have had
+		if (overlaps_any(started_edit_footprints, footprint) ||
+			(_light_tasks.size() >= max_tasks && !overlaps_any(running_footprints, footprint))) {
+			++queue.times_passed_by_edits;
+		}
 	}
 }
 
