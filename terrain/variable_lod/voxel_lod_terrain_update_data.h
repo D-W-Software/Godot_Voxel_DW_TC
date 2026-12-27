@@ -7,6 +7,7 @@
 #include "../../util/containers/fixed_array.h"
 #include "../../util/containers/std_map.h"
 #include "../../util/containers/std_unordered_map.h"
+#include "../../util/containers/std_unordered_set.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/safe_ref_count.h"
 #include "../../util/tasks/cancellation_token.h"
@@ -105,6 +106,12 @@ struct VoxelLodTerrainUpdateData {
 		std::atomic<MeshState> state;
 		std::atomic<DetailTextureState> detail_texture_state;
 
+		// Fork patch: number of the last mesh request that was sent. Written by the update task together with
+		// `MESH_UPDATE_SENT`, with `map_lock` locked for writing so the main thread always sees both.
+		uint64_t last_mesh_request = 0;
+		// Fork patch: number of the request that made the current mesh. Only used by the main thread.
+		uint64_t applied_mesh_request = 0;
+
 		// Refcount here to support multiple viewers, we can't do it on the main thread's mesh map since the
 		// streaming logic is in the update task.
 		// TODO Optimize: this could almost not need to be atomic.
@@ -152,14 +159,14 @@ struct VoxelLodTerrainUpdateData {
 	struct MeshMapState {
 		// Values in this map are expected to have stable addresses.
 		StdUnorderedMap<Vector3i, MeshBlockState> map;
-		// Locked for writing when blocks get inserted or removed from the map.
+		// Locked for writing when blocks get inserted or removed from the map, and when a mesh request is sent.
 		// If you need to lock more than one Lod, always do so in increasing order, to avoid deadlocks.
 		// IMPORTANT:
 		// - Only the update task will add and remove blocks from this map.
 		// - Threads outside the update task must never add or remove blocks to the map (even with locking),
 		//   unless the task is not running in parallel.
 		// - Threads outside the update task must always lock it, unless the update task isn't running.
-		// - The update task doesn't need to lock it, unless when adding or removing blocks.
+		// - The update task doesn't need to lock it, unless when adding or removing blocks, or sending mesh requests.
 		RWLock map_lock;
 	};
 
@@ -219,6 +226,13 @@ struct VoxelLodTerrainUpdateData {
 		// Fork patch: mesh blocks whose task was dropped for being too far from viewers. Only used by octree streaming.
 		StdVector<Vector3i> dropped_mesh_blocks;
 		BinaryMutex dropped_mesh_blocks_mutex;
+
+		// Fork patch: active mesh blocks whose update was cancelled because some of the voxels inside them are not
+		// loaded. Only used by octree streaming, in the update task.
+		StdUnorderedSet<Vector3i> cancelled_mesh_updates;
+		// Fork patch: mesh blocks that were meshed while voxels around them were not loaded, so their border can
+		// be wrong until they are updated again. Only used by octree streaming, in the update task.
+		StdUnorderedSet<Vector3i> mesh_blocks_missing_neighbors;
 
 		// Deferred outputs to main thread. Should only be read once the task is finished, so no need to lock.
 		// TODO These output actions are not particularly serialized, that might cause issues (havent so far).
@@ -352,6 +366,17 @@ struct VoxelLodTerrainUpdateData {
 		// Areas where generated stuff has changed. Similar to an edit, but non-destructive.
 		StdVector<Box3i> changed_generated_areas;
 		BinaryMutex changed_generated_areas_mutex;
+
+		// Fork patch: bounds of the terrain when the update task last processed blocks, to detect when they change
+		Box3i last_bounds_in_voxels;
+
+		// Fork patch: number of the last mesh request of the terrain, see `MeshBlockTask::request_number`. Never reset,
+		// so results of blocks that were removed and added again are older too.
+		uint64_t last_mesh_request = 0;
+		// Fork patch: value of `last_mesh_request` when all mesh blocks were last removed. Results of requests up to
+		// this one are ignored, because their mesh can have another size than the blocks that are at their position
+		// now.
+		uint64_t last_removed_mesh_request = 0;
 
 		Stats stats;
 	};

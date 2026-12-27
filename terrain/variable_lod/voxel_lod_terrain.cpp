@@ -103,14 +103,12 @@ void VoxelLodTerrain::ApplyMeshUpdateTask::run(TimeSpreadTaskContext &ctx) {
 		return;
 	}
 
-	StdUnorderedMap<Vector3i, RefCount> &queued_tasks_in_lod = self->_queued_main_thread_mesh_updates[data.lod];
+	StdUnorderedMap<Vector3i, uint64_t> &queued_tasks_in_lod = self->_queued_main_thread_mesh_updates[data.lod];
 	auto it = queued_tasks_in_lod.find(data.position);
 	if (it != queued_tasks_in_lod.end()) {
-		RefCount &count = it->second;
-		count.remove();
-		if (count.get() > 0) {
-			// This is not the only main thread task queued for this block.
-			// Cancel it to avoid buildup.
+		if (it->second > data.request_number) {
+			// Fork patch: a newer result is queued for this block.
+			// Cancel this one to avoid buildup.
 			return;
 		}
 		queued_tasks_in_lod.erase(it);
@@ -138,7 +136,9 @@ VoxelLodTerrain::VoxelLodTerrain() {
 	set_process_callback(_process_callback);
 
 	// Infinite by default
-	_data->set_bounds(Box3i::from_center_extents(Vector3i(), Vector3iUtil::create(constants::MAX_VOLUME_EXTENT)));
+	_unrounded_voxel_bounds =
+			Box3i::from_center_extents(Vector3i(), Vector3iUtil::create(constants::MAX_VOLUME_EXTENT));
+	_data->set_bounds(_unrounded_voxel_bounds);
 
 	// Mesh updates are spread over frames by scheduling them in a task runner of VoxelEngine,
 	// but instead of using a reception buffer we use a callback,
@@ -157,10 +157,11 @@ VoxelLodTerrain::VoxelLodTerrain() {
 		// This is for cases where creating the mesh is slower than the speed at which it is generated,
 		// which can cause a buildup that never seems to stop.
 		// This is at the expense of holes appearing until all tasks are done.
-		StdUnorderedMap<Vector3i, RefCount> &queued_tasks_in_lod = self->_queued_main_thread_mesh_updates[ob.lod];
-		auto p = queued_tasks_in_lod.insert({ ob.position, RefCount(1) });
+		StdUnorderedMap<Vector3i, uint64_t> &queued_tasks_in_lod = self->_queued_main_thread_mesh_updates[ob.lod];
+		auto p = queued_tasks_in_lod.insert({ ob.position, ob.request_number });
 		if (!p.second) {
-			p.first->second.add();
+			// Fork patch: tasks can finish in any order
+			p.first->second = math::max(p.first->second, ob.request_number);
 		}
 	};
 	callbacks.data_output_callback = [](void *cb_data, VoxelEngine::BlockDataOutput &ob) {
@@ -491,7 +492,7 @@ void VoxelLodTerrain::set_mesh_block_size(unsigned int mesh_block_size) {
 #endif
 
 	// Update voxel bounds because block size change can affect octree size
-	set_voxel_bounds(_data->get_bounds());
+	update_voxel_bounds();
 }
 
 void VoxelLodTerrain::set_full_load_mode_enabled(bool enabled) {
@@ -703,23 +704,44 @@ void VoxelLodTerrain::stop_updater() {
 
 	_update_data->wait_for_end_of_task();
 
+	const bool is_clipbox =
+			_update_data->settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_CLIPBOX;
+
 	for (unsigned int i = 0; i < _update_data->state.lods.size(); ++i) {
 		VoxelLodTerrainUpdateData::Lod &lod = _update_data->state.lods[i];
 
-		for (VoxelLodTerrainUpdateData::MeshToUpdate &mtu : lod.mesh_blocks_pending_update) {
-			if (mtu.cancellation_token.is_valid()) {
-				mtu.cancellation_token.cancel();
-			}
-		}
+		// Fork patch: fill the list again with blocks whose mesh was requested, including those whose task was
+		// invalidated above, because nothing else would request them. Blocks in `MESH_UPDATE_NOT_SENT` state are
+		// expected to be in the list, and `remesh_all_blocks` does not request meshes of blocks that are not active.
 		lod.mesh_blocks_pending_update.clear();
 
 		for (auto it = lod.mesh_map_state.map.begin(); it != lod.mesh_map_state.map.end(); ++it) {
 			VoxelLodTerrainUpdateData::MeshBlockState &mesh_block = it->second;
-			if (mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_SENT) {
-				mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
-			}
 			// We cleared the list so we may clear this index
 			mesh_block.update_list_index = -1;
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+			// Invalidated tasks will not provide it, and the one of an old mesh doesn't match the next mesh
+			mesh_block.detail_texture_state = VoxelLodTerrainUpdateData::DETAIL_TEXTURE_IDLE;
+#endif
+			bool needs_request = mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_SENT ||
+					mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
+
+			if (!needs_request && is_clipbox) {
+				// The first mesh can have been requested in other states too, for example if voxels changed since.
+				// With clipbox streaming, the block doesn't become active without it, so it would never be requested.
+				// If voxels are still loading, the update task will wait for them.
+				needs_request = (mesh_block.mesh_viewers.get() > 0 && !mesh_block.visual_loaded) ||
+						(mesh_block.collision_viewers.get() > 0 && !mesh_block.collision_loaded);
+			}
+
+			if (needs_request) {
+				mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
+				mesh_block.update_list_index = lod.mesh_blocks_pending_update.size();
+				lod.mesh_blocks_pending_update.push_back(
+						VoxelLodTerrainUpdateData::MeshToUpdate{
+								it->first, mesh_block.cancellation_token, mesh_block.mesh_viewers.get() > 0 }
+				);
+			}
 		}
 	}
 }
@@ -855,6 +877,21 @@ void VoxelLodTerrain::_set_lod_count(int p_lod_count) {
 	_update_data->wait_for_end_of_task();
 
 	_data->set_lod_count(p_lod_count);
+
+	// Fork patch: the size of the largest blocks changed
+	update_voxel_bounds();
+
+	// Fork patch: forget blocks that are loading, and ignore the results of their tasks. Otherwise viewers would be
+	// counted twice in blocks they request again, and blocks of LODs that no longer exist would never finish loading.
+	// Blocks waiting to be saved are kept, because the stream might not have them yet.
+	StreamingDependency::reset(_streaming_dependency, get_stream(), get_generator());
+	for (unsigned int i = 0; i < _update_data->state.lods.size(); ++i) {
+		VoxelLodTerrainUpdateData::Lod &lod = _update_data->state.lods[i];
+		lod.loading_blocks.clear();
+		lod.dropped_loading_blocks.clear();
+		lod.quick_reloading_blocks.clear();
+	}
+
 	_update_data->state.octree_streaming.force_update_octrees_next_update = true;
 
 	LodOctree::NoDestroyAction nda;
@@ -871,6 +908,36 @@ void VoxelLodTerrain::_set_lod_count(int p_lod_count) {
 
 	// Not entirely required, but changing LOD count at runtime is rarely needed
 	reset_maps();
+
+	// Fork patch: with full load mode, nothing else would load the saved blocks again. Same condition as in
+	// `_on_stream_params_changed`.
+	Ref<VoxelStream> stream = get_stream();
+	Ref<VoxelGenerator> generator = get_generator();
+	if ((stream.is_valid() && stream->is_runnable()) || (generator.is_valid() && generator->is_runnable())) {
+		if (is_full_load_mode_enabled()) {
+			restore_saving_blocks();
+		}
+		start_streamer();
+	}
+}
+
+// Fork patch: puts blocks back into the map if the stream might not have their last version, because their save is in
+// progress or failed. Blocks that are loaded don't replace them, so it must be done before loading all blocks, which
+// can run before the saves.
+void VoxelLodTerrain::restore_saving_blocks() {
+	const unsigned int lod_count = get_lod_count();
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		VoxelLodTerrainUpdateData::Lod &lod = _update_data->state.lods[lod_index];
+		MutexLock mlock(lod.unloaded_saving_blocks_mutex);
+		for (auto it = lod.unloaded_saving_blocks.begin(); it != lod.unloaded_saving_blocks.end(); ++it) {
+			// A copy, so the version being saved doesn't get altered by upcoming modifications
+			std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
+			it->second.voxels->copy_to(*voxels, true);
+			VoxelDataBlock block(voxels, lod_index);
+			block.set_edited(true);
+			_data->try_set_block(it->first, block);
+		}
+	}
 }
 
 void VoxelLodTerrain::on_format_changed() {
@@ -886,6 +953,9 @@ void VoxelLodTerrain::reset_maps() {
 	_update_data->wait_for_end_of_task();
 
 	_data->reset_maps();
+
+	// No need to care about refcounts, we drop everything anyways. Will pair it back on next process.
+	_update_data->state.clipbox_streaming.paired_viewers.clear();
 
 	// Fork patch: forget edits which were not processed yet. The next update would look for their blocks.
 	{
@@ -933,10 +1003,14 @@ void VoxelLodTerrain::reset_mesh_maps() {
 		}
 
 		lod.mesh_map_state.map.clear();
+		// Fork patch: the list must not have blocks that no longer exist
+		lod.mesh_blocks_pending_update.clear();
 		{
 			MutexLock mlock(lod.dropped_mesh_blocks_mutex);
 			lod.dropped_mesh_blocks.clear();
 		}
+		lod.cancelled_mesh_updates.clear();
+		lod.mesh_blocks_missing_neighbors.clear();
 
 		// Clear temporal lists
 		lod.mesh_blocks_to_activate_visuals.clear();
@@ -948,6 +1022,9 @@ void VoxelLodTerrain::reset_mesh_maps() {
 
 		_deferred_collision_updates_per_lod[lod_index].clear();
 	}
+
+	// Fork patch: tasks can still be running, or their results can be waiting
+	state.last_removed_mesh_request = state.last_mesh_request;
 
 	// Reset LOD octrees
 	LodOctree::NoDestroyAction nda;
@@ -962,8 +1039,11 @@ void VoxelLodTerrain::reset_mesh_maps() {
 	// Reset previous state caches to force rebuilding the view area
 	state.octree_streaming.last_octree_region_box = Box3i();
 	state.octree_streaming.lod_octrees.clear();
-	// No need to care about refcounts, we drop everything anyways. Will pair it back on next process.
-	state.clipbox_streaming.paired_viewers.clear();
+	// Fork patch: viewers remain paired, because voxels remain loaded and count their viewers. Only forget their
+	// meshes, so these are requested again on next process.
+	for (VoxelLodTerrainUpdateData::PairedViewer &paired_viewer : state.clipbox_streaming.paired_viewers) {
+		fill(paired_viewer.state.mesh_box_per_lod, Box3i());
+	}
 	state.clipbox_streaming.loaded_data_blocks.clear();
 	state.clipbox_streaming.loaded_mesh_blocks.clear();
 }
@@ -1822,6 +1902,17 @@ inline void set_block_collision_shape(
 	block.deferred_collider_data.reset();
 }
 
+// Fork patch: tells if a block already has the mesh of a newer request
+bool VoxelLodTerrain::is_mesh_result_outdated(const VoxelEngine::BlockMeshOutput &ob) const {
+	if (ob.type == VoxelEngine::BlockMeshOutput::TYPE_DROPPED) {
+		return false;
+	}
+	VoxelLodTerrainUpdateData::MeshMapState &mesh_map_state = _update_data->state.lods[ob.lod].mesh_map_state;
+	RWLockRead rlock(mesh_map_state.map_lock);
+	const auto it = mesh_map_state.map.find(ob.position);
+	return it != mesh_map_state.map.end() && ob.request_number < it->second.applied_mesh_request;
+}
+
 void VoxelLodTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 	// The following is done on the main thread because Godot doesn't really support everything done here.
 	// Building meshes can be done in the threaded task when using Vulkan, but not OpenGL.
@@ -1846,6 +1937,25 @@ void VoxelLodTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 	// There is a slim chance for some updates to come up just after setting the mesher to null. Avoids a crash.
 	if (_mesher.is_null()) {
 		++_stats.dropped_block_meshs;
+		return;
+	}
+	if (ob.request_number <= update_data.state.last_removed_mesh_request) {
+		// Fork patch: the block it was made for was removed, even if there is another one at this position
+		++_stats.dropped_block_meshs;
+		return;
+	}
+	if (is_mesh_result_outdated(ob)) {
+		// Fork patch: tasks can finish in any order, so don't replace the mesh with an older one
+		++_stats.dropped_block_meshs;
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+		// The newer request didn't make detail textures if this one was already doing it
+		if (ob.detail_textures != nullptr && ob.detail_textures->valid) {
+			VoxelMeshBlockVLT *block = _mesh_maps_per_lod[ob.lod].get_block(ob.position);
+			if (block != nullptr && block->has_mesh()) {
+				apply_detail_texture_update_to_block(*block, *ob.detail_textures, ob.lod);
+			}
+		}
+#endif
 		return;
 	}
 
@@ -1886,13 +1996,21 @@ void VoxelLodTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 
 		VoxelLodTerrainUpdateData::MeshBlockState &mesh_block_state = mesh_block_state_it->second;
 
+		mesh_block_state.applied_mesh_request = ob.request_number;
+
 		transition_mask = mesh_block_state.transition_mask;
 
 		// The update task could be running at the same time, so we need to do this atomically.
 		// The state can become "up to date" only if no other unsent update was pending.
-		VoxelLodTerrainUpdateData::MeshState expected = VoxelLodTerrainUpdateData::MESH_UPDATE_SENT;
-		// TODO We need to separate visuals from collider
-		mesh_block_state.state.compare_exchange_strong(expected, VoxelLodTerrainUpdateData::MESH_UP_TO_DATE);
+		// Fork patch: nor if a newer request was sent. This result is still applied, otherwise a block that is edited
+		// all the time might never be updated. If the block is not active, any result is enough, otherwise such edits
+		// would prevent octrees from showing it. The newer result will still replace this one.
+		if (ob.request_number == mesh_block_state.last_mesh_request ||
+			!(mesh_block_state.visual_active || mesh_block_state.collision_active)) {
+			VoxelLodTerrainUpdateData::MeshState expected = VoxelLodTerrainUpdateData::MESH_UPDATE_SENT;
+			// TODO We need to separate visuals from collider
+			mesh_block_state.state.compare_exchange_strong(expected, VoxelLodTerrainUpdateData::MESH_UP_TO_DATE);
+		}
 		visual_active = mesh_block_state.visual_active;
 		collision_active = mesh_block_state.collision_active;
 
@@ -2703,7 +2821,9 @@ bool VoxelLodTerrain::is_area_meshed(const Box3i &box_in_voxels, unsigned int lo
 			return false;
 		}
 		const VoxelLodTerrainUpdateData::MeshBlockState &block = it->second;
-		return block.state == VoxelLodTerrainUpdateData::MESH_UP_TO_DATE;
+		// Fork patch: the state can also come from an older request, if the block was not active
+		return block.state == VoxelLodTerrainUpdateData::MESH_UP_TO_DATE &&
+				block.applied_mesh_request == block.last_mesh_request;
 	});
 }
 
@@ -2730,14 +2850,19 @@ void VoxelLodTerrain::set_streaming_system(StreamingSystem v) {
 }
 
 void VoxelLodTerrain::set_voxel_bounds(Box3i p_box) {
-	_update_data->wait_for_end_of_task();
-	Box3i bounds_in_voxels =
+	_unrounded_voxel_bounds =
 			p_box.clipped(Box3i::from_center_extents(Vector3i(), Vector3iUtil::create(constants::MAX_VOLUME_EXTENT)));
+	update_voxel_bounds();
+	update_configuration_warnings();
+}
+
+void VoxelLodTerrain::update_voxel_bounds() {
+	_update_data->wait_for_end_of_task();
+	Box3i bounds_in_voxels = _unrounded_voxel_bounds;
 
 	const int octree_size = get_mesh_block_size() << (get_lod_count() - 1);
 
 	// Clamp smallest size
-	// TODO If mesh block size is set AFTER bounds, this will break when small bounds are used...
 	bounds_in_voxels.size = math::max(bounds_in_voxels.size, Vector3iUtil::create(octree_size));
 
 	// Round to octree size
@@ -2750,8 +2875,6 @@ void VoxelLodTerrain::set_voxel_bounds(Box3i p_box) {
 	}
 	_data->set_bounds(bounds_in_voxels);
 	_update_data->state.octree_streaming.force_update_octrees_next_update = true;
-
-	update_configuration_warnings();
 }
 
 void VoxelLodTerrain::set_collision_update_delay(int delay_msec) {

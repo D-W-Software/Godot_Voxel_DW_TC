@@ -301,7 +301,7 @@ public:
 			StdVector<Vector3i> &out_missing
 	) const;
 
-	// Gets missing blocks out of the given area in block coordinates.
+	// Gets missing blocks out of the given area, in block coordinates of the LOD.
 	// If the area intersects the outside of the bounds, it will be clipped.
 	void get_missing_blocks(Box3i p_blocks_box, unsigned int lod_index, StdVector<Vector3i> &out_missing) const;
 
@@ -337,6 +337,10 @@ public:
 	////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	// Reference-counted API (LOD0 only)
 	// Data blocks have a reference count that can be optionally used.
+
+	// Fork patch: boxes are in block coordinates of the LOD and are not clipped, so callers must clip them to the
+	// bounds. Clipping here would use the current bounds, so if they changed, blocks viewed before would never be
+	// unviewed.
 
 	// Increases the reference count of loaded blocks in the area.
 	// Returns positions where blocks were loaded, and where they were missing.

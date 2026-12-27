@@ -304,6 +304,7 @@ private:
 	void apply_quick_reloading_blocks();
 	void apply_main_thread_update_tasks();
 
+	bool is_mesh_result_outdated(const VoxelEngine::BlockMeshOutput &ob) const;
 	void apply_mesh_update(VoxelEngine::BlockMeshOutput &ob);
 	void apply_data_block_response(VoxelEngine::BlockDataOutput &ob);
 
@@ -325,6 +326,8 @@ private:
 	void reset_mesh_maps();
 
 	void _set_lod_count(int p_lod_count);
+	void update_voxel_bounds();
+	void restore_saving_blocks();
 	void set_mesh_block_visual_active(VoxelMeshBlockVLT &block, bool active, bool with_fading, unsigned int lod_index);
 
 	void _on_stream_params_changed();
@@ -429,6 +432,8 @@ private:
 	// Data stored with a shared pointer so it can be sent to asynchronous tasks
 	bool _threaded_update_enabled = false;
 	std::shared_ptr<VoxelData> _data;
+	// Fork patch: bounds before they are rounded, because that depends on properties that can change later
+	Box3i _unrounded_voxel_bounds;
 	std::shared_ptr<VoxelLodTerrainUpdateData> _update_data;
 	std::shared_ptr<StreamingDependency> _streaming_dependency;
 	std::shared_ptr<MeshingDependency> _meshing_dependency;
@@ -441,7 +446,8 @@ private:
 		VoxelEngine::BlockMeshOutput data;
 	};
 
-	FixedArray<StdUnorderedMap<Vector3i, RefCount>, constants::MAX_LOD> _queued_main_thread_mesh_updates;
+	// Fork patch: number of the newest request among queued results of each block
+	FixedArray<StdUnorderedMap<Vector3i, uint64_t>, constants::MAX_LOD> _queued_main_thread_mesh_updates;
 
 #ifdef TOOLS_ENABLED
 	bool _debug_draw_enabled = false;

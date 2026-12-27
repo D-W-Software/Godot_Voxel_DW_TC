@@ -126,6 +126,7 @@ func _run() -> void:
 			_terrain.voxel_bounds = AABB(Vector3(), Vector3(64, 128, 64)), true)
 		await _test_slow_full_load(system, name + ", slow full load")
 	await _test_edit_while_meshing(VoxelLodTerrain.STREAMING_SYSTEM_CLIPBOX, "clipbox, edit while meshes load")
+	await _test_edit_while_meshing(VoxelLodTerrain.STREAMING_SYSTEM_LEGACY_OCTREE, "octree, edit while meshes load")
 	print("LOD RESET AFTER EDIT ", "FAILED" if _failed else "OK")
 	quit(1 if _failed else 0)
 
@@ -182,7 +183,7 @@ func _test_slow_full_load(system: int, what: String) -> void:
 
 
 ## A mesh block only replaces the one of the parent LOD once its siblings have a mesh too. It must still show edits done
-## before that.
+## before that, also when the mesh that was requested before the edit arrives last.
 func _test_edit_while_meshing(system: int, what: String) -> void:
 	if not _begin_case(what):
 		return
@@ -204,11 +205,19 @@ func _test_edit_while_meshing(system: int, what: String) -> void:
 		var origin := Vector3i(i % 4, (i / 4) % 4, i / 16) * BLOCK + Vector3i(4, 10, 4)
 		edits.append(origin)
 		_edit(origin)
-	for i in FRAMES_WHILE_LOADING:
-		await process_frame
-	_check(_count_meshed_blocks() < 4 * 4 * 4, what + ": a mesh is still missing")
+	if system == VoxelLodTerrain.STREAMING_SYSTEM_LEGACY_OCTREE:
+		# The missing mesh is requested again, and the generator does not hold that one back
+		await _wait_until(func() -> bool: return edits.all(_is_solid), what + ": all edits are meshed at first")
+	else:
+		for i in FRAMES_WHILE_LOADING:
+			await process_frame
+		_check(_count_meshed_blocks() < 4 * 4 * 4, what + ": a mesh is still missing")
+	_check(VoxelEngine.get_stats().tasks.meshing > 0, what + ": the first mesh of a block is still on its way")
 	gate.open()
 
+	await _wait_until(func() -> bool:
+		var tasks: Dictionary = VoxelEngine.get_stats().tasks
+		return tasks.meshing == 0 and tasks.main_thread == 0, what + ": all meshes arrived")
 	await _wait_until(func() -> bool: return edits.all(_is_solid), what + ": all edits are meshed")
 	await _free_terrain()
 

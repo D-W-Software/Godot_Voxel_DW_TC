@@ -212,6 +212,8 @@ If enabled, chunked colliders will be generated from meshes.
 
 How many LOD levels to use. This should be tuned alongside [lod_distance](VoxelLodTerrain.md#i_lod_distance): if you want to see very far, you need more LOD levels. This allows blocks to become larger the further away they are, to keep their numbers to an acceptable amount. In contrast, too few LOD levels means regions far away will have to use too many small blocks, which can affect performance.
 
+Changing this removes all blocks and loads them again, so edits that were not saved are lost. Asynchronous edits that still wait for generated blocks are dropped too. Edits that are being saved, or could not be saved, are kept. If [full_load_mode_enabled](VoxelLodTerrain.md#i_full_load_mode_enabled) is enabled and there is a stream, the terrain cannot be edited until all blocks are loaded again. It also rounds [voxel_bounds](VoxelLodTerrain.md#i_voxel_bounds) again.
+
 ### [float](https://docs.godotengine.org/en/stable/classes/class_float.html)<span id="i_lod_distance"></span> **lod_distance** = 48.0
 
 How far LOD 0 extends from the viewer. Each parent LOD will extend twice as far as their children LOD levels. When [full_load_mode_enabled](VoxelLodTerrain.md#i_full_load_mode_enabled) is disabled, this also defines how far edits are allowed.
@@ -302,7 +304,11 @@ If your terrain size is finite (like an island or planet) and you want to keep i
 
 Bounds within which volume data can exist (loaded or not), in voxels. By default, it is pseudo-infinite. If you make a planet, island or some sort of arena, you may want to choose a finite size.
 
-Note, because this volume uses chunks with LOD, these bounds will snap to the closest chunk boundary.
+Note, because this volume uses chunks with LOD, these bounds are rounded outwards to multiples of the largest mesh block, which spans `mesh_block_size * 2^(lod_count - 1)` voxels. They are at least as big as one of these blocks. Reading this property returns the rounded bounds.
+
+If [lod_count](VoxelLodTerrain.md#i_lod_count) or [mesh_block_size](VoxelLodTerrain.md#i_mesh_block_size) change later, the bounds you set are rounded again. They can become larger if the LOD count is raised, and return to their previous size if it is lowered. Scenes store the rounded bounds, so bounds that became larger stay so after the scene is saved and loaded.
+
+If the bounds change while the terrain is running, blocks outside the new bounds are unloaded. Their edits are saved if there is a stream, otherwise they are lost. When [full_load_mode_enabled](VoxelLodTerrain.md#i_full_load_mode_enabled) is enabled, voxels outside remain loaded, only their meshes are removed.
 
 ## Method Descriptions
 
