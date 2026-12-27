@@ -199,6 +199,8 @@ struct VoxelLodTerrainUpdateData {
 		// Fork patch: also keep it locked between checking if voxels are loaded and changing `loading_blocks`, because
 		// the main thread moves blocks from here to the map of voxels while the update task runs.
 		// To avoid deadlocks, lock it before the locks of `VoxelData` and the other mutexes of streaming, never after.
+		// The update task holds it while it waits for the spatial lock of `VoxelData`, which a large asynchronous edit
+		// (such as `do_sphere_async`) keeps until it ends. The main thread then waits as long to apply a loaded block.
 		BinaryMutex loading_blocks_mutex;
 		// Fork patch: blocks still in `loading_blocks` although their task was dropped for being too far from viewers.
 		// Only used by octree streaming. Protected by `loading_blocks_mutex`.
