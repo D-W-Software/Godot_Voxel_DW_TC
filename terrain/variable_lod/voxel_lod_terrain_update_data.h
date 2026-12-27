@@ -280,6 +280,8 @@ struct VoxelLodTerrainUpdateData {
 		// TODO Optimization: could be replaced with a grid data structure
 		StdMap<Vector3i, OctreeItem> lod_octrees;
 		Box3i last_octree_region_box;
+		// Fork patch: box in which voxels of the last LOD remained loaded in the last update, in blocks of voxels
+		Box3i last_lod_data_box;
 		Vector3i local_viewer_pos_previous_octree_update;
 
 		// Tells if there were nodes that needed to split or merge but could not due to pending dependencies.

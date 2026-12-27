@@ -957,6 +957,13 @@ void VoxelLodTerrain::reset_maps() {
 	// No need to care about refcounts, we drop everything anyways. Will pair it back on next process.
 	_update_data->state.clipbox_streaming.paired_viewers.clear();
 
+	// Fork patch: same with octree streaming. Not in `reset_mesh_maps`, because voxels remain loaded there. If the
+	// viewer moves in the same frame, those that are no longer needed must be unloaded.
+	for (VoxelLodTerrainUpdateData::Lod &lod : _update_data->state.lods) {
+		lod.last_view_distance_data_blocks = 0;
+	}
+	_update_data->state.octree_streaming.last_lod_data_box = Box3i();
+
 	// Fork patch: forget edits which were not processed yet. The next update would look for their blocks.
 	{
 		VoxelLodTerrainUpdateData::EditNotificationInputs &edits = _update_data->state.edit_notifications;
@@ -996,7 +1003,6 @@ void VoxelLodTerrain::reset_mesh_maps() {
 		if (lod_index < lod_count) {
 			mesh_map.clear();
 			// Reset view distance cache so blocks will be re-entered due to the difference
-			lod.last_view_distance_data_blocks = 0;
 			lod.last_view_distance_mesh_blocks = 0;
 		} else {
 			mesh_map.clear();
