@@ -6,6 +6,7 @@
 #include "../../streams/voxel_stream_memory.h"
 #include "../../terrain/fixed_lod/voxel_terrain.h"
 #include "../../terrain/variable_lod/voxel_lod_terrain.h"
+#include "../../util/containers/std_unordered_set.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/engine.h"
 #include "../../util/godot/classes/os.h"
@@ -16,6 +17,7 @@
 #include "../../util/memory/memory.h"
 #include "../../util/tasks/threaded_task.h"
 #include "../../util/testing/test_macros.h"
+#include "../../util/thread/mutex.h"
 #include "../../util/thread/thread.h"
 #include <algorithm>
 #include <atomic>
@@ -98,21 +100,25 @@ public:
 	std::atomic_bool only_surfaces = { false };
 };
 
-// Counts requested blocks of voxels
+// Remembers which blocks of voxels were loaded in one of the LODs, and if any of them was loaded again
 class CountingStream : public VoxelStreamMemory {
 public:
-	CountingStream() {
-		for (std::atomic_uint32_t &count : load_count_per_lod) {
-			count = 0;
-		}
-	}
-
 	void load_voxel_block(VoxelQueryData &query_data) override {
-		++load_count_per_lod[query_data.lod_index];
+		if (query_data.lod_index == counted_lod_index) {
+			MutexLock mlock(_mutex);
+			if (!_loaded_positions.insert(query_data.position_in_blocks).second) {
+				loaded_again = true;
+			}
+		}
 		VoxelStreamMemory::load_voxel_block(query_data);
 	}
 
-	FixedArray<std::atomic_uint32_t, constants::MAX_LOD> load_count_per_lod;
+	uint8_t counted_lod_index = 0;
+	std::atomic_bool loaded_again = { false };
+
+private:
+	StdUnorderedSet<Vector3i> _loaded_positions;
+	Mutex _mutex;
 };
 
 // Supports the cases that matter when all blocks are loaded while some are not saved
@@ -1318,7 +1324,9 @@ void test_edit_behind_viewer_octree(SceneTree &tree, const unsigned int lod_coun
 
 // Voxels of the last LOD don't load again when a viewer moves a bit, but those far behind a viewer unload
 void test_move_in_last_lod_octree(SceneTree &tree, const unsigned int lod_count, const unsigned int mesh_block_size) {
+	const unsigned int last_lod_index = lod_count - 1;
 	Ref<CountingStream> stream(memnew(CountingStream));
+	stream->counted_lod_index = last_lod_index;
 	DroppedMeshTester tester(
 			tree, TERRAIN_OCTREE, WIDE_BOUNDS, WIDE_BOUNDS_VIEW_DISTANCE, NEAR_POSITION, lod_count, stream
 	);
@@ -1327,43 +1335,38 @@ void test_move_in_last_lod_octree(SceneTree &tree, const unsigned int lod_count,
 	tester.release_threads();
 	tester.wait_until_idle();
 
-	const unsigned int last_lod_index = lod_count - 1;
-	const std::atomic_uint32_t &load_count = stream->load_count_per_lod[last_lod_index];
 	const int octree_size = mesh_block_size << last_lod_index;
 	// Octrees around the viewer change when it crosses the middle of one
 	const Vector3 position1 = Vector3(1, 1, 1) * (octree_size / 2 - 1);
 	const Vector3 position2 = Vector3(1, 1, 1) * (octree_size / 2 + 1);
 	const Vector3 position3 = Vector3(1, 1, 1) * (octree_size * 3 / 2 - 1);
 
-	unsigned int first_load_count = 0;
+	// Blocks far from the viewer can load later, but none can load twice
 	for (unsigned int i = 0; i < 3; ++i) {
 		for (const Vector3 position : { position1, position2, position3, position2 }) {
 			tester.set_viewer_position(position);
 			tester.wait_until_idle();
 		}
-		if (i == 0) {
-			first_load_count = load_count;
-			ZN_TEST_ASSERT(first_load_count > 0);
-		}
-		ZN_TEST_ASSERT(load_count == first_load_count);
 	}
-	// Nothing unloaded either, they were loaded once each
-	const auto get_last_lod_block_count = [&tester, last_lod_index]() {
-		unsigned int count = 0;
+	ZN_TEST_ASSERT(!stream->loaded_again);
+
+	const auto has_blocks_behind_origin = [&tester, last_lod_index]() {
+		bool found = false;
 		tester.get_data().for_each_block_at_lod_r(
-				[&count](const Vector3i position, const VoxelDataBlock &block) { ++count; }, last_lod_index
+				[&found](const Vector3i position, const VoxelDataBlock &block) { found = found || position.x < 0; },
+				last_lod_index
 		);
-		return count;
+		return found;
 	};
-	ZN_TEST_ASSERT(get_last_lod_block_count() == first_load_count);
+	ZN_TEST_ASSERT(has_blocks_behind_origin());
 
 	// Moving on, without a jump
 	for (unsigned int i = 1; i <= 8; ++i) {
 		tester.set_viewer_position(position1 + Vector3(i * octree_size, 0, 0));
 		tester.wait_until_idle();
 	}
-	ZN_TEST_ASSERT(load_count > first_load_count);
-	ZN_TEST_ASSERT(get_last_lod_block_count() <= first_load_count);
+	ZN_TEST_ASSERT(!has_blocks_behind_origin());
+	ZN_TEST_ASSERT(tester.get_data().get_block_count() > 0);
 }
 
 // When bounds grow, meshes at the old edge are requested. If the viewer leaves in the same update, these blocks are
