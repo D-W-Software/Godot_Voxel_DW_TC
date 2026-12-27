@@ -165,6 +165,24 @@ public:
 		_terrain->remesh_all_blocks();
 	}
 
+	void change_mesher() {
+		mesher = Ref<CountingMesher>(memnew(CountingMesher));
+		_terrain->set_mesher(mesher);
+	}
+
+	// Also removes all blocks
+	void change_generator() {
+		generator = Ref<CountingGenerator>(memnew(CountingGenerator));
+		_terrain->set_generator(generator);
+	}
+
+	// Only for `VoxelLodTerrain`. Affects a single block per LOD.
+	void edit_block(const Vector3i position) {
+		ZN_TEST_ASSERT(_lod_terrain != nullptr);
+		const Vector3i center = position * BLOCK_SIZE + Vector3iUtil::create(BLOCK_SIZE / 2);
+		_lod_terrain->post_edit_area(Box3i(center, Vector3i(1, 1, 1)), true);
+	}
+
 	unsigned int get_block_count() const {
 		return Vector3iUtil::get_volume_u64(_bounds_in_blocks.size);
 	}
@@ -329,6 +347,52 @@ void test_reload(SceneTree &tree, const TerrainType type) {
 	ZN_TEST_ASSERT(tester.is_meshed());
 }
 
+void test_mesher_change(SceneTree &tree, const TerrainType type, const unsigned int lod_count) {
+	DroppedMeshTester tester(tree, type, BOUNDS_IN_BLOCKS, 512, NEAR_POSITION, lod_count);
+	const unsigned int lod0_block_count = tester.get_block_count();
+	const Vector3i edited_block(1, 1, 1);
+
+	// Change it while waiting for the first meshes, so blocks are not visible yet
+	tester.process_terrain();
+	tester.process_terrain();
+	ZN_TEST_ASSERT(VoxelEngine::get_singleton().get_stats().meshing_tasks >= int(lod0_block_count));
+	Ref<CountingMesher> old_mesher = tester.mesher;
+	tester.change_mesher();
+	tester.run_tasks();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(old_mesher->count == 0);
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		ZN_TEST_ASSERT(tester.is_meshed(lod_index));
+	}
+
+	unsigned int mesh_count = tester.mesher->count;
+	tester.edit_block(edited_block);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_meshed());
+	ZN_TEST_ASSERT(tester.mesher->count == mesh_count + 1);
+
+	// Change it while visible blocks are updated
+	tester.block_threads();
+	tester.remesh_all_blocks();
+	tester.process_terrain();
+	old_mesher = tester.mesher;
+	mesh_count = old_mesher->count;
+	tester.change_mesher();
+	// Before the new requests are sent
+	tester.edit_block(edited_block);
+	tester.run_tasks();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(old_mesher->count == mesh_count);
+	ZN_TEST_ASSERT(tester.is_meshed());
+	// Each visible block was updated, once
+	ZN_TEST_ASSERT(tester.mesher->count == lod0_block_count);
+
+	tester.edit_block(edited_block);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_meshed());
+	ZN_TEST_ASSERT(tester.mesher->count == lod0_block_count + 1);
+}
+
 } // namespace
 
 void test_dropped_mesh_tasks_viewer_in_first_frame_fixed_lod() {
@@ -381,6 +445,47 @@ void test_dropped_mesh_tasks_reload() {
 	test_reload(*tree, TERRAIN_FIXED_LOD);
 	test_reload(*tree, TERRAIN_OCTREE);
 	test_reload(*tree, TERRAIN_CLIPBOX);
+}
+
+// Changing the mesher drops the tasks of the previous one
+void test_dropped_mesh_tasks_mesher_change_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_mesher_change(*tree, TERRAIN_OCTREE, 1);
+	}
+}
+
+void test_dropped_mesh_tasks_mesher_change_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_mesher_change(*tree, TERRAIN_CLIPBOX, 1);
+	}
+}
+
+// With 2 LODs, blocks of LOD 0 are not active until all of them have a mesh
+void test_dropped_mesh_tasks_mesher_change_clipbox_lods() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_mesher_change(*tree, TERRAIN_CLIPBOX, 2);
+	}
+}
+
+// Changing the generator removes all blocks, so those that waited for a mesh must be forgotten. If that goes wrong,
+// errors are printed, which makes the test run fail.
+void test_dropped_mesh_tasks_generator_change() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (const TerrainType type : { TERRAIN_OCTREE, TERRAIN_CLIPBOX }) {
+		DroppedMeshTester tester(*tree, type, BOUNDS_IN_BLOCKS, VIEW_DISTANCE, NEAR_POSITION);
+		tester.process_terrain();
+		tester.process_terrain();
+		tester.change_generator();
+		tester.run_tasks();
+		tester.wait_until_idle();
+		ZN_TEST_ASSERT(tester.is_meshed());
+	}
 }
 
 // With a small view distance, corners of the loaded area are further than the distance where tasks used to be dropped

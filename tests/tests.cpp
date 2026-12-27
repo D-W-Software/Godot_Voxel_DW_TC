@@ -147,6 +147,10 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_dropped_mesh_tasks_viewer_comes_back_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_viewer_comes_back_clipbox);
 	VOXEL_TEST(test_dropped_mesh_tasks_reload);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesher_change_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesher_change_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesher_change_clipbox_lods);
+	VOXEL_TEST(test_dropped_mesh_tasks_generator_change);
 	VOXEL_TEST(test_dropped_mesh_tasks_small_view_distance);
 	VOXEL_TEST(test_dropped_mesh_tasks_far_lod_block);
 	VOXEL_TEST(test_dropped_mesh_tasks_far_parent_lod_clipbox);

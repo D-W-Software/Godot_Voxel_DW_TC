@@ -706,20 +706,30 @@ void VoxelLodTerrain::stop_updater() {
 	for (unsigned int i = 0; i < _update_data->state.lods.size(); ++i) {
 		VoxelLodTerrainUpdateData::Lod &lod = _update_data->state.lods[i];
 
-		for (VoxelLodTerrainUpdateData::MeshToUpdate &mtu : lod.mesh_blocks_pending_update) {
-			if (mtu.cancellation_token.is_valid()) {
-				mtu.cancellation_token.cancel();
-			}
-		}
+		// Fork patch: fill the list again with all blocks that wait for a mesh, including those whose task was
+		// invalidated above. Nothing else would request them: blocks in `MESH_UPDATE_NOT_SENT` state are expected to be
+		// in the list, and blocks waiting for their first mesh are not active, so `remesh_all_blocks` skips them.
 		lod.mesh_blocks_pending_update.clear();
 
 		for (auto it = lod.mesh_map_state.map.begin(); it != lod.mesh_map_state.map.end(); ++it) {
 			VoxelLodTerrainUpdateData::MeshBlockState &mesh_block = it->second;
-			if (mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_SENT) {
-				mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
-			}
 			// We cleared the list so we may clear this index
 			mesh_block.update_list_index = -1;
+
+			if (mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_SENT) {
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+				// The invalidated task will not request it
+				mesh_block.detail_texture_state = VoxelLodTerrainUpdateData::DETAIL_TEXTURE_IDLE;
+#endif
+				mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
+			}
+			if (mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT) {
+				mesh_block.update_list_index = lod.mesh_blocks_pending_update.size();
+				lod.mesh_blocks_pending_update.push_back(
+						VoxelLodTerrainUpdateData::MeshToUpdate{
+								it->first, mesh_block.cancellation_token, mesh_block.mesh_viewers.get() > 0 }
+				);
+			}
 		}
 	}
 }
@@ -933,6 +943,8 @@ void VoxelLodTerrain::reset_mesh_maps() {
 		}
 
 		lod.mesh_map_state.map.clear();
+		// Fork patch: the list must not have blocks that no longer exist
+		lod.mesh_blocks_pending_update.clear();
 		{
 			MutexLock mlock(lod.dropped_mesh_blocks_mutex);
 			lod.dropped_mesh_blocks.clear();
