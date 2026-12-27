@@ -1125,7 +1125,6 @@ void VoxelInstancer::update_layer_scenes(int layer_id) {
 	// This method is expected to run on a scene layer
 	VoxelInstanceLibrarySceneItem *item = Object::cast_to<VoxelInstanceLibrarySceneItem>(*item_base);
 	ERR_FAIL_COND(item == nullptr);
-	const int data_block_size_po2 = _parent_data_block_size_po2;
 
 	for (unsigned int block_index = 0; block_index < _blocks.size(); ++block_index) {
 		Block &block = *_blocks[block_index];
@@ -1133,9 +1132,8 @@ void VoxelInstancer::update_layer_scenes(int layer_id) {
 		for (unsigned int instance_index = 0; instance_index < block.scene_instances.size(); ++instance_index) {
 			SceneInstance prev_instance = block.scene_instances[instance_index];
 			ERR_CONTINUE(prev_instance.root == nullptr);
-			SceneInstance instance = create_scene_instance(
-					*item, instance_index, block_index, prev_instance.root->get_transform(), data_block_size_po2
-			);
+			SceneInstance instance =
+					create_scene_instance(*item, instance_index, block_index, prev_instance.root->get_transform());
 			ERR_CONTINUE(instance.root == nullptr);
 			block.scene_instances[instance_index] = instance;
 			// We just drop the instance without saving, because this function is supposed to occur only in editor,
@@ -1529,12 +1527,28 @@ void VoxelInstancer::remove_instances_in_sphere(const Vector3 p_center, const fl
 	pending_actions.run();
 }
 
+Vector3 VoxelInstancer::get_block_origin(const Block &block) const {
+	return Vector3i(block.grid_position * (1 << (_parent_mesh_block_size_po2 + block.lod_index)));
+}
+
+// Gets the position of the data block that `save_block` puts an instance into, in blocks at the LOD of the render
+// block. It is always inside the render block, even if the instance is not (generators can offset instances).
+Vector3i VoxelInstancer::get_data_block_position(const Block &block, const Vector3 instance_position_in_block) const {
+	if (_parent_mesh_block_size_po2 <= _parent_data_block_size_po2) {
+		return block.grid_position;
+	}
+	// The render block corresponds to 8 smaller data blocks
+	const int half_block_size = (1 << (_parent_mesh_block_size_po2 + block.lod_index)) / 2;
+	const int octant_index =
+			VoxelInstanceGenerator::get_octant_index(to_vec3f(instance_position_in_block), half_block_size);
+	return block.grid_position * 2 + Vector3i(octant_index & 1, (octant_index >> 1) & 1, (octant_index >> 2) & 1);
+}
+
 VoxelInstancer::SceneInstance VoxelInstancer::create_scene_instance(
 		const VoxelInstanceLibrarySceneItem &scene_item,
 		int instance_index,
 		unsigned int block_index,
-		Transform3D transform,
-		int data_block_size_po2
+		Transform3D transform
 ) {
 	SceneInstance instance;
 	ERR_FAIL_COND_V_MSG(
@@ -1562,7 +1576,10 @@ VoxelInstancer::SceneInstance VoxelInstancer::create_scene_instance(
 	instance.component->attach(this);
 	instance.component->set_instance_index(instance_index);
 	instance.component->set_render_block_index(block_index);
-	instance.component->set_data_block_position(math::floor_to_int(transform.origin) >> data_block_size_po2);
+	const Block &block = *_blocks[block_index];
+	instance.component->set_data_block_position(
+			get_data_block_position(block, transform.origin - get_block_origin(block))
+	);
 
 	instance.root->set_transform(transform);
 
@@ -1726,8 +1743,6 @@ void VoxelInstancer::update_multimesh_block_colliders(
 
 	ZN_PROFILE_SCOPE();
 
-	const int data_block_size_po2 = _parent_data_block_size_po2;
-
 	// Add new bodies
 	for (unsigned int instance_index = 0; instance_index < transforms.size(); ++instance_index) {
 		const Transform3D local_transform = to_transform3(transforms[instance_index]);
@@ -1753,7 +1768,6 @@ void VoxelInstancer::update_multimesh_block_colliders(
 			body->attach(this);
 			body->set_instance_index(instance_index);
 			body->set_render_block_index(block_index);
-			body->set_data_block_position(math::floor_to_int(body_transform.origin) >> data_block_size_po2);
 			body->set_collision_layer(settings.collision_layer);
 			body->set_collision_mask(settings.collision_mask);
 
@@ -1773,6 +1787,8 @@ void VoxelInstancer::update_multimesh_block_colliders(
 			block.bodies.push_back(body);
 		}
 
+		// Also when the body already exists, because it can be used for an instance that is elsewhere
+		body->set_data_block_position(get_data_block_position(block, local_transform.origin));
 		body->set_transform(body_transform);
 	}
 
@@ -1805,8 +1821,6 @@ void VoxelInstancer::update_scene_block_from_transforms(
 					)
 	);
 
-	const int data_block_size_po2 = _parent_data_block_size_po2;
-
 	// Add new instances
 	for (unsigned int instance_index = 0; instance_index < transforms.size(); ++instance_index) {
 		const Transform3D local_transform = to_transform3(transforms[instance_index]);
@@ -1819,8 +1833,7 @@ void VoxelInstancer::update_scene_block_from_transforms(
 			instance.root->set_transform(body_transform);
 
 		} else {
-			instance =
-					create_scene_instance(scene_item, instance_index, block_index, body_transform, data_block_size_po2);
+			instance = create_scene_instance(scene_item, instance_index, block_index, body_transform);
 			ERR_CONTINUE(instance.root == nullptr);
 			block.scene_instances.push_back(instance);
 		}
@@ -2991,9 +3004,7 @@ void VoxelInstancer::on_body_removed(
 			if (action.is_valid()) {
 				// TODO Optimize: This is very slow the first time, and there is overhead even after that.
 				const Transform3D ltrans = multimesh->get_instance_transform(instance_index);
-				const Vector3i block_origin_in_voxels = data_block_position
-						<< (_parent_mesh_block_size_po2 + block.lod_index);
-				const Transform3D trans(ltrans.basis, ltrans.origin + Vector3(block_origin_in_voxels));
+				const Transform3D trans(ltrans.basis, ltrans.origin + get_block_origin(block));
 				pending_actions.add(action, trans);
 			}
 		}

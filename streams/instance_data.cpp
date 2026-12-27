@@ -54,6 +54,14 @@ struct CompressedQuaternion4b {
 	}
 };
 
+inline uint16_t position_to_u16(const float position, const float norm_scale) {
+	// The format has no negative positions. The condition is also false if the position is NaN.
+	if (!(position > 0.f)) {
+		return 0;
+	}
+	return static_cast<uint16_t>(math::min(norm_scale * position, 1.f) * 0xffff);
+}
+
 bool serialize_instance_block_data(const InstanceBlockData &src, StdVector<uint8_t> &dst) {
 	const uint8_t instance_format = InstanceBlockData::FORMAT_SIMPLE_11B_V1;
 
@@ -63,7 +71,20 @@ bool serialize_instance_block_data(const InstanceBlockData &src, StdVector<uint8
 	zylann::MemoryWriter w(dst, zylann::ENDIANNESS_LITTLE_ENDIAN);
 
 	ZN_ASSERT_RETURN_V(src.position_range >= 0.f, false);
-	const float position_range = math::max(src.position_range, InstanceBlockData::POSITION_RANGE_MINIMUM);
+	float position_range = math::max(src.position_range, InstanceBlockData::POSITION_RANGE_MINIMUM);
+	// Instances can be outside of the block that spawned them. Extend the range, otherwise their position wraps around.
+	// They can also be anywhere if a scene moved. Limit the range, because it affects the precision of all instances.
+	const float max_position_range = position_range * InstanceBlockData::MAX_POSITION_RANGE_FACTOR;
+	for (const InstanceBlockData::LayerData &layer : src.layers) {
+		for (const InstanceBlockData::InstanceData &instance : layer.instances) {
+			const Vector3f &origin = instance.transform.origin;
+			for (const float position : { origin.x, origin.y, origin.z }) {
+				if (position > position_range) {
+					position_range = math::min(position, max_position_range);
+				}
+			}
+		}
+	}
 
 	w.store_8(INSTANCE_BLOCK_FORMAT_VERSION_1);
 	w.store_8(src.layers.size());
@@ -96,9 +117,9 @@ bool serialize_instance_block_data(const InstanceBlockData &src, StdVector<uint8
 		for (size_t j = 0; j < layer.instances.size(); ++j) {
 			const InstanceBlockData::InstanceData &instance = layer.instances[j];
 
-			w.store_16(static_cast<uint16_t>(pos_norm_scale * instance.transform.origin.x * 0xffff));
-			w.store_16(static_cast<uint16_t>(pos_norm_scale * instance.transform.origin.y * 0xffff));
-			w.store_16(static_cast<uint16_t>(pos_norm_scale * instance.transform.origin.z * 0xffff));
+			w.store_16(position_to_u16(instance.transform.origin.x, pos_norm_scale));
+			w.store_16(position_to_u16(instance.transform.origin.y, pos_norm_scale));
+			w.store_16(position_to_u16(instance.transform.origin.z, pos_norm_scale));
 
 			const float scale = instance.transform.basis.get_scale_abs().y;
 			w.store_8(static_cast<uint8_t>(scale_norm_scale * (scale - scale_min) * 0xff));

@@ -832,36 +832,6 @@ MeshData parse_arrays(
 	return { vertices, normals, tex_attribs, mesh_indices };
 }
 
-void filter_instances_by_octant(
-		StdVector<Vector3f> &instance_positions,
-		StdVector<Vector3f> &instance_normals,
-		StdVector<uint32_t> *instance_indices,
-		StdVector<float> *instance_barycentrics,
-		const float block_size,
-		const uint8_t octant_mask
-) {
-	ZN_PROFILE_SCOPE();
-	const float h = block_size / 2.f;
-	for (unsigned int i = 0; i < instance_positions.size();) {
-		const Vector3f &pos = instance_positions[i];
-		const uint8_t octant_index = VoxelInstanceGenerator::get_octant_index(pos, h);
-		if ((octant_mask & (1 << octant_index)) == 0) {
-			unordered_remove(instance_positions, i);
-			unordered_remove(instance_normals, i);
-			if (instance_indices != nullptr) {
-				unordered_remove(*instance_indices, i);
-			}
-			if (instance_barycentrics != nullptr) {
-				unordered_remove(*instance_barycentrics, i * 3 + 2);
-				unordered_remove(*instance_barycentrics, i * 3 + 1);
-				unordered_remove(*instance_barycentrics, i * 3 + 0);
-			}
-		} else {
-			++i;
-		}
-	}
-}
-
 struct LinearFalloffRange {
 	float min0;
 	float min1;
@@ -1112,20 +1082,6 @@ void VoxelInstanceGenerator::generate_transforms(
 	}
 #endif
 
-	// Filter out by octants
-	// This is done so some octants can be filled with user-edited data instead,
-	// because mesh size may not necessarily match data block size
-	if ((octant_mask & 0xff) != 0xff) {
-		filter_instances_by_octant(
-				vertex_cache,
-				normal_cache,
-				index_cache_used ? &index_cache : nullptr,
-				barycentrics_used ? &barycentrics : nullptr,
-				block_size,
-				octant_mask
-		);
-	}
-
 	if (voxel_material_filter_enabled) {
 		filter_instances_by_voxel_materials(
 				vertex_cache,
@@ -1280,6 +1236,7 @@ void VoxelInstanceGenerator::generate_transforms(
 	const float scale_range = _max_scale - _min_scale;
 	const bool random_vertical_flip = _random_vertical_flip;
 	const float offset_along_normal = _offset_along_normal;
+	const float half_block_size = block_size / 2.f;
 
 	const bool slope_filter_active = _min_slope_degrees != 0.f || _max_slope_degrees != 180.f;
 	const AngularFalloffRange slope_filter(
@@ -1436,6 +1393,14 @@ void VoxelInstanceGenerator::generate_transforms(
 
 		} else if (scale_min != 1.f) {
 			t.basis.scale(scale_min);
+		}
+
+		// Filter out by octants. This is done so some octants can be filled with user-edited data instead, because mesh
+		// size may not necessarily match data block size. Instances are saved in the octant of their final position, so
+		// this must use it too. It is done last so the instances of an octant are the same whether others are filtered
+		// out or not.
+		if ((octant_mask & (1 << get_octant_index(t.origin, half_block_size))) == 0) {
+			continue;
 		}
 
 		out_transforms.push_back(t);

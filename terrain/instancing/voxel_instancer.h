@@ -246,12 +246,14 @@ private:
 		Node3D *root = nullptr;
 	};
 
+	Vector3 get_block_origin(const Block &block) const;
+	Vector3i get_data_block_position(const Block &block, const Vector3 instance_position_in_block) const;
+
 	SceneInstance create_scene_instance(
 			const VoxelInstanceLibrarySceneItem &scene_item,
 			int instance_index,
 			unsigned int block_index,
-			Transform3D transform,
-			int data_block_size_po2
+			Transform3D transform
 	);
 
 	void update_block_from_transforms(
