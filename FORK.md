@@ -145,7 +145,9 @@ is not sent to multiplayer clients (two peers on localhost, UDP ports 29571 and 
 block borders and can be switched while blocks load, that blocks with colored light are saved to region files, and that
 mesh blocks hidden by occlusion culling keep casting shadows.
 `-- --only=library,edit,loading,unchanged,colored,multiplayer,shadows` picks parts, which can run at the same time in
-separate processes. The CI test job runs it:
+separate processes. `--threads=1` runs it with one voxel thread. It does not depend on the speed of the computer:
+where the order of events matters, a generator script holds lighting tasks and loading blocks until the test releases
+them, and waits only fail after 60 seconds, telling where and what lighting was doing. The CI test job runs it:
 
 ```sh
 "<godot.exe>" --headless --path project -s res://tests/light_updates.gd   # prints "Light updates test passed", exit code 0

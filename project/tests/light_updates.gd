@@ -936,7 +936,8 @@ func _test_multiplayer(port: int, colored: bool) -> void:
 	server.add_child(_make_viewer())
 	client.add_child(_make_viewer())
 	await _wait_until(client, what + ": connected", func() -> bool:
-		return client_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED)
+		return client_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED \
+				and server_root.multiplayer.get_peers().has(client_root.multiplayer.get_unique_id()))
 	await _settle(server, what + ": server loaded")
 
 	# The client enters blocks that are already lit
@@ -946,12 +947,13 @@ func _test_multiplayer(port: int, colored: bool) -> void:
 	server.add_child(remote_viewer)
 	var above := Vector3i(4, 3, 4)
 	var vt := _get_tool(client)
+	var ground := Vector3i(4, -1, 4)
+	# They are in different blocks, which arrive one after the other
 	await _wait_until(client, what + ": client received blocks", func() -> bool:
-		return vt.is_area_editable(AABB(above, Vector3.ONE)))
+		return vt.is_area_editable(AABB(above, Vector3.ONE)) and vt.is_area_editable(AABB(ground, Vector3.ONE)))
 	var server_vt := _get_tool(server)
 	_check(server_vt.get_voxel_light(above) == Vector2i(15, 0), "server is lit")
-	_check(vt.is_area_editable(AABB(above, Vector3.ONE)), "client received blocks")
-	_check(vt.get_voxel(Vector3i(4, -1, 4)) == STONE, "client received voxels")
+	_check(vt.get_voxel(ground) == STONE, "client received voxels")
 	_check(vt.get_voxel_light(above) == Vector2i(0, 0), "blocks are sent without light: %s" % vt.get_voxel_light(above))
 
 	# An edit next to lit voxels
