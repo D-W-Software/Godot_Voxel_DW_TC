@@ -103,14 +103,12 @@ void VoxelLodTerrain::ApplyMeshUpdateTask::run(TimeSpreadTaskContext &ctx) {
 		return;
 	}
 
-	StdUnorderedMap<Vector3i, RefCount> &queued_tasks_in_lod = self->_queued_main_thread_mesh_updates[data.lod];
+	StdUnorderedMap<Vector3i, uint64_t> &queued_tasks_in_lod = self->_queued_main_thread_mesh_updates[data.lod];
 	auto it = queued_tasks_in_lod.find(data.position);
 	if (it != queued_tasks_in_lod.end()) {
-		RefCount &count = it->second;
-		count.remove();
-		if (count.get() > 0) {
-			// This is not the only main thread task queued for this block.
-			// Cancel it to avoid buildup.
+		if (it->second > data.request_number) {
+			// Fork patch: a newer result is queued for this block.
+			// Cancel this one to avoid buildup.
 			return;
 		}
 		queued_tasks_in_lod.erase(it);
@@ -159,10 +157,11 @@ VoxelLodTerrain::VoxelLodTerrain() {
 		// This is for cases where creating the mesh is slower than the speed at which it is generated,
 		// which can cause a buildup that never seems to stop.
 		// This is at the expense of holes appearing until all tasks are done.
-		StdUnorderedMap<Vector3i, RefCount> &queued_tasks_in_lod = self->_queued_main_thread_mesh_updates[ob.lod];
-		auto p = queued_tasks_in_lod.insert({ ob.position, RefCount(1) });
+		StdUnorderedMap<Vector3i, uint64_t> &queued_tasks_in_lod = self->_queued_main_thread_mesh_updates[ob.lod];
+		auto p = queued_tasks_in_lod.insert({ ob.position, ob.request_number });
 		if (!p.second) {
-			p.first->second.add();
+			// Fork patch: tasks can finish in any order
+			p.first->second = math::max(p.first->second, ob.request_number);
 		}
 	};
 	callbacks.data_output_callback = [](void *cb_data, VoxelEngine::BlockDataOutput &ob) {
@@ -1007,6 +1006,8 @@ void VoxelLodTerrain::reset_mesh_maps() {
 			MutexLock mlock(lod.dropped_mesh_blocks_mutex);
 			lod.dropped_mesh_blocks.clear();
 		}
+		lod.cancelled_mesh_updates.clear();
+		lod.mesh_blocks_missing_neighbors.clear();
 
 		// Clear temporal lists
 		lod.mesh_blocks_to_activate_visuals.clear();
@@ -1892,6 +1893,17 @@ inline void set_block_collision_shape(
 	block.deferred_collider_data.reset();
 }
 
+// Fork patch: tells if a block already has the mesh of a newer request
+bool VoxelLodTerrain::is_mesh_result_outdated(const VoxelEngine::BlockMeshOutput &ob) const {
+	if (ob.type == VoxelEngine::BlockMeshOutput::TYPE_DROPPED) {
+		return false;
+	}
+	VoxelLodTerrainUpdateData::MeshMapState &mesh_map_state = _update_data->state.lods[ob.lod].mesh_map_state;
+	RWLockRead rlock(mesh_map_state.map_lock);
+	const auto it = mesh_map_state.map.find(ob.position);
+	return it != mesh_map_state.map.end() && ob.request_number < it->second.applied_mesh_request;
+}
+
 void VoxelLodTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 	// The following is done on the main thread because Godot doesn't really support everything done here.
 	// Building meshes can be done in the threaded task when using Vulkan, but not OpenGL.
@@ -1916,6 +1928,20 @@ void VoxelLodTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 	// There is a slim chance for some updates to come up just after setting the mesher to null. Avoids a crash.
 	if (_mesher.is_null()) {
 		++_stats.dropped_block_meshs;
+		return;
+	}
+	if (is_mesh_result_outdated(ob)) {
+		// Fork patch: tasks can finish in any order, so don't replace the mesh with an older one
+		++_stats.dropped_block_meshs;
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+		// The newer request didn't make detail textures if this one was already doing it
+		if (ob.detail_textures != nullptr && ob.detail_textures->valid) {
+			VoxelMeshBlockVLT *block = _mesh_maps_per_lod[ob.lod].get_block(ob.position);
+			if (block != nullptr && block->has_mesh()) {
+				apply_detail_texture_update_to_block(*block, *ob.detail_textures, ob.lod);
+			}
+		}
+#endif
 		return;
 	}
 
@@ -1956,13 +1982,21 @@ void VoxelLodTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 
 		VoxelLodTerrainUpdateData::MeshBlockState &mesh_block_state = mesh_block_state_it->second;
 
+		mesh_block_state.applied_mesh_request = ob.request_number;
+
 		transition_mask = mesh_block_state.transition_mask;
 
 		// The update task could be running at the same time, so we need to do this atomically.
 		// The state can become "up to date" only if no other unsent update was pending.
-		VoxelLodTerrainUpdateData::MeshState expected = VoxelLodTerrainUpdateData::MESH_UPDATE_SENT;
-		// TODO We need to separate visuals from collider
-		mesh_block_state.state.compare_exchange_strong(expected, VoxelLodTerrainUpdateData::MESH_UP_TO_DATE);
+		// Fork patch: nor if a newer request was sent. This result is still applied, otherwise a block that is edited
+		// all the time might never be updated. If the block is not active, any result is enough, otherwise such edits
+		// would prevent octrees from showing it. The newer result will still replace this one.
+		if (ob.request_number == mesh_block_state.last_mesh_request ||
+			!(mesh_block_state.visual_active || mesh_block_state.collision_active)) {
+			VoxelLodTerrainUpdateData::MeshState expected = VoxelLodTerrainUpdateData::MESH_UPDATE_SENT;
+			// TODO We need to separate visuals from collider
+			mesh_block_state.state.compare_exchange_strong(expected, VoxelLodTerrainUpdateData::MESH_UP_TO_DATE);
+		}
 		visual_active = mesh_block_state.visual_active;
 		collision_active = mesh_block_state.collision_active;
 
@@ -2773,7 +2807,9 @@ bool VoxelLodTerrain::is_area_meshed(const Box3i &box_in_voxels, unsigned int lo
 			return false;
 		}
 		const VoxelLodTerrainUpdateData::MeshBlockState &block = it->second;
-		return block.state == VoxelLodTerrainUpdateData::MESH_UP_TO_DATE;
+		// Fork patch: the state can also come from an older request, if the block was not active
+		return block.state == VoxelLodTerrainUpdateData::MESH_UP_TO_DATE &&
+				block.applied_mesh_request == block.last_mesh_request;
 	});
 }
 

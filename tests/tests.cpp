@@ -39,6 +39,7 @@
 #include "voxel/test_voxel_instancer.h"
 #include "voxel/test_voxel_light.h"
 #include "voxel/test_voxel_lod_terrain_loading.h"
+#include "voxel/test_voxel_lod_terrain_mesh_requests.h"
 #include "voxel/test_voxel_mesher_cubes.h"
 #include "voxel/test_voxel_terrain_mesh_requests.h"
 #include "voxel/test_voxel_terrain_saving.h"
@@ -186,6 +187,25 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_dropped_mesh_tasks_saved_voxels_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_leave_after_drop_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_leave_after_updates_clipbox);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_is_ignored_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_is_ignored_clipbox);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_is_ignored_while_loading_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_split_while_editing_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_join_while_editing_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_queued_last_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_queued_last_clipbox);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_does_not_validate_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_does_not_validate_clipbox);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_keeps_visuals_clipbox);
+	VOXEL_TEST(test_voxel_lod_terrain_edit_far_block_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_edit_far_big_mesh_block_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_edit_far_block_beside_split_block_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_edit_far_block_while_parent_loads_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_edit_beside_unloaded_block_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_edit_far_block_beside_unloaded_block_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_hide_block_beside_unloaded_block_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_bounds_away_from_origin_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_parent_shows_saved_edit_octree);
 	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);
 	VOXEL_TEST(test_voxel_terrain_older_mesh_result_is_ignored);
 	VOXEL_TEST(test_voxel_terrain_older_mesh_result_does_not_validate_collision);

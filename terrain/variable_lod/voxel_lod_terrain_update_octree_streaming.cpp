@@ -8,6 +8,25 @@ namespace zylann::voxel {
 
 namespace {
 
+// Fork patch: data blocks inside a mesh block, and optionally those around it. Limited to the bounds of the terrain.
+Box3i get_data_blocks_of_mesh_block(
+		const VoxelLodTerrainUpdateData::Settings &settings,
+		const VoxelData &data,
+		const Vector3i mesh_block_pos,
+		const unsigned int lod_index,
+		const bool with_neighbors
+) {
+	const int factor = (1 << settings.mesh_block_size_po2) / data.get_block_size();
+	const int data_block_size_po2_at_lod = data.get_block_size_po2() + lod_index;
+	const Box3i bounds_in_voxels = data.get_bounds();
+	const Box3i bounds_in_data_blocks =
+			Box3i(bounds_in_voxels.position >> data_block_size_po2_at_lod,
+				  bounds_in_voxels.size >> data_block_size_po2_at_lod);
+	return Box3i(factor * mesh_block_pos, Vector3iUtil::create(factor))
+			.padded(with_neighbors ? 1 : 0)
+			.clipped(bounds_in_data_blocks);
+}
+
 void process_unload_data_blocks_sliding_box(
 		VoxelLodTerrainUpdateData::State &state,
 		VoxelData &data,
@@ -99,12 +118,23 @@ void process_unload_data_blocks_sliding_box(
 
 			unordered_remove_if(
 					lod.mesh_blocks_pending_update,
-					[&lod, mesh_box](const VoxelLodTerrainUpdateData::MeshToUpdate &mtl) {
+					[&lod, mesh_box, &settings, &data, lod_index](const VoxelLodTerrainUpdateData::MeshToUpdate &mtl) {
 						if (mesh_box.contains(mtl.position)) {
 							return false;
 						} else {
 							auto mesh_block_it = lod.mesh_map_state.map.find(mtl.position);
 							if (mesh_block_it != lod.mesh_map_state.map.end()) {
+								if (mesh_block_it->second.visual_active || mesh_block_it->second.collision_active) {
+									// Fork patch: octrees don't request updates of blocks that are already shown.
+									// Neighbors are not required, see `mesh_blocks_missing_neighbors`.
+									const Box3i data_box = get_data_blocks_of_mesh_block(
+											settings, data, mtl.position, lod_index, false
+									);
+									if (data.has_all_blocks_in_area_unbound(data_box, lod_index)) {
+										return false;
+									}
+									lod.cancelled_mesh_updates.insert(mtl.position);
+								}
 								mesh_block_it->second.state = VoxelLodTerrainUpdateData::MESH_NEED_UPDATE;
 							}
 							return true;
@@ -365,10 +395,11 @@ bool check_block_mesh_updated(
 #ifdef DEBUG_ENABLED
 				ERR_FAIL_COND_V(!check_block_sizes(data_block_size, mesh_block_size), false);
 #endif
-				// TODO Why are we only checking neighbors?
-				// This is also redundant when called from `check_block_loaded_and_meshed`
+				// This is redundant when called from `check_block_loaded_and_meshed`
 
-				// Find data block neighbors positions
+				// Find positions of data blocks and their neighbors.
+				// Fork patch: not only neighbors, because with mesh blocks bigger than data blocks, meshes are unloaded
+				// further than voxels. The mesh would not show saved voxels, and would not be updated later.
 				const int factor = mesh_block_size / data_block_size;
 				const Vector3i data_block_pos0 = factor * mesh_block_pos;
 				const Box3i data_box(
@@ -376,25 +407,25 @@ bool check_block_mesh_updated(
 				);
 				// Fork patch: in blocks of this LOD, not LOD 0
 				const Box3i bounds = data.get_bounds().downscaled(data_block_size << lod_index);
-				// 56 is the maximum amount of positions that can be gathered this way with mesh block size 32.
-				FixedArray<Vector3i, 56> neighbor_positions;
-				unsigned int neighbor_positions_count = 0;
-				data_box.for_inner_outline([bounds, &neighbor_positions, &neighbor_positions_count](Vector3i pos) {
+				// 64 is the maximum amount of positions that can be gathered this way with mesh block size 32.
+				FixedArray<Vector3i, 64> positions;
+				unsigned int positions_count = 0;
+				data_box.for_each_cell([bounds, &positions, &positions_count](Vector3i pos) {
 					if (bounds.contains(pos)) {
-						neighbor_positions[neighbor_positions_count] = pos;
-						++neighbor_positions_count;
+						positions[positions_count] = pos;
+						++positions_count;
 					}
 				});
 
 				static thread_local StdVector<Vector3i> tls_missing;
 				tls_missing.clear();
 
-				// Check if neighbors are loaded
-				data.get_missing_blocks(to_span(neighbor_positions, neighbor_positions_count), lod_index, tls_missing);
+				// Check if they are loaded
+				data.get_missing_blocks(to_span(positions, positions_count), lod_index, tls_missing);
 
 				surrounded = tls_missing.size() == 0;
 
-				// Schedule loading for missing neighbors
+				// Schedule loading for missing blocks
 				MutexLock lock(lod.loading_blocks_mutex);
 				for (const Vector3i &missing_pos : tls_missing) {
 					if (add_loading_block(lod, missing_pos)) {
@@ -524,6 +555,156 @@ bool check_block_loaded_and_meshed(
 	}
 
 	return check_block_mesh_updated(state, data, *mesh_block, p_mesh_block_pos, lod_index, blocks_to_load, settings);
+}
+
+// Fork patch: octrees only replace children with their parent if none of them is split
+bool has_split_sibling(const VoxelLodTerrainUpdateData::Lod &lod, const Vector3i bpos) {
+	const Vector3i parent_bpos = bpos >> 1;
+	for (unsigned int i = 0; i < 8; ++i) {
+		const auto it = lod.mesh_map_state.map.find(LodOctree::get_child_position(parent_bpos, i));
+		if (it != lod.mesh_map_state.map.end() && !it->second.visual_active) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Fork patch: tells if octrees will keep showing an active block, instead of replacing it with its parent
+bool will_block_remain(
+		const VoxelLodTerrainUpdateData::Lod &lod,
+		const VoxelLodTerrainUpdateData::Settings &settings,
+		const Vector3i bpos,
+		const unsigned int lod_index,
+		const unsigned int lod_count,
+		const Vector3 viewer_pos
+) {
+	const int mesh_block_size = 1 << settings.mesh_block_size_po2;
+	return lod_index + 1 >= lod_count ||
+			LodOctree::is_below_split_distance(
+					bpos >> 1, lod_index + 1, viewer_pos / mesh_block_size, settings.lod_distance / mesh_block_size
+			) ||
+			has_split_sibling(lod, bpos);
+}
+
+// Fork patch: requests data blocks that are not loaded yet. Returns true if all of them are loaded.
+bool check_data_blocks_loaded(
+		VoxelLodTerrainUpdateData::Lod &lod,
+		const VoxelData &data,
+		const Box3i data_box,
+		const uint8_t lod_index,
+		StdVector<VoxelLodTerrainUpdateData::BlockToLoad> &data_blocks_to_load
+) {
+	if (data.has_all_blocks_in_area_unbound(data_box, lod_index)) {
+		return true;
+	}
+	MutexLock mlock(lod.loading_blocks_mutex);
+	data_box.for_each_cell([&](const Vector3i bpos) {
+		if (!data.has_block(bpos, lod_index) && add_loading_block(lod, bpos)) {
+			data_blocks_to_load.push_back(
+					VoxelLodTerrainUpdateData::BlockToLoad{ VoxelLodTerrainUpdateData::BlockLocation{ bpos, lod_index },
+															TaskCancellationToken() }
+			);
+		}
+	});
+	return false;
+}
+
+// Fork patch: active blocks whose update was cancelled must not keep an old mesh, for example without the last edits
+void process_cancelled_mesh_updates(
+		VoxelLodTerrainUpdateData::State &state,
+		const VoxelLodTerrainUpdateData::Settings &settings,
+		const VoxelData &data,
+		const Vector3 viewer_pos,
+		StdVector<VoxelLodTerrainUpdateData::BlockToLoad> &data_blocks_to_load
+) {
+	const unsigned int lod_count = data.get_lod_count();
+
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+
+		for (auto it = lod.cancelled_mesh_updates.begin(); it != lod.cancelled_mesh_updates.end();) {
+			const Vector3i bpos = *it;
+			const auto mesh_block_it = lod.mesh_map_state.map.find(bpos);
+			if (mesh_block_it == lod.mesh_map_state.map.end() ||
+				mesh_block_it->second.state != VoxelLodTerrainUpdateData::MESH_NEED_UPDATE ||
+				!(mesh_block_it->second.visual_active || mesh_block_it->second.collision_active)) {
+				// It is gone, was requested since, or octrees will request it when they need it
+				it = lod.cancelled_mesh_updates.erase(it);
+				continue;
+			}
+			if (will_block_remain(lod, settings, bpos, lod_index, lod_count, viewer_pos)) {
+				// Load missing voxels, then request the mesh. Don't wait for those around the block.
+				check_data_blocks_loaded(
+						lod,
+						data,
+						get_data_blocks_of_mesh_block(settings, data, bpos, lod_index, true),
+						lod_index,
+						data_blocks_to_load
+				);
+				if (data.has_all_blocks_in_area_unbound(
+							get_data_blocks_of_mesh_block(settings, data, bpos, lod_index, false), lod_index
+					)) {
+					VoxelLodTerrainUpdateTask::schedule_mesh_update(
+							mesh_block_it->second, bpos, lod.mesh_blocks_pending_update, true
+					);
+				}
+			} else {
+				// The parent will replace it. Octrees might not have noticed yet, if the viewer didn't move enough.
+				state.octree_streaming.force_update_octrees_next_update = true;
+			}
+			++it;
+		}
+	}
+}
+
+// Fork patch: active blocks must not keep a mesh that was made without the saved voxels around them
+void process_mesh_blocks_missing_neighbors(
+		VoxelLodTerrainUpdateData::State &state,
+		const VoxelLodTerrainUpdateData::Settings &settings,
+		const VoxelData &data,
+		const Vector3 viewer_pos,
+		StdVector<VoxelLodTerrainUpdateData::BlockToLoad> &data_blocks_to_load
+) {
+	const unsigned int lod_count = data.get_lod_count();
+
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+
+		for (auto it = lod.mesh_blocks_missing_neighbors.begin(); it != lod.mesh_blocks_missing_neighbors.end();) {
+			const Vector3i bpos = *it;
+			const auto mesh_block_it = lod.mesh_map_state.map.find(bpos);
+			if (mesh_block_it == lod.mesh_map_state.map.end()) {
+				it = lod.mesh_blocks_missing_neighbors.erase(it);
+				continue;
+			}
+			VoxelLodTerrainUpdateData::MeshBlockState &mesh_block = mesh_block_it->second;
+
+			if (!(mesh_block.visual_active || mesh_block.collision_active)) {
+				// Update it when it is shown again. Its state must not change here: it could be meshed on every update
+				// and never be shown, if octrees don't load the missing voxels.
+				++it;
+				continue;
+			}
+			if (!will_block_remain(lod, settings, bpos, lod_index, lod_count, viewer_pos)) {
+				// The parent will replace it. Octrees might not have noticed yet
+				state.octree_streaming.force_update_octrees_next_update = true;
+				++it;
+				continue;
+			}
+			if (!check_data_blocks_loaded(
+						lod,
+						data,
+						get_data_blocks_of_mesh_block(settings, data, bpos, lod_index, true),
+						lod_index,
+						data_blocks_to_load
+				)) {
+				++it;
+				continue;
+			}
+			VoxelLodTerrainUpdateTask::schedule_mesh_update(mesh_block, bpos, lod.mesh_blocks_pending_update, true);
+			it = lod.mesh_blocks_missing_neighbors.erase(it);
+		}
+	}
 }
 
 void process_octrees_fitting(
@@ -779,6 +960,8 @@ void process_octree_streaming(
 
 	// Find which blocks we need to load and see, within each octree
 	if (stream_enabled) {
+		process_cancelled_mesh_updates(state, settings, data, viewer_pos, data_blocks_to_load);
+		process_mesh_blocks_missing_neighbors(state, settings, data, viewer_pos, data_blocks_to_load);
 		process_octrees_fitting(state, settings, data, viewer_pos, data_blocks_to_load);
 	}
 }

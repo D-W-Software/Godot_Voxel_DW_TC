@@ -367,9 +367,10 @@ void send_mesh_requests(
 	const unsigned int lod_count = data.get_lod_count();
 
 	// Fork patch: with clipbox streaming, blocks can be active before their voxels are loaded, so their mesh can be
-	// requested too early. With octree streaming, blocks only become active once their voxels were loaded.
-	const bool check_loaded_voxels = data.is_streaming_enabled() &&
-			settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_CLIPBOX;
+	// requested too early. With octree streaming, blocks only become active once their voxels were loaded, but voxels
+	// around them can be unloaded since.
+	const bool check_loaded_voxels = data.is_streaming_enabled();
+	const bool is_clipbox = settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_CLIPBOX;
 	const Box3i bounds_in_voxels = data.get_bounds();
 
 	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
@@ -402,10 +403,17 @@ void send_mesh_requests(
 
 			if (check_loaded_voxels &&
 				!data.has_all_blocks_in_area_unbound(data_box.clipped(bounds_in_data_blocks), lod_index)) {
-				// The mesh would not show saved voxels. `process_loaded_data_blocks_trigger_meshing` will request it
-				// when the last block of voxels is loaded. If that happened since it ran, it will run again.
-				mesh_block.state = VoxelLodTerrainUpdateData::MESH_NEED_UPDATE;
-				continue;
+				if (is_clipbox) {
+					// The mesh would not show saved voxels. `process_loaded_data_blocks_trigger_meshing` will request
+					// it when the last block of voxels is loaded. If that happened since it ran, it will run again.
+					mesh_block.state = VoxelLodTerrainUpdateData::MESH_NEED_UPDATE;
+					continue;
+				}
+				// The border of the mesh would not show saved voxels. Don't wait for them, so edits are visible even if
+				// they never load. `process_mesh_blocks_missing_neighbors` will request the mesh again.
+				lod.mesh_blocks_missing_neighbors.insert(mesh_to_update.position);
+			} else if (!is_clipbox) {
+				lod.mesh_blocks_missing_neighbors.erase(mesh_to_update.position);
 			}
 
 			// Get block and its neighbors
@@ -421,7 +429,8 @@ void send_mesh_requests(
 			task->lod_hint = true;
 			task->meshing_dependency = meshing_dependency;
 			task->data = data_ptr;
-			task->require_visual = mesh_to_update.require_visual;
+			// Fork patch: always make visuals if they are needed, because an older result that has them can be ignored
+			task->require_visual = mesh_to_update.require_visual || mesh_block.mesh_viewers.get() > 0;
 			task->collision_hint = settings.collision_enabled;
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 			task->detail_texture_settings = settings.detail_texture_settings;
@@ -464,9 +473,16 @@ void send_mesh_requests(
 			// Fork patch: blocks can be needed further than that, for example if there is only one LOD
 			task->priority_dependency.include_current_distance(mesh_block_size << lod_index);
 
+			// Fork patch: tasks can finish in any order, so results are numbered
+			task->request_number = ++state.last_mesh_request;
+
 			task_scheduler.push_main_task(task);
 
-			mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_SENT;
+			{
+				RWLockWrite wlock(lod.mesh_map_state.map_lock);
+				mesh_block.last_mesh_request = state.last_mesh_request;
+				mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_SENT;
+			}
 		}
 
 		lod.mesh_blocks_pending_update.clear();
@@ -693,8 +709,8 @@ void process_dropped_mesh_blocks(VoxelLodTerrainUpdateData::State &state, const 
 			if (block_it == lod.mesh_map_state.map.end()) {
 				continue;
 			}
-			// Even if the mesh is up to date, because that can be the result of an older request. If the block is not
-			// active, octrees will request the update when they need it
+			// Even if the mesh is up to date, because the dropped task can have been the one that makes its detail
+			// textures. If the block is not active, octrees will request the update when they need it
 			VoxelLodTerrainUpdateTask::schedule_mesh_update(
 					block_it->second, bpos, lod.mesh_blocks_pending_update, block_it->second.mesh_viewers.get() > 0
 			);
