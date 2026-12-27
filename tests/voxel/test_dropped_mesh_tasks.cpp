@@ -243,6 +243,23 @@ public:
 		}
 	}
 
+	// Only for `VoxelLodTerrain`. The terrain can round its bounds differently.
+	void set_lod_count(const unsigned int lod_count) {
+		ZN_TEST_ASSERT(_lod_terrain != nullptr);
+		_lod_terrain->set_lod_count(lod_count);
+		_bounds_in_blocks = _lod_terrain->get_voxel_bounds().downscaled(BLOCK_SIZE);
+	}
+
+	// Only for `VoxelLodTerrain`
+	void set_full_load_mode_enabled(const bool enabled) {
+		ZN_TEST_ASSERT(_lod_terrain != nullptr);
+		_lod_terrain->set_full_load_mode_enabled(enabled);
+	}
+
+	Box3i get_bounds_in_blocks() const {
+		return _bounds_in_blocks;
+	}
+
 	const VoxelData &get_data() const {
 		return _terrain->get_storage();
 	}
@@ -730,6 +747,72 @@ void test_bounds_change(SceneTree &tree, const TerrainType type, const unsigned 
 	ZN_TEST_ASSERT(tester.get_data().get_block_count() == 0);
 }
 
+// Bounds are rounded to blocks of the last LOD. This one is not a multiple of blocks of LOD 1.
+const Box3i BOUNDS_FOR_ONE_LOD(Vector3i(2, 0, -3), Vector3i(3, 3, 3));
+const Box3i BOUNDS_FOR_TWO_LODS(Vector3i(2, 0, -4), Vector3i(4, 4, 4));
+
+void check_loaded_and_meshed(const DroppedMeshTester &tester, const unsigned int lod_count) {
+	ZN_TEST_ASSERT(tester.are_only_bounds_loaded(lod_count));
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		ZN_TEST_ASSERT(tester.is_meshed(lod_index));
+	}
+}
+
+void test_lod_count_change(SceneTree &tree, const TerrainType type) {
+	const Vector3 viewer_position = get_center(BOUNDS_FOR_ONE_LOD);
+	DroppedMeshTester tester(tree, type, BOUNDS_FOR_ONE_LOD, BOUNDS_VIEW_DISTANCE, viewer_position, 1);
+	tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+	tester.release_threads();
+	tester.wait_until_idle();
+	check_loaded_and_meshed(tester, 1);
+
+	tester.set_lod_count(2);
+	tester.wait_until_idle();
+	check_loaded_and_meshed(tester, 2);
+	ZN_TEST_ASSERT(tester.get_bounds_in_blocks() == BOUNDS_FOR_TWO_LODS);
+
+	// Bounds that were set are not forgotten
+	tester.set_lod_count(1);
+	tester.wait_until_idle();
+	check_loaded_and_meshed(tester, 1);
+	ZN_TEST_ASSERT(tester.get_bounds_in_blocks() == BOUNDS_FOR_ONE_LOD);
+}
+
+void test_lod_count_change_while_loading(
+		SceneTree &tree,
+		const TerrainType type,
+		const unsigned int old_lod_count,
+		const unsigned int new_lod_count
+) {
+	// Blocks load in threads if there is a stream
+	Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+	const Vector3 viewer_position = get_center(BOUNDS_IN_BLOCKS);
+	DroppedMeshTester tester(
+			tree, type, BOUNDS_IN_BLOCKS, BOUNDS_VIEW_DISTANCE, viewer_position, old_lod_count, stream
+	);
+	tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+	tester.process_terrain();
+	tester.process_terrain();
+	ZN_TEST_ASSERT(!DroppedMeshTester::is_idle());
+
+	// Then change it back, so blocks of LODs that were removed while they were loading are needed again
+	for (const unsigned int lod_count : { new_lod_count, old_lod_count }) {
+		tester.set_viewer_position(viewer_position);
+		tester.set_lod_count(lod_count);
+		tester.process_terrain();
+		tester.run_tasks();
+		tester.wait_until_idle();
+		check_loaded_and_meshed(tester, lod_count);
+
+		tester.set_viewer_position(viewer_position + AWAY_POSITION);
+		tester.wait_until_idle();
+		ZN_TEST_ASSERT(!tester.is_meshed(lod_count - 1));
+		if (type == TERRAIN_CLIPBOX) {
+			ZN_TEST_ASSERT(tester.get_data().get_block_count() == 0);
+		}
+	}
+}
+
 } // namespace
 
 // All LODs load inside the bounds, wherever they are, and nothing outside
@@ -786,6 +869,126 @@ void test_dropped_mesh_tasks_bounds_change_clipbox() {
 	SceneTree *tree = get_scene_tree();
 	if (tree != nullptr) {
 		test_bounds_change(*tree, TERRAIN_CLIPBOX, BOUNDS_LOD_COUNT);
+	}
+}
+
+// Bounds are rounded again when the LOD count changes
+void test_dropped_mesh_tasks_lod_count_change_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_lod_count_change(*tree, TERRAIN_CLIPBOX);
+	}
+}
+
+void test_dropped_mesh_tasks_lod_count_change_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_lod_count_change(*tree, TERRAIN_OCTREE);
+	}
+}
+
+// Blocks that were loading when the LOD count changes are requested again, and unload when the viewer leaves
+void test_dropped_mesh_tasks_lod_count_raised_while_loading_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_lod_count_change_while_loading(*tree, TERRAIN_CLIPBOX, 1, 2);
+	}
+}
+
+void test_dropped_mesh_tasks_lod_count_lowered_while_loading_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_lod_count_change_while_loading(*tree, TERRAIN_CLIPBOX, 2, 1);
+	}
+}
+
+void test_dropped_mesh_tasks_lod_count_raised_while_loading_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_lod_count_change_while_loading(*tree, TERRAIN_OCTREE, 1, 2);
+	}
+}
+
+void test_dropped_mesh_tasks_lod_count_lowered_while_loading_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_lod_count_change_while_loading(*tree, TERRAIN_OCTREE, 2, 1);
+	}
+}
+
+// In full load mode, saved blocks are loaded all at once. They must load again when the LOD count changes, also if they
+// were still loading.
+void test_dropped_mesh_tasks_lod_count_change_full_load() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const Vector3i saved_block(1, 1, 1);
+	for (const TerrainType type : { TERRAIN_OCTREE, TERRAIN_CLIPBOX }) {
+		Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+		VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+		voxels.create(Vector3iUtil::create(BLOCK_SIZE));
+		voxels.fill(1, VoxelBuffer::CHANNEL_TYPE);
+		VoxelStream::VoxelQueryData query{ voxels, saved_block, 0, VoxelStream::RESULT_ERROR };
+		stream->save_voxel_block(query);
+
+		const Vector3 viewer_position = get_center(BOUNDS_IN_BLOCKS);
+		DroppedMeshTester tester(*tree, type, BOUNDS_IN_BLOCKS, BOUNDS_VIEW_DISTANCE, viewer_position, 1, stream);
+		tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+		tester.set_full_load_mode_enabled(true);
+		for (const unsigned int lod_count : { 2, 1 }) {
+			// The first time, blocks are still loading
+			tester.set_lod_count(lod_count);
+			tester.process_terrain();
+			tester.run_tasks();
+			tester.wait_until_idle();
+			const StdVector<Vector3i> visible_blocks = tester.get_visible_blocks(0);
+			ZN_TEST_ASSERT(visible_blocks.size() == 1 && visible_blocks[0] == saved_block);
+		}
+	}
+}
+
+// Bounds don't depend on the order in which properties are set, for example when a scene loads. Saving and loading a
+// scene, which stores the rounded bounds, doesn't change them.
+void test_dropped_mesh_tasks_lod_count_and_bounds_order() {
+	const Box3i bounds(Vector3i(20, 0, -40), Vector3i(20, 40, 70));
+
+	struct Case {
+		int lod_count;
+		int mesh_block_size;
+		Box3i expected_bounds;
+	};
+	const Case cases[] = {
+		{ 1, 16, Box3i(Vector3i(16, 0, -48), Vector3i(32, 48, 80)) },
+		{ 2, 16, Box3i(Vector3i(0, 0, -64), Vector3i(64, 64, 96)) },
+		{ 1, 32, Box3i(Vector3i(0, 0, -64), Vector3i(64, 64, 96)) },
+		{ 6, 32, Box3i(Vector3i(0, 0, -1024), Vector3i(2048, 1024, 2048)) },
+	};
+	for (const Case &c : cases) {
+		Box3i bounds_to_set = bounds;
+		// The second time, use the result of the first, as if the scene was saved and loaded
+		for (unsigned int pass = 0; pass < 2; ++pass) {
+			for (unsigned int order = 0; order < 3; ++order) {
+				VoxelLodTerrain *terrain = memnew(VoxelLodTerrain);
+				for (unsigned int i = 0; i < 3; ++i) {
+					switch ((order + i) % 3) {
+						case 0:
+							terrain->set_voxel_bounds(bounds_to_set);
+							break;
+						case 1:
+							terrain->set_lod_count(c.lod_count);
+							break;
+						default:
+							terrain->set_mesh_block_size(c.mesh_block_size);
+							break;
+					}
+				}
+				const Box3i result = terrain->get_voxel_bounds();
+				memdelete(terrain);
+				ZN_TEST_ASSERT(result == c.expected_bounds);
+			}
+			bounds_to_set = c.expected_bounds;
+		}
 	}
 }
 

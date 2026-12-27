@@ -138,7 +138,9 @@ VoxelLodTerrain::VoxelLodTerrain() {
 	set_process_callback(_process_callback);
 
 	// Infinite by default
-	_data->set_bounds(Box3i::from_center_extents(Vector3i(), Vector3iUtil::create(constants::MAX_VOLUME_EXTENT)));
+	_unrounded_voxel_bounds =
+			Box3i::from_center_extents(Vector3i(), Vector3iUtil::create(constants::MAX_VOLUME_EXTENT));
+	_data->set_bounds(_unrounded_voxel_bounds);
 
 	// Mesh updates are spread over frames by scheduling them in a task runner of VoxelEngine,
 	// but instead of using a reception buffer we use a callback,
@@ -491,7 +493,7 @@ void VoxelLodTerrain::set_mesh_block_size(unsigned int mesh_block_size) {
 #endif
 
 	// Update voxel bounds because block size change can affect octree size
-	set_voxel_bounds(_data->get_bounds());
+	update_voxel_bounds();
 }
 
 void VoxelLodTerrain::set_full_load_mode_enabled(bool enabled) {
@@ -876,6 +878,21 @@ void VoxelLodTerrain::_set_lod_count(int p_lod_count) {
 	_update_data->wait_for_end_of_task();
 
 	_data->set_lod_count(p_lod_count);
+
+	// Fork patch: the size of the largest blocks changed
+	update_voxel_bounds();
+
+	// Fork patch: forget blocks that are loading, and ignore the results of their tasks. Otherwise viewers would be
+	// counted twice in blocks they request again, and blocks of LODs that no longer exist would never finish loading.
+	// Blocks waiting to be saved are kept, because the stream might not have them yet.
+	StreamingDependency::reset(_streaming_dependency, get_stream(), get_generator());
+	for (unsigned int i = 0; i < _update_data->state.lods.size(); ++i) {
+		VoxelLodTerrainUpdateData::Lod &lod = _update_data->state.lods[i];
+		lod.loading_blocks.clear();
+		lod.dropped_loading_blocks.clear();
+		lod.quick_reloading_blocks.clear();
+	}
+
 	_update_data->state.octree_streaming.force_update_octrees_next_update = true;
 
 	LodOctree::NoDestroyAction nda;
@@ -892,6 +909,9 @@ void VoxelLodTerrain::_set_lod_count(int p_lod_count) {
 
 	// Not entirely required, but changing LOD count at runtime is rarely needed
 	reset_maps();
+
+	// Fork patch: with full load mode, nothing else would load the saved blocks again
+	start_streamer();
 }
 
 void VoxelLodTerrain::on_format_changed() {
@@ -2753,14 +2773,19 @@ void VoxelLodTerrain::set_streaming_system(StreamingSystem v) {
 }
 
 void VoxelLodTerrain::set_voxel_bounds(Box3i p_box) {
-	_update_data->wait_for_end_of_task();
-	Box3i bounds_in_voxels =
+	_unrounded_voxel_bounds =
 			p_box.clipped(Box3i::from_center_extents(Vector3i(), Vector3iUtil::create(constants::MAX_VOLUME_EXTENT)));
+	update_voxel_bounds();
+	update_configuration_warnings();
+}
+
+void VoxelLodTerrain::update_voxel_bounds() {
+	_update_data->wait_for_end_of_task();
+	Box3i bounds_in_voxels = _unrounded_voxel_bounds;
 
 	const int octree_size = get_mesh_block_size() << (get_lod_count() - 1);
 
 	// Clamp smallest size
-	// TODO If mesh block size is set AFTER bounds, this will break when small bounds are used...
 	bounds_in_voxels.size = math::max(bounds_in_voxels.size, Vector3iUtil::create(octree_size));
 
 	// Round to octree size
@@ -2773,8 +2798,6 @@ void VoxelLodTerrain::set_voxel_bounds(Box3i p_box) {
 	}
 	_data->set_bounds(bounds_in_voxels);
 	_update_data->state.octree_streaming.force_update_octrees_next_update = true;
-
-	update_configuration_warnings();
 }
 
 void VoxelLodTerrain::set_collision_update_delay(int delay_msec) {
