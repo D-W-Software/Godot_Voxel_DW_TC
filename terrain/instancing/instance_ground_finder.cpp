@@ -1,5 +1,6 @@
 #include "instance_ground_finder.h"
 #include "../../constants/cube_tables.h"
+#include "../../meshers/blocky/blocky_model_bounds.h"
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../meshers/cubes/voxel_mesher_cubes.h"
 #include "../../storage/voxel_data.h"
@@ -23,17 +24,45 @@ const float POSITION_PRECISION = 2.5e-7f;
 // The normalized up direction must differ at least by this from the direction of a side to be above or below
 const real_t MIN_VERTICAL_DOT = 0.1f;
 
-void expand_bounds(Span<const Vector3f> positions, bool &is_first, Vector3f &bounds_min, Vector3f &bounds_max) {
-	for (const Vector3f &position : positions) {
-		if (is_first) {
-			bounds_min = position;
-			bounds_max = position;
-			is_first = false;
-		} else {
-			bounds_min = math::min(bounds_min, position);
-			bounds_max = math::max(bounds_max, position);
+// The cost of looking for larger models would be too high
+const float MAX_MODELS_BOUNDS_SIZE = 16.f;
+
+bool has_oversized_bounds(const Vector3f bounds_min, const Vector3f bounds_max) {
+	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+		if (bounds_min[axis] < -SURFACE_MARGIN || bounds_max[axis] > 1.f + SURFACE_MARGIN) {
+			return true;
 		}
 	}
+	return false;
+}
+
+float get_distance_to_segment_squared(const Vector3f p, const Vector3f a, const Vector3f b) {
+	const Vector3f ab = b - a;
+	const Vector3f ap = p - a;
+	return math::length_squared(ap - ab * math::clamp(math::dot(ap, ab) / math::length_squared(ab), 0.f, 1.f));
+}
+
+bool is_near_triangle(
+		const Vector3f p,
+		const Vector3f a,
+		const Vector3f b,
+		const Vector3f c,
+		const float max_distance
+) {
+	const Vector3f normal = math::cross(b - a, c - a);
+	const float normal_length_squared = math::length_squared(normal);
+	if (normal_length_squared == 0.f) {
+		// Not visible
+		return false;
+	}
+	const float max_distance_squared = max_distance * max_distance;
+	if (math::dot(math::cross(b - a, p - a), normal) >= 0.f && math::dot(math::cross(c - b, p - b), normal) >= 0.f &&
+		math::dot(math::cross(a - c, p - c), normal) >= 0.f) {
+		return math::squared(math::dot(p - a, normal)) <= max_distance_squared * normal_length_squared;
+	}
+	return get_distance_to_segment_squared(p, a, b) <= max_distance_squared ||
+			get_distance_to_segment_squared(p, b, c) <= max_distance_squared ||
+			get_distance_to_segment_squared(p, c, a) <= max_distance_squared;
 }
 
 } // namespace
@@ -47,9 +76,23 @@ InstanceGroundFinder::InstanceGroundFinder(const VoxelData &data, const Ref<Voxe
 	Ref<VoxelMesherBlocky> mesher_blocky = mesher;
 	if (mesher_blocky.is_valid()) {
 		_library = mesher_blocky->get_library();
-		if (_library.is_valid()) {
+		if (_library.is_null()) {
+			return;
+		}
+		_channel = VoxelBuffer::CHANNEL_TYPE;
+
+		RWLockRead rlock(_library->get_baked_data_rw_lock());
+		const blocky::BakedLibrary &baked_data = _library->get_baked_data();
+		if (baked_data.models.size() == 0) {
+			// Not baked
+			return;
+		}
+		_models_bounds_min = baked_data.models_bounds_min;
+		_models_bounds_max = baked_data.models_bounds_max;
+		_has_oversized_models = has_oversized_bounds(_models_bounds_min, _models_bounds_max);
+		const Vector3f bounds_size = _models_bounds_max - _models_bounds_min;
+		if (math::max(bounds_size.x, math::max(bounds_size.y, bounds_size.z)) <= MAX_MODELS_BOUNDS_SIZE) {
 			_mode = MODE_BLOCKY;
-			_channel = VoxelBuffer::CHANNEL_TYPE;
 		}
 		return;
 	}
@@ -59,6 +102,19 @@ InstanceGroundFinder::InstanceGroundFinder(const VoxelData &data, const Ref<Voxe
 		_mode = MODE_CUBES;
 		_channel = VoxelBuffer::CHANNEL_COLOR;
 	}
+}
+
+Box3i InstanceGroundFinder::get_affected_box(const Box3i edited_box, const unsigned int lod_index) const {
+	if (_mode != MODE_BLOCKY && _mode != MODE_CUBES) {
+		return edited_box;
+	}
+	// The surface can be on the border of its voxel, so there is always one more voxel on each side
+	const Vector3f margin(SURFACE_MARGIN, SURFACE_MARGIN, SURFACE_MARGIN);
+	const int lod_voxel_size = 1 << lod_index;
+	return Box3i::from_min_max(
+			edited_box.position + math::floor_to_int(_models_bounds_min - margin) * lod_voxel_size,
+			edited_box.position + edited_box.size + math::floor_to_int(_models_bounds_max + margin) * lod_voxel_size
+	);
 }
 
 bool InstanceGroundFinder::is_floating(
@@ -104,8 +160,7 @@ bool InstanceGroundFinder::is_floating(
 		}
 	}
 
-	// The surface is on the border of its voxel, so it can be outside of the box
-	const Box3i affected_box = edited_box.padded(lod_voxel_size);
+	const Box3i affected_box = get_affected_box(edited_box, lod_index);
 	bool is_affected = false;
 	for (unsigned int i = 0; i < candidate_count; ++i) {
 		is_affected = is_affected || affected_box.contains(origin + math::floor_to_int(candidates[i].position));
@@ -210,7 +265,15 @@ bool InstanceGroundFinder::is_touching_ground(
 				}
 				// The voxel is beside or above the instance. That is ground too, because instances do not have to point
 				// away from their surface. But an instance is not attached to the water or the plant around it.
-				if (!info.is_fluid && (touched_sides_mask & ~info.empty_sides_mask) != 0) {
+				if (info.is_fluid) {
+					continue;
+				}
+				if ((touched_sides_mask & ~info.empty_sides_mask) != 0) {
+					return true;
+				}
+				// Nothing is on that side, but the instance can be in the voxel, on a face very near to it
+				if (_mode == MODE_BLOCKY &&
+					is_touching_inner_triangles(value, to_vec3f(scaled_position - Vector3(voxel)), scaled_margin)) {
 					return true;
 				}
 			}
@@ -226,22 +289,25 @@ bool InstanceGroundFinder::is_touching_oversized_model(
 		const unsigned int voxel_size,
 		const float margin
 ) {
-	if (_mode != MODE_BLOCKY) {
+	if (!_has_oversized_models) {
 		return false;
 	}
 
 	const Vector3 scaled_position = surface_position / static_cast<real_t>(voxel_size);
-	const Vector3i base_voxel = math::floor_to_int(scaled_position);
 	const float scaled_margin = margin / voxel_size;
 
-	Vector3i offset;
-	for (offset.z = -1; offset.z <= 1; ++offset.z) {
-		for (offset.x = -1; offset.x <= 1; ++offset.x) {
-			for (offset.y = -1; offset.y <= 1; ++offset.y) {
-				const Vector3i voxel = base_voxel + offset;
+	// Range of voxels with a model that can reach the position
+	const Vector3 scaled_margins(scaled_margin, scaled_margin, scaled_margin);
+	const Vector3i min_voxel = math::ceil_to_int(scaled_position - to_vec3(_models_bounds_max) - scaled_margins);
+	const Vector3i max_voxel = math::floor_to_int(scaled_position - to_vec3(_models_bounds_min) + scaled_margins);
+
+	Vector3i voxel;
+	for (voxel.z = min_voxel.z; voxel.z <= max_voxel.z; ++voxel.z) {
+		for (voxel.x = min_voxel.x; voxel.x <= max_voxel.x; ++voxel.x) {
+			for (voxel.y = min_voxel.y; voxel.y <= max_voxel.y; ++voxel.y) {
 				uint32_t value;
 				if (!try_get_voxel(origin + voxel * static_cast<int>(voxel_size), value)) {
-					continue;
+					return true;
 				}
 				const VoxelInfo &info = get_voxel_info(value);
 				if (!info.is_oversized) {
@@ -260,6 +326,35 @@ bool InstanceGroundFinder::is_touching_oversized_model(
 		}
 	}
 
+	return false;
+}
+
+bool InstanceGroundFinder::is_touching_inner_triangles(
+		const uint32_t value,
+		const Vector3f position,
+		const float margin
+) const {
+	RWLockRead rlock(_library->get_baked_data_rw_lock());
+	const blocky::BakedLibrary &baked_data = _library->get_baked_data();
+	if (!baked_data.has_model(value)) {
+		return false;
+	}
+	const blocky::BakedModel::Model &model = baked_data.models[value].model;
+
+	for (unsigned int surface_index = 0; surface_index < model.surface_count; ++surface_index) {
+		const blocky::BakedModel::Surface &surface = model.surfaces[surface_index];
+		for (unsigned int i = 0; i + 2 < surface.indices.size(); i += 3) {
+			if (is_near_triangle(
+						position,
+						surface.positions[surface.indices[i]],
+						surface.positions[surface.indices[i + 1]],
+						surface.positions[surface.indices[i + 2]],
+						margin
+				)) {
+				return true;
+			}
+		}
+	}
 	return false;
 }
 
@@ -319,24 +414,12 @@ const InstanceGroundFinder::VoxelInfo &InstanceGroundFinder::get_voxel_info(cons
 
 		if (baked_data.has_model(value) && !baked_data.models[value].empty) {
 			const blocky::BakedModel &baked_model = baked_data.models[value];
-			const blocky::BakedModel::Model &model = baked_model.model;
 			info.is_empty = false;
 			info.is_fluid = baked_model.fluid_index != blocky::NULL_FLUID_INDEX;
-			info.empty_sides_mask = model.empty_sides_mask;
+			info.empty_sides_mask = baked_model.model.empty_sides_mask;
 
-			bool is_first = true;
-			for (unsigned int i = 0; i < model.surface_count; ++i) {
-				expand_bounds(to_span(model.surfaces[i].positions), is_first, info.bounds_min, info.bounds_max);
-				for (const FixedArray<blocky::BakedModel::SideSurface, blocky::MAX_SURFACES> &side_surfaces :
-					 model.sides_surfaces) {
-					expand_bounds(to_span(side_surfaces[i].positions), is_first, info.bounds_min, info.bounds_max);
-				}
-			}
-			if (!is_first) {
-				for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
-					info.is_oversized = info.is_oversized || info.bounds_min[axis] < -SURFACE_MARGIN ||
-							info.bounds_max[axis] > 1.f + SURFACE_MARGIN;
-				}
+			if (_has_oversized_models && blocky::try_get_model_bounds(baked_model, info.bounds_min, info.bounds_max)) {
+				info.is_oversized = has_oversized_bounds(info.bounds_min, info.bounds_max);
 			}
 		}
 	}

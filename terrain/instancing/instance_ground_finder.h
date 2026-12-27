@@ -28,7 +28,7 @@ public:
 		MODE_SDF,
 		MODE_BLOCKY,
 		MODE_CUBES,
-		// It is not known what the mesher makes of voxels
+		// It is not known what the mesher makes of voxels, or models are too large to look for them
 		MODE_UNKNOWN
 	};
 
@@ -52,6 +52,14 @@ public:
 	inline void set_placement(const Placement placement) {
 		_placement = placement;
 	}
+
+	// If so, instances can lose their ground because of an edit in another block
+	inline bool has_oversized_models() const {
+		return _has_oversized_models;
+	}
+
+	// Gets the voxels where the ground of instances can be a voxel of the edited box
+	Box3i get_affected_box(const Box3i edited_box, const unsigned int lod_index) const;
 
 	// Tells if an instance lost its ground because of an edit. Always false if it is not near the edited box.
 	// The position is relative to the origin, which must be a multiple of the size of voxels at the given LOD.
@@ -90,6 +98,9 @@ private:
 			const float margin
 	);
 
+	// The position is relative to the voxel
+	bool is_touching_inner_triangles(const uint32_t value, const Vector3f position, const float margin) const;
+
 	// Returns false if the voxel is not loaded
 	bool try_get_voxel(const Vector3i position, uint32_t &out_value);
 	const VoxelInfo &get_voxel_info(const uint32_t value);
@@ -99,6 +110,10 @@ private:
 	Placement _placement;
 	Mode _mode = MODE_UNKNOWN;
 	VoxelBuffer::ChannelId _channel = VoxelBuffer::CHANNEL_TYPE;
+	bool _has_oversized_models = false;
+	// Bounds of all models, relative to their voxel
+	Vector3f _models_bounds_min;
+	Vector3f _models_bounds_max = Vector3f(1.f, 1.f, 1.f);
 
 	// Chunks that are not loaded are null
 	StdUnorderedMap<Vector3i, UniquePtr<VoxelBuffer>> _chunks;

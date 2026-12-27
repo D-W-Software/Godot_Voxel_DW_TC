@@ -32,6 +32,8 @@ const TOLERANCE := 0.02
 ## Models of blocky terrains
 const CUBE := 1
 const FLUID := 7
+## Of `_create_large_model_library`, 2.5 voxels along X
+const WIDE := 4
 ## Where the fluid of `ShapesGenerator` begins
 const POOL_X := 32
 const TIMEOUT_FRAMES := 3000
@@ -77,6 +79,44 @@ class ShapesGenerator extends VoxelGeneratorScript:
 		return 0
 
 
+## Models of `_create_large_model_library` in the air, each alone in its cell
+class LargeModelsGenerator extends VoxelGeneratorScript:
+	const CELL_SIZE := 16
+	const MODEL_COUNT := 8
+	## Of the voxel of the model in its cell. Voxels at even positions are also those of LOD 1.
+	const VOXEL := Vector3i(4, 4, 4)
+
+	func _get_used_channels_mask() -> int:
+		return 1 << VoxelBuffer.CHANNEL_TYPE
+
+	func _generate_block(buffer: VoxelBuffer, origin: Vector3i, lod: int) -> void:
+		var size := buffer.get_size()
+		for z in size.z:
+			for x in size.x:
+				for y in size.y:
+					var pos := origin + Vector3i(x, y, z) * (1 << lod)
+					if pos.y == VOXEL.y and posmod(pos.x, CELL_SIZE) == VOXEL.x and posmod(pos.z, CELL_SIZE) == VOXEL.z:
+						var cell := Vector2i(floori(float(pos.x) / CELL_SIZE), floori(float(pos.z) / CELL_SIZE))
+						buffer.set_voxel(posmod(cell.x + 3 * cell.y, MODEL_COUNT) + 1, x, y, z, VoxelBuffer.CHANNEL_TYPE)
+
+
+## A floor, and models reaching over the floor of the next block
+class BorderModelsGenerator extends VoxelGeneratorScript:
+	func _get_used_channels_mask() -> int:
+		return 1 << VoxelBuffer.CHANNEL_TYPE
+
+	func _generate_block(buffer: VoxelBuffer, origin: Vector3i, lod: int) -> void:
+		var size := buffer.get_size()
+		for z in size.z:
+			for x in size.x:
+				for y in size.y:
+					var pos := origin + Vector3i(x, y, z) * (1 << lod)
+					if pos.y < 0:
+						buffer.set_voxel(CUBE, x, y, z, VoxelBuffer.CHANNEL_TYPE)
+					elif pos.y == 0 and posmod(pos.x, 32) == 15 and posmod(pos.z, 8) == 4:
+						buffer.set_voxel(WIDE, x, y, z, VoxelBuffer.CHANNEL_TYPE)
+
+
 ## Counts errors, which can come from any thread. Script errors would otherwise only stop the running function.
 class ErrorCounter extends Logger:
 	var _mutex := Mutex.new()
@@ -112,6 +152,7 @@ var _offset_along_normal := 0.0
 var _memory_stream: VoxelStreamMemory
 ## Used by the next terrain if it is not null
 var _custom_generator: VoxelGenerator
+var _custom_blocky_library: VoxelBlockyLibrary
 
 
 func _initialize() -> void:
@@ -179,6 +220,11 @@ func _run() -> void:
 				for flip: bool in [false, true]:
 					await _test_ground_of_shapes(terrain_type, alignment, offset, flip)
 	await _test_ground_in_fluid()
+	for kind: Kind in [Kind.BODY, Kind.NO_BODY, Kind.SCENE]:
+		await _test_ground_of_large_models("blocky", 16, kind)
+		await _test_ground_of_large_models("blocky", 32, kind)
+		await _test_ground_of_large_models("blocky clipbox", 16, kind)
+		await _test_ground_of_model_in_next_block(kind)
 	print("Instance area removal test ", "FAILED" if _failed else "passed")
 	quit(1 if _failed or _errors.get_count() > 0 else 0)
 
@@ -747,6 +793,127 @@ func _test_ground_in_fluid() -> void:
 	await _remove_terrain()
 
 
+## Models that are larger than their voxel, or slightly smaller
+func _test_ground_of_large_models(terrain_type: String, mesh_block_size: int, kind: Kind) -> void:
+	if not _begin_case("ground, large models, %s, mesh blocks of %d, %s" % [
+		terrain_type, mesh_block_size, Kind.find_key(kind)
+	]):
+		return
+	_custom_generator = LargeModelsGenerator.new()
+	_custom_blocky_library = _create_large_model_library()
+	var lod_index := 1 if " " in terrain_type else 0
+	var item := _create_shapes_item(lod_index)
+	item.generator.density = 1.0
+	await _create_terrain(terrain_type, mesh_block_size, item)
+	var before := _get_positions()
+	await _remove_terrain()
+	var generator := item.generator
+	item = _create_item(kind, lod_index)
+	item.generator = generator
+	await _create_terrain(terrain_type, mesh_block_size, item)
+	_check(_get_count() == before.size(), "instances are the same with each kind of item")
+
+	# Only air changes, everywhere around the voxels of the models. At LOD 1, these are 2 voxels large.
+	var tool := _terrain.get_voxel_tool()
+	tool.channel = VoxelBuffer.CHANNEL_TYPE
+	tool.value = 0
+	var voxel := LargeModelsGenerator.VOXEL
+	var cell_size := LargeModelsGenerator.CELL_SIZE
+	var voxel_end := voxel + Vector3i.ONE * (1 << lod_index)
+	var begin := Vector3i(-HALF_SIDE, -4, -HALF_SIDE)
+	var end := Vector3i(HALF_SIDE - 1, 20, HALF_SIDE - 1)
+	tool.do_box(begin, Vector3i(end.x, voxel.y - 1, end.z))
+	tool.do_box(Vector3i(begin.x, voxel_end.y, begin.z), end)
+	for i in range(-HALF_SIDE, HALF_SIDE, cell_size):
+		tool.do_box(Vector3i(i, begin.y, begin.z), Vector3i(i + voxel.x - 1, end.y, end.z))
+		tool.do_box(Vector3i(i + voxel_end.x, begin.y, begin.z), Vector3i(i + cell_size - 1, end.y, end.z))
+		tool.do_box(Vector3i(begin.x, begin.y, i), Vector3i(end.x, end.y, i + voxel.z - 1))
+		tool.do_box(Vector3i(begin.x, begin.y, i + voxel_end.z), Vector3i(end.x, end.y, i + cell_size - 1))
+	await _settle()
+	_check(_get_count() == before.size(), "%d instances instead of %d after editing air" % [
+		_get_count(), before.size()
+	])
+
+	# The voxels of half of the models, one by one
+	for x in range(-HALF_SIDE, 0, cell_size):
+		for z in range(-HALF_SIDE, HALF_SIDE, cell_size):
+			tool.do_box(voxel + Vector3i(x, 0, z), voxel + Vector3i(x, 0, z))
+	await _settle()
+	# None of the models reaches this position
+	var removed := before.filter(func(p: Vector3) -> bool: return p.x < 0.0)
+	var kept := before.filter(func(p: Vector3) -> bool: return p.x >= 0.0)
+	_check(removed.size() > 200 and kept.size() > 200, "there are instances to remove and to keep")
+	_check(_get_count() == kept.size(), "%d instances instead of %d after digging" % [_get_count(), kept.size()])
+	if kind != Kind.NO_BODY:
+		_check_positions(_get_positions(), removed, kept, "after digging")
+	if kind != Kind.BODY:
+		item.set("collision_shapes", [BoxShape3D.new(), Transform3D()])
+	await _reload_blocks()
+	_check_positions(_get_positions(), removed, kept, "after loading")
+	await _remove_terrain()
+	_custom_generator = null
+	_custom_blocky_library = null
+
+
+## When the ground of instances is a model from the next block, an edit in that block removes them
+func _test_ground_of_model_in_next_block(kind: Kind) -> void:
+	if not _begin_case("ground, model in the next block, %s" % Kind.find_key(kind)):
+		return
+	_custom_generator = BorderModelsGenerator.new()
+	_custom_blocky_library = _create_large_model_library()
+	var item := _create_shapes_item(0)
+	item.generator.density = 2.0
+	item.generator.max_slope_degrees = 45.0
+	await _create_terrain("blocky", 16, item)
+	var before := _get_positions()
+	await _remove_terrain()
+	var generator := item.generator
+	item = _create_item(kind, 0)
+	item.generator = generator
+	await _create_terrain("blocky", 16, item)
+
+	# On the floor and below the models
+	var is_below_model := func(p: Vector3) -> bool:
+		var x := fposmod(p.x, 32.0)
+		var z := fposmod(p.z, 8.0)
+		return absf(p.y) < 0.05 and x > 16.05 and x < 17.45 and z > 4.05 and z < 4.95
+	var below := before.filter(is_below_model)
+	_check(below.size() > 50, "there are instances below models (%d)" % below.size())
+
+	# The models hold them without the floor
+	var tool := _terrain.get_voxel_tool()
+	tool.channel = VoxelBuffer.CHANNEL_TYPE
+	tool.value = 0
+	for x in range(-HALF_SIDE, HALF_SIDE, 32):
+		for z in range(-HALF_SIDE, HALF_SIDE, 8):
+			tool.do_box(Vector3i(x + 16, -1, z + 4), Vector3i(x + 17, -1, z + 4))
+	await _settle()
+	var count := _get_count()
+	if kind != Kind.NO_BODY:
+		_check_positions(_get_positions(), [], below, "after digging the floor")
+	# What is removed next must be saved, although the edited voxels are in other blocks
+	_terrain.save_modified_blocks()
+	await _settle()
+
+	for x in range(-HALF_SIDE, HALF_SIDE, 32):
+		for z in range(-HALF_SIDE, HALF_SIDE, 8):
+			tool.do_box(Vector3i(x + 15, 0, z + 4), Vector3i(x + 15, 0, z + 4))
+	await _settle()
+	_check(_get_count() <= count - below.size(), "%d instances instead of up to %d" % [
+		_get_count(), count - below.size()
+	])
+	if kind != Kind.NO_BODY:
+		_check_positions(_get_positions(), below, [], "after digging the models")
+	if kind != Kind.BODY:
+		item.set("collision_shapes", [BoxShape3D.new(), Transform3D()])
+	await _reload_blocks()
+	# There can be new ones on the floor that was covered by the voxels of the models
+	_check_positions(_get_positions(), below, [], "after loading")
+	await _remove_terrain()
+	_custom_generator = null
+	_custom_blocky_library = null
+
+
 func _create_shapes_item(lod_index: int) -> VoxelInstanceLibraryItem:
 	var item := _create_item(Kind.BODY, lod_index)
 	item.generator.max_slope_degrees = 180.0
@@ -766,19 +933,51 @@ func _create_blocky_library() -> VoxelBlockyLibrary:
 		AABB(Vector3(0.25, 0, 0.25), Vector3(0.5, 1.5, 0.5)),
 		AABB(Vector3(0.2, 0.0, 0.2), Vector3(0.6, 0.6, 0.6)),
 	]:
-		var box_mesh := BoxMesh.new()
-		box_mesh.size = box.size
-		var surface := SurfaceTool.new()
-		surface.append_from(box_mesh, 0, Transform3D(Basis(), box.get_center()))
-		var model := VoxelBlockyModelMesh.new()
-		model.mesh = surface.commit()
-		library.add_model(model)
+		library.add_model(_create_box_model(box))
 	var fluid := VoxelBlockyModelFluid.new()
 	fluid.fluid = VoxelBlockyFluid.new()
 	fluid.transparency_index = 1
 	library.add_model(fluid)
 	library.bake()
 	return library
+
+
+## The models are `CUBE`, boxes 2 and 3.5 voxels high, `WIDE`, one reaching to the negative side, boxes slightly inset
+## from the sides and from the bottom of the voxel, and a plant of two crossed quads that almost touch the sides
+func _create_large_model_library() -> VoxelBlockyLibrary:
+	var library := VoxelBlockyLibrary.new()
+	library.add_model(VoxelBlockyModelEmpty.new())
+	library.add_model(VoxelBlockyModelCube.new())
+	for box: AABB in [
+		AABB(Vector3.ZERO, Vector3(1, 2, 1)),
+		AABB(Vector3.ZERO, Vector3(1, 3.5, 1)),
+		AABB(Vector3.ZERO, Vector3(2.5, 1, 1)),
+		AABB(Vector3(-1.5, 0, 0), Vector3(2.5, 1, 1)),
+		AABB(Vector3(0.005, 0, 0.005), Vector3(0.99, 1, 0.99)),
+		AABB(Vector3(0, 0.005, 0), Vector3(1, 0.995, 1)),
+	]:
+		library.add_model(_create_box_model(box))
+	var surface := SurfaceTool.new()
+	for i in 2:
+		var quad := QuadMesh.new()
+		quad.size = Vector2(0.99 * sqrt(2.0), 0.9)
+		var basis := Basis(Vector3.UP, PI * (0.25 + 0.5 * i))
+		surface.append_from(quad, 0, Transform3D(basis, Vector3(0.5, 0.45, 0.5)))
+	var plant := VoxelBlockyModelMesh.new()
+	plant.mesh = surface.commit()
+	library.add_model(plant)
+	library.bake()
+	return library
+
+
+func _create_box_model(box: AABB) -> VoxelBlockyModelMesh:
+	var box_mesh := BoxMesh.new()
+	box_mesh.size = box.size
+	var surface := SurfaceTool.new()
+	surface.append_from(box_mesh, 0, Transform3D(Basis(), box.get_center()))
+	var model := VoxelBlockyModelMesh.new()
+	model.mesh = surface.commit()
+	return model
 
 
 func _dig(area: Vector2) -> void:
@@ -889,7 +1088,9 @@ func _create_terrain(terrain_type: String, mesh_block_size: int, item: VoxelInst
 		_terrain.stream = _memory_stream
 	if terrain_type.begins_with("blocky"):
 		_terrain.mesher = VoxelMesherBlocky.new()
-		_terrain.mesher.library = _create_blocky_library()
+		_terrain.mesher.library = (
+			_create_blocky_library() if _custom_blocky_library == null else _custom_blocky_library
+		)
 	elif terrain_type == "cubes":
 		_terrain.mesher = VoxelMesherCubes.new()
 	else:

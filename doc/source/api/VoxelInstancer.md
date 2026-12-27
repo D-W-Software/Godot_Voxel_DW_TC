@@ -12,13 +12,13 @@ When the terrain is edited, instances that lost their ground are removed. What c
 
 - Meshers using SDF, such as [VoxelMesherTransvoxel](VoxelMesherTransvoxel.md): a negative distance near the instance. See [VoxelInstanceLibraryItem.floating_sdf_threshold](VoxelInstanceLibraryItem.md#i_floating_sdf_threshold) and [VoxelInstanceLibraryItem.floating_sdf_offset_along_normal](VoxelInstanceLibraryItem.md#i_floating_sdf_offset_along_normal).
 
-- [VoxelMesherBlocky](VoxelMesherBlocky.md): any voxel touching the surface position of the instance, if its model is not empty. This includes fluids and models without collision. Voxels beside or above that position count too, for instances at sides and below overhangs, except fluids and models that have nothing on the side facing the instance (such as plants). So water above does not hold instances of the floor.
+- [VoxelMesherBlocky](VoxelMesherBlocky.md): any voxel touching the surface position of the instance, if its model is not empty. This includes fluids and models without collision. Models larger than their voxel are ground everywhere within their bounds. Voxels beside or above that position count too, for instances at sides and below overhangs, except fluids and models that have no face there (such as plants). So water above does not hold instances of the floor, and an instance that points up at the vertical side of a fluid is removed by an edit next to it. No instance is removed if the library is not baked, or if the bounds of all its models together are larger than 16 voxels along an axis.
 
-- [VoxelMesherCubes](VoxelMesherCubes.md): any voxel touching the surface position of the instance, if its value is not 0.
+- [VoxelMesherCubes](VoxelMesherCubes.md): any voxel touching the surface position of the instance, if its value is not 0. This includes transparent colors.
 
 - Other meshers: not known, so no instance is removed.
 
-Without SDF, the surface position is found with [VoxelInstanceGenerator.offset_along_normal](VoxelInstanceGenerator.md#i_offset_along_normal). If the item has no generator, the surface can be anywhere up to one voxel below the instance. With [VoxelInstanceLibraryItem.lod_index](VoxelInstanceLibraryItem.md#i_lod_index) above 0, instances are placed on the larger voxels of that LOD, and stay as long as there is ground in these or in the voxels of LOD 0.
+Without SDF, the surface position is found with [VoxelInstanceGenerator.offset_along_normal](VoxelInstanceGenerator.md#i_offset_along_normal). If the item has no generator, the surface can be anywhere up to one voxel below the instance. If the offset is changed, saved instances keep the previous one, so edits near them can remove them. Voxels that are not loaded count as ground. With [VoxelInstanceLibraryItem.lod_index](VoxelInstanceLibraryItem.md#i_lod_index) above 0, instances are placed on the larger voxels of that LOD, and stay as long as there is ground in these or in the voxels of LOD 0.
 
 ## Properties: 
 

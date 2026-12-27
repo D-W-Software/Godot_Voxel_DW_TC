@@ -377,6 +377,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_memory_instances);
 	VOXEL_TEST(test_instance_layers_to_keep);
 	VOXEL_TEST(test_instance_ground_finder);
+	VOXEL_TEST(test_instance_ground_finder_models);
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
 	VOXEL_TEST(test_instance_generator_material_filter_unexpected_data);
 	VOXEL_TEST(test_instance_generator_octants);
