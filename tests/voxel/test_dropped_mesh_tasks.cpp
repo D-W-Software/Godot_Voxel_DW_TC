@@ -1067,6 +1067,39 @@ void test_mesh_block_size_change(SceneTree &tree, const TerrainType type, const 
 	}
 }
 
+// Meshes that were requested before the size of mesh blocks changed have the wrong size, so they must not be shown
+void test_mesh_block_size_change_while_meshing(SceneTree &tree, const TerrainType type) {
+	Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+	BOUNDS_IN_BLOCKS.for_each_cell([&stream](const Vector3i position) { //
+		save_filled_block(**stream, position, 1);
+	});
+	const Vector3 viewer_position = get_center(BOUNDS_IN_BLOCKS);
+	DroppedMeshTester tester(tree, type, BOUNDS_IN_BLOCKS, BOUNDS_VIEW_DISTANCE, viewer_position, 1, stream);
+	tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+	tester.release_threads();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.get_visible_blocks(0).size() == tester.get_block_count());
+
+	// Meshes are finished, but the terrain doesn't have them yet
+	tester.block_threads();
+	tester.remesh_all_blocks();
+	tester.process_terrain();
+	tester.run_tasks();
+
+	// The new meshes can't be finished yet
+	tester.block_threads();
+	tester.set_mesh_block_size(32);
+	tester.process_terrain();
+	tester.process_terrain();
+	VoxelEngine::get_singleton().process();
+	ZN_TEST_ASSERT(tester.get_visible_blocks(0).size() == 0);
+
+	tester.release_threads();
+	tester.wait_until_idle();
+	check_loaded_and_meshed(tester, 1);
+	ZN_TEST_ASSERT(tester.get_visible_blocks(0).size() == tester.get_block_count() / (2 * 2 * 2));
+}
+
 // Tells if the stream has a voxel in the block of a LOD that contains a position in LOD 0
 bool is_voxel_saved(VoxelStreamMemory &stream, const Vector3i position, const unsigned int lod_index) {
 	const Vector3i lod_position = position >> lod_index;
@@ -1369,6 +1402,20 @@ void test_dropped_mesh_tasks_mesh_block_size_change_while_loading_octree() {
 	SceneTree *tree = get_scene_tree();
 	if (tree != nullptr) {
 		test_mesh_block_size_change(*tree, TERRAIN_OCTREE, true);
+	}
+}
+
+void test_dropped_mesh_tasks_mesh_block_size_change_while_meshing_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_mesh_block_size_change_while_meshing(*tree, TERRAIN_CLIPBOX);
+	}
+}
+
+void test_dropped_mesh_tasks_mesh_block_size_change_while_meshing_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_mesh_block_size_change_while_meshing(*tree, TERRAIN_OCTREE);
 	}
 }
 

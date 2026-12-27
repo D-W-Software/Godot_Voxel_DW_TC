@@ -1027,6 +1027,9 @@ void VoxelLodTerrain::reset_mesh_maps() {
 		_deferred_collision_updates_per_lod[lod_index].clear();
 	}
 
+	// Fork patch: tasks can still be running, or their results can be waiting
+	state.last_removed_mesh_request = state.last_mesh_request;
+
 	// Reset LOD octrees
 	LodOctree::NoDestroyAction nda;
 	for (StdMap<Vector3i, VoxelLodTerrainUpdateData::OctreeItem>::iterator it =
@@ -1937,6 +1940,11 @@ void VoxelLodTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 	}
 	// There is a slim chance for some updates to come up just after setting the mesher to null. Avoids a crash.
 	if (_mesher.is_null()) {
+		++_stats.dropped_block_meshs;
+		return;
+	}
+	if (ob.request_number <= update_data.state.last_removed_mesh_request) {
+		// Fork patch: the block it was made for was removed, even if there is another one at this position
 		++_stats.dropped_block_meshs;
 		return;
 	}

@@ -373,6 +373,10 @@ struct VoxelLodTerrainUpdateData {
 		// Fork patch: number of the last mesh request of the terrain, see `MeshBlockTask::request_number`. Never reset,
 		// so results of blocks that were removed and added again are older too.
 		uint64_t last_mesh_request = 0;
+		// Fork patch: value of `last_mesh_request` when all mesh blocks were last removed. Results of requests up to
+		// this one are ignored, because their mesh can have another size than the blocks that are at their position
+		// now.
+		uint64_t last_removed_mesh_request = 0;
 
 		Stats stats;
 	};
