@@ -47,6 +47,9 @@ public:
 
 	void run(ThreadedTaskContext &ctx) override;
 
+	// Fork patch: does the work of the task. `completion_mutex` must be locked.
+	void run_update();
+
 	// Functions also used outside of this task
 
 	static void flush_pending_lod_edits(
@@ -108,6 +111,8 @@ private:
 	std::shared_ptr<PriorityDependency::ViewersData> _shared_viewers_data;
 	VolumeID _volume_id;
 	Transform3D _volume_transform;
+	// Fork patch: protected by `completion_mutex`
+	bool _has_run = false;
 };
 
 void update_transition_masks(

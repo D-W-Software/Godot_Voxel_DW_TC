@@ -24,6 +24,8 @@ class AsyncDependencyTracker;
 
 namespace voxel {
 
+class VoxelLodTerrainUpdateTask;
+
 // Settings and states needed for the multi-threaded part of the update loop of VoxelLodTerrain.
 // See `VoxelLodTerrainUpdateTask` for more info.
 struct VoxelLodTerrainUpdateData {
@@ -421,6 +423,8 @@ struct VoxelLodTerrainUpdateData {
 	std::atomic_bool task_is_complete = { true };
 	// Will be locked as long as the update task is running.
 	BinaryMutex completion_mutex;
+	// Fork patch: the update task that waits in the queue of the thread pool, if any. Protected by `completion_mutex`.
+	VoxelLodTerrainUpdateTask *queued_task = nullptr;
 
 	Settings settings;
 	State state;
@@ -431,9 +435,9 @@ struct VoxelLodTerrainUpdateData {
 	// After this call, no locking is necessary, as no other thread should be using the data.
 	// However it can stall for longer, so prefer using it when doing structural changes, such as changing LOD count,
 	// LOD distances, or the way the update logic runs.
-	void wait_for_end_of_task() {
-		MutexLock lock(completion_mutex);
-	}
+	// Fork patch: if the task is still in the queue, this runs it instead of waiting for a thread, which could take
+	// long if the thread pool is busy. The thread pool will then skip it.
+	void wait_for_end_of_task();
 };
 
 } // namespace voxel
