@@ -1178,10 +1178,13 @@ void VoxelTerrain::start_light_tasks() {
 	const int bs_po2 = get_data_block_size_pow2();
 	const int padding = light::get_relight_padding_in_blocks(get_data_block_size());
 
-	// Viewer positions in data blocks
+	// Viewer positions in data blocks, all at height 0: regions are whole columns and are lit from the top down, so
+	// only the horizontal distance to them matters. Otherwise, a region could seem far because its blocks are above or
+	// below.
 	StdVector<Vector3i> viewer_positions;
 	for (const PairedViewer &viewer : _paired_viewers) {
-		viewer_positions.push_back(viewer.state.local_position_voxels >> bs_po2);
+		const Vector3i vpos = viewer.state.local_position_voxels >> bs_po2;
+		viewer_positions.push_back(Vector3i(vpos.x, 0, vpos.z));
 	}
 	const auto distance_sq = [&viewer_positions](Vector3i bpos) {
 		int64_t d = std::numeric_limits<int64_t>::max();
@@ -1228,12 +1231,7 @@ void VoxelTerrain::start_light_tasks() {
 	const int region_half = (1 << LIGHT_REGION_SIZE_PO2) / 2;
 	for (const auto &it : _light_queues) {
 		const Vector3i key = it.first;
-		Vector3i center = key * (1 << LIGHT_REGION_SIZE_PO2) + Vector3i(region_half, 0, region_half);
-		if (!it.second.blocks.empty()) {
-			center.y = it.second.blocks.front().y;
-		} else if (!viewer_positions.empty()) {
-			center.y = viewer_positions[0].y;
-		}
+		const Vector3i center = key * (1 << LIGHT_REGION_SIZE_PO2) + Vector3i(region_half, 0, region_half);
 		CandidateType type = CANDIDATE_EDITED;
 		int64_t priority = 0;
 		if (it.second.boxes.empty()) {
@@ -1261,8 +1259,8 @@ void VoxelTerrain::start_light_tasks() {
 	// running tasks. Otherwise, less important regions around them could start again and again, and they would wait
 	// until these are all lit.
 	StdVector<Box3i> reserved_footprints;
-	// For each viewer, whether the nearest region with blocks that can be lit now was found. Only that one is kept
-	// free, so other tasks can still run at the same time.
+	// For each viewer, whether the nearest region with blocks that can be lit now was found, among the regions no other
+	// viewer is closer to. Only that one is kept free, so other tasks can still run at the same time.
 	StdVector<bool> found_nearest_regions;
 	found_nearest_regions.resize(math::max<size_t>(viewer_positions.size(), 1), false);
 	StdVector<Box3i> started_edit_footprints;
@@ -1363,11 +1361,9 @@ void VoxelTerrain::start_light_tasks() {
 		// The ready blocks of the nearest columns, each column from the top down, so a block is never taken without
 		// a ready block above it
 		if (ready.size() > LIGHT_TASK_MAX_BLOCKS) {
-			// Horizontal distance, at the height of the first viewer
-			const int vy = viewer_positions.empty() ? 0 : viewer_positions[0].y;
-			std::sort(ready.begin(), ready.end(), [&distance_sq, vy](const Vector3i &a, const Vector3i &b) {
-				const int64_t da = distance_sq(Vector3i(a.x, vy, a.z));
-				const int64_t db = distance_sq(Vector3i(b.x, vy, b.z));
+			std::sort(ready.begin(), ready.end(), [&distance_sq](const Vector3i &a, const Vector3i &b) {
+				const int64_t da = distance_sq(Vector3i(a.x, 0, a.z));
+				const int64_t db = distance_sq(Vector3i(b.x, 0, b.z));
 				if (da != db) {
 					return da < db;
 				}
