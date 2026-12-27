@@ -1178,7 +1178,22 @@ void process_bounds_change(
 
 } // namespace
 
+void VoxelLodTerrainUpdateData::wait_for_end_of_task() {
+	MutexLock lock(completion_mutex);
+	if (queued_task != nullptr) {
+		queued_task->run_update();
+	}
+}
+
 void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
+	MutexLock mutex_lock(_update_data->completion_mutex);
+	// Fork patch: it could have run in `wait_for_end_of_task` while it was in the queue
+	if (!_has_run) {
+		run_update();
+	}
+}
+
+void VoxelLodTerrainUpdateTask::run_update() {
 	ZN_PROFILE_SCOPE();
 
 	struct SetCompleteOnScopeExit {
@@ -1228,7 +1243,8 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 	SetCompleteOnScopeExit scoped_complete(update_data.task_is_complete);
 
 	CRASH_COND_MSG(update_data.task_is_complete, "Expected only one update task to run on a given volume");
-	MutexLock mutex_lock(update_data.completion_mutex);
+	_has_run = true;
+	update_data.queued_task = nullptr;
 
 	// Fork patch: the stream or generator changed while this task was waiting in the queue. It must not save blocks for
 	// the previous stream, nor request blocks whose results would be ignored. The next update will do the work.

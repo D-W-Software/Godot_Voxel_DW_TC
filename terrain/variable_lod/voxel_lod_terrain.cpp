@@ -188,9 +188,10 @@ VoxelLodTerrain::VoxelLodTerrain() {
 
 VoxelLodTerrain::~VoxelLodTerrain() {
 	ZN_PRINT_VERBOSE("Destroy VoxelLodTerrain");
-	abort_async_edits();
+	// Fork patch: before waiting for the update task, so it does nothing if it is still in the queue
 	_streaming_dependency->valid = false;
 	_meshing_dependency->valid = false;
+	abort_async_edits();
 	VoxelEngine::get_singleton().remove_volume(_volume_id);
 	// Instancer can take care of itself
 }
@@ -1379,6 +1380,10 @@ void VoxelLodTerrain::process(float delta) {
 		if (_threaded_update_enabled) {
 			// Schedule task at the end, so it is less likely to have contention with other logic than if it was done at
 			// the beginnning of `_process`
+			{
+				MutexLock lock(_update_data->completion_mutex);
+				_update_data->queued_task = task;
+			}
 			VoxelEngine::get_singleton().push_async_task(task);
 
 		} else {
@@ -2856,6 +2861,8 @@ void VoxelLodTerrain::set_streaming_system(StreamingSystem v) {
 	if (system == _update_data->settings.streaming_system) {
 		return;
 	}
+	// Fork patch: an update must not start or continue with the state of the other system
+	_update_data->wait_for_end_of_task();
 	_update_data->settings.streaming_system = system;
 	_on_stream_params_changed();
 #ifdef TOOLS_ENABLED

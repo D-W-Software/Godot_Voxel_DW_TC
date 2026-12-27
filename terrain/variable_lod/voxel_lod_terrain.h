@@ -286,6 +286,11 @@ public:
 	void set_loading_test_hook(const VoxelLodTerrainUpdateData::LoadingTestHook hook) {
 		_update_data->state.loading_test_hook = hook;
 	}
+
+	// Tells if an update task is running, or waits in the queue
+	bool has_update_task() const {
+		return !_update_data->task_is_complete;
+	}
 #endif
 
 	VoxelData &get_storage() const override;

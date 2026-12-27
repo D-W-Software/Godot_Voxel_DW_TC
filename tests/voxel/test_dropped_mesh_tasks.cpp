@@ -113,6 +113,8 @@ public:
 	std::atomic_uint64_t filled_voxel_count = { 0 };
 };
 
+class DroppedMeshTester;
+
 // Remembers which blocks of voxels were loaded in one of the LODs, and if any of them was loaded again
 class CountingStream : public VoxelStreamMemory {
 public:
@@ -132,6 +134,26 @@ public:
 private:
 	StdUnorderedSet<Vector3i> _loaded_positions;
 	Mutex _mutex;
+};
+
+// Runs queued tasks when the terrain checks if it can use the stream after it removed all blocks, which it does while
+// it restarts
+class InterruptingStream : public VoxelStreamMemory {
+public:
+	bool is_runnable() const override {
+		if (std::this_thread::get_id() == _main_thread && tester_to_run != nullptr) {
+			run_tasks_after_reset();
+		}
+		return VoxelStreamMemory::is_runnable();
+	}
+
+	// Set to run all queued tasks once
+	mutable DroppedMeshTester *tester_to_run = nullptr;
+
+private:
+	void run_tasks_after_reset() const;
+
+	const std::thread::id _main_thread = std::this_thread::get_id();
 };
 
 // Supports the cases that matter when blocks are loaded while some are not saved
@@ -241,6 +263,15 @@ public:
 		engine.set_viewer_position(_viewer_id, viewer_position);
 	}
 
+	void destroy_terrain() {
+		if (_terrain != nullptr) {
+			_terrain->get_parent()->remove_child(_terrain);
+			memdelete(_terrain);
+			_terrain = nullptr;
+			_lod_terrain = nullptr;
+		}
+	}
+
 	~DroppedMeshTester() {
 		release_threads();
 		wait_until_idle();
@@ -248,11 +279,13 @@ public:
 		if (_has_second_viewer) {
 			remove_second_viewer();
 		}
-		_terrain->get_parent()->remove_child(_terrain);
-		memdelete(_terrain);
+		destroy_terrain();
 	}
 
 	void process_terrain() {
+		if (_terrain == nullptr) {
+			return;
+		}
 		_terrain->notification(Node::NOTIFICATION_PROCESS);
 	}
 
@@ -351,6 +384,16 @@ public:
 	void set_threaded_update_enabled(const bool enabled) {
 		ZN_TEST_ASSERT(_lod_terrain != nullptr);
 		_lod_terrain->set_threaded_update_enabled(enabled);
+	}
+
+	// Only for `VoxelLodTerrain`
+	bool has_update_task() const {
+		ZN_TEST_ASSERT_V(_lod_terrain != nullptr, false);
+		return _lod_terrain->has_update_task();
+	}
+
+	VoxelLodTerrain &get_lod_terrain() {
+		return *_lod_terrain;
 	}
 
 	// Only for `VoxelLodTerrain`
@@ -611,6 +654,15 @@ const Box3i BOUNDS_IN_BLOCKS(Vector3i(), Vector3iUtil::create(4));
 const unsigned int VIEW_DISTANCE = 128;
 // See `FAR_VIEW_DISTANCE`
 const Vector3 PARENT_LOD_POSITION(440, 8, 8);
+
+void InterruptingStream::run_tasks_after_reset() const {
+	DroppedMeshTester &tester = *tester_to_run;
+	// Otherwise the main thread can be running the update itself
+	if (tester.get_data().get_block_count() == 0) {
+		tester_to_run = nullptr;
+		tester.run_tasks();
+	}
+}
 
 // Returns null if there is no scene tree. It is the case in module builds, which run tests before the main loop exists.
 SceneTree *get_scene_tree() {
@@ -2931,6 +2983,241 @@ void test_dropped_mesh_tasks_restart_before_queued_update() {
 			}
 		}
 	}
+}
+
+namespace {
+
+// Settings of `VoxelLodTerrain` that must not change while an update runs
+enum QueuedUpdateChange { //
+	CHANGE_VIEW_DISTANCE,
+	CHANGE_LOD_DISTANCE,
+	CHANGE_SECONDARY_LOD_DISTANCE,
+	CHANGE_LOD_COUNT,
+	CHANGE_BOUNDS,
+	CHANGE_MESH_BLOCK_SIZE,
+	CHANGE_MESHER,
+	CHANGE_GENERATOR,
+	CHANGE_STREAM,
+	CHANGE_FORMAT,
+	CHANGE_STREAMING_SYSTEM,
+	CHANGE_FULL_LOAD_MODE,
+	CHANGE_NORMALMAP_GENERATOR,
+	CHANGE_THREADED_UPDATE,
+	// These don't change settings, but use the same data as the update
+	CHANGE_RESTART,
+	CHANGE_REMESH,
+	CHANGE_SAVE,
+	CHANGE_GET_OCTREES,
+	CHANGE_COUNT
+};
+
+void change_setting(DroppedMeshTester &tester, const QueuedUpdateChange change) {
+	VoxelLodTerrain &terrain = tester.get_lod_terrain();
+	switch (change) {
+		case CHANGE_VIEW_DISTANCE:
+			terrain.set_view_distance(BOUNDS_VIEW_DISTANCE + 16);
+			break;
+		case CHANGE_LOD_DISTANCE:
+			tester.set_lod_distance(BOUNDS_LOD_DISTANCE - 16.f);
+			break;
+		case CHANGE_SECONDARY_LOD_DISTANCE:
+			terrain.set_secondary_lod_distance(BOUNDS_LOD_DISTANCE);
+			break;
+		case CHANGE_LOD_COUNT:
+			tester.set_lod_count(1);
+			break;
+		case CHANGE_BOUNDS:
+			tester.set_bounds(Box3i(Vector3i(), Vector3i(8, 4, 4)));
+			break;
+		case CHANGE_MESH_BLOCK_SIZE:
+			tester.set_mesh_block_size(32);
+			break;
+		case CHANGE_MESHER:
+			tester.change_mesher();
+			break;
+		case CHANGE_GENERATOR:
+			tester.change_generator();
+			break;
+		case CHANGE_STREAM:
+			tester.set_stream(Ref<VoxelStream>(memnew(VoxelStreamMemory)));
+			break;
+		case CHANGE_FORMAT:
+			tester.change_format();
+			break;
+		case CHANGE_STREAMING_SYSTEM:
+			tester.change_streaming_system();
+			break;
+		case CHANGE_FULL_LOAD_MODE:
+			tester.set_full_load_mode_enabled(true);
+			break;
+		case CHANGE_NORMALMAP_GENERATOR:
+			terrain.set_normalmap_generator_override(tester.generator);
+			break;
+		case CHANGE_THREADED_UPDATE:
+			tester.set_threaded_update_enabled(false);
+			break;
+		case CHANGE_RESTART:
+			tester.restart_stream();
+			break;
+		case CHANGE_REMESH:
+			tester.remesh_all_blocks();
+			break;
+		case CHANGE_SAVE:
+			tester.save_modified_blocks();
+			break;
+		case CHANGE_GET_OCTREES:
+			terrain.debug_get_octree_positions();
+			break;
+		default:
+			ZN_TEST_ASSERT(false);
+			break;
+	}
+}
+
+// The queued update runs while the terrain restarts, if it still can
+void test_queued_update_restart(SceneTree &tree, const TerrainType type, const bool full_load) {
+	for (const QueuedUpdateChange change :
+		 { CHANGE_RESTART, CHANGE_FORMAT, CHANGE_STREAMING_SYSTEM, CHANGE_FULL_LOAD_MODE }) {
+		if (full_load && change == CHANGE_FULL_LOAD_MODE) {
+			// Already enabled
+			continue;
+		}
+		Ref<InterruptingStream> stream(memnew(InterruptingStream));
+		BOUNDS_IN_BLOCKS.for_each_cell([&stream](const Vector3i position) { //
+			save_filled_block(**stream, position, 1);
+		});
+		DroppedMeshTester tester(
+				tree, type, BOUNDS_IN_BLOCKS, BOUNDS_VIEW_DISTANCE, get_center(BOUNDS_IN_BLOCKS), 1, stream
+		);
+		tester.set_full_load_mode_enabled(full_load);
+		tester.release_threads();
+		tester.wait_until_idle();
+		check_loaded_and_meshed(tester, 1);
+
+		tester.block_threads();
+		tester.set_threaded_update_enabled(true);
+		tester.process_terrain();
+		stream->tester_to_run = &tester;
+		change_setting(tester, change);
+		ZN_TEST_ASSERT(stream->tester_to_run == nullptr);
+		tester.set_threaded_update_enabled(false);
+		tester.wait_until_idle();
+
+		check_loaded_and_meshed(tester, 1);
+		ZN_TEST_ASSERT(tester.get_visible_blocks(0).size() == tester.get_block_count());
+
+		if (!full_load && change != CHANGE_FULL_LOAD_MODE) {
+			// Viewers were counted once
+			tester.set_viewer_position(AWAY_POSITION);
+			tester.wait_until_idle();
+			ZN_TEST_ASSERT(tester.get_data().get_block_count() == 0);
+		}
+	}
+}
+
+} // namespace
+
+// After a setting changed, no update task is left that could run at the same time as the change, even if the thread
+// pool is busy
+void test_dropped_mesh_tasks_queued_update_settings() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (const TerrainType type : { TERRAIN_OCTREE, TERRAIN_CLIPBOX }) {
+		for (unsigned int change = 0; change < CHANGE_COUNT; ++change) {
+			DroppedMeshTester tester(
+					*tree, type, BOUNDS_IN_BLOCKS, BOUNDS_VIEW_DISTANCE, get_center(BOUNDS_IN_BLOCKS), 2
+			);
+			tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+			// Threads are still blocked
+			tester.set_threaded_update_enabled(true);
+			tester.process_terrain();
+			ZN_TEST_ASSERT(tester.has_update_task());
+			change_setting(tester, static_cast<QueuedUpdateChange>(change));
+			ZN_TEST_ASSERT(!tester.has_update_task());
+
+			// The task is still in the queue. It must do nothing, also if another one was queued after it.
+			tester.process_terrain();
+			tester.run_tasks();
+			ZN_TEST_ASSERT(!tester.has_update_task());
+			tester.set_threaded_update_enabled(false);
+			tester.wait_until_idle();
+			if (change == CHANGE_FULL_LOAD_MODE) {
+				// There is no stream to load blocks from
+				ZN_TEST_ASSERT(tester.is_meshed(0));
+			} else {
+				check_loaded_and_meshed(tester, change == CHANGE_LOD_COUNT ? 1 : 2);
+			}
+		}
+	}
+}
+
+void test_dropped_mesh_tasks_queued_update_mesh_block_size() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (const TerrainType type : { TERRAIN_OCTREE, TERRAIN_CLIPBOX }) {
+		DroppedMeshTester tester(*tree, type, BOUNDS_IN_BLOCKS, BOUNDS_VIEW_DISTANCE, get_center(BOUNDS_IN_BLOCKS));
+		tester.generator->value = 1;
+		tester.release_threads();
+		tester.wait_until_idle();
+		ZN_TEST_ASSERT(tester.get_visible_blocks(0).size() == 4 * 4 * 4);
+
+		tester.block_threads();
+		tester.set_threaded_update_enabled(true);
+		tester.process_terrain();
+		tester.set_mesh_block_size(32);
+		tester.run_tasks();
+		tester.set_threaded_update_enabled(false);
+		tester.wait_until_idle();
+		check_loaded_and_meshed(tester, 1);
+		ZN_TEST_ASSERT(tester.get_visible_blocks(0).size() == 2 * 2 * 2);
+	}
+}
+
+void test_dropped_mesh_tasks_queued_update_restart_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_queued_update_restart(*tree, TERRAIN_OCTREE, false);
+		test_queued_update_restart(*tree, TERRAIN_OCTREE, true);
+	}
+}
+
+void test_dropped_mesh_tasks_queued_update_restart_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_queued_update_restart(*tree, TERRAIN_CLIPBOX, false);
+		test_queued_update_restart(*tree, TERRAIN_CLIPBOX, true);
+	}
+}
+
+// Destroying a terrain doesn't wait for the update task, and doesn't request anything
+void test_dropped_mesh_tasks_queued_update_destroyed_terrain() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	// `VoxelEngine` waits for all tasks when the last terrain is destroyed
+	VoxelLodTerrain *other_terrain = memnew(VoxelLodTerrain);
+	for (const TerrainType type : { TERRAIN_OCTREE, TERRAIN_CLIPBOX }) {
+		// With a stream, the first update requests blocks
+		Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+		DroppedMeshTester tester(
+				*tree, type, BOUNDS_IN_BLOCKS, BOUNDS_VIEW_DISTANCE, get_center(BOUNDS_IN_BLOCKS), 1, stream
+		);
+		// Threads are still blocked
+		tester.set_threaded_update_enabled(true);
+		tester.process_terrain();
+		ZN_TEST_ASSERT(tester.has_update_task());
+		const unsigned int task_count = VoxelEngine::get_singleton().get_stats().general.tasks;
+		tester.destroy_terrain();
+		ZN_TEST_ASSERT(VoxelEngine::get_singleton().get_stats().general.tasks == task_count);
+		tester.run_tasks();
+		ZN_TEST_ASSERT(tester.generator->count == 0);
+	}
+	memdelete(other_terrain);
 }
 
 // Bounds don't depend on the order in which properties are set, for example when a scene loads. Saving and loading a

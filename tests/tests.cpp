@@ -220,6 +220,11 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_dropped_mesh_tasks_restart_full_load_old_content);
 	VOXEL_TEST(test_dropped_mesh_tasks_restart_full_load_mode_change);
 	VOXEL_TEST(test_dropped_mesh_tasks_restart_with_fewer_lods);
+	VOXEL_TEST(test_dropped_mesh_tasks_queued_update_settings);
+	VOXEL_TEST(test_dropped_mesh_tasks_queued_update_mesh_block_size);
+	VOXEL_TEST(test_dropped_mesh_tasks_queued_update_restart_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_queued_update_restart_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_queued_update_destroyed_terrain);
 	VOXEL_TEST(test_dropped_mesh_tasks_restart_releases_saved_blocks);
 	VOXEL_TEST(test_dropped_mesh_tasks_unsaved_edits_do_not_go_to_another_stream);
 	VOXEL_TEST(test_dropped_mesh_tasks_restart_before_queued_update);
