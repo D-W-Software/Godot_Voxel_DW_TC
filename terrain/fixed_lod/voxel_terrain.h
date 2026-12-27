@@ -292,6 +292,7 @@ private:
 	void flush_queued_data_block_unloaded(Vector3i bpos);
 	// void make_data_block_dirty(Vector3i bpos);
 	void try_schedule_mesh_update(VoxelMeshBlockVT &block);
+	void update_blocks_at_changed_bounds();
 	void try_schedule_mesh_update_from_data(const Box3i &box_in_voxels);
 
 	// Fork patch: lighting
@@ -385,6 +386,8 @@ private:
 	};
 
 	StdVector<PairedViewer> _paired_viewers;
+	// Fork patch: bounds when viewers were last processed, to detect when they change
+	Box3i _last_bounds_in_voxels;
 
 	// Voxel storage. Using a shared_ptr so threaded tasks can use it safely.
 	std::shared_ptr<VoxelData> _data;

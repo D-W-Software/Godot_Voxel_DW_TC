@@ -360,10 +360,13 @@ public:
 		return _terrain->call("is_area_meshed", aabb);
 	}
 
-	// Only for `VoxelLodTerrain`. Gets positions of blocks that have a mesh that is not empty.
+	// Gets positions of blocks that have a mesh that is not empty
 	StdVector<Vector3i> get_visible_blocks(const int lod_index) const {
-		ZN_TEST_ASSERT(_lod_terrain != nullptr);
 		StdVector<Vector3i> positions;
+		if (_lod_terrain == nullptr) {
+			Object::cast_to<VoxelTerrain>(_terrain)->get_meshed_block_positions(positions);
+			return positions;
+		}
 		_lod_terrain->get_meshed_block_positions_at_lod(lod_index, positions);
 		return positions;
 	}
@@ -391,9 +394,12 @@ public:
 		_bounds_in_blocks = _lod_terrain->get_voxel_bounds().downscaled(BLOCK_SIZE);
 	}
 
-	// Only for `VoxelLodTerrain`. The terrain can round its bounds differently.
+	// `VoxelLodTerrain` can round its bounds differently
 	void set_mesh_block_size(const unsigned int mesh_block_size) {
-		ZN_TEST_ASSERT(_lod_terrain != nullptr);
+		if (_lod_terrain == nullptr) {
+			Object::cast_to<VoxelTerrain>(_terrain)->set_mesh_block_size(mesh_block_size);
+			return;
+		}
 		_lod_terrain->set_mesh_block_size(mesh_block_size);
 		_bounds_in_blocks = _lod_terrain->get_voxel_bounds().downscaled(BLOCK_SIZE);
 	}
@@ -404,11 +410,21 @@ public:
 		_lod_terrain->set_full_load_mode_enabled(enabled);
 	}
 
-	// Only for `VoxelLodTerrain`. The block must be loaded.
+	// The block must be loaded
 	void edit_voxel(const Vector3i position, const uint64_t value) {
-		ZN_TEST_ASSERT(_lod_terrain != nullptr);
-		ZN_TEST_ASSERT(_lod_terrain->get_storage().try_set_voxel(value, position, VoxelBuffer::CHANNEL_TYPE));
-		_lod_terrain->post_edit_area(Box3i(position, Vector3i(1, 1, 1)), true);
+		ZN_TEST_ASSERT(_terrain->get_storage().try_set_voxel(value, position, VoxelBuffer::CHANNEL_TYPE));
+		const Box3i box(position, Vector3i(1, 1, 1));
+		if (_lod_terrain != nullptr) {
+			_lod_terrain->post_edit_area(box, true);
+		} else {
+			Object::cast_to<VoxelTerrain>(_terrain)->post_edit_area(box, true);
+		}
+	}
+
+	// Only for `VoxelTerrain`
+	void set_light_enabled(const bool enabled) {
+		ZN_TEST_ASSERT(_lod_terrain == nullptr);
+		Object::cast_to<VoxelTerrain>(_terrain)->set_light_enabled(enabled);
 	}
 
 	// Only for `VoxelLodTerrain`
@@ -1107,7 +1123,8 @@ void test_shrunk_bounds_while_loading(
 		const unsigned int lod_count,
 		const int last_size_x,
 		// If false, only the voxels inside the first bounds are loaded when bounds grow
-		const bool had_meshes
+		const bool had_meshes,
+		const int mesh_block_size = BLOCK_SIZE
 ) {
 	const Box3i small_bounds(Vector3i(), Vector3i(2, 4, 4));
 	const Box3i last_bounds(Vector3i(), Vector3i(last_size_x, 4, 4));
@@ -1120,7 +1137,10 @@ void test_shrunk_bounds_while_loading(
 
 	const Vector3 viewer_position = get_center(BOUNDS_IN_BLOCKS);
 	DroppedMeshTester tester(tree, type, small_bounds, BOUNDS_VIEW_DISTANCE, viewer_position, lod_count, stream);
-	tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+	tester.set_mesh_block_size(mesh_block_size);
+	if (type != TERRAIN_FIXED_LOD) {
+		tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+	}
 	tester.mesher->check_neighbor = true;
 	tester.set_viewer_requires_meshes(had_meshes);
 	tester.release_threads();
@@ -1137,8 +1157,9 @@ void test_shrunk_bounds_while_loading(
 	ZN_TEST_ASSERT(!DroppedMeshTester::is_idle());
 
 	// While its mesh waits
-	const Vector3i edited_block(1, 1, 1);
-	tester.edit_voxel(edited_block * BLOCK_SIZE + Vector3iUtil::create(BLOCK_SIZE / 2), 1);
+	const int mesh_to_data_factor = mesh_block_size / BLOCK_SIZE;
+	const Vector3i edited_block = Vector3i(1, 1, 1) / mesh_to_data_factor;
+	tester.edit_voxel(edited_block * mesh_block_size + Vector3iUtil::create(mesh_block_size / 2), 1);
 	tester.process_terrain();
 
 	tester.set_bounds(last_bounds);
@@ -1160,7 +1181,12 @@ void test_shrunk_bounds_while_loading(
 		ZN_TEST_ASSERT(contains(visible_blocks, edited_block));
 	} else {
 		// Blocks inside the last bounds were still loading, so meshes had to wait for them
-		const Box3i expected(Vector3i(1, 0, 0), Vector3i(last_size_x - 1, 4, 4));
+		Box3i expected(Vector3i(1, 0, 0), Vector3i(last_size_x - 1, 4, 4));
+		if (mesh_to_data_factor == 2) {
+			// These bounds end before the middle of the last mesh blocks, which is the voxel their mesh depends on
+			ZN_TEST_ASSERT(last_size_x == 3);
+			expected = Box3i(Vector3i(), Vector3i(1, 2, 2));
+		}
 		ZN_TEST_ASSERT(visible_blocks.size() == Vector3iUtil::get_volume_u64(expected.size));
 		for (const Vector3i position : visible_blocks) {
 			ZN_TEST_ASSERT(expected.contains(position));
@@ -2118,6 +2144,170 @@ void test_dropped_mesh_tasks_shrunk_bounds_while_meshing_octree() {
 	if (tree != nullptr) {
 		// Octrees always make meshes
 		test_shrunk_bounds_while_meshing(*tree, TERRAIN_OCTREE, true);
+	}
+}
+
+// Blocks outside smaller bounds are saved and unloaded, blocks at the new edge get a surface there, and everything
+// comes back when bounds grow again. Other blocks are not meshed again.
+void test_dropped_mesh_tasks_changed_bounds_fixed_lod() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const Box3i small_bounds(Vector3i(), Vector3i(2, 4, 4));
+	const Vector3i edited_voxel = Vector3i(3, 1, 1) * BLOCK_SIZE + Vector3iUtil::create(BLOCK_SIZE / 2);
+
+	for (const int mesh_block_size : { 16, 32 }) {
+		Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+		BOUNDS_IN_BLOCKS.for_each_cell([&stream](const Vector3i position) { //
+			save_filled_block(**stream, position, 1);
+		});
+		DroppedMeshTester tester(
+				*tree,
+				TERRAIN_FIXED_LOD,
+				BOUNDS_IN_BLOCKS,
+				BOUNDS_VIEW_DISTANCE,
+				get_center(BOUNDS_IN_BLOCKS),
+				1,
+				stream
+		);
+		tester.set_mesh_block_size(mesh_block_size);
+		tester.mesher->only_surfaces = true;
+		tester.release_threads();
+
+		// In mesh blocks
+		const int size = 4 * BLOCK_SIZE / mesh_block_size;
+		const unsigned int layer_count = size * size;
+		const auto check_surface = [&tester, layer_count](const int block_x) {
+			check_loaded_and_meshed(tester, 1);
+			const StdVector<Vector3i> visible_blocks = tester.get_visible_blocks(0);
+			ZN_TEST_ASSERT(visible_blocks.size() == layer_count);
+			for (const Vector3i position : visible_blocks) {
+				ZN_TEST_ASSERT(position.x == block_x);
+			}
+		};
+
+		tester.wait_until_idle();
+		check_surface(size - 1);
+
+		tester.edit_voxel(edited_voxel, 2);
+		tester.wait_until_idle();
+		for (unsigned int i = 0; i < 2; ++i) {
+			unsigned int mesh_count = tester.mesher->count;
+			tester.set_bounds(small_bounds);
+			tester.wait_until_idle();
+			ZN_TEST_ASSERT(is_voxel_saved(**stream, edited_voxel, 0));
+			check_surface(size / 2 - 1);
+			// Only the new edge
+			ZN_TEST_ASSERT(tester.mesher->count == mesh_count + layer_count);
+
+			mesh_count = tester.mesher->count;
+			tester.set_bounds(BOUNDS_IN_BLOCKS);
+			tester.wait_until_idle();
+			check_surface(size - 1);
+			ZN_TEST_ASSERT(tester.get_voxel(edited_voxel) == 2);
+			// Only the old edge and the new blocks
+			ZN_TEST_ASSERT(tester.mesher->count == mesh_count + (1 + size / 2) * layer_count);
+		}
+	}
+}
+
+// Bounds are a multiple of the size of data blocks, so they can start or end in the middle of a larger mesh block
+void test_dropped_mesh_tasks_changed_bounds_inside_mesh_block_fixed_lod() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const Box3i large_bounds(Vector3iUtil::create(-4), Vector3iUtil::create(8));
+	const Box3i bounds_with_other_start(Vector3i(-3, -4, -4), Vector3i(7, 8, 8));
+	const Box3i bounds_with_other_end(Vector3i(-4, -4, -4), Vector3i(7, 8, 8));
+
+	for (const int mesh_block_size : { 16, 32 }) {
+		for (const Box3i small_bounds : { bounds_with_other_start, bounds_with_other_end }) {
+			DroppedMeshTester tester(
+					*tree, TERRAIN_FIXED_LOD, small_bounds, BOUNDS_VIEW_DISTANCE, get_center(small_bounds)
+			);
+			tester.set_mesh_block_size(mesh_block_size);
+			tester.release_threads();
+			tester.wait_until_idle();
+			check_loaded_and_meshed(tester, 1);
+
+			const int size = 8 * BLOCK_SIZE / mesh_block_size;
+			const unsigned int layer_count = size * size;
+			for (unsigned int i = 0; i < 2; ++i) {
+				unsigned int mesh_count = tester.mesher->count;
+				tester.set_bounds(large_bounds);
+				tester.wait_until_idle();
+				check_loaded_and_meshed(tester, 1);
+				// The old edge, and the new blocks if they are not part of the same mesh blocks
+				const unsigned int updated_layers = mesh_block_size == BLOCK_SIZE ? 2 : 1;
+				ZN_TEST_ASSERT(tester.mesher->count == mesh_count + updated_layers * layer_count);
+
+				mesh_count = tester.mesher->count;
+				tester.set_bounds(small_bounds);
+				tester.wait_until_idle();
+				check_loaded_and_meshed(tester, 1);
+				ZN_TEST_ASSERT(tester.mesher->count == mesh_count + layer_count);
+			}
+		}
+	}
+}
+
+void test_dropped_mesh_tasks_shrunk_bounds_while_loading_fixed_lod() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		for (const int mesh_block_size : { 16, 32 }) {
+			for (const bool had_meshes : { true, false }) {
+				test_shrunk_bounds_while_loading(*tree, TERRAIN_FIXED_LOD, 1, 2, had_meshes, mesh_block_size);
+				test_shrunk_bounds_while_loading(*tree, TERRAIN_FIXED_LOD, 1, 3, had_meshes, mesh_block_size);
+			}
+		}
+	}
+}
+
+// Meshes don't wait for the light of blocks that leave the bounds before they are lit
+void test_dropped_mesh_tasks_shrunk_bounds_while_lighting_fixed_lod() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	// Regions of 8x8 columns of blocks are lit one after the other. The larger bounds are in two of them, the smaller
+	// ones only in the first, which is nearer to the viewer. So these are lit while the others are still in the queue.
+	const Box3i small_bounds(Vector3i(6, 0, 0), Vector3i(2, 4, 4));
+	const Box3i large_bounds(Vector3i(6, 0, 0), Vector3i(4, 4, 4));
+	for (const int mesh_block_size : { 16, 32 }) {
+		Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+		DroppedMeshTester tester(
+				*tree, TERRAIN_FIXED_LOD, small_bounds, BOUNDS_VIEW_DISTANCE, get_center(small_bounds), 1, stream
+		);
+		tester.set_mesh_block_size(mesh_block_size);
+		tester.set_light_enabled(true);
+		tester.set_viewer_requires_meshes(false);
+		// Lighting tasks are not counted by `wait_until_idle`
+		const auto wait_until_lit = [&tester]() {
+			for (unsigned int i = 0; i < 4; ++i) {
+				tester.run_tasks();
+				tester.wait_until_idle();
+			}
+		};
+		wait_until_lit();
+		ZN_TEST_ASSERT(tester.are_only_bounds_loaded(1));
+
+		tester.set_viewer_requires_meshes(true);
+		tester.set_bounds(large_bounds);
+		tester.process_terrain();
+		tester.run_tasks();
+		// The other blocks load now, and will be lit in the next update
+		VoxelEngine::get_singleton().process();
+		ZN_TEST_ASSERT(tester.get_data().get_block_count() == tester.get_block_count());
+		tester.set_bounds(small_bounds);
+		wait_until_lit();
+		check_loaded_and_meshed(tester, 1);
+
+		// Larger bounds again
+		tester.set_bounds(large_bounds);
+		wait_until_lit();
+		check_loaded_and_meshed(tester, 1);
 	}
 }
 

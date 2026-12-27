@@ -254,6 +254,15 @@ jobs:
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "MESH BLOCK UNLOAD OK" mesh_block_unload.log
 
+      - name: Check VoxelTerrain's changed bounds
+        shell: bash
+        run: |
+          # Fork addition: meshes, collisions, instances and light at the edge after bounds change (see FORK.md).
+          timeout 600 "$GODOT" --headless --path project -s res://tests/bounds_shrink.gd 2>&1 | tee bounds_shrink.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "BOUNDS SHRINK OK" bounds_shrink.log
+          if grep "SCRIPT ERROR" bounds_shrink.log; then exit 1; fi
+
       - name: Check VoxelTerrain's block signals
         shell: bash
         run: |

@@ -1059,8 +1059,10 @@ bool VoxelTerrain::is_light_pending_in_area(const Box3i &data_blocks_box) const 
 	if (_light_unlit_blocks.empty()) {
 		return false;
 	}
+	// Fork patch: blocks outside the bounds are unloaded, even if they are still in the queue
+	const Box3i box = data_blocks_box.clipped(_data->get_bounds().downscaled(get_data_block_size()));
 	bool pending = false;
-	data_blocks_box.for_each_cell([this, &pending](Vector3i bpos) {
+	box.for_each_cell([this, &pending](Vector3i bpos) {
 		if (!pending && _light_unlit_blocks.find(bpos) != _light_unlit_blocks.end()) {
 			pending = true;
 		}
@@ -1441,6 +1443,42 @@ void VoxelTerrain::try_schedule_mesh_update(VoxelMeshBlockVT &mesh_block) {
 		mesh_block.is_waiting_for_light = false;
 		_blocks_pending_update.push_back(mesh_block.position);
 	}
+}
+
+// Fork patch: when bounds shrink, light and meshes at the new edge were made with voxels that no longer exist, or
+// meshes still wait for voxels that will not be loaded. When bounds grow, they update when the voxels around them are
+// loaded.
+void VoxelTerrain::update_blocks_at_changed_bounds() {
+	const Box3i bounds_in_voxels = _data->get_bounds();
+	if (bounds_in_voxels == _last_bounds_in_voxels) {
+		return;
+	}
+	ZN_PROFILE_SCOPE();
+	const Box3i old_bounds_in_blocks = _last_bounds_in_voxels.downscaled(get_data_block_size());
+	const Box3i new_bounds_in_blocks = bounds_in_voxels.downscaled(get_data_block_size());
+	_last_bounds_in_voxels = bounds_in_voxels;
+
+	if (_light_enabled) {
+		// Before meshes, so they wait for it. Lighting a block also updates the light that came through it.
+		_data->for_each_block_position([this, old_bounds_in_blocks, new_bounds_in_blocks](const Vector3i bpos) {
+			const Box3i old_box = Box3i(bpos, Vector3i(1, 1, 1)).padded(1).clipped(old_bounds_in_blocks);
+			if (!new_bounds_in_blocks.contains(old_box)) {
+				queue_light_block(bpos);
+			}
+		});
+	}
+
+	if (_mesher.is_null()) {
+		return;
+	}
+	const int factor = get_mesh_block_size() / get_data_block_size();
+
+	_mesh_map.for_each_block([this, old_bounds_in_blocks, new_bounds_in_blocks, factor](VoxelMeshBlockVT &block) {
+		const Box3i data_box = Box3i(block.position * factor, Vector3iUtil::create(factor)).padded(1);
+		if (data_box.clipped(old_bounds_in_blocks) != data_box.clipped(new_bounds_in_blocks)) {
+			try_schedule_mesh_update(block);
+		}
+	});
 }
 
 void VoxelTerrain::view_mesh_block(Vector3i bpos, bool mesh_flag, bool collision_flag) {
@@ -2743,6 +2781,8 @@ void VoxelTerrain::process_viewers() {
 		}
 	}
 
+	update_blocks_at_changed_bounds();
+
 	// We no longer need unpaired viewers.
 	for (size_t i = 0; i < unpaired_viewer_indexes.size(); ++i) {
 		// Iterating backward so indexes of paired viewers that need removal will not change because of the removal
@@ -3203,8 +3243,12 @@ void VoxelTerrain::process_meshing() {
 #ifdef DEBUG_ENABLED
 		// We must have picked up a valid data block
 		{
-			const Vector3i anchor_pos = data_box.position + Vector3i(1, 1, 1);
-			ZN_ASSERT_CONTINUE(_data->has_block(anchor_pos, 0));
+			// Fork patch: any of them, because bounds can start in the middle of the mesh block
+			bool has_data_block = false;
+			data_box.padded(-1).for_each_cell([this, &has_data_block](const Vector3i bpos) {
+				has_data_block = has_data_block || _data->has_block(bpos, 0);
+			});
+			ZN_ASSERT_CONTINUE(has_data_block);
 		}
 #endif
 
