@@ -56,8 +56,9 @@ public:
 	}
 };
 
-// Makes one triangle, which tells the highest voxel value inside the block. Builds of the LOD 0 block at the origin can be paused after they have read the voxels, or those of another block if
-// `watched_origin` and `watched_lod_index` are set before the mesher is used.
+// Makes one triangle, which tells the highest voxel value inside the block. Builds of the LOD 0 block at the origin can
+// be paused after they have read the voxels, or those of another block if `watched_origin` and `watched_lod_index` are
+// set before the mesher is used.
 class WatchedBlockMesher : public VoxelMesher {
 public:
 	WatchedBlockMesher() {
@@ -66,7 +67,8 @@ public:
 
 	void build(Output &output, const Input &input) override {
 		const Vector3i size = input.voxels.get_size();
-		const int inner_value = get_highest_value(input.voxels, Vector3iUtil::create(1), size - Vector3iUtil::create(1));
+		const int inner_value =
+				get_highest_value(input.voxels, Vector3iUtil::create(1), size - Vector3iUtil::create(1));
 
 		if (input.origin_in_voxels == watched_origin && input.lod_index == watched_lod_index) {
 			const unsigned int build_index = _build_count++;
