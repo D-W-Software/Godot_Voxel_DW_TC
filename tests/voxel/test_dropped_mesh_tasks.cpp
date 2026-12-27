@@ -62,7 +62,7 @@ public:
 
 // Makes a triangle if the voxel in the middle or the voxel next to the middle of the +X side is not 0, otherwise an
 // empty mesh. Can also make it only if the +X side is a surface, where the voxel in the middle is not 0 but the one
-// next to the side is. Counts meshes.
+// next to the side is. Can also count all voxels that are not 0, and make the triangle if there are any. Counts meshes.
 class CountingMesher : public VoxelMesher {
 public:
 	CountingMesher() {
@@ -75,8 +75,17 @@ public:
 		const Vector3i neighbor(input.voxels.get_size().x - 1, center.y, center.z);
 		const bool is_center_filled = input.voxels.get_voxel(center, VoxelBuffer::CHANNEL_TYPE) != 0;
 		const bool is_neighbor_filled = input.voxels.get_voxel(neighbor, VoxelBuffer::CHANNEL_TYPE) != 0;
-		if (only_surfaces ? (is_center_filled && !is_neighbor_filled)
-						  : (is_center_filled || (check_neighbor && is_neighbor_filled))) {
+		bool is_visible = only_surfaces ? (is_center_filled && !is_neighbor_filled)
+										: (is_center_filled || (check_neighbor && is_neighbor_filled));
+		if (count_filled_voxels) {
+			unsigned int filled_count = 0;
+			Box3i(Vector3i(), input.voxels.get_size()).for_each_cell([&input, &filled_count](const Vector3i position) {
+				filled_count += input.voxels.get_voxel(position, VoxelBuffer::CHANNEL_TYPE) != 0;
+			});
+			filled_voxel_count += filled_count;
+			is_visible = filled_count > 0;
+		}
+		if (is_visible) {
 			PackedVector3Array vertices;
 			vertices.push_back(Vector3(0, 0, 0));
 			vertices.push_back(Vector3(1, 0, 0));
@@ -100,6 +109,8 @@ public:
 	std::atomic_uint32_t count = { 0 };
 	std::atomic_bool check_neighbor = { false };
 	std::atomic_bool only_surfaces = { false };
+	std::atomic_bool count_filled_voxels = { false };
+	std::atomic_uint64_t filled_voxel_count = { 0 };
 };
 
 // Remembers which blocks of voxels were loaded in one of the LODs, and if any of them was loaded again
@@ -315,6 +326,25 @@ public:
 
 	void set_stream(const Ref<VoxelStream> stream) {
 		_terrain->set_stream(stream);
+	}
+
+	void remove_generator() {
+		_terrain->set_generator(Ref<VoxelGenerator>());
+	}
+
+	// Only for `VoxelTerrain`. Fills blocks that are not loaded, like multiplayer clients do when they receive them.
+	void set_missing_blocks(const uint64_t value) {
+		VoxelTerrain *terrain = Object::cast_to<VoxelTerrain>(_terrain);
+		ZN_TEST_ASSERT(terrain != nullptr);
+		_bounds_in_blocks.for_each_cell([this, terrain, value](const Vector3i position) {
+			if (get_data().has_block(position, 0)) {
+				return;
+			}
+			std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_DEFAULT);
+			voxels->create(Vector3iUtil::create(BLOCK_SIZE));
+			voxels->fill(value, VoxelBuffer::CHANNEL_TYPE);
+			ZN_TEST_ASSERT(terrain->try_set_block_data(position, voxels));
+		});
 	}
 
 	// Only for `VoxelLodTerrain`
@@ -2250,6 +2280,112 @@ void test_dropped_mesh_tasks_changed_bounds_inside_mesh_block_fixed_lod() {
 				ZN_TEST_ASSERT(tester.mesher->count == mesh_count + layer_count);
 			}
 		}
+	}
+}
+
+namespace {
+
+// Checks that every mesh block is visible, and that meshes are made with all voxels that are not 0
+void check_meshed_voxels(
+		DroppedMeshTester &tester,
+		const Box3i bounds_in_blocks,
+		const StdUnorderedSet<Vector3i> &empty_blocks,
+		const int mesh_block_size
+) {
+	uint64_t expected_count = 0;
+	const Box3i mesh_blocks = Box3i(bounds_in_blocks.position * BLOCK_SIZE, bounds_in_blocks.size * BLOCK_SIZE)
+									  .downscaled(mesh_block_size);
+	mesh_blocks.for_each_cell([&](const Vector3i mesh_block_position) {
+		// With the padding of the mesher
+		const Box3i mesh_box =
+				Box3i(mesh_block_position * mesh_block_size, Vector3iUtil::create(mesh_block_size)).padded(1);
+		mesh_box.downscaled(BLOCK_SIZE).clipped(bounds_in_blocks).for_each_cell([&](const Vector3i position) {
+			if (empty_blocks.find(position) == empty_blocks.end()) {
+				const Box3i block_box(position * BLOCK_SIZE, Vector3iUtil::create(BLOCK_SIZE));
+				expected_count += Vector3iUtil::get_volume_u64(block_box.clipped(mesh_box).size);
+			}
+		});
+	});
+
+	ZN_TEST_ASSERT(tester.get_visible_blocks(0).size() == Vector3iUtil::get_volume_u64(mesh_blocks.size));
+
+	tester.mesher->filled_voxel_count = 0;
+	tester.remesh_all_blocks();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.mesher->filled_voxel_count == expected_count);
+}
+
+} // namespace
+
+// Without a generator, voxels come from the stream, or from another peer in multiplayer
+void test_dropped_mesh_tasks_changed_bounds_without_generator_fixed_lod() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const Box3i large_bounds(Vector3iUtil::create(-4), Vector3iUtil::create(8));
+	// Start and end in the middle of mesh blocks of 32
+	const Box3i small_bounds(Vector3iUtil::create(-3), Vector3iUtil::create(6));
+
+	for (const int mesh_block_size : { 16, 32 }) {
+		for (const bool has_stream : { true, false }) {
+			Ref<VoxelStreamMemory> stream;
+			if (has_stream) {
+				stream = Ref<VoxelStreamMemory>(memnew(VoxelStreamMemory));
+				large_bounds.for_each_cell([&stream](const Vector3i position) { //
+					save_filled_block(**stream, position, 1);
+				});
+			}
+			DroppedMeshTester tester(
+					*tree, TERRAIN_FIXED_LOD, small_bounds, BOUNDS_VIEW_DISTANCE, get_center(small_bounds), 1, stream
+			);
+			tester.remove_generator();
+			tester.set_mesh_block_size(mesh_block_size);
+			tester.mesher->count_filled_voxels = true;
+			tester.release_threads();
+
+			for (const Box3i bounds : { small_bounds, large_bounds, small_bounds }) {
+				tester.set_bounds(bounds);
+				tester.wait_until_idle();
+				if (!has_stream) {
+					tester.set_missing_blocks(1);
+					tester.wait_until_idle();
+				}
+				check_loaded_and_meshed(tester, 1);
+				check_meshed_voxels(tester, bounds, StdUnorderedSet<Vector3i>(), mesh_block_size);
+			}
+		}
+	}
+}
+
+// Without a generator, blocks that the stream does not have are empty. The rest of their mesh block is still visible.
+void test_dropped_mesh_tasks_missing_blocks_without_generator() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const int mesh_block_size = 32;
+	for (const TerrainType type : { TERRAIN_FIXED_LOD, TERRAIN_OCTREE, TERRAIN_CLIPBOX }) {
+		Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+		StdUnorderedSet<Vector3i> empty_blocks;
+		BOUNDS_IN_BLOCKS.for_each_cell([&stream, &empty_blocks](const Vector3i position) {
+			// The first block of each mesh block
+			if ((position.x & 1) == 0 && (position.y & 1) == 0 && (position.z & 1) == 0) {
+				empty_blocks.insert(position);
+			} else {
+				save_filled_block(**stream, position, 1);
+			}
+		});
+		DroppedMeshTester tester(
+				*tree, type, BOUNDS_IN_BLOCKS, BOUNDS_VIEW_DISTANCE, get_center(BOUNDS_IN_BLOCKS), 1, stream
+		);
+		tester.remove_generator();
+		tester.set_mesh_block_size(mesh_block_size);
+		tester.mesher->count_filled_voxels = true;
+		tester.release_threads();
+		tester.wait_until_idle();
+		check_loaded_and_meshed(tester, 1);
+		check_meshed_voxels(tester, BOUNDS_IN_BLOCKS, empty_blocks, mesh_block_size);
 	}
 }
 

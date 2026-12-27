@@ -178,6 +178,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_dropped_mesh_tasks_shrunk_bounds_while_meshing_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_changed_bounds_fixed_lod);
 	VOXEL_TEST(test_dropped_mesh_tasks_changed_bounds_inside_mesh_block_fixed_lod);
+	VOXEL_TEST(test_dropped_mesh_tasks_changed_bounds_without_generator_fixed_lod);
+	VOXEL_TEST(test_dropped_mesh_tasks_missing_blocks_without_generator);
 	VOXEL_TEST(test_dropped_mesh_tasks_shrunk_bounds_while_loading_fixed_lod);
 	VOXEL_TEST(test_dropped_mesh_tasks_shrunk_bounds_while_lighting_fixed_lod);
 	VOXEL_TEST(test_dropped_mesh_tasks_grown_bounds_leave_clipbox);

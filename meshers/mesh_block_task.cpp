@@ -27,7 +27,6 @@ namespace {
 struct CubicAreaInfo {
 	int edge_size; // In data blocks
 	int mesh_block_size_factor;
-	unsigned int anchor_buffer_index;
 
 	inline bool is_valid() const {
 		return edge_size != 0;
@@ -49,13 +48,30 @@ CubicAreaInfo get_cubic_area_info_from_size(unsigned int size) {
 			break;
 		default:
 			ZN_PRINT_ERROR("Unsupported block count");
-			return CubicAreaInfo{ 0, 0, 0 };
+			return CubicAreaInfo{ 0, 0 };
 	}
 
-	// Pick anchor block, usually within the central part of the cube (that block must be valid)
-	const unsigned int anchor_buffer_index = edge_size * edge_size + edge_size + 1;
+	return { edge_size, mesh_block_size_factor };
+}
 
-	return { edge_size, mesh_block_size_factor, anchor_buffer_index };
+// Fork patch: finds a block with voxels in the central part of the cube. Not always the first one, because it can be
+// outside the bounds, or loaded without voxels.
+const VoxelBuffer *find_central_buffer(
+		const Span<const std::shared_ptr<VoxelBuffer>> blocks,
+		const CubicAreaInfo &area_info
+) {
+	const int edge_size = area_info.edge_size;
+	for (int z = 1; z < edge_size - 1; ++z) {
+		for (int x = 1; x < edge_size - 1; ++x) {
+			for (int y = 1; y < edge_size - 1; ++y) {
+				const std::shared_ptr<VoxelBuffer> &block = blocks[(z * edge_size + x) * edge_size + y];
+				if (block != nullptr) {
+					return block.get();
+				}
+			}
+		}
+	}
+	return nullptr;
 }
 
 // Takes a list of blocks and interprets it as a cube of blocks centered around the area we want to create a mesh from.
@@ -84,7 +100,7 @@ void copy_block_and_neighbors(
 	const CubicAreaInfo area_info = get_cubic_area_info_from_size(blocks.size());
 	ERR_FAIL_COND(!area_info.is_valid());
 
-	std::shared_ptr<VoxelBuffer> &central_buffer = blocks[area_info.anchor_buffer_index];
+	const VoxelBuffer *central_buffer = find_central_buffer(blocks.to_const(), area_info);
 	ERR_FAIL_COND_MSG(central_buffer == nullptr && generator.is_null(), "Central buffer must be valid");
 	if (central_buffer != nullptr) {
 		ERR_FAIL_COND_MSG(
