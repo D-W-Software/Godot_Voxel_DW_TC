@@ -562,13 +562,12 @@ void test_voxel_lod_terrain_edit_far_block_while_parent_loads_octree() {
 	tester.wait_until_idle();
 	ZN_TEST_ASSERT(tester.get_shown_value(FAR_EDIT_POSITION) == 1);
 
-	tester.mesher->pause_next_builds(1);
+	// The next edit requests the parent again, so hold both builds back
+	tester.mesher->pause_next_builds(2);
 	tester.move_viewer(FAR_BLOCK_PARENT_POSITION);
 	tester.wait_until([&]() { return tester.mesher->get_build_count() == build_count + 1; });
 	tester.edit(FAR_EDIT_POSITION, 2);
-	for (unsigned int i = 0; i < 10; ++i) {
-		tester.process();
-	}
+	tester.wait_until([&]() { return tester.mesher->get_build_count() == build_count + 2; });
 	ZN_TEST_ASSERT(tester.is_block_active(FAR_EDIT_POSITION, 0));
 
 	// Come back before the parent could be shown
