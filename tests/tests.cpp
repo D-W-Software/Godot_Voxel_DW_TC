@@ -39,6 +39,7 @@
 #include "voxel/test_voxel_light.h"
 #include "voxel/test_voxel_lod_terrain_loading.h"
 #include "voxel/test_voxel_mesher_cubes.h"
+#include "voxel/test_voxel_terrain_mesh_requests.h"
 #include "voxel/test_voxel_terrain_saving.h"
 #include "voxel/test_voxel_terrain_visibility_range.h"
 
@@ -139,15 +140,28 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_lod_terrain_dropped_load_stays_too_far);
 	VOXEL_TEST(test_voxel_lod_terrain_dropped_generation);
 	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);
+	VOXEL_TEST(test_voxel_terrain_older_mesh_result_is_ignored);
+	VOXEL_TEST(test_voxel_terrain_older_mesh_result_does_not_validate_collision);
+	VOXEL_TEST(test_voxel_terrain_edits_share_mesh_task);
+	VOXEL_TEST(test_voxel_terrain_replaced_block_is_meshed_again);
+	VOXEL_TEST(test_voxel_terrain_dropped_mesh_task_with_later_edits);
+	VOXEL_TEST(test_voxel_terrain_mesh_after_reload);
 	VOXEL_TEST(test_voxel_mesh_block_visibility_range);
 	VOXEL_TEST(test_voxel_terrain_older_save_completes_before_reload);
 	VOXEL_TEST(test_voxel_terrain_older_save_does_not_overwrite_newer);
 	VOXEL_TEST(test_voxel_terrain_reload_block_saved_while_loaded);
 	VOXEL_TEST(test_voxel_terrain_failed_save_keeps_edit);
+	VOXEL_TEST(test_voxel_terrain_failed_save_is_saved_again);
+	VOXEL_TEST(test_voxel_terrain_retried_save_does_not_overwrite_newer);
+	VOXEL_TEST(test_voxel_terrain_restart_keeps_pending_saves);
+	VOXEL_TEST(test_voxel_terrain_restart_keeps_failed_saves);
+	VOXEL_TEST(test_voxel_terrain_restart_releases_saved_blocks);
+	VOXEL_TEST(test_voxel_terrain_unsaved_blocks_do_not_go_to_another_stream);
 	VOXEL_TEST(test_voxel_terrain_save_unloaded_blocks_without_automatic_loading);
 	VOXEL_TEST(test_voxel_terrain_failed_save_without_automatic_loading_is_reported);
 	VOXEL_TEST(test_voxel_terrain_reload_while_saving_with_light);
 	VOXEL_TEST(test_block_save_tracker);
+	VOXEL_TEST(test_block_save_tracker_is_failed);
 	VOXEL_TEST(test_block_save_tracker_forgets_saved_blocks);
 	VOXEL_TEST(test_voxel_terrain_failed_save_is_reported_until_saved);
 	VOXEL_TEST(test_voxel_terrain_older_save_after_restart_does_not_overwrite_newer);
@@ -272,6 +286,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_blocky_shader_data_properties);
 	VOXEL_TEST(test_blocky_shader_data_vertices);
 	VOXEL_TEST(test_blocky_shader_data_lod_skirts);
+	VOXEL_TEST(test_blocky_shader_data_lod_skirts_all_sides);
+	VOXEL_TEST(test_blocky_shader_data_overlays);
+	VOXEL_TEST(test_blocky_shader_data_tangents);
 	VOXEL_TEST(test_blocky_shader_data_clamped_offsets);
 	VOXEL_TEST(test_blocky_shader_data_occlusion_options);
 	VOXEL_TEST(test_blocky_shader_data_disabled);
@@ -356,6 +373,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 #endif
 #ifdef VOXEL_ENABLE_INSTANCER
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
+	VOXEL_TEST(test_instance_generator_material_filter_unexpected_data);
 #endif
 	VOXEL_TEST(test_fnl_fixed_values);
 	VOXEL_TEST(test_spot_noise);

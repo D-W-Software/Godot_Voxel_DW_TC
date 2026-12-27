@@ -10,6 +10,7 @@
 #include "../../storage/voxel_light.h"
 #include "../../util/godot/classes/array_mesh.h"
 #include "../../util/godot/classes/rendering_server.h"
+#include "../../util/godot/classes/standard_material_3d.h"
 #include "../../util/godot/core/packed_arrays.h"
 #include "../../util/math/conv.h"
 #include "../../util/testing/test_macros.h"
@@ -445,6 +446,255 @@ void test_blocky_shader_data_lod_skirts() {
 		}
 		ZN_TEST_ASSERT(skirt_vertex_count == (lod_index == 0 ? 0 : 4));
 		ZN_TEST_ASSERT(vertices.size() == 20 + skirt_vertex_count);
+	}
+}
+
+void test_blocky_shader_data_lod_skirts_all_sides() {
+	const Ref<VoxelBlockyLibrary> library = make_library();
+	// Uses both bytes of the number, and emits light
+	const TestModelID id = CONNECTED_CUBE;
+	ZN_TEST_ASSERT(g_shader_data[id] > 255);
+	ZN_TEST_ASSERT(g_light_emissions[id] > 0);
+	const Vector3i padded_size(6, 7, 8);
+
+	for (unsigned int side = 0; side < Cube::SIDE_COUNT; ++side) {
+		const Vector3i normal = Cube::g_side_normals[side];
+		// Different coordinates on each axis, against the tested side of the block
+		PlacedModel placed_model{ id, Vector3i(2, 3, 4) };
+		for (unsigned int axis = 0; axis < 3; ++axis) {
+			if (normal[axis] < 0) {
+				placed_model.position[axis] = 1;
+			} else if (normal[axis] > 0) {
+				placed_model.position[axis] = padded_size[axis] - 2;
+			}
+		}
+
+		VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+		create_voxels(voxels, padded_size, VoxelBuffer::DEPTH_8_BIT);
+		voxels.set_voxel(id, placed_model.position, VoxelBuffer::CHANNEL_TYPE);
+		// In the padding: hides a side of the cube, but the skirt shows it again
+		voxels.set_voxel(TINTED_CUBE, placed_model.position + normal, VoxelBuffer::CHANNEL_TYPE);
+
+		for (unsigned int lod_index = 0; lod_index < 3; ++lod_index) {
+			MeshingOptions options;
+			options.lod_index = lod_index;
+			VoxelMesher::Output output;
+			build_mesh(output, voxels, library, options);
+			const StdVector<Vertex> vertices = get_vertices(output);
+
+			unsigned int skirt_vertex_count = 0;
+			for (const Vertex &vertex : vertices) {
+				ZN_TEST_ASSERT(vertex.shader_data == g_shader_data[id]);
+				check_vertex(vertex, placed_model, 1 << lod_index);
+				if (math::dot(vertex.normal, to_vec3f(normal)) > 0.5f) {
+					ZN_TEST_ASSERT(vertex.occlusion == 1.f);
+					// The skirt is on the side of the cube
+					ZN_TEST_ASSERT(is_near(math::dot(vertex.center_offset, to_vec3f(normal)), -0.5f, EPSILON));
+					++skirt_vertex_count;
+				}
+			}
+			ZN_TEST_ASSERT(skirt_vertex_count == (lod_index == 0 ? 0 : 4));
+			ZN_TEST_ASSERT(vertices.size() == 20 + skirt_vertex_count);
+		}
+	}
+}
+
+void test_blocky_shader_data_overlays() {
+	// The mesh of the last model has no base on this side, only the overlay
+	const unsigned int side_without_base = Cube::SIDE_POSITIVE_Y;
+	const PlacedModel placed_models[] = {
+		{ CUBE, Vector3i(2, 2, 2) }, //
+		{ CONNECTED_CUBE, Vector3i(3, 2, 5) }, //
+		{ OTHER_CONNECTED_CUBE, Vector3i(4, 2, 5) } //
+	};
+
+	const Array overlay_arrays = make_cube()->get_preview_mesh()->surface_get_arrays(0);
+	const PackedInt32Array indices = overlay_arrays[Mesh::ARRAY_INDEX];
+	ZN_TEST_ASSERT(indices.size() == 6 * Cube::SIDE_COUNT);
+	PackedInt32Array partial_indices;
+	for (int i = 0; i < indices.size(); ++i) {
+		if (i / 6 != static_cast<int>(side_without_base)) {
+			partial_indices.push_back(indices[i]);
+		}
+	}
+
+	Ref<StandardMaterial3D> base_material;
+	base_material.instantiate();
+	Ref<StandardMaterial3D> overlay_material;
+	overlay_material.instantiate();
+
+	PackedVector2Array uv_offsets;
+	for (unsigned int i = 1; i < 5; ++i) {
+		uv_offsets.push_back(Vector2(i / 16.f, 0.f));
+	}
+
+	Ref<VoxelBlockyLibrary> library;
+	library.instantiate();
+	library->set_bake_tangents(false);
+	for (unsigned int id = 0; id < TEST_MODEL_COUNT; ++id) {
+		Ref<VoxelBlockyModel> model;
+		if (id == CUBE || id == CONNECTED_CUBE || id == OTHER_CONNECTED_CUBE) {
+			Array base_arrays = overlay_arrays.duplicate();
+			if (id == OTHER_CONNECTED_CUBE) {
+				base_arrays[Mesh::ARRAY_INDEX] = partial_indices;
+			}
+			Ref<ArrayMesh> mesh;
+			mesh.instantiate();
+			mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, base_arrays);
+			mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, overlay_arrays);
+			mesh->surface_set_material(0, base_material);
+			mesh->surface_set_material(1, overlay_material);
+			Ref<VoxelBlockyModelMesh> mesh_model;
+			mesh_model.instantiate();
+			mesh_model->set_mesh(mesh);
+			if (id != CUBE) {
+				mesh_model->set_connect_group(1);
+				mesh_model->set_connect_uv_offsets(uv_offsets);
+			}
+			model = mesh_model;
+		} else if (id == OCCLUDER) {
+			Ref<VoxelBlockyModelCube> occluder = make_cube();
+			occluder->set_material_override(0, base_material);
+			model = occluder;
+		} else {
+			Ref<VoxelBlockyModelEmpty> empty;
+			empty.instantiate();
+			model = empty;
+		}
+		model->set_shader_data(g_shader_data[id]);
+		model->set_light_emission(g_light_emissions[id]);
+		library->add_model(model);
+	}
+	library->bake();
+
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	create_voxels(voxels, Vector3i(8, 6, 8), VoxelBuffer::DEPTH_8_BIT);
+	for (const PlacedModel &placed_model : placed_models) {
+		voxels.set_voxel(placed_model.id, placed_model.position, VoxelBuffer::CHANNEL_TYPE);
+	}
+	// Darken a side of each model
+	voxels.set_voxel(OCCLUDER, Vector3i(2, 3, 3), VoxelBuffer::CHANNEL_TYPE);
+	voxels.set_voxel(OCCLUDER, Vector3i(3, 3, 6), VoxelBuffer::CHANNEL_TYPE);
+	voxels.set_voxel(OCCLUDER, Vector3i(4, 3, 6), VoxelBuffer::CHANNEL_TYPE);
+
+	VoxelMesher::Output output;
+	build_mesh(output, voxels, library, MeshingOptions());
+	ZN_TEST_ASSERT(output.surfaces.size() == 2);
+
+	// Of each surface: base, then overlay
+	FixedArray<FixedArray<StdVector<Vertex>, TEST_MODEL_COUNT>, 2> vertices;
+	for (unsigned int surface_index = 0; surface_index < vertices.size(); ++surface_index) {
+		VoxelMesher::Output surface_output;
+		surface_output.mesh_flags = output.mesh_flags;
+		surface_output.surfaces.push_back(output.surfaces[surface_index]);
+
+		for (const Vertex &vertex : get_vertices(surface_output)) {
+			if (vertex.shader_data == g_shader_data[OCCLUDER]) {
+				continue;
+			}
+			bool found = false;
+			for (const PlacedModel &placed_model : placed_models) {
+				if (g_shader_data[placed_model.id] == vertex.shader_data) {
+					check_vertex(vertex, placed_model, 1.f);
+					vertices[surface_index][placed_model.id].push_back(vertex);
+					found = true;
+				}
+			}
+			ZN_TEST_ASSERT(found);
+		}
+	}
+
+	for (const PlacedModel &placed_model : placed_models) {
+		const StdVector<Vertex> &base_vertices = vertices[0][placed_model.id];
+		const StdVector<Vertex> &overlay_vertices = vertices[1][placed_model.id];
+		// Connected cubes: one side is hidden and the opposite one is not split
+		ZN_TEST_ASSERT(overlay_vertices.size() == (placed_model.id == CUBE ? 4 * Cube::SIDE_COUNT : 4 * 16 + 4));
+
+		// Both have the same data at the same place, except where there is no base
+		unsigned int base_index = 0;
+		unsigned int overlay_only_count = 0;
+		unsigned int dark_vertex_count = 0;
+		for (const Vertex &vertex : overlay_vertices) {
+			if (vertex.occlusion < 1.f) {
+				++dark_vertex_count;
+			}
+			if (placed_model.id == OTHER_CONNECTED_CUBE &&
+				math::dot(vertex.normal, to_vec3f(Cube::g_side_normals[side_without_base])) > 0.5f) {
+				++overlay_only_count;
+				continue;
+			}
+			ZN_TEST_ASSERT(base_index < base_vertices.size());
+			const Vertex &base_vertex = base_vertices[base_index];
+			ZN_TEST_ASSERT(vertex.position == base_vertex.position);
+			ZN_TEST_ASSERT(vertex.normal == base_vertex.normal);
+			ZN_TEST_ASSERT(vertex.occlusion == base_vertex.occlusion);
+			ZN_TEST_ASSERT(vertex.light_emission == base_vertex.light_emission);
+			ZN_TEST_ASSERT(vertex.center_offset == base_vertex.center_offset);
+			++base_index;
+		}
+		ZN_TEST_ASSERT(base_index == base_vertices.size());
+		ZN_TEST_ASSERT(overlay_only_count == (placed_model.id == OTHER_CONNECTED_CUBE ? 16 : 0));
+		ZN_TEST_ASSERT(dark_vertex_count > 0);
+	}
+}
+
+void test_blocky_shader_data_tangents() {
+	// Fluids have no tangents, but share the material of models having them
+	const Ref<VoxelBlockyLibrary> library = make_library();
+	const Ref<VoxelBlockyLibrary> tangents_library = make_library();
+	tangents_library->set_bake_tangents(true);
+	tangents_library->bake();
+
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	create_test_voxels(voxels, VoxelBuffer::DEPTH_8_BIT);
+	// Hides a side of a cube, which gets a skirt
+	voxels.set_voxel(OCCLUDER, Vector3i(1, 2, 2), VoxelBuffer::CHANNEL_TYPE);
+	voxels.set_voxel(OCCLUDER, Vector3i(0, 2, 2), VoxelBuffer::CHANNEL_TYPE);
+
+	for (const uint8_t lod_index : { 0, 1 }) {
+		MeshingOptions options;
+		options.lod_index = lod_index;
+		VoxelMesher::Output output;
+		build_mesh(output, voxels, tangents_library, options);
+
+		// Tangents don't change shader data
+		VoxelMesher::Output expected_output;
+		build_mesh(expected_output, voxels, library, options);
+		const StdVector<Vertex> vertices = get_vertices(output);
+		const StdVector<Vertex> expected_vertices = get_vertices(expected_output);
+		ZN_TEST_ASSERT(vertices.size() == expected_vertices.size());
+		for (unsigned int i = 0; i < vertices.size(); ++i) {
+			const Vertex &vertex = vertices[i];
+			const Vertex &expected_vertex = expected_vertices[i];
+			ZN_TEST_ASSERT(vertex.position == expected_vertex.position);
+			ZN_TEST_ASSERT(vertex.shader_data == expected_vertex.shader_data);
+			ZN_TEST_ASSERT(vertex.occlusion == expected_vertex.occlusion);
+			ZN_TEST_ASSERT(vertex.light_emission == expected_vertex.light_emission);
+			ZN_TEST_ASSERT(vertex.center_offset == expected_vertex.center_offset);
+		}
+
+		// Shader data doesn't change tangents
+		options.shader_data = false;
+		VoxelMesher::Output output_off;
+		build_mesh(output_off, voxels, tangents_library, options);
+		ZN_TEST_ASSERT(output.surfaces.size() == output_off.surfaces.size());
+		ZN_TEST_ASSERT(output.surfaces.size() == expected_output.surfaces.size());
+		for (unsigned int i = 0; i < output.surfaces.size(); ++i) {
+			const Array &arrays = output.surfaces[i].arrays;
+			ZN_TEST_ASSERT(expected_output.surfaces[i].arrays[Mesh::ARRAY_TANGENT].get_type() == Variant::NIL);
+			ZN_TEST_ASSERT(arrays[Mesh::ARRAY_TANGENT] == output_off.surfaces[i].arrays[Mesh::ARRAY_TANGENT]);
+
+			ZN_TEST_ASSERT(arrays[Mesh::ARRAY_TANGENT].get_type() == Variant::PACKED_FLOAT32_ARRAY);
+			const PackedFloat32Array tangents = arrays[Mesh::ARRAY_TANGENT];
+			const PackedVector3Array normals = arrays[Mesh::ARRAY_NORMAL];
+			ZN_TEST_ASSERT(tangents.size() == normals.size() * 4);
+			for (int j = 0; j < normals.size(); ++j) {
+				// Each vertex has its own tangent
+				const Vector3 tangent(tangents[j * 4], tangents[j * 4 + 1], tangents[j * 4 + 2]);
+				ZN_TEST_ASSERT(is_near(tangent.length(), 1.f, 0.001f));
+				ZN_TEST_ASSERT(is_near(tangent.dot(normals[j]), 0.f, 0.001f));
+			}
+		}
 	}
 }
 

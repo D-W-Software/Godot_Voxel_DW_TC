@@ -9,6 +9,7 @@ const AIR := 0
 const STONE := 1
 const PORT := 29572
 const TIMEOUT_FRAMES := 1500
+const DATABASE_PATH := "user://multiplayer_blocks_test.sqlite"
 # Edited voxels, over several blocks, below and above the ground
 const EDIT_BEGIN := Vector3i(-3, -3, -3)
 const EDIT_END := Vector3i(18, 2, 2)
@@ -84,7 +85,8 @@ func _run() -> void:
 	await _test_client_becomes_owner(PORT + 8, _host.bind(PORT + 9))
 	await _test_client_becomes_owner(PORT + 10, func() -> void: _client.get_node("Synchronizer").free())
 	await _test_reload_after_losing_connection(PORT + 11)
-	_check(_finished_tests == 11, "a test stopped before its end")
+	await _test_failed_saves_after_changing_role(PORT + 12)
+	_check(_finished_tests == 12, "a test stopped before its end")
 	print("Multiplayer blocks test ", "FAILED" if _failed else "passed")
 	quit(1 if _failed else 0)
 
@@ -438,6 +440,60 @@ func _test_reload_after_losing_connection(port: int) -> void:
 	_finished_tests += 1
 
 
+## What was requested to be saved is tried again in any role, but edits discarded by a change of role stay discarded.
+## Prints errors about blocks that could not be saved.
+func _test_failed_saves_after_changing_role(port: int) -> void:
+	# It can still be open for a moment after a previous run
+	var is_database_removed := func() -> bool:
+		return not FileAccess.file_exists(DATABASE_PATH) or DirAccess.remove_absolute(DATABASE_PATH) == OK
+	await _wait_until(is_database_removed, "removing the previous database")
+	await _start(FlatStone.new(), port)
+	# Every save fails while there is no database to write to
+	var stream := VoxelStreamSQLite.new()
+	_client.stream = stream
+	_server.add_child(_make_remote_viewer())
+	await _wait_until(func() -> bool: return _is_loaded(_client), "client terrain")
+
+	var requested := Vector3i(1, 1, 1)
+	var discarded := Vector3i(2, 1, 1)
+	var offline := Vector3i(3, 1, 1)
+	var vt := _client.get_voxel_tool()
+	vt.channel = VoxelBuffer.CHANNEL_TYPE
+	vt.set_voxel(requested, STONE)
+	await _save_and_wait(_client, true)
+	vt.set_voxel(discarded, STONE)
+
+	_client_root.multiplayer.multiplayer_peer.close()
+	_client_root.multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	for i in 2:
+		await process_frame
+	stream.database_path = DATABASE_PATH
+	await _save_and_wait(_client)
+	_check(_get_saved_voxel(stream, requested) == STONE, "a failed save of a client is tried again offline")
+	_check(_get_saved_voxel(stream, discarded) == AIR, "trying again does not save discarded edits")
+
+	stream.database_path = ""
+	vt.set_voxel(offline, STONE)
+	await _save_and_wait(_client, true)
+	var client_peer := ENetMultiplayerPeer.new()
+	_check(client_peer.create_client("127.0.0.1", port) == OK, "create client again")
+	_client_root.multiplayer.multiplayer_peer = client_peer
+	var is_connected := func() -> bool:
+		return client_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED
+	await _wait_until(is_connected, "client connecting again")
+	for i in 2:
+		await process_frame
+	var client_edit := Vector3i(4, 1, 1)
+	vt.set_voxel(client_edit, STONE)
+	await _unload_all()
+	stream.database_path = DATABASE_PATH
+	await _save_and_wait(_client)
+	_check(_get_saved_voxel(stream, offline) == STONE, "a failed save from offline is tried again by the client")
+	_check(_get_saved_voxel(stream, client_edit) == AIR, "trying again does not save edits a client unloaded")
+	await _stop()
+	_finished_tests += 1
+
+
 func _add_block(terrain: VoxelTerrain, block: Vector3i) -> void:
 	var buffer := VoxelBuffer.new()
 	var size := terrain.get_data_block_size()
@@ -469,11 +525,22 @@ func _unload_all() -> void:
 
 
 ## Also waits for saves requested earlier, which the tracker does not include.
-func _save_and_wait(terrain: VoxelTerrain) -> void:
+func _save_and_wait(terrain: VoxelTerrain, expect_failure := false) -> void:
 	var tracker := terrain.save_modified_blocks()
 	await _wait_until(func() -> bool: return tracker.is_complete(), "saving")
 	await _wait_until(func() -> bool: return VoxelEngine.get_stats().tasks.streaming == 0, "streaming tasks")
-	_check(not tracker.has_failed(), "discarded edits do not count as failed saves")
+	if expect_failure:
+		_check(tracker.has_failed(), "the save fails")
+	else:
+		_check(not tracker.has_failed(), "discarded edits do not count as failed saves")
+
+
+## In the block at the origin
+func _get_saved_voxel(stream: VoxelStream, voxel: Vector3i) -> int:
+	var buffer := VoxelBuffer.new()
+	buffer.create(16, 16, 16)
+	_check(stream.load_voxel_block(buffer, Vector3i.ZERO, 0) == VoxelStream.RESULT_BLOCK_FOUND, "the block is saved")
+	return buffer.get_voxel(voxel.x, voxel.y, voxel.z, VoxelBuffer.CHANNEL_TYPE)
 
 
 func _is_saved(stream: VoxelStream, block: Vector3i) -> bool:

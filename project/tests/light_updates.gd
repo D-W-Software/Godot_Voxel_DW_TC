@@ -1,8 +1,9 @@
 extends SceneTree
 ## Lighting regression tests (fork addition, see FORK.md): light follows library and mesher changes, edits are never
-## meshed with light that is not computed yet, edits that change no visible light mesh nothing else, light is not sent to multiplayer clients, and mesh blocks hidden by
+## meshed with light that is not computed yet and get it soon while blocks around them load, edits that change no
+## visible light mesh nothing else, light is not sent to multiplayer clients, and mesh blocks hidden by
 ## occlusion culling keep casting shadows. Exits with 1 if anything is wrong.
-##   godot --headless --path project -s res://tests/light_updates.gd [-- --only=library,edit,unchanged,colored,multiplayer,shadows]
+##   godot --headless --path project -s res://tests/light_updates.gd [-- --only=library,edit,loading,unchanged,colored,multiplayer,shadows]
 
 const AIR := 0
 const STONE := 1
@@ -32,7 +33,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	Engine.max_fps = 60
-	var only := PackedStringArray(["library", "edit", "unchanged", "colored", "multiplayer", "shadows"])
+	var only := PackedStringArray(["library", "edit", "loading", "unchanged", "colored", "multiplayer", "shadows"])
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--only="):
 			only = arg.trim_prefix("--only=").split(",")
@@ -40,6 +41,9 @@ func _run() -> void:
 		await _test_library_change()
 	if only.has("edit"):
 		await _test_edit_mesh_light()
+	if only.has("loading"):
+		await _test_edits_while_loading()
+		await _test_edits_beside_constant_edits()
 	if only.has("unchanged"):
 		await _test_unchanged_light()
 	if only.has("colored"):
@@ -209,6 +213,143 @@ func _test_edit_mesh_light() -> void:
 		worst_frames = maxi(worst_frames, frames)
 	print("Edits first meshed with wrong light: %d of 20, frames until meshed: %d at most" % [dark, worst_frames])
 	_check(dark == 0, "%d edits were first meshed with wrong light" % dark)
+	terrain.queue_free()
+	await process_frame
+
+
+## Edits get their light once the lighting tasks running around them end, not after everything around them is loaded.
+## The terrain has 3 by 3 lighting regions (8 by 8 data blocks), so each task overlaps the one of the edited region.
+func _test_edits_while_loading() -> void:
+	# Several tasks at once are needed: with one, the edited region is always next
+	var engine := Engine.get_singleton("VoxelEngine")
+	var previous_thread_count: int = engine.get_thread_count()
+	engine.set_thread_count(maxi(previous_thread_count, 8))
+	Engine.max_fps = 0
+	var terrain := _make_terrain(_make_library(14))
+	terrain.max_view_distance = 256
+	terrain.bounds = AABB(Vector3(-128, -64, -128), Vector3(384, 128, 384))
+	root.add_child(terrain)
+	var viewer := _make_viewer()
+	viewer.view_distance = 256
+	viewer.position = Vector3(64, 8, 64)
+	terrain.add_child(viewer)
+	var vt := _get_tool(terrain)
+	var lamp := Vector3i(64, 8, 64)
+	var beside := lamp + Vector3i(1, 0, 0)
+	var deadline := Time.get_ticks_msec() + 60000
+	while not vt.is_area_editable(AABB(Vector3(lamp) - Vector3.ONE, Vector3(3, 3, 3))) \
+			or vt.get_voxel_light(beside).x != 15:
+		if Time.get_ticks_msec() > deadline:
+			_check(false, "loading: the middle of the terrain was not lit")
+			break
+		await process_frame
+
+	var edits := 0
+	var late_edits := 0
+	var most_tasks := 0
+	var lamp_on := false
+	while Time.get_ticks_msec() < deadline:
+		var before := terrain.get_statistics()
+		if before.light_unlit_blocks == 0:
+			break
+		# Let tasks of other regions start between edits
+		if before.light_tasks_running < 2:
+			await process_frame
+			continue
+		lamp_on = not lamp_on
+		vt.value = LAMP if lamp_on else AIR
+		vt.do_point(lamp)
+		while (vt.get_voxel_light(beside).y > 0) != lamp_on and Time.get_ticks_msec() < deadline:
+			await process_frame
+		var after := terrain.get_statistics()
+		edits += 1
+		# Those running when the edit was done, and its own
+		var tasks: int = after.light_tasks - before.light_tasks
+		most_tasks = maxi(most_tasks, tasks)
+		if tasks > before.light_tasks_running + 1:
+			late_edits += 1
+	print("Edits while loading: ", edits, ", late: ", late_edits, ", most lighting tasks waited for: ", most_tasks)
+	_check(Time.get_ticks_msec() < deadline, "loading: timed out")
+	_check(edits >= 3, "loading: edits were done while blocks around them waited for light")
+	_check(late_edits == 0, "loading: edits get their light before less important blocks around them")
+
+	terrain.queue_free()
+	Engine.max_fps = 60
+	engine.set_thread_count(previous_thread_count)
+	await process_frame
+
+
+## Edits near a voxel edited every frame get their light too, and so do the blocks beyond them.
+func _test_edits_beside_constant_edits() -> void:
+	var engine := Engine.get_singleton("VoxelEngine")
+	var previous_thread_count: int = engine.get_thread_count()
+	engine.set_thread_count(maxi(previous_thread_count, 8))
+	Engine.max_fps = 0
+	# Two regions, both ways: whatever order regions are visited in, one way visits the constantly edited one first
+	await _test_beside_constant_edits(2, 0, 1)
+	await _test_beside_constant_edits(2, 1, 0)
+	# With a region beyond, which overlaps only the middle one
+	await _test_beside_constant_edits(3, 0, 1)
+	await _test_beside_constant_edits(3, 2, 1)
+	Engine.max_fps = 60
+	engine.set_thread_count(previous_thread_count)
+
+
+## A row of lighting regions (8 by 8 data blocks). One is edited every frame, and one beside it once.
+func _test_beside_constant_edits(region_count: int, constant_region: int, edited_region: int) -> void:
+	var what := "constant edits (%d regions, %d beside %d)" % [region_count, edited_region, constant_region]
+	var terrain := _make_terrain(_make_library(14))
+	terrain.max_view_distance = 512
+	terrain.bounds = AABB(Vector3(0, -128, 0), Vector3(128 * region_count, 256, 128))
+	root.add_child(terrain)
+	var constant_lamp := Vector3i(128 * constant_region + 64, 8, 64)
+	var lamp := Vector3i(128 * edited_region + 64, 8, 64)
+	var beside := lamp + Vector3i(1, 0, 0)
+	# Tasks light the blocks nearest to the viewer first, so the edited block is lit by the first task of its region
+	var viewer := _make_viewer()
+	viewer.view_distance = 512
+	viewer.position = Vector3(lamp)
+	terrain.add_child(viewer)
+	await _settle(terrain)
+
+	# Light everything again, which takes many tasks in each region
+	terrain.light_surface_heights_enabled = not terrain.light_surface_heights_enabled
+	var vt := _get_tool(terrain)
+	var deadline := Time.get_ticks_msec() + 60000
+	var edit_constantly := func() -> void:
+		vt.value = AIR if vt.get_voxel(constant_lamp) == LAMP else LAMP
+		vt.do_point(constant_lamp)
+	# Each region that can run beside the constantly edited one does
+	while Time.get_ticks_msec() < deadline:
+		edit_constantly.call()
+		await process_frame
+		if terrain.get_statistics().light_tasks_running == region_count - 1:
+			break
+
+	var before := terrain.get_statistics()
+	vt.value = LAMP
+	vt.do_point(lamp)
+	var after := before
+	# Those running when the edit was done, one with the constant edits done before it, and its own
+	var allowed_tasks: int = before.light_tasks_running + 2
+	while vt.get_voxel_light(beside).y == 0 and after.light_tasks - before.light_tasks <= allowed_tasks \
+			and Time.get_ticks_msec() < deadline:
+		edit_constantly.call()
+		await process_frame
+		after = terrain.get_statistics()
+	_check(vt.get_voxel_light(beside).y > 0, "%s: the other edit gets its light" % what)
+	_check(after.light_tasks - before.light_tasks <= allowed_tasks, "%s: it does soon" % what)
+
+	if region_count == 3:
+		# The edited region has no edits anymore, so the one beyond runs beside the constantly edited one again
+		before = after
+		while after.light_tasks_running < 2 and after.light_tasks - before.light_tasks <= 3 \
+				and Time.get_ticks_msec() < deadline:
+			edit_constantly.call()
+			await process_frame
+			after = terrain.get_statistics()
+		_check(after.light_tasks_running == 2, "%s: the region beyond is lit meanwhile" % what)
+	_check(Time.get_ticks_msec() < deadline, "%s: timed out" % what)
 	terrain.queue_free()
 	await process_frame
 

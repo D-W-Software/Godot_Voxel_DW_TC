@@ -66,6 +66,10 @@ public:
 		bool has_mesh_resource;
 		// Tells if the meshing task was required to build a rendering mesh if possible.
 		bool visual_was_required;
+		// Fork patch: tells if the meshing task was required to build a collision mesh if possible.
+		bool collision_was_required;
+		// Fork patch: number given by the requester, see `MeshBlockTask`
+		uint64_t request_number;
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 		// Can be null. Attached to meshing output so it is tracked more easily, because it is baked asynchronously
 		// starting from the mesh task, and it might complete earlier or later than the mesh.
