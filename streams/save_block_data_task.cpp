@@ -2,6 +2,7 @@
 #include "../engine/voxel_engine.h"
 #include "../generators/generate_block_task.h"
 #include "../storage/voxel_buffer.h"
+#include "../util/containers/container_funcs.h"
 #include "../util/godot/core/string.h"
 #include "../util/io/log.h"
 #include "../util/profiling.h"
@@ -42,6 +43,26 @@ SaveBlockDataTask::SaveBlockDataTask(
 }
 
 #ifdef VOXEL_ENABLE_INSTANCER
+
+bool load_instance_layers_to_keep(VoxelStream &stream, Vector3i block_pos, uint8_t lod, InstanceBlockData &data) {
+	if (data.layer_ids_to_keep.size() == 0) {
+		return true;
+	}
+	VoxelStream::InstancesQueryData query{ nullptr, block_pos, lod, VoxelStream::RESULT_BLOCK_NOT_FOUND };
+	stream.load_instance_blocks(Span<VoxelStream::InstancesQueryData>(&query, 1));
+	if (query.result == VoxelStream::RESULT_ERROR) {
+		return false;
+	}
+	if (query.result == VoxelStream::RESULT_BLOCK_FOUND && query.data != nullptr) {
+		for (InstanceBlockData::LayerData &layer : query.data->layers) {
+			if (contains(to_span_const(data.layer_ids_to_keep), layer.id)) {
+				data.layers.push_back(std::move(layer));
+			}
+		}
+	}
+	data.layer_ids_to_keep.clear();
+	return true;
+}
 
 SaveBlockDataTask::SaveBlockDataTask(
 		VolumeID p_volume_id,
@@ -146,13 +167,19 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 					"Saving instance block {} lod {} with data {}", _position, static_cast<int>(_lod), _instances.get()
 			));
 
-			// Not all streams report a result when saving, so it is a success unless they tell otherwise
-			VoxelStream::InstancesQueryData instances_query{
-				std::move(_instances), _position, _lod, VoxelStream::RESULT_BLOCK_FOUND
-			};
-			stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&instances_query, 1));
+			if (_instances != nullptr && !load_instance_layers_to_keep(**stream, _position, _lod, *_instances)) {
+				// Saving would overwrite them
+				_save_failed = true;
 
-			_save_failed = instances_query.result == VoxelStream::RESULT_ERROR;
+			} else {
+				// Not all streams report a result when saving, so it is a success unless they tell otherwise
+				VoxelStream::InstancesQueryData instances_query{
+					std::move(_instances), _position, _lod, VoxelStream::RESULT_BLOCK_FOUND
+				};
+				stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&instances_query, 1));
+
+				_save_failed = instances_query.result == VoxelStream::RESULT_ERROR;
+			}
 		}
 	}
 #endif

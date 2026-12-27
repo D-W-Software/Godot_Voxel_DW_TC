@@ -17,6 +17,7 @@
 #include "../../util/godot/core/aabb.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/basis.h"
+#include "../../util/godot/object_weak_ref.h"
 #include "../../util/math/box3i_areas.h"
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
@@ -91,6 +92,8 @@ void VoxelInstancer::clear_blocks() {
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
 		lod.modified_blocks.clear();
+		lod.saved_blocks.clear();
+		lod.edits_while_loading.clear();
 	}
 }
 
@@ -112,6 +115,7 @@ void VoxelInstancer::clear_layers() {
 		Lod &lod = _lods[lod_index];
 		lod.layers.clear();
 		lod.modified_blocks.clear();
+		lod.saved_blocks.clear();
 	}
 	_layers.clear();
 }
@@ -120,6 +124,10 @@ void VoxelInstancer::discard_unsaved_blocks() {
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
 		lod.modified_blocks.clear();
+		// Blocks unload after this, and must not find edits of the previous stream
+		lod.edited_data_blocks.clear();
+		lod.saved_blocks.clear();
+		lod.edits_while_loading.clear();
 		// Loading tasks can still be using the previous cache
 		lod.quick_reload_cache = nullptr;
 	}
@@ -245,6 +253,9 @@ void VoxelInstancer::process() {
 	}
 
 	process_fading();
+
+	// Last, because it can run user code
+	apply_edits_made_while_loading();
 }
 
 void VoxelInstancer::process_task_results() {
@@ -277,7 +288,7 @@ void VoxelInstancer::process_task_results() {
 
 	const Transform3D parent_transform = get_global_transform();
 
-	const int data_block_size_base = (1 << _parent_mesh_block_size_po2);
+	const int data_block_size_base = (1 << _parent_data_block_size_po2);
 	const int mesh_block_size_base = (1 << _parent_mesh_block_size_po2);
 	const int render_to_data_factor = mesh_block_size_base / data_block_size_base;
 
@@ -300,6 +311,19 @@ void VoxelInstancer::process_task_results() {
 		if (block_it == layer.blocks.end()) {
 			// The block was removed while the generation process was running?
 			ZN_PRINT_VERBOSE("Processing async instance generator results, but the block was removed.");
+			continue;
+		}
+
+		Block &block = *_blocks[block_it->second];
+		// Compared this way because IDs can wrap around
+		if (block.load_id != 0 && static_cast<int32_t>(output.load_id - block.load_id) < 0) {
+			// The block unloaded before this load was done, and was loaded again since. This result can be out of date.
+			continue;
+		}
+		block.load_id = output.load_id;
+		block.loading = false;
+
+		if (output.nothing_to_load) {
 			continue;
 		}
 
@@ -937,6 +961,9 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 	const VoxelLodTerrain *parent_vlt = Object::cast_to<VoxelLodTerrain>(_parent);
 	const VoxelTerrain *parent_vt = Object::cast_to<VoxelTerrain>(_parent);
 
+	// Blocks created below have no edited instances of this item yet, even if other items were edited there
+	const size_t existing_block_count = _blocks.size();
+
 	if (regenerate_blocks) {
 		// Create blocks
 		StdVector<Vector3i> positions;
@@ -959,18 +986,19 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 				continue;
 			}
 
-			create_block(layer, layer_id, pos, false);
+			create_block(layer, layer_id, pos, 0);
 		}
 	}
 
-	const int render_to_data_factor = 1 << (_parent_mesh_block_size_po2 - _parent_mesh_block_size_po2);
+	const int render_to_data_factor = 1 << (_parent_mesh_block_size_po2 - _parent_data_block_size_po2);
 	ERR_FAIL_COND(render_to_data_factor <= 0 || render_to_data_factor > 2);
 
 	struct L {
 		// Does not return a bool so it can be used in bit-shifting operations without a compiler warning.
 		// Can be treated like a bool too.
-		static inline uint8_t has_edited_block(const Lod &lod, Vector3i pos) {
-			return lod.edited_data_blocks.find(pos) != lod.edited_data_blocks.end();
+		static inline uint8_t has_edited_block(const Lod &lod, Vector3i pos, bool with_session_edits) {
+			return with_session_edits ? lod.is_edited(pos)
+									  : lod.edited_data_blocks.find(pos) != lod.edited_data_blocks.end();
 		}
 
 		static inline void extract_octant_transforms(
@@ -988,11 +1016,41 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 			const float h = render_block_size / 2;
 			for (int i = 0; i < instance_count; ++i) {
 				// TODO Optimize: This is very slow the first time, and there is overhead even after that.
-				const Transform3D t = multimesh->get_instance_transform(i);
+				const Transform3D t = get_multimesh_instance_transform(render_block, **multimesh, i);
 				const uint8_t octant_index = VoxelInstanceGenerator::get_octant_index(to_vec3f(t.origin), h);
 				if ((octant_mask & (1 << octant_index)) != 0) {
 					dst.push_back(to_transform3f(t));
 				}
+			}
+		}
+
+		// Moves scenes of the given octants to the beginning, and inserts their transforms at the beginning of `dst`,
+		// so that the same scenes are used for them.
+		static inline void extract_octant_scenes(
+				Block &render_block,
+				StdVector<Transform3f> &dst,
+				uint8_t octant_mask,
+				int render_block_size,
+				Vector3 render_block_origin
+		) {
+			StdVector<SceneInstance> &instances = render_block.scene_instances;
+			const float h = render_block_size / 2;
+			unsigned int kept_count = 0;
+			for (unsigned int i = 0; i < instances.size(); ++i) {
+				const SceneInstance instance = instances[i];
+				ERR_CONTINUE(instance.root == nullptr || instance.component == nullptr);
+				Transform3D t = instance.root->get_transform();
+				t.origin -= render_block_origin;
+				const uint8_t octant_index = VoxelInstanceGenerator::get_octant_index(to_vec3f(t.origin), h);
+				if ((octant_mask & (1 << octant_index)) == 0) {
+					continue;
+				}
+				instances[i] = instances[kept_count];
+				instances[i].component->set_instance_index(i);
+				instances[kept_count] = instance;
+				instance.component->set_instance_index(kept_count);
+				dst.insert(dst.begin() + kept_count, to_transform3f(t));
+				++kept_count;
 			}
 		}
 	};
@@ -1007,26 +1065,27 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 		}
 		const int lod_index = block.lod_index;
 		const Lod &lod = _lods[lod_index];
+		const bool is_new_block = block_index >= existing_block_count;
+		const bool with_session_edits = item->is_persistent() && !is_new_block;
+		if (with_session_edits) {
+			mark_moved_scenes_as_modified(lod_index, block.grid_position);
+		}
 
 		// Each bit means "should this octant be generated". If 0, it means it was edited and should not change
 		uint8_t octant_mask = 0xff;
 		if (render_to_data_factor == 1) {
-			if (L::has_edited_block(lod, block.grid_position)) {
+			if (!is_new_block && L::has_edited_block(lod, block.grid_position, with_session_edits)) {
 				// Was edited, no regen on this
 				continue;
 			}
-		} else if (render_to_data_factor == 2) {
+		} else if (render_to_data_factor == 2 && !is_new_block) {
 			// The rendering block corresponds to 8 smaller data blocks
 			uint8_t edited_mask = 0;
 			const Vector3i data_pos0 = block.grid_position * render_to_data_factor;
-			edited_mask |= L::has_edited_block(lod, Vector3i(data_pos0.x, data_pos0.y, data_pos0.z));
-			edited_mask |= (L::has_edited_block(lod, Vector3i(data_pos0.x + 1, data_pos0.y, data_pos0.z)) << 1);
-			edited_mask |= (L::has_edited_block(lod, Vector3i(data_pos0.x, data_pos0.y + 1, data_pos0.z)) << 2);
-			edited_mask |= (L::has_edited_block(lod, Vector3i(data_pos0.x + 1, data_pos0.y + 1, data_pos0.z)) << 3);
-			edited_mask |= (L::has_edited_block(lod, Vector3i(data_pos0.x, data_pos0.y, data_pos0.z + 1)) << 4);
-			edited_mask |= (L::has_edited_block(lod, Vector3i(data_pos0.x + 1, data_pos0.y, data_pos0.z + 1)) << 5);
-			edited_mask |= (L::has_edited_block(lod, Vector3i(data_pos0.x, data_pos0.y + 1, data_pos0.z + 1)) << 6);
-			edited_mask |= (L::has_edited_block(lod, Vector3i(data_pos0.x + 1, data_pos0.y + 1, data_pos0.z + 1)) << 7);
+			for (unsigned int i = 0; i < 8; ++i) {
+				const Vector3i data_pos = data_pos0 + Vector3i(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+				edited_mask |= (L::has_edited_block(lod, data_pos, with_session_edits) << i);
+			}
 			octant_mask = ~edited_mask;
 			if (octant_mask == 0) {
 				// All data blocks were edited, no regen on the whole render block
@@ -1067,7 +1126,9 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 
 		if (render_to_data_factor == 2 && octant_mask != 0xff) {
 			// Complete transforms with edited ones
-			L::extract_octant_transforms(block, transform_cache, ~octant_mask, mesh_block_size);
+			const uint8_t edited_mask = ~octant_mask;
+			L::extract_octant_transforms(block, transform_cache, edited_mask, lod_block_size);
+			L::extract_octant_scenes(block, transform_cache, edited_mask, lod_block_size, get_block_origin(block));
 			// TODO What if these blocks had loaded data which wasn't yet uploaded for render?
 			// We may setup a local transform list as well since it's expensive to get it from VisualServer
 		}
@@ -1124,7 +1185,6 @@ void VoxelInstancer::update_layer_scenes(int layer_id) {
 	// This method is expected to run on a scene layer
 	VoxelInstanceLibrarySceneItem *item = Object::cast_to<VoxelInstanceLibrarySceneItem>(*item_base);
 	ERR_FAIL_COND(item == nullptr);
-	const int data_block_size_po2 = _parent_data_block_size_po2;
 
 	for (unsigned int block_index = 0; block_index < _blocks.size(); ++block_index) {
 		Block &block = *_blocks[block_index];
@@ -1132,9 +1192,8 @@ void VoxelInstancer::update_layer_scenes(int layer_id) {
 		for (unsigned int instance_index = 0; instance_index < block.scene_instances.size(); ++instance_index) {
 			SceneInstance prev_instance = block.scene_instances[instance_index];
 			ERR_CONTINUE(prev_instance.root == nullptr);
-			SceneInstance instance = create_scene_instance(
-					*item, instance_index, block_index, prev_instance.root->get_transform(), data_block_size_po2
-			);
+			SceneInstance instance =
+					create_scene_instance(*item, instance_index, block_index, prev_instance.root->get_transform());
 			ERR_CONTINUE(instance.root == nullptr);
 			block.scene_instances[instance_index] = instance;
 			// We just drop the instance without saving, because this function is supposed to occur only in editor,
@@ -1358,13 +1417,22 @@ void VoxelInstancer::on_mesh_block_exit(const Vector3i render_grid_position, con
 
 	BufferedTaskScheduler &scheduler = BufferedTaskScheduler::get_for_current_thread();
 
-	const bool can_save = _parent != nullptr && _parent->get_stream().is_valid();
+	// Blocks that are still loading look as if they had no instances, so saving them would overwrite the saved ones.
+	// Areas edited in the meantime stay in `edits_while_loading`.
+	// If only some items are loading, the saved instances of these are kept. If none are there, there is nothing to
+	// save, and the saved ones must stay.
+	const RenderBlockState state = get_render_block_state(lod_index, render_grid_position, true);
+	const bool can_save = _parent != nullptr && _parent->get_stream().is_valid() &&
+			(state == RENDER_BLOCK_LOADED || state == RENDER_BLOCK_PARTLY_LOADED);
 
 	// Remove data blocks
 	const int render_to_data_factor = 1 << (_parent_mesh_block_size_po2 - _parent_data_block_size_po2);
 	ERR_FAIL_COND(render_to_data_factor <= 0 || render_to_data_factor > 2);
 	const Vector3i data_min_pos = render_grid_position * render_to_data_factor;
 	const Vector3i data_max_pos = data_min_pos + Vector3iUtil::create(render_to_data_factor);
+
+	mark_moved_scenes_as_modified(lod_index, render_grid_position);
+
 	Vector3i data_grid_pos;
 	for (data_grid_pos.z = data_min_pos.z; data_grid_pos.z < data_max_pos.z; ++data_grid_pos.z) {
 		for (data_grid_pos.y = data_min_pos.y; data_grid_pos.y < data_max_pos.y; ++data_grid_pos.y) {
@@ -1372,6 +1440,7 @@ void VoxelInstancer::on_mesh_block_exit(const Vector3i render_grid_position, con
 				// If we loaded data there but it was never used, we'll unload it either way.
 				// Note, this data is what we loaded initially, it doesnt contain modifications.
 				lod.edited_data_blocks.erase(data_grid_pos);
+				lod.saved_blocks.erase(data_grid_pos);
 
 				auto modified_block_it = lod.modified_blocks.find(data_grid_pos);
 				if (modified_block_it != lod.modified_blocks.end()) {
@@ -1418,16 +1487,43 @@ void VoxelInstancer::save_all_modified_blocks(
 				   String(VoxelStream::get_class_static()))
 	);
 
+	for (const UniquePtr<Block> &block : _blocks) {
+		if (block->scene_instances.size() > 0) {
+			mark_moved_scenes_as_modified(block->lod_index, block->grid_position);
+		}
+	}
+
+	const int render_to_data_factor = 1 << (_parent_mesh_block_size_po2 - _parent_data_block_size_po2);
+
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
+		StdUnorderedSet<Vector3i> loading_blocks;
 		for (auto it = lod.modified_blocks.begin(); it != lod.modified_blocks.end(); ++it) {
+			const Vector3i render_block_pos = math::floordiv(*it, render_to_data_factor);
+			const RenderBlockState state = get_render_block_state(lod_index, render_block_pos, true);
+			if (state == RENDER_BLOCK_LOADING || state == RENDER_BLOCK_PARTLY_LOADED) {
+				// Stays modified, so that items that are loading are saved the next time or when the block unloads
+				loading_blocks.insert(*it);
+			}
+			if (state == RENDER_BLOCK_LOADING) {
+				// Looks as if it had no instances, so saving it would overwrite the saved ones
+				continue;
+			}
+			if (state == RENDER_BLOCK_NOT_LOADED) {
+				// An edit marks blocks also where no instances are loaded. There is nothing to save, and saved
+				// instances must stay. Not modified anymore, so that they load normally later.
+				continue;
+			}
+			if (state == RENDER_BLOCK_LOADED) {
+				lod.saved_blocks.insert(*it);
+			}
 			// Cached too, because the save can fail, and the block can unload before we know
 			SaveBlockDataTask *task = save_block(*it, lod_index, tracker, with_flush, true);
 			if (task != nullptr) {
 				tasks.push_io_task(task);
 			}
 		}
-		lod.modified_blocks.clear();
+		lod.modified_blocks = std::move(loading_blocks);
 	}
 }
 
@@ -1441,13 +1537,20 @@ void VoxelInstancer::remove_instances_in_sphere(const Vector3 p_center, const fl
 		const float _radius_squared;
 		MMRemovalAction _mm_removal_action;
 		uint32_t _mm_removal_action_item_id;
+		PendingRemovalActions &_pending_actions;
 
 	public:
-		RemoveInSphere(VoxelInstancer &pp_instancer, const Vector3 pp_center, const float pp_radius) :
+		RemoveInSphere(
+				VoxelInstancer &pp_instancer,
+				const Vector3 pp_center,
+				const float pp_radius,
+				PendingRemovalActions &pending_actions
+		) :
 				_instancer(pp_instancer),
 				_center(pp_center),
 				_radius_squared(pp_radius * pp_radius),
-				_mm_removal_action_item_id(VoxelInstanceLibrary::MAX_ID) //
+				_mm_removal_action_item_id(VoxelInstanceLibrary::MAX_ID),
+				_pending_actions(pending_actions) //
 		{}
 
 		Result execute(Block &block) override {
@@ -1479,7 +1582,9 @@ void VoxelInstancer::remove_instances_in_sphere(const Vector3 p_center, const fl
 
 			try_update_item_cache(block.layer_id);
 
-			remove_instances_by_index(block, base_block_size, to_span(instances_to_remove), _mm_removal_action);
+			_instancer.remove_instances_by_index(
+					block, base_block_size, to_span(instances_to_remove), _mm_removal_action, _pending_actions
+			);
 
 			return { true };
 		}
@@ -1510,18 +1615,76 @@ void VoxelInstancer::remove_instances_in_sphere(const Vector3 p_center, const fl
 		}
 	};
 
-	RemoveInSphere op(*this, p_center, p_radius);
+	PendingRemovalActions pending_actions;
+	RemoveInSphere op(*this, p_center, p_radius, pending_actions);
 
 	const Vector3 rv(p_radius, p_radius, p_radius);
 	do_area_operation(AABB(p_center - rv, 2 * rv), op);
+
+	pending_actions.run();
+}
+
+Vector3 VoxelInstancer::get_block_origin(const Block &block) const {
+	return Vector3i(block.grid_position * (1 << (_parent_mesh_block_size_po2 + block.lod_index)));
+}
+
+// Gets the position of the data block that `save_block` puts an instance into, in blocks at the LOD of the render
+// block. It is always inside the render block, even if the instance is not (generators can offset instances).
+Vector3i VoxelInstancer::get_data_block_position(const Block &block, const Vector3 instance_position_in_block) const {
+	if (_parent_mesh_block_size_po2 <= _parent_data_block_size_po2) {
+		return block.grid_position;
+	}
+	// The render block corresponds to 8 smaller data blocks
+	const int half_block_size = (1 << (_parent_mesh_block_size_po2 + block.lod_index)) / 2;
+	const int octant_index =
+			VoxelInstanceGenerator::get_octant_index(to_vec3f(instance_position_in_block), half_block_size);
+	return block.grid_position * 2 + Vector3i(octant_index & 1, (octant_index >> 1) & 1, (octant_index >> 2) & 1);
+}
+
+// Scenes can move to another data block of their render block. If one of the two blocks was edited, both must be saved,
+// otherwise the scene would be lost or loaded twice.
+void VoxelInstancer::mark_moved_scenes_as_modified(const unsigned int lod_index, const Vector3i render_grid_position) {
+	if (_parent_mesh_block_size_po2 <= _parent_data_block_size_po2 || _library.is_null()) {
+		return;
+	}
+	Lod &lod = _lods[lod_index];
+	// Each block that gets marked can have other scenes that moved
+	bool marked = true;
+	while (marked) {
+		marked = false;
+		for (const int layer_id : lod.layers) {
+			const VoxelInstanceLibraryItem *item = _library->get_item_const(layer_id);
+			if (item == nullptr || !item->is_persistent()) {
+				continue;
+			}
+			const Layer &layer = get_layer(layer_id);
+			auto block_it = layer.blocks.find(render_grid_position);
+			if (block_it == layer.blocks.end()) {
+				continue;
+			}
+			const Block &block = *_blocks[block_it->second];
+			const Vector3 block_origin = get_block_origin(block);
+			for (const SceneInstance &instance : block.scene_instances) {
+				ERR_CONTINUE(instance.root == nullptr || instance.component == nullptr);
+				const Vector3i prev_pos = instance.component->get_data_block_position();
+				const Vector3i pos =
+						get_data_block_position(block, instance.root->get_transform().origin - block_origin);
+				if (pos != prev_pos && (lod.is_edited(prev_pos) || lod.is_edited(pos))) {
+					lod.modified_blocks.insert(prev_pos);
+					lod.modified_blocks.insert(pos);
+					instance.component->set_data_block_position(pos);
+					marked = true;
+				}
+			}
+		}
+	}
 }
 
 VoxelInstancer::SceneInstance VoxelInstancer::create_scene_instance(
 		const VoxelInstanceLibrarySceneItem &scene_item,
 		int instance_index,
 		unsigned int block_index,
-		Transform3D transform,
-		int data_block_size_po2
+		Transform3D transform
 ) {
 	SceneInstance instance;
 	ERR_FAIL_COND_V_MSG(
@@ -1549,7 +1712,10 @@ VoxelInstancer::SceneInstance VoxelInstancer::create_scene_instance(
 	instance.component->attach(this);
 	instance.component->set_instance_index(instance_index);
 	instance.component->set_render_block_index(block_index);
-	instance.component->set_data_block_position(math::floor_to_int(transform.origin) >> data_block_size_po2);
+	const Block &block = *_blocks[block_index];
+	instance.component->set_data_block_position(
+			get_data_block_position(block, transform.origin - get_block_origin(block))
+	);
 
 	instance.root->set_transform(transform);
 
@@ -1563,14 +1729,15 @@ unsigned int VoxelInstancer::create_block(
 		Layer &layer,
 		const uint16_t layer_id,
 		const Vector3i grid_position,
-		const bool pending_instances
+		const uint32_t load_id
 ) {
 	UniquePtr<Block> block = make_unique_instance<Block>();
 	block->layer_id = layer_id;
 	block->current_mesh_lod = 0;
 	block->lod_index = layer.lod_index;
 	block->grid_position = grid_position;
-	block->pending_instances = pending_instances;
+	block->loading = load_id != 0;
+	block->load_id = load_id;
 	const unsigned int block_index = _blocks.size();
 	_blocks.push_back(std::move(block));
 #ifdef DEBUG_ENABLED
@@ -1596,7 +1763,7 @@ void VoxelInstancer::update_block_from_transforms(
 
 	// Get or create block
 	if (block_index == -1) {
-		block_index = create_block(layer, layer_id, grid_position, false);
+		block_index = create_block(layer, layer_id, grid_position, 0);
 	}
 #ifdef DEBUG_ENABLED
 	ERR_FAIL_COND(block_index < 0 || block_index >= static_cast<int>(_blocks.size()));
@@ -1633,6 +1800,8 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 
 	const VoxelInstanceLibraryMultiMeshItem::Settings &settings = item.get_multimesh_settings();
 
+	block.multimesh_transforms.clear();
+
 	if (transforms.size() == 0) {
 		if (block.multimesh_instance.is_valid()) {
 			block.multimesh_instance.set_multimesh(Ref<MultiMesh>());
@@ -1666,6 +1835,10 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 		// TODO Waiting for Godot to expose the method on the resource object
 		// multimesh->set_as_bulk_array(bulk_array);
 		RenderingServer::get_singleton()->multimesh_set_buffer(multimesh->get_rid(), bulk_array);
+
+		if (!zylann::godot::are_multimesh_transforms_stored()) {
+			block.multimesh_transforms.assign(transforms.data(), transforms.data() + transforms.size());
+		}
 
 		if (!block.multimesh_instance.is_valid()) {
 			block.multimesh_instance.create();
@@ -1713,8 +1886,6 @@ void VoxelInstancer::update_multimesh_block_colliders(
 
 	ZN_PROFILE_SCOPE();
 
-	const int data_block_size_po2 = _parent_data_block_size_po2;
-
 	// Add new bodies
 	for (unsigned int instance_index = 0; instance_index < transforms.size(); ++instance_index) {
 		const Transform3D local_transform = to_transform3(transforms[instance_index]);
@@ -1740,7 +1911,6 @@ void VoxelInstancer::update_multimesh_block_colliders(
 			body->attach(this);
 			body->set_instance_index(instance_index);
 			body->set_render_block_index(block_index);
-			body->set_data_block_position(math::floor_to_int(body_transform.origin) >> data_block_size_po2);
 			body->set_collision_layer(settings.collision_layer);
 			body->set_collision_mask(settings.collision_mask);
 
@@ -1760,6 +1930,8 @@ void VoxelInstancer::update_multimesh_block_colliders(
 			block.bodies.push_back(body);
 		}
 
+		// Also when the body already exists, because it can be used for an instance that is elsewhere
+		body->set_data_block_position(get_data_block_position(block, local_transform.origin));
 		body->set_transform(body_transform);
 	}
 
@@ -1792,8 +1964,6 @@ void VoxelInstancer::update_scene_block_from_transforms(
 					)
 	);
 
-	const int data_block_size_po2 = _parent_data_block_size_po2;
-
 	// Add new instances
 	for (unsigned int instance_index = 0; instance_index < transforms.size(); ++instance_index) {
 		const Transform3D local_transform = to_transform3(transforms[instance_index]);
@@ -1801,13 +1971,13 @@ void VoxelInstancer::update_scene_block_from_transforms(
 
 		SceneInstance instance;
 
-		if (instance_index < static_cast<unsigned int>(block.bodies.size())) {
+		if (instance_index < block.scene_instances.size()) {
 			instance = block.scene_instances[instance_index];
 			instance.root->set_transform(body_transform);
+			instance.component->set_data_block_position(get_data_block_position(block, local_transform.origin));
 
 		} else {
-			instance =
-					create_scene_instance(scene_item, instance_index, block_index, body_transform, data_block_size_po2);
+			instance = create_scene_instance(scene_item, instance_index, block_index, body_transform);
 			ERR_CONTINUE(instance.root == nullptr);
 			block.scene_instances.push_back(instance);
 		}
@@ -1846,6 +2016,13 @@ void VoxelInstancer::create_render_blocks(
 
 	Lod &lod = _lods[lod_index];
 
+	++_last_load_id;
+	if (_last_load_id == 0) {
+		// 0 means no load
+		++_last_load_id;
+	}
+	StdVector<uint16_t> pending_layer_ids;
+
 	// Create empty blocks in pending state
 	for (auto layer_it = lod.layers.begin(); layer_it != lod.layers.end(); ++layer_it) {
 		const int layer_id = *layer_it;
@@ -1857,7 +2034,8 @@ void VoxelInstancer::create_render_blocks(
 			continue;
 		}
 
-		create_block(layer, layer_id, render_grid_position, true);
+		create_block(layer, layer_id, render_grid_position, _last_load_id);
+		pending_layer_ids.push_back(layer_id);
 	}
 
 	LoadInstanceChunkTask *task = ZN_NEW(LoadInstanceChunkTask(
@@ -1873,7 +2051,9 @@ void VoxelInstancer::create_render_blocks(
 			lod_index,
 			render_block_size,
 			data_block_size,
-			_up_mode
+			_up_mode,
+			_last_load_id,
+			std::move(pending_layer_ids)
 	));
 
 	VoxelEngine::get_singleton().push_async_io_task(task);
@@ -1909,6 +2089,29 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 	const int octant_index =
 			VoxelInstanceGenerator::get_octant_index(data_grid_pos.x & 1, data_grid_pos.y & 1, data_grid_pos.z & 1);
 
+	// Saved instances of items that are not there or still loading must be kept. If the last save is not finished or
+	// failed, these are in the cache, otherwise in the stream.
+	const auto keep_saved_layer = [&lod, &block_data, data_grid_pos](const uint16_t layer_id) {
+		if (lod.quick_reload_cache != nullptr) {
+			MutexLock mlock(lod.quick_reload_cache->mutex);
+			const auto chunk_it = lod.quick_reload_cache->map.find(data_grid_pos);
+			if (chunk_it != lod.quick_reload_cache->map.end() && chunk_it->second.data != nullptr) {
+				const InstanceBlockData &cached_data = *chunk_it->second.data;
+				for (const InstanceBlockData::LayerData &cached_layer : cached_data.layers) {
+					if (cached_layer.id == layer_id) {
+						block_data->layers.push_back(cached_layer);
+						return;
+					}
+				}
+				if (!contains(to_span_const(cached_data.layer_ids_to_keep), layer_id)) {
+					// It was not saved
+					return;
+				}
+			}
+		}
+		block_data->layer_ids_to_keep.push_back(layer_id);
+	};
+
 	for (auto it = lod.layers.begin(); it != lod.layers.end(); ++it) {
 		const int layer_id = *it;
 
@@ -1924,6 +2127,7 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 
 		const auto render_block_it = layer.blocks.find(render_block_pos);
 		if (render_block_it == layer.blocks.end()) {
+			keep_saved_layer(layer_id);
 			continue;
 		}
 
@@ -1932,6 +2136,11 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 		CRASH_COND(render_block_index >= _blocks.size());
 #endif
 		Block &render_block = *_blocks[render_block_index];
+
+		if (render_block.loading) {
+			keep_saved_layer(layer_id);
+			continue;
+		}
 
 		block_data->layers.push_back(InstanceBlockData::LayerData());
 		InstanceBlockData::LayerData &layer_data = block_data->layers.back();
@@ -1965,13 +2174,14 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 				for (int instance_index = 0; instance_index < instance_count; ++instance_index) {
 					// TODO Optimize: This is very slow the first time, and there is overhead even after that.
 					layer_data.instances[instance_index].transform =
-							to_transform3f(multimesh->get_instance_transform(instance_index));
+							to_transform3f(get_multimesh_instance_transform(render_block, **multimesh, instance_index));
 				}
 
 			} else if (render_to_data_factor == 2) {
 				for (int instance_index = 0; instance_index < instance_count; ++instance_index) {
 					// TODO Optimize: This is terrible in MT mode! Think about keeping a local copy...
-					const Transform3D rendered_instance_transform = multimesh->get_instance_transform(instance_index);
+					const Transform3D rendered_instance_transform =
+							get_multimesh_instance_transform(render_block, **multimesh, instance_index);
 					const int instance_octant_index = VoxelInstanceGenerator::get_octant_index(
 							to_vec3f(rendered_instance_transform.origin), half_render_block_size
 					);
@@ -2097,6 +2307,30 @@ inline bool detect_ground(
 	return false;
 }
 
+void VoxelInstancer::PendingRemovalActions::add(const MMRemovalAction &action, const Transform3D &trans) {
+	if (action.is_valid()) {
+		_actions.push_back({ action, trans });
+	}
+}
+
+void VoxelInstancer::PendingRemovalActions::run() {
+	if (_actions.size() == 0) {
+		return;
+	}
+	// All actions of an operation come from the same instancer
+	zylann::godot::ObjectWeakRef<VoxelInstancer> instancer;
+	instancer.set(_actions[0].action.context.instancer);
+
+	for (const PendingAction &pending : _actions) {
+		if (instancer.get() == nullptr) {
+			// Destroyed by a previous action
+			break;
+		}
+		pending.action.call(pending.transform);
+	}
+	_actions.clear();
+}
+
 VoxelInstancer::MMRemovalAction VoxelInstancer::get_mm_removal_action(
 		VoxelInstancer *instancer,
 		VoxelInstanceLibraryMultiMeshItem *mm_item
@@ -2125,9 +2359,13 @@ VoxelInstancer::MMRemovalAction VoxelInstancer::get_mm_removal_action(
 				}
 			}
 			MMRemovalAction action;
-			action.context = { instancer, mm_item };
-			action.callback = [](MMRemovalAction::Context ctx, const Transform3D &trans) {
+			action.context = { instancer, Ref<VoxelInstanceLibraryMultiMeshItem>(mm_item) };
+			action.callback = [](const MMRemovalAction::Context &ctx, const Transform3D &trans) {
 				Ref<PackedScene> scene = ctx.item->get_removal_scene();
+				if (scene.is_null()) {
+					// Changed by a previous action
+					return;
+				}
 				Node *root = scene->instantiate();
 				Node3D *root_3d = Object::cast_to<Node3D>(root);
 				if (root_3d != nullptr) {
@@ -2139,7 +2377,7 @@ VoxelInstancer::MMRemovalAction VoxelInstancer::get_mm_removal_action(
 				} else {
 #ifdef TOOLS_ENABLED
 					Ref<VoxelInstanceLibrary> lib = ctx.instancer->get_library();
-					const int item_id = lib->get_item_id(ctx.item);
+					const int item_id = lib.is_null() ? -1 : lib->get_item_id(ctx.item.ptr());
 					ZN_PRINT_ERROR_ONCE(
 							format("Removal behavior of item {} is set to instantiate a scene, but its root is not "
 								   "a Node3D.",
@@ -2153,8 +2391,8 @@ VoxelInstancer::MMRemovalAction VoxelInstancer::get_mm_removal_action(
 
 		case VoxelInstanceLibraryMultiMeshItem::REMOVAL_BEHAVIOR_CALLBACK: {
 			MMRemovalAction action;
-			action.context = { instancer, mm_item };
-			action.callback = [](MMRemovalAction::Context ctx, const Transform3D &trans) {
+			action.context = { instancer, Ref<VoxelInstanceLibraryMultiMeshItem>(mm_item) };
+			action.callback = [](const MMRemovalAction::Context &ctx, const Transform3D &trans) {
 				ctx.item->trigger_removal_callback(ctx.instancer, trans);
 			};
 			return action;
@@ -2166,6 +2404,29 @@ VoxelInstancer::MMRemovalAction VoxelInstancer::get_mm_removal_action(
 	}
 
 	return MMRemovalAction();
+}
+
+Transform3D VoxelInstancer::get_multimesh_instance_transform(
+		const Block &block,
+		const MultiMesh &multimesh,
+		const unsigned int instance_index
+) {
+	if (block.multimesh_transforms.size() > 0) {
+		return to_transform3(block.multimesh_transforms[instance_index]);
+	}
+	return multimesh.get_instance_transform(instance_index);
+}
+
+void VoxelInstancer::set_multimesh_instance_transform(
+		Block &block,
+		MultiMesh &multimesh,
+		const unsigned int instance_index,
+		const Transform3D &transform
+) {
+	if (block.multimesh_transforms.size() > 0) {
+		block.multimesh_transforms[instance_index] = to_transform3f(transform);
+	}
+	multimesh.set_instance_transform(instance_index, transform);
 }
 
 void VoxelInstancer::get_instance_positions_local(
@@ -2227,14 +2488,16 @@ void VoxelInstancer::get_instance_positions_local(
 				//      isn't even benefiting from CoW), and it also doesn't cache, so to force it we'd have to do a
 				//      dummy call to `get_instance_transform`. Using our own cache and carefully avoiding Godot
 				//      from populating its own is still better...
-				const Transform3D instance_transform = multimesh->get_instance_transform(instance_index);
+				const Transform3D instance_transform =
+						get_multimesh_instance_transform(block, **multimesh, instance_index);
 				dst_positions.push_back(to_vec3f(instance_transform.origin));
 				dst_normals->push_back(to_vec3f(zylann::godot::BasisUtility::get_up(instance_transform.basis)));
 			}
 		} else {
 			for (unsigned int instance_index = 0; instance_index < instance_count; ++instance_index) {
 				// TODO Optimize: This is very slow the first time, and there is overhead even after that.
-				const Transform3D instance_transform = multimesh->get_instance_transform(instance_index);
+				const Transform3D instance_transform =
+						get_multimesh_instance_transform(block, **multimesh, instance_index);
 				dst_positions.push_back(to_vec3f(instance_transform.origin));
 			}
 		}
@@ -2252,7 +2515,7 @@ void VoxelInstancer::get_instance_transforms_local(const Block &block, StdVector
 
 	for (unsigned int instance_index = 0; instance_index < instance_count; ++instance_index) {
 		// TODO Optimize: This is very slow the first time, and there is overhead even after that.
-		const Transform3D trans = multimesh->get_instance_transform(instance_index);
+		const Transform3D trans = get_multimesh_instance_transform(block, **multimesh, instance_index);
 		dst[instance_index] = to_transform3f(trans);
 	}
 }
@@ -2261,7 +2524,8 @@ void VoxelInstancer::remove_instances_by_index(
 		Block &block,
 		const uint32_t base_block_size,
 		Span<const uint32_t> ascending_indices,
-		const MMRemovalAction mm_removal_action
+		const MMRemovalAction &mm_removal_action,
+		PendingRemovalActions &pending_actions
 ) {
 #ifdef DEV_ENABLED
 	for (unsigned int i = 1; i < ascending_indices.size(); ++i) {
@@ -2273,7 +2537,9 @@ void VoxelInstancer::remove_instances_by_index(
 		remove_scene_instances_by_index(block, ascending_indices);
 
 	} else {
-		remove_multimesh_instances_by_index(block, base_block_size, ascending_indices, mm_removal_action);
+		remove_multimesh_instances_by_index(
+				block, base_block_size, ascending_indices, mm_removal_action, pending_actions
+		);
 	}
 }
 
@@ -2297,8 +2563,9 @@ void VoxelInstancer::remove_scene_instances_by_index(Block &block, Span<const ui
 		// TODO In the case of scene instances, we could use an overlap check or a signal.
 		// Detach so it won't try to update our instances, we already do it here
 		ERR_CONTINUE(instance.component == nullptr);
-		// Not using detach_as_removed(),
-		// this function is not marking the block as modified. It may be done by the caller.
+		// Not using detach_as_removed(), the caller marks the area as modified. But the scene may have moved there from
+		// another data block, which must be saved without it.
+		_lods[block.lod_index].modified_blocks.insert(instance.component->get_data_block_position());
 		instance.component->detach();
 		instance.root->queue_free();
 
@@ -2324,7 +2591,8 @@ void VoxelInstancer::remove_multimesh_instances_by_index(
 		Block &block,
 		const uint32_t base_block_size,
 		Span<const uint32_t> ascending_indices,
-		const MMRemovalAction removal_action
+		const MMRemovalAction &removal_action,
+		PendingRemovalActions &pending_actions
 ) {
 	ZN_PROFILE_SCOPE();
 
@@ -2344,20 +2612,20 @@ void VoxelInstancer::remove_multimesh_instances_by_index(
 
 		Transform3D instance_transform;
 		if (removal_action.is_valid()) {
-			instance_transform = multimesh->get_instance_transform(instance_index);
+			instance_transform = get_multimesh_instance_transform(block, **multimesh, instance_index);
 		}
 
 		// Remove the MultiMesh instance
 		const int last_instance_index = --instance_count;
 		// TODO This is terrible in MT mode! Think about keeping a local copy...
-		const Transform3D last_trans = multimesh->get_instance_transform(last_instance_index);
+		const Transform3D last_trans = get_multimesh_instance_transform(block, **multimesh, last_instance_index);
 		// TODO Also, SETTING transforms internally DOWNLOADS the buffer back to RAM in case it wasn't already,
 		// which Godot presumably uses to update the VRAM buffer in regions. But regions it uses are 512 items wide,
 		// so given our terrain chunks size we often have less items than that so there is very little benefit
 		// compared to uploading the whole buffer. Therefore even if we had our own cache to improve performance on
 		// our side while avoiding the *need* for Godot to have its own cache, we get little to no benefit from the
 		// Godot side.
-		multimesh->set_instance_transform(instance_index, last_trans);
+		set_multimesh_instance_transform(block, **multimesh, instance_index, last_trans);
 
 		// Remove the body if this block has some
 		// TODO In the case of bodies, we could use an overlap check
@@ -2378,7 +2646,7 @@ void VoxelInstancer::remove_multimesh_instances_by_index(
 			const Transform3D trans(
 					instance_transform.basis, instance_transform.origin + Vector3(block.grid_position * block_size)
 			);
-			removal_action.call(trans);
+			pending_actions.add(removal_action, trans);
 		}
 	}
 
@@ -2425,8 +2693,8 @@ void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &
 			const Layer &layer = get_layer(layer_id);
 			const StdVector<UniquePtr<Block>> &blocks = _blocks;
 
-			// Iterate blocks intersecting the area. The operation can run user code which removes blocks, so blocks are
-			// looked up again each time.
+			// Iterate blocks intersecting the area. Blocks are looked up again each time, in case the operation
+			// removes some.
 			for_each_key_in_box(layer.blocks, render_blocks_box, [&](const Vector3i block_pos) {
 				Block &block = *blocks[layer.blocks.find(block_pos)->second];
 				const IAreaOperation::Result result = op.execute(block);
@@ -2462,18 +2730,107 @@ void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &
 }
 
 void VoxelInstancer::on_area_edited(Box3i p_voxel_box) {
-	remove_floating_instances(p_voxel_box);
+	const int render_block_size = 1 << _parent_mesh_block_size_po2;
+
+	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
+		Lod &lod = _lods[lod_index];
+		if (lod.layers.size() == 0) {
+			continue;
+		}
+		const int lod_block_size = render_block_size << lod_index;
+
+		p_voxel_box.downscaled(lod_block_size).for_each_cell([&](const Vector3i render_block_pos) {
+			const RenderBlockState state = get_render_block_state(lod_index, render_block_pos, false);
+			if (state != RENDER_BLOCK_LOADING && state != RENDER_BLOCK_PARTLY_LOADED) {
+				return;
+			}
+			StdVector<Box3i> &edits = lod.edits_while_loading[render_block_pos];
+			for (const Box3i &edit : edits) {
+				if (edit.contains(p_voxel_box)) {
+					return;
+				}
+			}
+			// Not clipped, because instances can be outside of their block
+			edits.push_back(p_voxel_box);
+		});
+	}
+
+	PendingRemovalActions pending_actions;
+	remove_floating_instances(p_voxel_box, -1, Vector3i(), pending_actions);
+	pending_actions.run();
+}
+
+VoxelInstancer::RenderBlockState VoxelInstancer::get_render_block_state(
+		const unsigned int lod_index,
+		const Vector3i render_grid_position,
+		const bool only_persistent
+) const {
+	bool has_loading_items = false;
+	bool has_loaded_items = false;
+	for (const int layer_id : _lods[lod_index].layers) {
+		const Layer &layer = get_layer_const(layer_id);
+		const auto block_it = layer.blocks.find(render_grid_position);
+		if (block_it == layer.blocks.end()) {
+			continue;
+		}
+		if (only_persistent) {
+			const VoxelInstanceLibraryItem *item = _library->get_item_const(layer_id);
+			if (item == nullptr || !item->is_persistent()) {
+				continue;
+			}
+		}
+		if (_blocks[block_it->second]->loading) {
+			has_loading_items = true;
+		} else {
+			has_loaded_items = true;
+		}
+	}
+	if (has_loading_items) {
+		return has_loaded_items ? RENDER_BLOCK_PARTLY_LOADED : RENDER_BLOCK_LOADING;
+	}
+	return has_loaded_items ? RENDER_BLOCK_LOADED : RENDER_BLOCK_NOT_LOADED;
+}
+
+// Instances that were loading during an edit can come from a save, or from the mesh as it was before
+void VoxelInstancer::apply_edits_made_while_loading() {
+	if (_parent == nullptr || _library.is_null()) {
+		return;
+	}
+	PendingRemovalActions pending_actions;
+
+	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
+		StdUnorderedMap<Vector3i, StdVector<Box3i>> &edits_while_loading = _lods[lod_index].edits_while_loading;
+		for (auto it = edits_while_loading.begin(); it != edits_while_loading.end();) {
+			if (get_render_block_state(lod_index, it->first, false) != RENDER_BLOCK_LOADED) {
+				// Still loading, or unloaded before it was done
+				++it;
+				continue;
+			}
+			for (const Box3i &box : it->second) {
+				remove_floating_instances(box, lod_index, it->first, pending_actions);
+			}
+			it = edits_while_loading.erase(it);
+		}
+	}
+
+	pending_actions.run();
 }
 
 #ifdef VOXEL_INSTANCER_USE_SPECIALIZED_FLOATING_INSTANCE_REMOVAL_IMPLEMENTATION
 
-void VoxelInstancer::remove_floating_instances(const Box3i p_voxel_box) {
+void VoxelInstancer::remove_floating_instances(
+		const Box3i p_voxel_box,
+		const int only_lod_index,
+		const Vector3i only_render_block,
+		PendingRemovalActions &pending_actions
+) {
 	ZN_PROFILE_SCOPE();
 	ZN_PROFILE_MESSAGE("RemoveFloatingInstances");
 
 	ERR_FAIL_COND(_parent == nullptr);
 	const int render_block_size = 1 << _parent_mesh_block_size_po2;
 	const int data_block_size = 1 << _parent_data_block_size_po2;
+	const int render_to_data_factor = render_block_size / data_block_size;
 
 	Ref<VoxelTool> maybe_voxel_tool = _parent->get_voxel_tool();
 	ERR_FAIL_COND(maybe_voxel_tool.is_null());
@@ -2483,14 +2840,19 @@ void VoxelInstancer::remove_floating_instances(const Box3i p_voxel_box) {
 	const Transform3D parent_transform = get_global_transform();
 	const int base_block_size_po2 = _parent_mesh_block_size_po2;
 
+	// Without SDF, the whole terrain looks like air
+	Ref<VoxelMesher> mesher = _parent->get_mesher();
+	const bool has_sdf = mesher.is_null() || (mesher->get_used_channels_mask() & (1 << VoxelBuffer::CHANNEL_SDF)) != 0;
+
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
 
-		if (lod.layers.size() == 0) {
+		if (lod.layers.size() == 0 || (only_lod_index != -1 && only_lod_index != static_cast<int>(lod_index))) {
 			continue;
 		}
 
-		const Box3i render_blocks_box = p_voxel_box.downscaled(render_block_size << lod_index);
+		const Box3i render_blocks_box = only_lod_index != -1 ? Box3i(only_render_block, Vector3i(1, 1, 1))
+															 : p_voxel_box.downscaled(render_block_size << lod_index);
 
 		// Remove floating instances
 		for (const int layer_id : lod.layers) {
@@ -2530,21 +2892,29 @@ void VoxelInstancer::remove_floating_instances(const Box3i p_voxel_box) {
 							}
 						}
 
+						if (render_to_data_factor > 1 && item->is_persistent()) {
+							// Save the whole block, also the parts that the area does not touch. Its mesh changed, so
+							// if instances were generated again on it, they would be different everywhere.
+							Box3i(block_pos * render_to_data_factor, Vector3iUtil::create(render_to_data_factor))
+									.for_each_cell([&lod](Vector3i data_block_pos) { //
+										lod.modified_blocks.insert(data_block_pos);
+									});
+						}
+
 						if (block.scene_instances.size() > 0) {
-							remove_floating_scene_instances(
-									block,
-									parent_transform,
-									p_voxel_box,
-									voxel_tool,
-									block_size_po2,
-									sd_threshold,
-									sd_offset,
-									bidirectional
-							);
+							if (has_sdf) {
+								remove_floating_scene_instances(
+										block, p_voxel_box, voxel_tool, sd_threshold, sd_offset, bidirectional
+								);
+							}
 
 						} else {
 							if (mm_item == nullptr) {
 								mm_item = Object::cast_to<VoxelInstanceLibraryMultiMeshItem>(item);
+							}
+							if (mm_item == nullptr) {
+								// Scene item, without scenes in this block
+								continue;
 							}
 
 							MMRemovalAction action = get_mm_removal_action(this, mm_item);
@@ -2558,7 +2928,8 @@ void VoxelInstancer::remove_floating_instances(const Box3i p_voxel_box) {
 									sd_threshold,
 									sd_offset,
 									bidirectional,
-									action
+									action,
+									pending_actions
 							);
 						}
 					}
@@ -2566,7 +2937,12 @@ void VoxelInstancer::remove_floating_instances(const Box3i p_voxel_box) {
 			}
 		}
 
-		const Box3i data_blocks_box = p_voxel_box.downscaled(data_block_size << lod_index);
+		Box3i data_blocks_box = p_voxel_box.downscaled(data_block_size << lod_index);
+		if (only_lod_index != -1) {
+			data_blocks_box = data_blocks_box.clipped(
+					Box3i(only_render_block * render_to_data_factor, Vector3iUtil::create(render_to_data_factor))
+			);
+		}
 
 		// All instances have to be frozen as edited.
 		// Because even if none of them were removed or added, the ground on which they can spawn has
@@ -2587,7 +2963,8 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 		const float sd_threshold,
 		const float sd_offset,
 		const bool bidirectional,
-		const MMRemovalAction removal_action
+		const MMRemovalAction &removal_action,
+		PendingRemovalActions &pending_actions
 ) {
 	if (!block.multimesh_instance.is_valid()) {
 		// Empty block
@@ -2610,7 +2987,7 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 	// - A hashmap RID lookup is performed to check `RID_Owner::id_map`
 	for (int instance_index = 0; instance_index < instance_count; ++instance_index) {
 		// TODO Optimize: This is terrible in MT mode! Think about keeping a local copy...
-		const Transform3D instance_transform = multimesh->get_instance_transform(instance_index);
+		const Transform3D instance_transform = get_multimesh_instance_transform(block, **multimesh, instance_index);
 		const Vector3i voxel_pos(math::floor_to_int(instance_transform.origin) + block_origin_in_voxels);
 
 		if (!p_voxel_box.contains(voxel_pos)) {
@@ -2632,13 +3009,13 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 		// Remove the MultiMesh instance
 		const int last_instance_index = --instance_count;
 		// TODO Optimize: This is very slow the first time, and there is overhead even after that.
-		const Transform3D last_trans = multimesh->get_instance_transform(last_instance_index);
+		const Transform3D last_trans = get_multimesh_instance_transform(block, **multimesh, last_instance_index);
 		// TODO Also, SETTING transforms internally DOWNLOADS the buffer back to RAM in case it wasn't already,
 		// which Godot presumably uses to update the VRAM buffer in regions. But regions it uses are 512 items wide, so
 		// given our terrain chunks size we often have less items than that so there is very little benefit compared to
 		// uploading the whole buffer. Therefore even if we had our own cache to improve performance on our side while
 		// avoiding the *need* for Godot to have its own cache, we get little to no benefit from the Godot side.
-		multimesh->set_instance_transform(instance_index, last_trans);
+		set_multimesh_instance_transform(block, **multimesh, instance_index, last_trans);
 
 		// Remove the body if this block has some
 		// TODO In the case of bodies, we could use an overlap check
@@ -2661,7 +3038,7 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 			const Transform3D trans(
 					instance_transform.basis, instance_transform.origin + Vector3(block_origin_in_voxels)
 			);
-			removal_action.call(trans);
+			pending_actions.add(removal_action, trans);
 		}
 
 		// DEBUG
@@ -2696,19 +3073,14 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 
 void VoxelInstancer::remove_floating_scene_instances(
 		Block &block,
-		const Transform3D &parent_transform,
 		const Box3i p_voxel_box,
 		const VoxelTool &voxel_tool,
-		const int block_size_po2,
 		const float sd_threshold,
 		const float sd_offset,
 		const bool bidirectional
 ) {
 	const unsigned int initial_instance_count = block.scene_instances.size();
 	unsigned int instance_count = initial_instance_count;
-
-	const Transform3D block_global_transform =
-			Transform3D(parent_transform.basis, parent_transform.xform(block.grid_position << block_size_po2));
 
 	// Let's check all instances one by one
 	// Note: the fact we have to query VisualServer in and out is pretty bad though.
@@ -2718,7 +3090,8 @@ void VoxelInstancer::remove_floating_scene_instances(
 		SceneInstance instance = block.scene_instances[instance_index];
 		ERR_CONTINUE(instance.root == nullptr);
 		const Transform3D scene_transform = instance.root->get_transform();
-		const Vector3i voxel_pos(math::floor_to_int(scene_transform.origin + block_global_transform.origin));
+		// Scenes are already in terrain space
+		const Vector3i voxel_pos(math::floor_to_int(scene_transform.origin));
 
 		if (!p_voxel_box.contains(voxel_pos)) {
 			continue;
@@ -2742,8 +3115,9 @@ void VoxelInstancer::remove_floating_scene_instances(
 		// TODO In the case of scene instances, we could use an overlap check or a signal.
 		// Detach so it won't try to update our instances, we already do it here
 		ERR_CONTINUE(instance.component == nullptr);
-		// Not using detach_as_removed(),
-		// this function is not marking the block as modified. It may be done by the caller.
+		// Not using detach_as_removed(), the caller marks the area as modified. But the scene may have moved there from
+		// another data block, which must be saved without it.
+		_lods[block.lod_index].modified_blocks.insert(instance.component->get_data_block_position());
 		instance.component->detach();
 		instance.root->queue_free();
 
@@ -2769,7 +3143,12 @@ void VoxelInstancer::remove_floating_scene_instances(
 
 #else // VOXEL_INSTANCER_USE_SPECIALIZED_FLOATING_INSTANCE_REMOVAL_IMPLEMENTATION
 
-void VoxelInstancer::remove_floating_instances(const Box3i voxel_box) {
+void VoxelInstancer::remove_floating_instances(
+		const Box3i voxel_box,
+		const int only_lod_index,
+		const Vector3i only_render_block,
+		PendingRemovalActions &pending_actions
+) {
 	ZN_PROFILE_SCOPE();
 	ZN_PROFILE_MESSAGE("RemoveFloatingInstances");
 
@@ -2779,6 +3158,7 @@ void VoxelInstancer::remove_floating_instances(const Box3i voxel_box) {
 		const unsigned int _base_block_size;
 		VoxelTool &_voxel_tool;
 		Box3i _voxel_box;
+		PendingRemovalActions &_pending_actions;
 
 		MMRemovalAction _mm_removal_action;
 		uint32_t _mm_removal_action_item_id = VoxelInstanceLibrary::MAX_ID;
@@ -2791,12 +3171,14 @@ void VoxelInstancer::remove_floating_instances(const Box3i voxel_box) {
 				VoxelInstancer &instancer,
 				const unsigned int base_block_size,
 				VoxelTool &p_voxel_tool,
-				const Box3i p_voxel_box
+				const Box3i p_voxel_box,
+				PendingRemovalActions &pending_actions
 		) :
 				_instancer(instancer),
 				_base_block_size(base_block_size),
 				_voxel_tool(p_voxel_tool),
-				_voxel_box(p_voxel_box) //
+				_voxel_box(p_voxel_box),
+				_pending_actions(pending_actions) //
 		{}
 
 		Result execute(Block &block) override {
@@ -2844,7 +3226,9 @@ void VoxelInstancer::remove_floating_instances(const Box3i voxel_box) {
 				return { false };
 			}
 
-			remove_instances_by_index(block, _base_block_size, to_span(instances_to_remove), _mm_removal_action);
+			_instancer.remove_instances_by_index(
+					block, _base_block_size, to_span(instances_to_remove), _mm_removal_action, _pending_actions
+			);
 
 			return { true };
 		}
@@ -2886,7 +3270,7 @@ void VoxelInstancer::remove_floating_instances(const Box3i voxel_box) {
 	Ref<VoxelTool> maybe_voxel_tool = _parent->get_voxel_tool();
 	ZN_ASSERT_RETURN(maybe_voxel_tool.is_valid());
 
-	RemoveFloatingInstances op(*this, 1 << _parent_mesh_block_size_po2, **maybe_voxel_tool, voxel_box);
+	RemoveFloatingInstances op(*this, 1 << _parent_mesh_block_size_po2, **maybe_voxel_tool, voxel_box, pending_actions);
 
 	do_area_operation(voxel_box, op);
 }
@@ -2918,6 +3302,8 @@ void VoxelInstancer::on_body_removed(
 		return;
 	}
 
+	PendingRemovalActions pending_actions;
+
 	if (block.multimesh_instance.is_valid()) {
 		// Remove the multimesh instance
 
@@ -2930,11 +3316,9 @@ void VoxelInstancer::on_body_removed(
 			MMRemovalAction action = get_mm_removal_action(this, mm_item.ptr());
 			if (action.is_valid()) {
 				// TODO Optimize: This is very slow the first time, and there is overhead even after that.
-				const Transform3D ltrans = multimesh->get_instance_transform(instance_index);
-				const Vector3i block_origin_in_voxels = data_block_position
-						<< (_parent_mesh_block_size_po2 + block.lod_index);
-				const Transform3D trans(ltrans.basis, ltrans.origin + Vector3(block_origin_in_voxels));
-				action.call(trans);
+				const Transform3D ltrans = get_multimesh_instance_transform(block, **multimesh, instance_index);
+				const Transform3D trans(ltrans.basis, ltrans.origin + get_block_origin(block));
+				pending_actions.add(action, trans);
 			}
 		}
 
@@ -2944,8 +3328,8 @@ void VoxelInstancer::on_body_removed(
 		--visible_count;
 		// Swap-remove
 		// TODO Optimize: This is very slow the first time, and there is overhead even after that.
-		const Transform3D last_trans = multimesh->get_instance_transform(visible_count);
-		multimesh->set_instance_transform(instance_index, last_trans);
+		const Transform3D last_trans = get_multimesh_instance_transform(block, **multimesh, visible_count);
+		set_multimesh_instance_transform(block, **multimesh, instance_index, last_trans);
 		multimesh->set_visible_instance_count(visible_count);
 	}
 
@@ -2964,6 +3348,8 @@ void VoxelInstancer::on_body_removed(
 	const Layer &layer = get_layer(block.layer_id);
 	Lod &lod = _lods[layer.lod_index];
 	lod.modified_blocks.insert(data_block_position);
+
+	pending_actions.run();
 }
 
 void VoxelInstancer::on_scene_instance_removed(
@@ -3018,6 +3404,10 @@ void VoxelInstancer::on_data_block_saved(Vector3i data_grid_position, unsigned i
 
 void VoxelInstancer::set_mesh_block_size_po2(unsigned int p_mesh_block_size_po2) {
 	_parent_mesh_block_size_po2 = p_mesh_block_size_po2;
+	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
+		// Keys are not valid with another size
+		_lods[lod_index].edits_while_loading.clear();
+	}
 }
 
 void VoxelInstancer::set_data_block_size_po2(unsigned int p_data_block_size_po2) {
@@ -3056,6 +3446,32 @@ void VoxelInstancer::debug_get_instance_counts(StdUnorderedMap<uint32_t, uint32_
 		counts_per_layer[block.layer_id] += count;
 	}
 }
+
+#ifdef VOXEL_TESTS
+
+void VoxelInstancer::_b_debug_hold_loading_results(const int item_id) {
+	if (_debug_held_loading_results == nullptr) {
+		_debug_held_loading_results = make_shared_instance<InstancerTaskOutputQueue>();
+	}
+	MutexLock mlock(_loading_results->mutex);
+	StdVector<InstanceLoadingTaskOutput> kept_results;
+	for (InstanceLoadingTaskOutput &output : _loading_results->results) {
+		const bool hold = item_id == -1 || item_id == static_cast<int>(output.layer_id);
+		(hold ? _debug_held_loading_results->results : kept_results).push_back(std::move(output));
+	}
+	_loading_results->results = std::move(kept_results);
+}
+
+void VoxelInstancer::_b_debug_release_loading_results() {
+	ZN_ASSERT_RETURN(_debug_held_loading_results != nullptr);
+	MutexLock mlock(_loading_results->mutex);
+	for (InstanceLoadingTaskOutput &output : _debug_held_loading_results->results) {
+		_loading_results->results.push_back(std::move(output));
+	}
+	_debug_held_loading_results->results.clear();
+}
+
+#endif
 
 Dictionary VoxelInstancer::_b_debug_get_instance_counts() const {
 	Dictionary d;
@@ -3272,7 +3688,7 @@ Dictionary VoxelInstancer::debug_get_block_infos(const Vector3 world_position, c
 
 			for (unsigned int instance_index = 0; instance_index < count; ++instance_index) {
 				// TODO Optimize: This is very slow the first time, and there is overhead even after that.
-				const Transform3D instance_transform = mm->get_instance_transform(instance_index);
+				const Transform3D instance_transform = get_multimesh_instance_transform(*block, **mm, instance_index);
 				instances_array[instance_index] = instance_transform;
 			}
 		}
@@ -3370,6 +3786,12 @@ void VoxelInstancer::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("debug_get_block_count"), &VoxelInstancer::debug_get_block_count);
 	ClassDB::bind_method(D_METHOD("debug_get_instance_counts"), &VoxelInstancer::_b_debug_get_instance_counts);
+#ifdef VOXEL_TESTS
+	ClassDB::bind_method(
+			D_METHOD("_debug_hold_loading_results", "item_id"), &VoxelInstancer::_b_debug_hold_loading_results
+	);
+	ClassDB::bind_method(D_METHOD("_debug_release_loading_results"), &VoxelInstancer::_b_debug_release_loading_results);
+#endif
 	ClassDB::bind_method(D_METHOD("debug_dump_as_scene", "fpath"), &VoxelInstancer::debug_dump_as_scene);
 	ClassDB::bind_method(D_METHOD("debug_set_draw_enabled", "enabled"), &VoxelInstancer::debug_set_draw_enabled);
 	ClassDB::bind_method(D_METHOD("debug_is_draw_enabled"), &VoxelInstancer::debug_is_draw_enabled);

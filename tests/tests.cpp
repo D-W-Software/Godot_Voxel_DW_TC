@@ -344,6 +344,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_graph_4_default_weights);
 	VOXEL_TEST(test_island_finder);
 	VOXEL_TEST(test_unordered_remove_if);
+	VOXEL_TEST(test_instance_data_positions_outside_of_block);
+	VOXEL_TEST(test_instance_data_positions_far_from_block);
 	VOXEL_TEST(test_instance_data_serialization);
 	VOXEL_TEST(test_transform_3d_array_zxy);
 	VOXEL_TEST(test_transform_3d_array_zxy_all_bases);
@@ -502,8 +504,11 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_transvoxel_issue772);
 #endif
 #ifdef VOXEL_ENABLE_INSTANCER
+	VOXEL_TEST(test_voxel_stream_memory_instances);
+	VOXEL_TEST(test_instance_layers_to_keep);
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
 	VOXEL_TEST(test_instance_generator_material_filter_unexpected_data);
+	VOXEL_TEST(test_instance_generator_octants);
 #endif
 	VOXEL_TEST(test_fnl_fixed_values);
 	VOXEL_TEST(test_spot_noise);

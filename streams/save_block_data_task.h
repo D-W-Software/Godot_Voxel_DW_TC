@@ -12,6 +12,11 @@ class AsyncDependencyTracker;
 
 namespace voxel {
 
+#ifdef VOXEL_ENABLE_INSTANCER
+// Fills in `InstanceBlockData::layer_ids_to_keep` with what the stream has. Returns false if it could not be loaded.
+bool load_instance_layers_to_keep(VoxelStream &stream, Vector3i block_pos, uint8_t lod, InstanceBlockData &data);
+#endif
+
 class SaveBlockDataTask : public IThreadedTask {
 public:
 	// For saving voxels only.

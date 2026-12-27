@@ -34,6 +34,8 @@ struct InstanceBlockData {
 	static const int POSITION_RESOLUTION = 65536;
 	// Because position is quantized we need its range, but it cannot be zero so it may be clamped to this.
 	static const float POSITION_RANGE_MINIMUM;
+	// Positions can be outside of the block, but only up to this many times its size, to keep them precise
+	static const int MAX_POSITION_RANGE_FACTOR = 8;
 
 	static const int SIMPLE_11B_V1_SCALE_RESOLUTION = 256;
 	static const int SIMPLE_11B_V1_QUAT_RESOLUTION = 256;
@@ -49,6 +51,9 @@ struct InstanceBlockData {
 
 	float position_range;
 	StdVector<LayerData> layers;
+	// Layers that are not in `layers` because they were not known when saving. The ones in the stream must be kept.
+	// Not serialized.
+	StdVector<uint16_t> layer_ids_to_keep;
 
 	void copy_to(InstanceBlockData &dst) const {
 		// It's all POD so it should work for now

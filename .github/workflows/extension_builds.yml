@@ -299,6 +299,42 @@ jobs:
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "Multiplayer blocks test passed" multiplayer_blocks.log
 
+      - name: Check instance removal callbacks
+        shell: bash
+        run: |
+          # Fork addition: scripts can change the terrain and its instances when instances are removed (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/instance_removal_callbacks.gd 2>&1 | tee instance_removal.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Instance removal callbacks test passed" instance_removal.log
+          ! grep -E "^(SCRIPT )?ERROR" instance_removal.log
+
+      - name: Check that removed instances stay removed
+        shell: bash
+        run: |
+          # Fork addition: instances removed through their body or scene are saved in the right block (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/instance_removal_saves.gd 2>&1 | tee instance_removal_saves.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Instance removal saves test passed" instance_removal_saves.log
+          ! grep -E "^(SCRIPT )?ERROR" instance_removal_saves.log
+
+      - name: Check instances after their layer is regenerated
+        shell: bash
+        run: |
+          # Fork addition: edited blocks keep their instances, and scenes that moved are saved once (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/instance_regeneration.gd 2>&1 | tee instance_regeneration.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Instance regeneration test passed" instance_regeneration.log
+          ! grep -E "^(SCRIPT )?ERROR" instance_regeneration.log
+
+      - name: Check instances removed in an area
+        shell: bash
+        run: |
+          # Fork addition: spheres and edits remove the right instances, also without a renderer (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/instance_area_removal.gd 2>&1 | tee instance_area_removal.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Instance area removal test passed" instance_area_removal.log
+          ! grep -E "^(SCRIPT )?ERROR" instance_area_removal.log
+
       - name: Check raycasts with huge distances
         shell: bash
         run: |

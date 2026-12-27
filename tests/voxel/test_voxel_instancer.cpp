@@ -6,13 +6,86 @@
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../storage/voxel_buffer.h"
 #include "../../streams/instance_data.h"
+#include "../../streams/save_block_data_task.h"
+#include "../../streams/voxel_stream_memory.h"
+#include "../../terrain/instancing/instancer_quick_reloading_cache.h"
+#include "../../terrain/instancing/load_instance_block_task.h"
 #include "../../terrain/instancing/voxel_instance_generator.h"
 #include "../../util/godot/classes/array_mesh.h"
 #include "../../util/godot/core/packed_arrays.h"
 #include "../../util/math/conv.h"
 #include "../../util/testing/test_macros.h"
+#include <limits>
 
 namespace zylann::voxel::tests {
+
+void test_instance_data_positions_outside_of_block() {
+	const Vector3f positions[] = { Vector3f(1, 17, 2), Vector3f(3, 4, 5), Vector3f(-2, 8, 16) };
+	InstanceBlockData src_data;
+	src_data.position_range = 16;
+	InstanceBlockData::LayerData layer;
+	layer.id = 1;
+	layer.scale_min = 1.f;
+	layer.scale_max = 1.f;
+	for (const Vector3f &position : positions) {
+		InstanceBlockData::InstanceData d;
+		d.transform.origin = position;
+		layer.instances.push_back(d);
+	}
+	src_data.layers.push_back(layer);
+
+	StdVector<uint8_t> serialized_data;
+	ZN_TEST_ASSERT(serialize_instance_block_data(src_data, serialized_data));
+	InstanceBlockData dst_data;
+	ZN_TEST_ASSERT(deserialize_instance_block_data(dst_data, to_span_const(serialized_data)));
+
+	ZN_TEST_ASSERT(dst_data.layers.size() == 1);
+	ZN_TEST_ASSERT(dst_data.layers[0].instances.size() == layer.instances.size());
+	for (unsigned int i = 0; i < layer.instances.size(); ++i) {
+		// Negative positions are not supported by the format, they move to the side of the block
+		const Vector3f expected = math::max(positions[i], Vector3f(0, 0, 0));
+		ZN_TEST_ASSERT(math::distance(dst_data.layers[0].instances[i].transform.origin, expected) < 0.01f);
+	}
+}
+
+void test_instance_data_positions_far_from_block() {
+	const float block_size = 16;
+	const float infinity = std::numeric_limits<float>::infinity();
+	const float not_a_number = std::numeric_limits<float>::quiet_NaN();
+	const Vector3f positions[] = { Vector3f(1.1f, 2.2f, 3.3f),
+								   Vector3f(4, 1000000, 5),
+								   Vector3f(not_a_number, 6, infinity),
+								   Vector3f(7.7f, 8.8f, -infinity) };
+	const float max_position = block_size * InstanceBlockData::MAX_POSITION_RANGE_FACTOR;
+	const Vector3f expected_positions[] = {
+		positions[0], Vector3f(4, max_position, 5), Vector3f(0, 6, max_position), Vector3f(7.7f, 8.8f, 0)
+	};
+	InstanceBlockData src_data;
+	src_data.position_range = block_size;
+	InstanceBlockData::LayerData layer;
+	layer.id = 1;
+	layer.scale_min = 1.f;
+	layer.scale_max = 1.f;
+	for (const Vector3f &position : positions) {
+		InstanceBlockData::InstanceData d;
+		d.transform.origin = position;
+		layer.instances.push_back(d);
+	}
+	src_data.layers.push_back(layer);
+
+	StdVector<uint8_t> serialized_data;
+	ZN_TEST_ASSERT(serialize_instance_block_data(src_data, serialized_data));
+	InstanceBlockData dst_data;
+	ZN_TEST_ASSERT(deserialize_instance_block_data(dst_data, to_span_const(serialized_data)));
+
+	ZN_TEST_ASSERT(dst_data.layers.size() == 1);
+	ZN_TEST_ASSERT(dst_data.layers[0].instances.size() == layer.instances.size());
+	for (unsigned int i = 0; i < layer.instances.size(); ++i) {
+		// The others must stay precise
+		const Vector3f position = dst_data.layers[0].instances[i].transform.origin;
+		ZN_TEST_ASSERT(math::distance(position, expected_positions[i]) < 0.01f);
+	}
+}
 
 void test_instance_data_serialization() {
 	struct L {
@@ -130,6 +203,130 @@ void test_instance_data_serialization() {
 	}
 }
 
+void test_voxel_stream_memory_instances() {
+	Ref<VoxelStreamMemory> stream;
+	stream.instantiate();
+
+	struct L {
+		static VoxelStream::InstancesQueryData load(VoxelStreamMemory &p_stream, const Vector3i position) {
+			VoxelStream::InstancesQueryData q{ nullptr, position, 0, VoxelStream::RESULT_ERROR };
+			p_stream.load_instance_blocks(Span<VoxelStream::InstancesQueryData>(&q, 1));
+			return q;
+		}
+	};
+
+	const Vector3i position(1, 2, 3);
+	{
+		UniquePtr<InstanceBlockData> data = make_unique_instance<InstanceBlockData>();
+		data->position_range = 16;
+		InstanceBlockData::LayerData layer;
+		layer.id = 5;
+		layer.scale_min = 1.f;
+		layer.scale_max = 1.f;
+		layer.instances.push_back(InstanceBlockData::InstanceData());
+		data->layers.push_back(layer);
+		VoxelStream::InstancesQueryData q{ std::move(data), position, 0, VoxelStream::RESULT_BLOCK_FOUND };
+		stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&q, 1));
+	}
+
+	const VoxelStream::InstancesQueryData saved = L::load(**stream, position);
+	ZN_TEST_ASSERT(saved.result == VoxelStream::RESULT_BLOCK_FOUND);
+	ZN_TEST_ASSERT(saved.data != nullptr);
+	ZN_TEST_ASSERT(saved.data->layers.size() == 1);
+	ZN_TEST_ASSERT(saved.data->layers[0].id == 5);
+	ZN_TEST_ASSERT(saved.data->layers[0].instances.size() == 1);
+
+	const VoxelStream::InstancesQueryData not_saved = L::load(**stream, Vector3i());
+	ZN_TEST_ASSERT(not_saved.result == VoxelStream::RESULT_BLOCK_NOT_FOUND);
+}
+
+// A block can be saved while some of its items are still loading. The saved instances of these must not get lost, also
+// if the block loads again from the cache.
+void test_instance_layers_to_keep() {
+	const Vector3i block_pos(1, 2, 3);
+	const unsigned int block_size = 16;
+
+	struct L {
+		static void add_layer(InstanceBlockData &data, const uint16_t id, const unsigned int instance_count) {
+			InstanceBlockData::LayerData layer;
+			layer.id = id;
+			layer.scale_min = 1.f;
+			layer.scale_max = 1.f;
+			layer.instances.resize(instance_count);
+			data.layers.push_back(layer);
+		}
+	};
+
+	Ref<VoxelStreamMemory> stream;
+	stream.instantiate();
+	{
+		VoxelStream::InstancesQueryData query{
+			make_unique_instance<InstanceBlockData>(), block_pos, 0, VoxelStream::RESULT_BLOCK_FOUND
+		};
+		query.data->position_range = block_size;
+		L::add_layer(*query.data, 1, 10);
+		L::add_layer(*query.data, 2, 20);
+		stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&query, 1));
+	}
+
+	// Item 1 changed, item 2 was loading, item 3 was loading and has nothing saved
+	InstanceBlockData data;
+	data.position_range = block_size;
+	L::add_layer(data, 1, 5);
+	data.layer_ids_to_keep.push_back(2);
+	data.layer_ids_to_keep.push_back(3);
+
+	{
+		std::shared_ptr<InstancerQuickReloadingCache> cache = make_shared_instance<InstancerQuickReloadingCache>();
+		UniquePtr<InstanceBlockData> cached_data = make_unique_instance<InstanceBlockData>();
+		data.copy_to(*cached_data);
+		cache->map[block_pos] = { std::move(cached_data), 1 };
+
+		std::shared_ptr<InstancerTaskOutputQueue> output_queue = make_shared_instance<InstancerTaskOutputQueue>();
+		StdVector<uint16_t> pending_layer_ids;
+		pending_layer_ids.push_back(1);
+		pending_layer_ids.push_back(2);
+		pending_layer_ids.push_back(3);
+		LoadInstanceChunkTask task(
+				output_queue,
+				stream,
+				Ref<VoxelGenerator>(),
+				cache,
+				Ref<VoxelInstanceLibrary>(),
+				Array(),
+				-1,
+				-1,
+				block_pos,
+				0,
+				block_size,
+				block_size,
+				UP_MODE_POSITIVE_Y,
+				1,
+				std::move(pending_layer_ids)
+		);
+		ThreadedTaskContext context(0, TaskPriority());
+		task.run(context);
+
+		ZN_TEST_ASSERT(output_queue->results.size() == 3);
+		for (const InstanceLoadingTaskOutput &output : output_queue->results) {
+			ZN_TEST_ASSERT(output.nothing_to_load == (output.layer_id == 3));
+			if (output.layer_id == 1) {
+				ZN_TEST_ASSERT(output.transforms.size() == 5);
+			} else if (output.layer_id == 2) {
+				ZN_TEST_ASSERT(output.transforms.size() == 20);
+			}
+		}
+	}
+
+	ZN_TEST_ASSERT(load_instance_layers_to_keep(**stream, block_pos, 0, data));
+	ZN_TEST_ASSERT(data.layer_ids_to_keep.size() == 0);
+	ZN_TEST_ASSERT(data.layers.size() == 2);
+	ZN_TEST_ASSERT(data.layers[0].id == 1);
+	ZN_TEST_ASSERT(data.layers[0].instances.size() == 5);
+	ZN_TEST_ASSERT(data.layers[1].id == 2);
+	ZN_TEST_ASSERT(data.layers[1].instances.size() == 20);
+}
+
 void test_instance_generator_material_filter_issue774() {
 	struct Attrib {
 		uint32_t packed_indices;
@@ -222,6 +419,83 @@ void test_instance_generator_material_filter_issue774() {
 	);
 
 	ZN_TEST_ASSERT(transforms.size() > 0);
+}
+
+void test_instance_generator_octants() {
+	// Flat ground right below the middle of the block. The offset moves instances across it.
+	Array mesh_arrays;
+	{
+		PackedVector3Array vertices;
+		vertices.push_back(Vector3(0, 15, 0));
+		vertices.push_back(Vector3(32, 15, 0));
+		vertices.push_back(Vector3(0, 15, 32));
+		vertices.push_back(Vector3(32, 15, 32));
+		PackedVector3Array normals;
+		for (int i = 0; i < vertices.size(); ++i) {
+			normals.push_back(Vector3(0, 1, 0));
+		}
+		PackedInt32Array indices;
+		for (const int32_t i : { 0, 1, 2, 1, 3, 2 }) {
+			indices.push_back(i);
+		}
+		mesh_arrays.resize(ArrayMesh::ARRAY_MAX);
+		mesh_arrays[ArrayMesh::ARRAY_VERTEX] = vertices;
+		mesh_arrays[ArrayMesh::ARRAY_NORMAL] = normals;
+		mesh_arrays[ArrayMesh::ARRAY_INDEX] = indices;
+	}
+
+	Ref<VoxelInstanceGenerator> generator;
+	generator.instantiate();
+	generator->set_emit_mode(VoxelInstanceGenerator::EMIT_FROM_FACES);
+	generator->set_density(1.f);
+	generator->set_min_scale(0.5f);
+	generator->set_max_scale(1.5f);
+	generator->set_offset_along_normal(2.f);
+
+	struct L {
+		static StdVector<Transform3f> generate(
+				VoxelInstanceGenerator &p_generator,
+				const Array &arrays,
+				const uint8_t octant_mask
+		) {
+			StdVector<Transform3f> transforms;
+			p_generator.generate_transforms(
+					transforms,
+					Vector3i(0, 0, 0),
+					0,
+					0,
+					arrays,
+					-1,
+					-1,
+					UP_MODE_POSITIVE_Y,
+					octant_mask,
+					32.f,
+					Ref<VoxelGenerator>()
+			);
+			return transforms;
+		}
+	};
+
+	const StdVector<Transform3f> all = L::generate(**generator, mesh_arrays, 0xff);
+	ZN_TEST_ASSERT(all.size() > 100);
+
+	for (unsigned int octant_index = 0; octant_index < 8; ++octant_index) {
+		const StdVector<Transform3f> transforms = L::generate(**generator, mesh_arrays, 1 << octant_index);
+		// Each octant must have the instances it has when all of them are generated
+		unsigned int i = 0;
+		for (const Transform3f &expected : all) {
+			if (VoxelInstanceGenerator::get_octant_index(expected.origin, 16.f) != int(octant_index)) {
+				continue;
+			}
+			ZN_TEST_ASSERT(i < transforms.size());
+			ZN_TEST_ASSERT(transforms[i].origin == expected.origin);
+			for (unsigned int j = 0; j < 3; ++j) {
+				ZN_TEST_ASSERT(transforms[i].basis.rows[j] == expected.basis.rows[j]);
+			}
+			++i;
+		}
+		ZN_TEST_ASSERT(i == transforms.size());
+	}
 }
 
 void test_instance_generator_material_filter_unexpected_data() {
