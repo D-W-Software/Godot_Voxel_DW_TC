@@ -1,7 +1,7 @@
 extends SceneTree
 ## Lighting regression tests (fork addition, see FORK.md): light follows library and mesher changes, edits are never
 ## meshed with light that is not computed yet and get it soon while blocks around them load, blocks beside constant
-## edits get theirs too, edits that change no
+## edits get theirs too, the region nearest to a viewer is lit first, edits that change no
 ## visible light mesh nothing else, light is not sent to multiplayer clients, and mesh blocks hidden by
 ## occlusion culling keep casting shadows. Exits with 1 if anything is wrong.
 ##   godot --headless --path project -s res://tests/light_updates.gd [-- --only=library,edit,loading,unchanged,colored,multiplayer,shadows]
@@ -15,6 +15,7 @@ const REGION_DIR := "user://light_updates_regions"
 const PORT := 29571
 const COLORED_PORT := 29574
 const TIMEOUT_FRAMES := 1500
+const TIME_LIMIT_MSEC := 60000
 
 var _failed := false
 
@@ -26,6 +27,85 @@ class FlatStone extends VoxelGeneratorScript:
 	func _generate_block(out_buffer: VoxelBuffer, origin: Vector3i, _lod: int) -> void:
 		if origin.y < 0:
 			out_buffer.fill(STONE, VoxelBuffer.CHANNEL_TYPE)
+
+
+## Holds lighting tasks and the generation of chosen blocks until told to go on, so tests decide what happens during
+## what instead of depending on the speed of the computer. Each one that is held keeps a voxel thread busy.
+class HeldStone extends FlatStone:
+	var _mutex := Mutex.new()
+	# By origin
+	var _held_blocks := {}
+	var _hold_light := false
+	# Lighting tasks waiting, from the oldest: [thread, semaphore]. A task stays on one thread.
+	var _waiting_light: Array[Array] = []
+	# Thread of the lighting task that was told to go on: it asks for the heights of many columns
+	var _released_thread := -1
+
+	func hold_block(origin: Vector3i) -> void:
+		_mutex.lock()
+		_held_blocks[origin] = Semaphore.new()
+		_mutex.unlock()
+
+	func release_block(origin: Vector3i) -> void:
+		_held_blocks[origin].post()
+
+	func hold_light() -> void:
+		_mutex.lock()
+		_hold_light = true
+		_mutex.unlock()
+
+	func get_held_light_count() -> int:
+		_mutex.lock()
+		var count := _waiting_light.size()
+		_mutex.unlock()
+		return count
+
+	## Lets the oldest held lighting task run to its end
+	func release_light_task() -> void:
+		_mutex.lock()
+		var waiting: Array = _waiting_light.pop_front()
+		_released_thread = waiting[0]
+		_mutex.unlock()
+		waiting[1].post()
+
+	## To be called when the released task ended, so the next one on its thread is held
+	func end_light_task() -> void:
+		_mutex.lock()
+		_released_thread = -1
+		_mutex.unlock()
+
+	func release_all() -> void:
+		_mutex.lock()
+		_hold_light = false
+		for waiting in _waiting_light:
+			waiting[1].post()
+		_waiting_light.clear()
+		for origin: Vector3i in _held_blocks:
+			_held_blocks[origin].post()
+		_mutex.unlock()
+
+	func _generate_block(out_buffer: VoxelBuffer, origin: Vector3i, lod: int) -> void:
+		_mutex.lock()
+		var semaphore: Semaphore = _held_blocks.get(origin)
+		_mutex.unlock()
+		if semaphore != null:
+			semaphore.wait()
+		super(out_buffer, origin, lod)
+
+	# Lighting tasks call this for the columns of blocks at the top of the terrain
+	func _get_surface_heights(_origin: Vector2i, size: Vector2i) -> PackedInt32Array:
+		var thread := OS.get_thread_caller_id()
+		var semaphore: Semaphore = null
+		_mutex.lock()
+		if _hold_light and thread != _released_thread:
+			semaphore = Semaphore.new()
+			_waiting_light.append([thread, semaphore])
+		_mutex.unlock()
+		if semaphore != null:
+			semaphore.wait()
+		var heights := PackedInt32Array()
+		heights.resize(size.x * size.y)
+		return heights
 
 
 func _initialize() -> void:
@@ -46,6 +126,7 @@ func _run() -> void:
 		await _test_edits_while_loading()
 		await _test_edits_beside_constant_edits()
 		await _test_blocks_beside_constant_edits()
+		await _test_nearest_region_first()
 	if only.has("unchanged"):
 		await _test_unchanged_light()
 	if only.has("colored"):
@@ -117,6 +198,34 @@ func _get_tool(terrain: VoxelTerrain) -> VoxelTool:
 	var vt := terrain.get_voxel_tool()
 	vt.channel = VoxelBuffer.CHANNEL_TYPE
 	return vt
+
+
+## Lighting statistics for failures: `light_tasks` counts those that ended
+func _get_light_state(terrain: VoxelTerrain) -> String:
+	var s := terrain.get_statistics()
+	return "light_unlit_blocks: %d, light_queued_blocks: %d, light_tasks_running: %d, light_tasks: %d, all tasks: %s" % [
+		s.light_unlit_blocks, s.light_queued_blocks, s.light_tasks_running, s.light_tasks,
+		Engine.get_singleton("VoxelEngine").get_stats().tasks]
+
+
+## Waits until `condition` returns true, or fails after the time limit. `what` tells where and for what.
+func _wait_until(terrain: VoxelTerrain, what: String, condition: Callable) -> bool:
+	var start := Time.get_ticks_msec()
+	var last_change := start
+	var tasks: int = terrain.get_statistics().light_tasks
+	while not condition.call():
+		var now := Time.get_ticks_msec()
+		var new_tasks: int = terrain.get_statistics().light_tasks
+		if new_tasks != tasks:
+			tasks = new_tasks
+			last_change = now
+		if now - start > TIME_LIMIT_MSEC:
+			# If lighting tasks still end it is only slow. If they don't while blocks are unlit, lighting is stuck.
+			_check(false, "%s: timed out after %d ms, the last lighting task ended %d ms ago. %s" % [
+				what, now - start, now - last_change, _get_light_state(terrain)])
+			return false
+		await process_frame
+	return true
 
 
 ## Waits until lighting had nothing to do for a while
@@ -281,6 +390,28 @@ func _test_edits_while_loading() -> void:
 	await process_frame
 
 
+## Waits until all lighting tasks that run are held. Tasks that need no surface heights are not held, they just end.
+func _wait_for_held_light(terrain: VoxelTerrain, generator: HeldStone, what: String) -> bool:
+	return await _wait_until(terrain, what, func() -> bool:
+		var running: int = terrain.get_statistics().light_tasks_running
+		return generator.get_held_light_count() == running and (
+				running > 0 or terrain.get_statistics().light_unlit_blocks == 0))
+
+
+## Lets one held lighting task run, and waits until it ended. If none is held, waits for one that ends by itself.
+func _run_held_light_task(terrain: VoxelTerrain, generator: HeldStone, what: String) -> bool:
+	var tasks: int = terrain.get_statistics().light_tasks
+	var ok := await _wait_until(terrain, what + ": a lighting task is held", func() -> bool:
+		return generator.get_held_light_count() > 0 or terrain.get_statistics().light_tasks > tasks)
+	if not ok or terrain.get_statistics().light_tasks > tasks:
+		return ok
+	generator.release_light_task()
+	ok = await _wait_until(terrain, what + ": a lighting task ends", func() -> bool:
+		return terrain.get_statistics().light_tasks > tasks)
+	generator.end_light_task()
+	return ok
+
+
 ## Edits near a voxel edited every frame get their light too, and so do the blocks beyond them.
 func _test_edits_beside_constant_edits() -> void:
 	var engine := Engine.get_singleton("VoxelEngine")
@@ -403,6 +534,109 @@ func _test_blocks_beside_constant_edits_in(constant_region: int, thread_count: i
 	_check(after.light_unlit_blocks == 0, "%s: all are lit after %d tasks" % [what, tasks])
 	_check(tasks <= allowed_tasks, "%s: they are lit soon, not after %d tasks" % [what, tasks])
 	_check(Time.get_ticks_msec() < deadline, "%s: timed out" % what)
+	terrain.queue_free()
+	await process_frame
+
+
+## Blocks near a viewer are lit before those further away, also when it moves while lighting tasks run around it.
+## Tasks are held and released one at a time, so they end at different times and counting them is exact on any computer.
+func _test_nearest_region_first() -> void:
+	var engine := Engine.get_singleton("VoxelEngine")
+	var previous_thread_count: int = engine.get_thread_count()
+	# Half of them can run lighting tasks: more than there is room for in these terrains
+	engine.set_thread_count(12)
+	Engine.max_fps = 0
+	# The tasks that run first are in the 4 corners, all beside the middle
+	await _test_nearest_region_first_in(Vector2i(3, 3), [Vector2i(0, 0)], [Vector2i(1, 1)])
+	# Every second region runs first, so two run beside the new region of each viewer
+	await _test_nearest_region_first_in(Vector2i(7, 1), [Vector2i(0, 0), Vector2i(6, 0)],
+			[Vector2i(1, 0), Vector2i(5, 0)])
+	await _test_nearest_region_not_ready()
+	Engine.max_fps = 60
+	engine.set_thread_count(previous_thread_count)
+
+
+## Viewers move from the lighting regions (8 by 8 data blocks) `from` to `to` while tasks run. No edits are done.
+func _test_nearest_region_first_in(region_count: Vector2i, from: Array[Vector2i], to: Array[Vector2i]) -> void:
+	var what := "nearest region first (%s regions, %d viewers)" % [region_count, from.size()]
+	var get_center := func(region: Vector2i) -> Vector3i:
+		return Vector3i(region.x * 128 + 64, 8, region.y * 128 + 64)
+	var generator := HeldStone.new()
+	var terrain := _make_terrain(_make_library(14))
+	terrain.generator = generator
+	terrain.max_view_distance = 512
+	terrain.bounds = AABB(Vector3(0, -64, 0), Vector3(128 * region_count.x, 128, 128 * region_count.y))
+	terrain.light_enabled = false
+	root.add_child(terrain)
+	var viewers: Array[VoxelViewer] = []
+	for region in from:
+		var viewer := _make_viewer()
+		viewer.view_distance = 512
+		viewer.position = Vector3(get_center.call(region))
+		terrain.add_child(viewer)
+		viewers.append(viewer)
+	var vt := _get_tool(terrain)
+	# All blocks are loaded first, so from here only lighting tasks count, not the speed of loading
+	var ok := await _wait_until(terrain, what + ": loaded", func() -> bool:
+		return vt.is_area_editable(terrain.bounds))
+	generator.hold_light()
+	terrain.light_enabled = true
+	ok = ok and await _wait_for_held_light(terrain, generator, what + ": lighting tasks are held")
+	for i in viewers.size():
+		viewers[i].position = Vector3(get_center.call(to[i]))
+	for i in 10:
+		await process_frame
+
+	var before := terrain.get_statistics()
+	_check(before.light_tasks_running == 4, "%s: 4 tasks run first: %d" % [what, before.light_tasks_running])
+	var is_lit := func(region: Vector2i) -> bool:
+		return vt.get_voxel_light(get_center.call(region)).x == 15
+	_check(not to.any(is_lit), "%s: the new regions of the viewers are not lit yet" % what)
+	# Those running when the viewers moved, and one for the new region of each. Each region has blocks for 8 tasks.
+	var allowed_tasks: int = before.light_tasks_running + to.size()
+	var tasks := 0
+	while ok and not to.all(is_lit) and tasks < allowed_tasks:
+		ok = await _run_held_light_task(terrain, generator, what)
+		tasks = terrain.get_statistics().light_tasks - before.light_tasks
+	print("Nearest region first: ", region_count, " regions, ", viewers.size(), " viewers, lit: ", to.all(is_lit),
+			", lighting tasks: ", tasks, " (", allowed_tasks, " allowed)")
+	_check(to.all(is_lit), "%s: they are lit after %d tasks. %s" % [what, tasks, _get_light_state(terrain)])
+
+	generator.release_all()
+	if ok:
+		await _wait_until(terrain, what + ": everything is lit", func() -> bool:
+			return terrain.get_statistics().light_unlit_blocks == 0)
+	terrain.queue_free()
+	await process_frame
+
+
+## While no block of the nearest region can be lit, because the top one still loads, the other regions are lit.
+func _test_nearest_region_not_ready() -> void:
+	var what := "nearest region not ready"
+	var generator := HeldStone.new()
+	var top := Vector3i(-16, 48, 0)
+	generator.hold_block(top)
+	var terrain := _make_terrain(_make_library(14))
+	terrain.generator = generator
+	terrain.max_view_distance = 512
+	# The nearest region has one column of 8 blocks. There are 3 more regions.
+	terrain.bounds = AABB(Vector3(-16, -64, 0), Vector3(16 + 128 * 3, 128, 16))
+	root.add_child(terrain)
+	var viewer := _make_viewer()
+	viewer.view_distance = 512
+	viewer.position = Vector3(-8, 8, 8)
+	terrain.add_child(viewer)
+	var vt := _get_tool(terrain)
+	var ok := await _wait_until(terrain, what + ": the others are lit", func() -> bool:
+		var s := terrain.get_statistics()
+		return vt.is_area_editable(AABB(Vector3(0, -64, 0), Vector3(128 * 3, 128, 16))) \
+				and vt.is_area_editable(AABB(Vector3(-16, -64, 0), Vector3(16, 112, 16))) \
+				and s.light_unlit_blocks == 7 and s.light_tasks_running == 0)
+	_check(vt.get_voxel_light(Vector3i(-8, 8, 8)).x == 0, "%s: it waits for the block above" % what)
+	generator.release_all()
+	if ok:
+		await _wait_until(terrain, what + ": it is lit when the block above arrives", func() -> bool:
+			return vt.get_voxel_light(Vector3i(-8, 8, 8)).x == 15 and terrain.get_statistics().light_unlit_blocks == 0)
 	terrain.queue_free()
 	await process_frame
 

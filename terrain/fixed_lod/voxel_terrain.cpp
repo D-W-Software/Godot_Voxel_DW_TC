@@ -1190,6 +1190,16 @@ void VoxelTerrain::start_light_tasks() {
 		}
 		return viewer_positions.empty() ? 0 : d;
 	};
+	const auto get_nearest_viewer_index = [&viewer_positions](Vector3i bpos) {
+		size_t nearest_index = 0;
+		for (size_t i = 1; i < viewer_positions.size(); ++i) {
+			if ((bpos - viewer_positions[i]).length_squared() <
+				(bpos - viewer_positions[nearest_index]).length_squared()) {
+				nearest_index = i;
+			}
+		}
+		return nearest_index;
+	};
 
 	// Columns of blocks a task reads and writes to light blocks of a region: the region's columns, padded
 	const auto get_region_footprint = [padding](Vector3i key) {
@@ -1202,6 +1212,9 @@ void VoxelTerrain::start_light_tasks() {
 		return _light_unlit_blocks.find(above) == _light_unlit_blocks.end() &&
 				_loading_blocks.find(above) == _loading_blocks.end();
 	};
+	const auto has_ready_blocks = [&is_block_above_done](const LightRegionQueue &queue) {
+		return std::find_if(queue.blocks.begin(), queue.blocks.end(), is_block_above_done) != queue.blocks.end();
+	};
 
 	// Regions by priority: those that edits passed too often, then edits from the oldest, then the nearest
 	enum CandidateType { CANDIDATE_OVERDUE, CANDIDATE_EDITED, CANDIDATE_WAITING };
@@ -1209,6 +1222,7 @@ void VoxelTerrain::start_light_tasks() {
 		CandidateType type;
 		int64_t priority;
 		Vector3i key;
+		size_t nearest_viewer_index;
 	};
 	StdVector<Candidate> candidates;
 	const int region_half = (1 << LIGHT_REGION_SIZE_PO2) / 2;
@@ -1231,7 +1245,7 @@ void VoxelTerrain::start_light_tasks() {
 			const uint32_t age = _light_next_edit_id - it.second.edits_to_mesh.front();
 			priority = -int64_t(age);
 		}
-		candidates.push_back(Candidate{ type, priority, key });
+		candidates.push_back(Candidate{ type, priority, key, get_nearest_viewer_index(center) });
 	}
 	std::sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) {
 		if (a.type != b.type) {
@@ -1243,9 +1257,14 @@ void VoxelTerrain::start_light_tasks() {
 		return a.key < b.key;
 	});
 
-	// Parts of the terrain kept free for edits and overdue regions that wait for running tasks. Otherwise, less
-	// important regions around them could start again and again, and the edits would wait until these are all lit.
+	// Parts of the terrain kept free for edits, overdue regions, and the nearest region of each viewer, that wait for
+	// running tasks. Otherwise, less important regions around them could start again and again, and they would wait
+	// until these are all lit.
 	StdVector<Box3i> reserved_footprints;
+	// For each viewer, whether the nearest region with blocks that can be lit now was found. Only that one is kept
+	// free, so other tasks can still run at the same time.
+	StdVector<bool> found_nearest_regions;
+	found_nearest_regions.resize(math::max<size_t>(viewer_positions.size(), 1), false);
 	StdVector<Box3i> started_edit_footprints;
 	StdVector<Vector3i> missing_blocks;
 
@@ -1263,15 +1282,25 @@ void VoxelTerrain::start_light_tasks() {
 			footprint.merge_with(box.downscaled(get_data_block_size()).padded(padding));
 		}
 		bool overlaps = false;
+		bool overlaps_task_without_edits = false;
 		for (const LightRunningTask &running : _light_tasks) {
 			if (light_footprints_overlap(running.footprint, footprint)) {
 				overlaps = true;
-				break;
+				if (running.edits_to_mesh.empty()) {
+					overlaps_task_without_edits = true;
+					break;
+				}
 			}
 		}
 		if (overlaps) {
 			if (candidate.type != CANDIDATE_WAITING) {
 				reserved_footprints.push_back(footprint);
+			} else if (!found_nearest_regions[candidate.nearest_viewer_index] && has_ready_blocks(queue)) {
+				found_nearest_regions[candidate.nearest_viewer_index] = true;
+				// If it only waits for edits, regions beyond can be lit meanwhile: how often edits go first is limited
+				if (overlaps_task_without_edits) {
+					reserved_footprints.push_back(footprint);
+				}
 			}
 			continue;
 		}
@@ -1402,6 +1431,8 @@ void VoxelTerrain::start_light_tasks() {
 		queue.times_passed_by_edits = 0;
 		if (candidate.type == CANDIDATE_EDITED) {
 			started_edit_footprints.push_back(footprint);
+		} else if (candidate.type == CANDIDATE_WAITING) {
+			found_nearest_regions[candidate.nearest_viewer_index] = true;
 		}
 		if (queue.blocks.empty()) {
 			_light_queues.erase(it);
@@ -1444,7 +1475,7 @@ void VoxelTerrain::start_light_tasks() {
 			continue;
 		}
 		LightRegionQueue &queue = it->second;
-		if (std::find_if(queue.blocks.begin(), queue.blocks.end(), is_block_above_done) == queue.blocks.end()) {
+		if (!has_ready_blocks(queue)) {
 			continue;
 		}
 		next_footprints.push_back(footprint);
