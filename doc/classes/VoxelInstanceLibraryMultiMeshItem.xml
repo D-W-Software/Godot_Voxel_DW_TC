@@ -15,6 +15,7 @@
 			<param index="1" name="transform" type="Transform3D" />
 			<description>
 				This method will be called if you set [member removal_behavior] to [constant REMOVAL_BEHAVIOR_CALLBACK].
+				The method is called once for each removed instance, after all instances of the operation have been removed (an edit of the terrain, [method VoxelInstancer.remove_instances_in_sphere] or the removal of one body). So it can edit the terrain, remove more instances, unload blocks or remove the item from the library.
 				Note: this method can be called from within the removal of a node that is child of [VoxelInstancer]. In this context, Godot will prevent you from adding new child nodes. You can workaround that by using [method Object.call_deferred]. See also [method VoxelInstancerRigidBody.queue_free_and_notify_instancer].
 			</description>
 		</method>

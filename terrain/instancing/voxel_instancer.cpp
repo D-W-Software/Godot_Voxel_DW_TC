@@ -17,6 +17,7 @@
 #include "../../util/godot/core/aabb.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/basis.h"
+#include "../../util/godot/object_weak_ref.h"
 #include "../../util/math/box3i_areas.h"
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
@@ -1441,13 +1442,20 @@ void VoxelInstancer::remove_instances_in_sphere(const Vector3 p_center, const fl
 		const float _radius_squared;
 		MMRemovalAction _mm_removal_action;
 		uint32_t _mm_removal_action_item_id;
+		PendingRemovalActions &_pending_actions;
 
 	public:
-		RemoveInSphere(VoxelInstancer &pp_instancer, const Vector3 pp_center, const float pp_radius) :
+		RemoveInSphere(
+				VoxelInstancer &pp_instancer,
+				const Vector3 pp_center,
+				const float pp_radius,
+				PendingRemovalActions &pending_actions
+		) :
 				_instancer(pp_instancer),
 				_center(pp_center),
 				_radius_squared(pp_radius * pp_radius),
-				_mm_removal_action_item_id(VoxelInstanceLibrary::MAX_ID) //
+				_mm_removal_action_item_id(VoxelInstanceLibrary::MAX_ID),
+				_pending_actions(pending_actions) //
 		{}
 
 		Result execute(Block &block) override {
@@ -1479,7 +1487,9 @@ void VoxelInstancer::remove_instances_in_sphere(const Vector3 p_center, const fl
 
 			try_update_item_cache(block.layer_id);
 
-			remove_instances_by_index(block, base_block_size, to_span(instances_to_remove), _mm_removal_action);
+			remove_instances_by_index(
+					block, base_block_size, to_span(instances_to_remove), _mm_removal_action, _pending_actions
+			);
 
 			return { true };
 		}
@@ -1510,10 +1520,13 @@ void VoxelInstancer::remove_instances_in_sphere(const Vector3 p_center, const fl
 		}
 	};
 
-	RemoveInSphere op(*this, p_center, p_radius);
+	PendingRemovalActions pending_actions;
+	RemoveInSphere op(*this, p_center, p_radius, pending_actions);
 
 	const Vector3 rv(p_radius, p_radius, p_radius);
 	do_area_operation(AABB(p_center - rv, 2 * rv), op);
+
+	pending_actions.run();
 }
 
 VoxelInstancer::SceneInstance VoxelInstancer::create_scene_instance(
@@ -2097,6 +2110,30 @@ inline bool detect_ground(
 	return false;
 }
 
+void VoxelInstancer::PendingRemovalActions::add(const MMRemovalAction &action, const Transform3D &trans) {
+	if (action.is_valid()) {
+		_actions.push_back({ action, trans });
+	}
+}
+
+void VoxelInstancer::PendingRemovalActions::run() {
+	if (_actions.size() == 0) {
+		return;
+	}
+	// All actions of an operation come from the same instancer
+	zylann::godot::ObjectWeakRef<VoxelInstancer> instancer;
+	instancer.set(_actions[0].action.context.instancer);
+
+	for (const PendingAction &pending : _actions) {
+		if (instancer.get() == nullptr) {
+			// Destroyed by a previous action
+			break;
+		}
+		pending.action.call(pending.transform);
+	}
+	_actions.clear();
+}
+
 VoxelInstancer::MMRemovalAction VoxelInstancer::get_mm_removal_action(
 		VoxelInstancer *instancer,
 		VoxelInstanceLibraryMultiMeshItem *mm_item
@@ -2125,9 +2162,13 @@ VoxelInstancer::MMRemovalAction VoxelInstancer::get_mm_removal_action(
 				}
 			}
 			MMRemovalAction action;
-			action.context = { instancer, mm_item };
-			action.callback = [](MMRemovalAction::Context ctx, const Transform3D &trans) {
+			action.context = { instancer, Ref<VoxelInstanceLibraryMultiMeshItem>(mm_item) };
+			action.callback = [](const MMRemovalAction::Context &ctx, const Transform3D &trans) {
 				Ref<PackedScene> scene = ctx.item->get_removal_scene();
+				if (scene.is_null()) {
+					// Changed by a previous action
+					return;
+				}
 				Node *root = scene->instantiate();
 				Node3D *root_3d = Object::cast_to<Node3D>(root);
 				if (root_3d != nullptr) {
@@ -2139,7 +2180,7 @@ VoxelInstancer::MMRemovalAction VoxelInstancer::get_mm_removal_action(
 				} else {
 #ifdef TOOLS_ENABLED
 					Ref<VoxelInstanceLibrary> lib = ctx.instancer->get_library();
-					const int item_id = lib->get_item_id(ctx.item);
+					const int item_id = lib.is_null() ? -1 : lib->get_item_id(ctx.item.ptr());
 					ZN_PRINT_ERROR_ONCE(
 							format("Removal behavior of item {} is set to instantiate a scene, but its root is not "
 								   "a Node3D.",
@@ -2153,8 +2194,8 @@ VoxelInstancer::MMRemovalAction VoxelInstancer::get_mm_removal_action(
 
 		case VoxelInstanceLibraryMultiMeshItem::REMOVAL_BEHAVIOR_CALLBACK: {
 			MMRemovalAction action;
-			action.context = { instancer, mm_item };
-			action.callback = [](MMRemovalAction::Context ctx, const Transform3D &trans) {
+			action.context = { instancer, Ref<VoxelInstanceLibraryMultiMeshItem>(mm_item) };
+			action.callback = [](const MMRemovalAction::Context &ctx, const Transform3D &trans) {
 				ctx.item->trigger_removal_callback(ctx.instancer, trans);
 			};
 			return action;
@@ -2261,7 +2302,8 @@ void VoxelInstancer::remove_instances_by_index(
 		Block &block,
 		const uint32_t base_block_size,
 		Span<const uint32_t> ascending_indices,
-		const MMRemovalAction mm_removal_action
+		const MMRemovalAction &mm_removal_action,
+		PendingRemovalActions &pending_actions
 ) {
 #ifdef DEV_ENABLED
 	for (unsigned int i = 1; i < ascending_indices.size(); ++i) {
@@ -2273,7 +2315,9 @@ void VoxelInstancer::remove_instances_by_index(
 		remove_scene_instances_by_index(block, ascending_indices);
 
 	} else {
-		remove_multimesh_instances_by_index(block, base_block_size, ascending_indices, mm_removal_action);
+		remove_multimesh_instances_by_index(
+				block, base_block_size, ascending_indices, mm_removal_action, pending_actions
+		);
 	}
 }
 
@@ -2324,7 +2368,8 @@ void VoxelInstancer::remove_multimesh_instances_by_index(
 		Block &block,
 		const uint32_t base_block_size,
 		Span<const uint32_t> ascending_indices,
-		const MMRemovalAction removal_action
+		const MMRemovalAction &removal_action,
+		PendingRemovalActions &pending_actions
 ) {
 	ZN_PROFILE_SCOPE();
 
@@ -2378,7 +2423,7 @@ void VoxelInstancer::remove_multimesh_instances_by_index(
 			const Transform3D trans(
 					instance_transform.basis, instance_transform.origin + Vector3(block.grid_position * block_size)
 			);
-			removal_action.call(trans);
+			pending_actions.add(removal_action, trans);
 		}
 	}
 
@@ -2425,8 +2470,8 @@ void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &
 			const Layer &layer = get_layer(layer_id);
 			const StdVector<UniquePtr<Block>> &blocks = _blocks;
 
-			// Iterate blocks intersecting the area. The operation can run user code which removes blocks, so blocks are
-			// looked up again each time.
+			// Iterate blocks intersecting the area. Blocks are looked up again each time, in case the operation
+			// removes some.
 			for_each_key_in_box(layer.blocks, render_blocks_box, [&](const Vector3i block_pos) {
 				Block &block = *blocks[layer.blocks.find(block_pos)->second];
 				const IAreaOperation::Result result = op.execute(block);
@@ -2482,6 +2527,7 @@ void VoxelInstancer::remove_floating_instances(const Box3i p_voxel_box) {
 
 	const Transform3D parent_transform = get_global_transform();
 	const int base_block_size_po2 = _parent_mesh_block_size_po2;
+	PendingRemovalActions pending_actions;
 
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
@@ -2558,7 +2604,8 @@ void VoxelInstancer::remove_floating_instances(const Box3i p_voxel_box) {
 									sd_threshold,
 									sd_offset,
 									bidirectional,
-									action
+									action,
+									pending_actions
 							);
 						}
 					}
@@ -2576,6 +2623,8 @@ void VoxelInstancer::remove_floating_instances(const Box3i p_voxel_box) {
 			lod.modified_blocks.insert(data_block_pos);
 		});
 	}
+
+	pending_actions.run();
 }
 
 void VoxelInstancer::remove_floating_multimesh_instances(
@@ -2587,7 +2636,8 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 		const float sd_threshold,
 		const float sd_offset,
 		const bool bidirectional,
-		const MMRemovalAction removal_action
+		const MMRemovalAction &removal_action,
+		PendingRemovalActions &pending_actions
 ) {
 	if (!block.multimesh_instance.is_valid()) {
 		// Empty block
@@ -2661,7 +2711,7 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 			const Transform3D trans(
 					instance_transform.basis, instance_transform.origin + Vector3(block_origin_in_voxels)
 			);
-			removal_action.call(trans);
+			pending_actions.add(removal_action, trans);
 		}
 
 		// DEBUG
@@ -2779,6 +2829,7 @@ void VoxelInstancer::remove_floating_instances(const Box3i voxel_box) {
 		const unsigned int _base_block_size;
 		VoxelTool &_voxel_tool;
 		Box3i _voxel_box;
+		PendingRemovalActions &_pending_actions;
 
 		MMRemovalAction _mm_removal_action;
 		uint32_t _mm_removal_action_item_id = VoxelInstanceLibrary::MAX_ID;
@@ -2791,12 +2842,14 @@ void VoxelInstancer::remove_floating_instances(const Box3i voxel_box) {
 				VoxelInstancer &instancer,
 				const unsigned int base_block_size,
 				VoxelTool &p_voxel_tool,
-				const Box3i p_voxel_box
+				const Box3i p_voxel_box,
+				PendingRemovalActions &pending_actions
 		) :
 				_instancer(instancer),
 				_base_block_size(base_block_size),
 				_voxel_tool(p_voxel_tool),
-				_voxel_box(p_voxel_box) //
+				_voxel_box(p_voxel_box),
+				_pending_actions(pending_actions) //
 		{}
 
 		Result execute(Block &block) override {
@@ -2844,7 +2897,9 @@ void VoxelInstancer::remove_floating_instances(const Box3i voxel_box) {
 				return { false };
 			}
 
-			remove_instances_by_index(block, _base_block_size, to_span(instances_to_remove), _mm_removal_action);
+			remove_instances_by_index(
+					block, _base_block_size, to_span(instances_to_remove), _mm_removal_action, _pending_actions
+			);
 
 			return { true };
 		}
@@ -2886,9 +2941,12 @@ void VoxelInstancer::remove_floating_instances(const Box3i voxel_box) {
 	Ref<VoxelTool> maybe_voxel_tool = _parent->get_voxel_tool();
 	ZN_ASSERT_RETURN(maybe_voxel_tool.is_valid());
 
-	RemoveFloatingInstances op(*this, 1 << _parent_mesh_block_size_po2, **maybe_voxel_tool, voxel_box);
+	PendingRemovalActions pending_actions;
+	RemoveFloatingInstances op(*this, 1 << _parent_mesh_block_size_po2, **maybe_voxel_tool, voxel_box, pending_actions);
 
 	do_area_operation(voxel_box, op);
+
+	pending_actions.run();
 }
 
 #endif
@@ -2918,6 +2976,8 @@ void VoxelInstancer::on_body_removed(
 		return;
 	}
 
+	PendingRemovalActions pending_actions;
+
 	if (block.multimesh_instance.is_valid()) {
 		// Remove the multimesh instance
 
@@ -2934,7 +2994,7 @@ void VoxelInstancer::on_body_removed(
 				const Vector3i block_origin_in_voxels = data_block_position
 						<< (_parent_mesh_block_size_po2 + block.lod_index);
 				const Transform3D trans(ltrans.basis, ltrans.origin + Vector3(block_origin_in_voxels));
-				action.call(trans);
+				pending_actions.add(action, trans);
 			}
 		}
 
@@ -2964,6 +3024,8 @@ void VoxelInstancer::on_body_removed(
 	const Layer &layer = get_layer(block.layer_id);
 	Lod &lod = _lods[layer.lod_index];
 	lod.modified_blocks.insert(data_block_position);
+
+	pending_actions.run();
 }
 
 void VoxelInstancer::on_scene_instance_removed(
