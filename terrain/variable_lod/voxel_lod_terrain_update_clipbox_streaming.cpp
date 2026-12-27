@@ -347,7 +347,8 @@ void process_viewers(
 								// To account for meshes requiring neighbor data chunks.
 								// It technically breaks the subdivision rule (where every parent block always has 8
 								// children), but it should only matter in areas where meshes must actually spawn
-								.padded(1)
+								// Fork patch: without meshes, no voxels are needed at the edge of the bounds
+								.padded(mesh_box.is_empty() ? 0 : 1)
 								.clipped(volume_bounds_in_data_blocks);
 
 				paired_viewer.state.data_box_per_lod[lod_index] = data_box;
@@ -552,7 +553,8 @@ void process_data_blocks_sliding_box(
 			// 		state.clipbox_streaming.lod_distance_in_data_chunks_previous_update, data_block_size_po2, lod_index)
 			// 									.clipped(bounds_in_data_blocks);
 
-			if (!new_data_box.intersects(bounds_in_data_blocks) && !prev_data_box.intersects(bounds_in_data_blocks)) {
+			// Fork patch: the previous box can be outside the bounds if they changed, and still has to be unloaded
+			if (!new_data_box.intersects(bounds_in_data_blocks) && prev_data_box.is_empty()) {
 				// If this box doesn't intersect either now or before, there is no chance a smaller one will
 				break;
 			}
@@ -1120,7 +1122,8 @@ void process_viewer_mesh_blocks_sliding_box(
 		// 		state.clipbox_streaming.lod_distance_in_mesh_chunks_previous_update, mesh_block_size_po2, lod_index)
 		// 									.clipped(bounds_in_mesh_blocks);
 
-		if (!new_mesh_box.intersects(bounds_in_mesh_blocks) && !prev_mesh_box.intersects(bounds_in_mesh_blocks)) {
+		// Fork patch: the previous box can be outside the bounds if they changed, and still has to be unloaded
+		if (!new_mesh_box.intersects(bounds_in_mesh_blocks) && prev_mesh_box.is_empty()) {
 			// If this box doesn't intersect either now or before, there is no chance a smaller one will
 			break;
 		}

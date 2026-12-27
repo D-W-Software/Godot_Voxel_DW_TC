@@ -2,6 +2,7 @@
 #include "../../engine/voxel_engine.h"
 #include "../../generators/voxel_generator.h"
 #include "../../meshers/voxel_mesher.h"
+#include "../../storage/voxel_data.h"
 #include "../../streams/voxel_stream_memory.h"
 #include "../../terrain/fixed_lod/voxel_terrain.h"
 #include "../../terrain/variable_lod/voxel_lod_terrain.h"
@@ -224,6 +225,46 @@ public:
 		StdVector<Vector3i> positions;
 		_lod_terrain->get_meshed_block_positions_at_lod(lod_index, positions);
 		return positions;
+	}
+
+	// Only for `VoxelLodTerrain`
+	void set_lod_distance(const float distance) {
+		ZN_TEST_ASSERT(_lod_terrain != nullptr);
+		_lod_terrain->set_lod_distance(distance);
+	}
+
+	void set_bounds(const Box3i bounds_in_blocks) {
+		_bounds_in_blocks = bounds_in_blocks;
+		const Box3i bounds(bounds_in_blocks.position * BLOCK_SIZE, bounds_in_blocks.size * BLOCK_SIZE);
+		if (_lod_terrain != nullptr) {
+			_lod_terrain->set_voxel_bounds(bounds);
+		} else {
+			Object::cast_to<VoxelTerrain>(_terrain)->set_bounds(bounds);
+		}
+	}
+
+	const VoxelData &get_data() const {
+		return _terrain->get_storage();
+	}
+
+	// For bounds that are a multiple of the size of blocks of the last LOD
+	unsigned int get_block_count_in_lods(const unsigned int lod_count) const {
+		unsigned int count = 0;
+		for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+			count += get_block_count() >> (3 * lod_index);
+		}
+		return count;
+	}
+
+	// Tells if the voxels of all blocks inside the bounds are loaded, and none outside
+	bool are_only_bounds_loaded(const unsigned int lod_count) const {
+		const VoxelData &data = get_data();
+		for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+			if (!data.has_all_blocks_in_area_unbound(_bounds_in_blocks.downscaled(1 << lod_index), lod_index)) {
+				return false;
+			}
+		}
+		return data.get_block_count() == get_block_count_in_lods(lod_count);
 	}
 
 	void block_threads() {
@@ -604,6 +645,166 @@ void test_dropped_mesh_tasks_small_view_distance() {
 	tester.wait_until_idle();
 	ZN_TEST_ASSERT(tester.generator->count == tester.get_block_count());
 	ZN_TEST_ASSERT(tester.mesher->count == 4 * 4 * 4);
+}
+
+namespace {
+
+const unsigned int BOUNDS_LOD_COUNT = 3;
+const unsigned int BOUNDS_VIEW_DISTANCE = 512;
+// Enough to load all LODs in the whole bounds of these tests
+const float BOUNDS_LOD_DISTANCE = 128.f;
+
+Vector3 get_center(const Box3i box_in_blocks) {
+	return Vector3((box_in_blocks.position * 2 + box_in_blocks.size) * BLOCK_SIZE / 2);
+}
+
+const Box3i BOUNDS_AROUND_ORIGIN(Vector3iUtil::create(-4), Vector3iUtil::create(8));
+// The box of LOD 1 partly overlaps the box of LOD 0, if both are in blocks of their LOD
+const Box3i BOUNDS_ABOVE_ORIGIN(Vector3i(-4, 4, -4), Vector3i(8, 12, 8));
+// Boxes of different LODs don't overlap
+const Box3i BOUNDS_FAR_FROM_ORIGIN(Vector3i(100, 200, -108), Vector3i(8, 8, 8));
+
+void test_bounds(SceneTree &tree, const TerrainType type, const Box3i bounds) {
+	// Saved voxels in the lowest corner of LOD 1
+	const Vector3i saved_block = bounds.position >> 1;
+	Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	voxels.create(Vector3iUtil::create(BLOCK_SIZE));
+	voxels.fill(1, VoxelBuffer::CHANNEL_TYPE);
+	VoxelStream::VoxelQueryData query{ voxels, saved_block, 1, VoxelStream::RESULT_ERROR };
+	stream->save_voxel_block(query);
+
+	const Vector3 viewer_position = get_center(bounds);
+	DroppedMeshTester tester(tree, type, bounds, BOUNDS_VIEW_DISTANCE, viewer_position, BOUNDS_LOD_COUNT, stream);
+	tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+	tester.release_threads();
+
+	for (unsigned int visit = 0; visit < 2; ++visit) {
+		tester.wait_until_idle();
+		ZN_TEST_ASSERT(tester.are_only_bounds_loaded(BOUNDS_LOD_COUNT));
+		for (unsigned int lod_index = 0; lod_index < BOUNDS_LOD_COUNT; ++lod_index) {
+			ZN_TEST_ASSERT(tester.is_meshed(lod_index));
+		}
+		// Once each
+		ZN_TEST_ASSERT(tester.mesher->count == (visit + 1) * tester.get_block_count_in_lods(BOUNDS_LOD_COUNT));
+		const StdVector<Vector3i> visible_blocks = tester.get_visible_blocks(1);
+		ZN_TEST_ASSERT(visible_blocks.size() == 1 && visible_blocks[0] == saved_block);
+
+		tester.set_viewer_position(viewer_position + AWAY_POSITION);
+		tester.wait_until_idle();
+		ZN_TEST_ASSERT(!tester.is_meshed(BOUNDS_LOD_COUNT - 1));
+		if (type == TERRAIN_CLIPBOX) {
+			ZN_TEST_ASSERT(tester.get_data().get_block_count() == 0);
+		}
+		tester.set_viewer_position(viewer_position);
+	}
+}
+
+// Blocks outside the new bounds are unloaded when bounds change around a viewer
+void test_bounds_change(SceneTree &tree, const TerrainType type, const unsigned int lod_count) {
+	const Box3i smaller_bounds(Vector3i(0, 4, -4), Vector3i(4, 8, 8));
+	const Box3i separate_bounds(Vector3i(-4, 4, -4), Vector3i(4, 8, 8));
+
+	const Vector3 viewer_position = get_center(BOUNDS_ABOVE_ORIGIN);
+	DroppedMeshTester tester(tree, type, BOUNDS_ABOVE_ORIGIN, BOUNDS_VIEW_DISTANCE, viewer_position, lod_count);
+	if (type != TERRAIN_FIXED_LOD) {
+		tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+	}
+	tester.release_threads();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.are_only_bounds_loaded(lod_count));
+
+	for (const Box3i bounds : { smaller_bounds, separate_bounds, BOUNDS_ABOVE_ORIGIN }) {
+		tester.set_bounds(bounds);
+		tester.wait_until_idle();
+		ZN_TEST_ASSERT(tester.are_only_bounds_loaded(lod_count));
+		for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+			ZN_TEST_ASSERT(tester.is_meshed(lod_index));
+		}
+	}
+
+	// Also when the viewer leaves before the terrain has processed the change
+	tester.set_bounds(smaller_bounds);
+	tester.set_viewer_position(AWAY_POSITION);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.get_data().get_block_count() == 0);
+}
+
+} // namespace
+
+// All LODs load inside the bounds, wherever they are, and nothing outside
+void test_dropped_mesh_tasks_bounds_around_origin_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_bounds(*tree, TERRAIN_CLIPBOX, BOUNDS_AROUND_ORIGIN);
+	}
+}
+
+void test_dropped_mesh_tasks_bounds_above_origin_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_bounds(*tree, TERRAIN_CLIPBOX, BOUNDS_ABOVE_ORIGIN);
+	}
+}
+
+void test_dropped_mesh_tasks_bounds_far_from_origin_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_bounds(*tree, TERRAIN_CLIPBOX, BOUNDS_FAR_FROM_ORIGIN);
+	}
+}
+
+void test_dropped_mesh_tasks_bounds_around_origin_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_bounds(*tree, TERRAIN_OCTREE, BOUNDS_AROUND_ORIGIN);
+	}
+}
+
+void test_dropped_mesh_tasks_bounds_above_origin_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_bounds(*tree, TERRAIN_OCTREE, BOUNDS_ABOVE_ORIGIN);
+	}
+}
+
+void test_dropped_mesh_tasks_bounds_far_from_origin_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_bounds(*tree, TERRAIN_OCTREE, BOUNDS_FAR_FROM_ORIGIN);
+	}
+}
+
+void test_dropped_mesh_tasks_bounds_change_fixed_lod() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_bounds_change(*tree, TERRAIN_FIXED_LOD, 1);
+	}
+}
+
+void test_dropped_mesh_tasks_bounds_change_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_bounds_change(*tree, TERRAIN_CLIPBOX, BOUNDS_LOD_COUNT);
+	}
+}
+
+// `VoxelData` looks for missing blocks inside the bounds only, in every LOD
+void test_dropped_mesh_tasks_bounds_missing_blocks() {
+	for (const Box3i bounds : { BOUNDS_AROUND_ORIGIN, BOUNDS_ABOVE_ORIGIN, BOUNDS_FAR_FROM_ORIGIN }) {
+		VoxelData data;
+		data.set_lod_count(BOUNDS_LOD_COUNT);
+		data.set_bounds(Box3i(bounds.position * BLOCK_SIZE, bounds.size * BLOCK_SIZE));
+		for (unsigned int lod_index = 0; lod_index < BOUNDS_LOD_COUNT; ++lod_index) {
+			const Box3i expected_box = bounds.downscaled(1 << lod_index);
+			StdVector<Vector3i> missing_blocks;
+			data.get_missing_blocks(expected_box.padded(1), lod_index, missing_blocks);
+			ZN_TEST_ASSERT(missing_blocks.size() == Vector3iUtil::get_volume_u64(expected_box.size));
+			for (const Vector3i position : missing_blocks) {
+				ZN_TEST_ASSERT(expected_box.contains(position));
+			}
+		}
+	}
 }
 
 // With a single LOD, blocks can be within view distance but further than the distance where tasks used to be dropped

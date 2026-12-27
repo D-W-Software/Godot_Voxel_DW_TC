@@ -374,7 +374,8 @@ bool check_block_mesh_updated(
 				const Box3i data_box(
 						data_block_pos0 - Vector3i(1, 1, 1), Vector3iUtil::create(factor) + Vector3i(2, 2, 2)
 				);
-				const Box3i bounds = data.get_bounds().downscaled(data_block_size);
+				// Fork patch: in blocks of this LOD, not LOD 0
+				const Box3i bounds = data.get_bounds().downscaled(data_block_size << lod_index);
 				// 56 is the maximum amount of positions that can be gathered this way with mesh block size 32.
 				FixedArray<Vector3i, 56> neighbor_positions;
 				unsigned int neighbor_positions_count = 0;

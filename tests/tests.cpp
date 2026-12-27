@@ -156,6 +156,15 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_dropped_mesh_tasks_mesher_change_before_loading_clipbox);
 	VOXEL_TEST(test_dropped_mesh_tasks_generator_change);
 	VOXEL_TEST(test_dropped_mesh_tasks_small_view_distance);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_around_origin_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_above_origin_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_far_from_origin_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_around_origin_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_above_origin_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_far_from_origin_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_change_fixed_lod);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_change_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_missing_blocks);
 	VOXEL_TEST(test_dropped_mesh_tasks_far_lod_block);
 	VOXEL_TEST(test_dropped_mesh_tasks_far_parent_lod_clipbox);
 	VOXEL_TEST(test_dropped_mesh_tasks_remesh_while_loading_clipbox);

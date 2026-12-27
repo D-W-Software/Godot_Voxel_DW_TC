@@ -1141,7 +1141,8 @@ void VoxelData::get_missing_blocks(
 void VoxelData::get_missing_blocks(Box3i p_blocks_box, unsigned int lod_index, StdVector<Vector3i> &out_missing) const {
 	const Lod &data_lod = _lods[lod_index];
 
-	const Box3i bounds_in_blocks = get_bounds().downscaled(get_block_size());
+	// Fork patch: the box is in blocks of `lod_index`, not LOD 0
+	const Box3i bounds_in_blocks = get_bounds().downscaled(get_block_size() << lod_index);
 	const Box3i blocks_box = p_blocks_box.clipped(bounds_in_blocks);
 
 	RWLockRead rlock(data_lod.map_lock);
@@ -1241,9 +1242,6 @@ void VoxelData::view_area(
 	ZN_PROFILE_SCOPE();
 	ZN_ASSERT_RETURN(lod_index < _lods.size());
 
-	const Box3i bounds_in_blocks = get_bounds().downscaled(get_block_size());
-	blocks_box = blocks_box.clipped(bounds_in_blocks);
-
 	Lod &lod = _lods[lod_index];
 
 	// Locking for write because we are modifying states on blocks.
@@ -1278,9 +1276,6 @@ void VoxelData::unview_area(
 ) {
 	ZN_PROFILE_SCOPE();
 	ZN_ASSERT_RETURN(lod_index < _lods.size());
-
-	const Box3i bounds_in_blocks = get_bounds().downscaled(get_block_size());
-	blocks_box = blocks_box.clipped(bounds_in_blocks);
 
 	Lod &lod = _lods[lod_index];
 
