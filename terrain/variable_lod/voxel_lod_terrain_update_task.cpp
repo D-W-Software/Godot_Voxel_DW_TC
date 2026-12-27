@@ -1230,6 +1230,12 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 	CRASH_COND_MSG(update_data.task_is_complete, "Expected only one update task to run on a given volume");
 	MutexLock mutex_lock(update_data.completion_mutex);
 
+	// Fork patch: the stream or generator changed while this task was waiting in the queue. It must not save blocks for
+	// the previous stream, nor request blocks whose results would be ignored. The next update will do the work.
+	if (!_streaming_dependency->valid) {
+		return;
+	}
+
 	// Update pending LOD data modifications due to edits.
 	// These are deferred from edits so we can batch them.
 	// It has to happen first because blocks can be unloaded afterwards.

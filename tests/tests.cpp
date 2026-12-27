@@ -216,6 +216,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_dropped_mesh_tasks_restart_with_fewer_lods);
 	VOXEL_TEST(test_dropped_mesh_tasks_restart_releases_saved_blocks);
 	VOXEL_TEST(test_dropped_mesh_tasks_unsaved_edits_do_not_go_to_another_stream);
+	VOXEL_TEST(test_dropped_mesh_tasks_restart_before_queued_update);
 	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_and_bounds_order);
 	VOXEL_TEST(test_dropped_mesh_tasks_bounds_missing_blocks);
 	VOXEL_TEST(test_dropped_mesh_tasks_far_lod_block);

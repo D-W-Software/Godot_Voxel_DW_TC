@@ -317,6 +317,12 @@ public:
 	}
 
 	// Only for `VoxelLodTerrain`
+	void set_threaded_update_enabled(const bool enabled) {
+		ZN_TEST_ASSERT(_lod_terrain != nullptr);
+		_lod_terrain->set_threaded_update_enabled(enabled);
+	}
+
+	// Only for `VoxelLodTerrain`
 	void change_streaming_system() {
 		ZN_TEST_ASSERT(_lod_terrain != nullptr);
 		_lod_terrain->set_streaming_system(
@@ -2545,6 +2551,51 @@ void test_dropped_mesh_tasks_unsaved_edits_do_not_go_to_another_stream() {
 			t.tester.set_stream(t.stream);
 			t.finish_loading();
 			t.check_voxels(fail_save ? 0 : 1);
+		}
+	}
+}
+
+// An update task that was queued before the stream or generator changed, and runs after, does nothing. It would work
+// with the previous stream: save blocks to it, and request blocks from it that never arrive.
+void test_dropped_mesh_tasks_restart_before_queued_update() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const unsigned int lod_count = 2;
+	for (const TerrainType type : { TERRAIN_OCTREE, TERRAIN_CLIPBOX }) {
+		for (const bool change_stream : { true, false }) {
+			Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+			Ref<VoxelStreamMemory> other_stream(memnew(VoxelStreamMemory));
+			for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+				save_filled_block(**stream, Vector3i(), 1, lod_index);
+				save_filled_block(**other_stream, Vector3i(), 2, lod_index);
+			}
+			DroppedMeshTester tester(
+					*tree, type, BOUNDS_IN_BLOCKS, BOUNDS_VIEW_DISTANCE, get_center(BOUNDS_IN_BLOCKS), lod_count, stream
+			);
+			tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+			tester.release_threads();
+			tester.wait_until_idle();
+			ZN_TEST_ASSERT(tester.get_voxel_at_lod(Vector3i(), 0) == 1);
+
+			// The task can't start until threads are released
+			tester.block_threads();
+			tester.set_threaded_update_enabled(true);
+			tester.process_terrain();
+			if (change_stream) {
+				tester.set_stream(other_stream);
+			} else {
+				tester.change_generator();
+			}
+			tester.run_tasks();
+			tester.set_threaded_update_enabled(false);
+			tester.wait_until_idle();
+
+			check_loaded_and_meshed(tester, lod_count);
+			for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+				ZN_TEST_ASSERT(tester.get_voxel_at_lod(Vector3i(), lod_index) == (change_stream ? 2 : 1));
+			}
 		}
 	}
 }

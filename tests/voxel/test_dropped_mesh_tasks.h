@@ -78,6 +78,7 @@ void test_dropped_mesh_tasks_restart_full_load_mode_change();
 void test_dropped_mesh_tasks_restart_with_fewer_lods();
 void test_dropped_mesh_tasks_restart_releases_saved_blocks();
 void test_dropped_mesh_tasks_unsaved_edits_do_not_go_to_another_stream();
+void test_dropped_mesh_tasks_restart_before_queued_update();
 void test_dropped_mesh_tasks_lod_count_and_bounds_order();
 void test_dropped_mesh_tasks_bounds_missing_blocks();
 void test_dropped_mesh_tasks_far_lod_block();

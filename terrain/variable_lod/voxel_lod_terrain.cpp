@@ -311,7 +311,9 @@ void VoxelLodTerrain::set_stream(Ref<VoxelStream> p_stream) {
 
 	StreamingDependency::reset(_streaming_dependency, p_stream, get_generator());
 
-	// Fork patch: blocks of the previous stream must not go to the new one. Pending tasks keep their own stream.
+	// Fork patch: blocks of the previous stream must not go to the new one. Pending saves keep their own stream. An
+	// update task that is running can add blocks, so wait for it. One that didn't start yet will do nothing, because
+	// its dependency is no longer valid.
 	_update_data->wait_for_end_of_task();
 	for (VoxelLodTerrainUpdateData::Lod &lod : _update_data->state.lods) {
 		MutexLock mlock(lod.unloaded_saving_blocks_mutex);
