@@ -1163,8 +1163,8 @@ void VoxelTerrain::process_light_results() {
 	}
 }
 
-// Starts lighting tasks for the queued blocks and boxes, edits first, then the nearest regions, several at once as long as the parts
-// of the terrain they touch don't overlap.
+// Starts lighting tasks for the queued blocks and boxes, edits first, then the nearest regions, several at once as long
+// as the parts of the terrain they touch don't overlap.
 void VoxelTerrain::start_light_tasks() {
 	ZN_PROFILE_SCOPE();
 	if (_light_queues.empty()) {
@@ -1243,8 +1243,8 @@ void VoxelTerrain::start_light_tasks() {
 		return a.key < b.key;
 	});
 
-	// Parts of the terrain kept free for edits and overdue regions that wait for running tasks. Otherwise, less important regions around
-	// them could start again and again, and the edits would wait until these are all lit.
+	// Parts of the terrain kept free for edits and overdue regions that wait for running tasks. Otherwise, less
+	// important regions around them could start again and again, and the edits would wait until these are all lit.
 	StdVector<Box3i> reserved_footprints;
 	StdVector<Box3i> started_edit_footprints;
 	StdVector<Vector3i> missing_blocks;
@@ -1412,9 +1412,9 @@ void VoxelTerrain::start_light_tasks() {
 	if (started_edit_footprints.empty()) {
 		return;
 	}
-	// Count the regions that edits passed: those whose blocks would be next if there were no edits, but have to wait for
-	// the edits just started. Regions that wait for nearer ones are not counted, so loading does not delay edits more
-	// often than needed. Without this, regions beside one that is edited all the time would never be lit.
+	// Count the regions that edits passed: those whose blocks would be next if there were no edits, but have to wait
+	// for the edits just started. Regions that wait for nearer ones are not counted, so loading does not delay edits
+	// more often than needed. Without this, regions beside one that is edited all the time would never be lit.
 	const auto overlaps_any = [](const StdVector<Box3i> &footprints, const Box3i &footprint) {
 		for (const Box3i &other : footprints) {
 			if (light_footprints_overlap(other, footprint)) {
