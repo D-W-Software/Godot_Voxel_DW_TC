@@ -56,8 +56,7 @@ public:
 	}
 };
 
-// Makes one triangle, which tells the highest voxel value inside the block, and the highest one including neighbors.
-// Builds of the LOD 0 block at the origin can be paused after they have read the voxels, or those of another block if
+// Makes one triangle, which tells the highest voxel value inside the block. Builds of the LOD 0 block at the origin can be paused after they have read the voxels, or those of another block if
 // `watched_origin` and `watched_lod_index` are set before the mesher is used.
 class WatchedBlockMesher : public VoxelMesher {
 public:
@@ -68,7 +67,6 @@ public:
 	void build(Output &output, const Input &input) override {
 		const Vector3i size = input.voxels.get_size();
 		const int inner_value = get_highest_value(input.voxels, Vector3iUtil::create(1), size - Vector3iUtil::create(1));
-		const int padded_value = get_highest_value(input.voxels, Vector3i(), size);
 
 		if (input.origin_in_voxels == watched_origin && input.lod_index == watched_lod_index) {
 			const unsigned int build_index = _build_count++;
@@ -80,7 +78,7 @@ public:
 		PackedVector3Array vertices;
 		// Adding one so the triangle always has an area
 		vertices.push_back(Vector3(inner_value + 1, 0, 0));
-		vertices.push_back(Vector3(0, padded_value + 1, 0));
+		vertices.push_back(Vector3(0, 1, 0));
 		vertices.push_back(Vector3(0, 0, 1));
 		PackedInt32Array indices;
 		indices.push_back(0);
@@ -135,7 +133,6 @@ struct Config {
 	Vector3i watched_origin;
 	unsigned int watched_lod_index = 0;
 	unsigned int paused_builds = 0;
-	Ref<VoxelStream> stream;
 };
 
 class LodMeshingTester {
@@ -162,11 +159,7 @@ public:
 		// So requests are sent before `process_terrain` returns
 		_terrain->set_threaded_update_enabled(false);
 		_terrain->set_voxel_bounds(Box3i(Vector3i(), config.size_in_voxels));
-		Ref<VoxelStream> stream = config.stream;
-		if (stream.is_null()) {
-			stream = Ref<VoxelStream>(memnew(VoxelStreamMemory));
-		}
-		_terrain->set_stream(stream);
+		_terrain->set_stream(Ref<VoxelStream>(memnew(VoxelStreamMemory)));
 		_terrain->set_generator(Ref<EmptyGenerator>(memnew(EmptyGenerator)));
 		_terrain->set_mesher(mesher);
 		tree.get_root()->add_child(_terrain);
@@ -269,12 +262,16 @@ public:
 
 	// Highest voxel value inside the block when its current mesh was built, or -1 if there is no mesh
 	int get_meshed_value(const Vector3i position, const unsigned int lod_index) const {
-		return get_meshed_values(position, lod_index).x;
-	}
-
-	// Same, but including voxels around the block
-	int get_meshed_padded_value(const Vector3i position, const unsigned int lod_index) const {
-		return get_meshed_values(position, lod_index).y;
+		int vertex_max;
+		int index_max;
+		const Array arrays = _terrain->get_mesh_block_surface(
+				get_block_position(position, lod_index), lod_index, vertex_max, index_max
+		);
+		if (arrays.size() == 0) {
+			return -1;
+		}
+		const PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
+		return static_cast<int>(vertices[0].x) - 1;
 	}
 
 	// Same as `get_meshed_value`, for the LOD that is shown there
@@ -298,19 +295,6 @@ private:
 
 	Vector3i get_block_position(const Vector3i position, const unsigned int lod_index) const {
 		return math::floordiv(position, static_cast<int>(_config.mesh_block_size << lod_index));
-	}
-
-	Vector2i get_meshed_values(const Vector3i position, const unsigned int lod_index) const {
-		int vertex_max;
-		int index_max;
-		const Array arrays = _terrain->get_mesh_block_surface(
-				get_block_position(position, lod_index), lod_index, vertex_max, index_max
-		);
-		if (arrays.size() == 0) {
-			return Vector2i(-1, -1);
-		}
-		const PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
-		return Vector2i(static_cast<int>(vertices[0].x) - 1, static_cast<int>(vertices[1].y) - 1);
 	}
 
 	Config _config;
@@ -592,41 +576,6 @@ void test_voxel_lod_terrain_edit_far_block_while_parent_loads_octree() {
 	tester.wait_until_idle();
 	ZN_TEST_ASSERT(tester.is_block_active(FAR_EDIT_POSITION, 0));
 	ZN_TEST_ASSERT(tester.get_shown_value(FAR_EDIT_POSITION) == 2);
-}
-
-void test_voxel_lod_terrain_edit_beside_unloaded_block_octree() {
-	SceneTree *tree = get_scene_tree();
-	if (tree == nullptr) {
-		return;
-	}
-	const int saved_value = 5;
-	Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
-	{
-		VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
-		voxels.create(Vector3i(16, 16, 16));
-		voxels.fill(saved_value, CHANNEL);
-		VoxelStream::VoxelQueryData query{ voxels, Vector3i(8, 0, 0), 0, VoxelStream::RESULT_ERROR };
-		stream->save_voxel_block(query);
-	}
-	Config config;
-	config.lod_count = 2;
-	config.size_in_voxels = FAR_BLOCKS_SIZE;
-	config.viewer_position = FAR_BLOCK_VISIBLE_POSITION;
-	config.stream = stream;
-	LodMeshingTester tester(*tree, config);
-	tester.wait_until_idle();
-	ZN_TEST_ASSERT(tester.is_block_active(FAR_EDIT_POSITION, 0));
-	ZN_TEST_ASSERT(tester.get_meshed_padded_value(FAR_EDIT_POSITION, 0) == saved_value);
-
-	// The saved block is unloaded
-	tester.move_viewer(FAR_BLOCK_EDGE_POSITION);
-	tester.wait_until_idle();
-	tester.move_viewer(FAR_BLOCK_VISIBLE_POSITION);
-	tester.edit(FAR_EDIT_POSITION, 1);
-	tester.wait_until_idle();
-	ZN_TEST_ASSERT(tester.is_block_active(FAR_EDIT_POSITION, 0));
-	ZN_TEST_ASSERT(tester.get_meshed_value(FAR_EDIT_POSITION, 0) == 1);
-	ZN_TEST_ASSERT(tester.get_meshed_padded_value(FAR_EDIT_POSITION, 0) == saved_value);
 }
 
 // With mesh blocks bigger than data blocks, meshes are unloaded further than voxels

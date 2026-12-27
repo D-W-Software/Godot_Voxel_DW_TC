@@ -959,6 +959,7 @@ void VoxelLodTerrain::reset_mesh_maps() {
 			MutexLock mlock(lod.dropped_mesh_blocks_mutex);
 			lod.dropped_mesh_blocks.clear();
 		}
+		lod.cancelled_mesh_updates.clear();
 
 		// Clear temporal lists
 		lod.mesh_blocks_to_activate_visuals.clear();

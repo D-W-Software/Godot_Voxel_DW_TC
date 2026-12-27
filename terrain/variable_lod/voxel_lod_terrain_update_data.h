@@ -7,6 +7,7 @@
 #include "../../util/containers/fixed_array.h"
 #include "../../util/containers/std_map.h"
 #include "../../util/containers/std_unordered_map.h"
+#include "../../util/containers/std_unordered_set.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/safe_ref_count.h"
 #include "../../util/tasks/cancellation_token.h"
@@ -225,6 +226,10 @@ struct VoxelLodTerrainUpdateData {
 		// Fork patch: mesh blocks whose task was dropped for being too far from viewers. Only used by octree streaming.
 		StdVector<Vector3i> dropped_mesh_blocks;
 		BinaryMutex dropped_mesh_blocks_mutex;
+
+		// Fork patch: active mesh blocks whose update was cancelled because voxels beside them are too far to stay
+		// loaded. Only used by octree streaming, in the update task.
+		StdUnorderedSet<Vector3i> cancelled_mesh_updates;
 
 		// Deferred outputs to main thread. Should only be read once the task is finished, so no need to lock.
 		// TODO These output actions are not particularly serialized, that might cause issues (havent so far).
