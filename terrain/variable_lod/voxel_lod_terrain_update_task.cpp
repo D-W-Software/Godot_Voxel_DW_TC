@@ -1080,6 +1080,45 @@ void unload_mesh_blocks_outside_bounds(
 	}
 }
 
+// Meshes at the edge of smaller bounds were made without the voxels around them. Updates them after these are loaded.
+void update_mesh_blocks_at_old_bounds(
+		VoxelLodTerrainUpdateData::State &state,
+		const VoxelLodTerrainUpdateData::Settings &settings,
+		const VoxelData &data,
+		const Box3i old_bounds_in_voxels,
+		const Box3i new_bounds_in_voxels
+) {
+	ZN_PROFILE_SCOPE();
+	const unsigned int lod_count = data.get_lod_count();
+	const int mesh_to_data_factor = (1 << settings.mesh_block_size_po2) / data.get_block_size();
+
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+		const int lod_data_block_size = data.get_block_size() << lod_index;
+		const Box3i old_bounds_in_blocks = old_bounds_in_voxels.downscaled(lod_data_block_size);
+		const Box3i new_bounds_in_blocks = new_bounds_in_voxels.downscaled(lod_data_block_size);
+
+		RWLockWrite wlock(lod.mesh_map_state.map_lock);
+		for (auto it = lod.mesh_map_state.map.begin(); it != lod.mesh_map_state.map.end(); ++it) {
+			const Vector3i bpos = it->first;
+			const Box3i data_box(bpos * mesh_to_data_factor, Vector3iUtil::create(mesh_to_data_factor));
+			if (!new_bounds_in_blocks.contains(data_box) ||
+				old_bounds_in_blocks.contains(data_box.padded(1).clipped(new_bounds_in_blocks))) {
+				continue;
+			}
+			if (settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
+				// `process_mesh_blocks_missing_neighbors` will load the voxels
+				lod.mesh_blocks_missing_neighbors.insert(bpos);
+			} else {
+				// `send_mesh_requests` postpones it until voxels are loaded
+				VoxelLodTerrainUpdateTask::schedule_mesh_update(
+						it->second, bpos, lod.mesh_blocks_pending_update, it->second.mesh_viewers.get() > 0
+				);
+			}
+		}
+	}
+}
+
 // Fork patch: blocks follow the bounds when they change. Blocks are found by iterating those that exist, because bounds
 // can be huge.
 void process_bounds_change(
@@ -1100,6 +1139,11 @@ void process_bounds_change(
 			unload_data_blocks_outside_bounds(state, data, bounds_in_voxels, blocks_to_save);
 		}
 		unload_mesh_blocks_outside_bounds(state, settings, bounds_in_voxels, data.get_lod_count());
+	}
+
+	// In full load mode, meshes already have the voxels outside the bounds
+	if (data.is_streaming_enabled()) {
+		update_mesh_blocks_at_old_bounds(state, settings, data, state.last_bounds_in_voxels, bounds_in_voxels);
 	}
 
 	state.last_bounds_in_voxels = bounds_in_voxels;
