@@ -1419,9 +1419,11 @@ void VoxelInstancer::on_mesh_block_exit(const Vector3i render_grid_position, con
 
 	// Blocks that are still loading look as if they had no instances, so saving them would overwrite the saved ones.
 	// Areas edited in the meantime stay in `edits_while_loading`.
-	// If only some items are loading, the saved instances of these are kept.
+	// If only some items are loading, the saved instances of these are kept. If none are there, there is nothing to
+	// save, and the saved ones must stay.
+	const RenderBlockState state = get_render_block_state(lod_index, render_grid_position, true);
 	const bool can_save = _parent != nullptr && _parent->get_stream().is_valid() &&
-			get_render_block_state(lod_index, render_grid_position, true) != RENDER_BLOCK_LOADING;
+			(state == RENDER_BLOCK_LOADED || state == RENDER_BLOCK_PARTLY_LOADED);
 
 	// Remove data blocks
 	const int render_to_data_factor = 1 << (_parent_mesh_block_size_po2 - _parent_data_block_size_po2);
@@ -1507,15 +1509,18 @@ void VoxelInstancer::save_all_modified_blocks(
 				// Looks as if it had no instances, so saving it would overwrite the saved ones
 				continue;
 			}
+			if (state == RENDER_BLOCK_NOT_LOADED) {
+				// An edit marks blocks also where no instances are loaded. There is nothing to save, and saved
+				// instances must stay. Not modified anymore, so that they load normally later.
+				continue;
+			}
+			if (state == RENDER_BLOCK_LOADED) {
+				lod.saved_blocks.insert(*it);
+			}
 			// Cached too, because the save can fail, and the block can unload before we know
 			SaveBlockDataTask *task = save_block(*it, lod_index, tracker, with_flush, true);
 			if (task != nullptr) {
 				tasks.push_io_task(task);
-			}
-		}
-		for (const Vector3i &data_block_pos : lod.modified_blocks) {
-			if (loading_blocks.find(data_block_pos) == loading_blocks.end()) {
-				lod.saved_blocks.insert(data_block_pos);
 			}
 		}
 		lod.modified_blocks = std::move(loading_blocks);
@@ -2084,8 +2089,8 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 	const int octant_index =
 			VoxelInstanceGenerator::get_octant_index(data_grid_pos.x & 1, data_grid_pos.y & 1, data_grid_pos.z & 1);
 
-	// Saved instances of items that are still loading must be kept. If the last save is not finished or failed, these
-	// are in the cache, otherwise in the stream.
+	// Saved instances of items that are not there or still loading must be kept. If the last save is not finished or
+	// failed, these are in the cache, otherwise in the stream.
 	const auto keep_saved_layer = [&lod, &block_data, data_grid_pos](const uint16_t layer_id) {
 		if (lod.quick_reload_cache != nullptr) {
 			MutexLock mlock(lod.quick_reload_cache->mutex);
@@ -2122,6 +2127,7 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 
 		const auto render_block_it = layer.blocks.find(render_block_pos);
 		if (render_block_it == layer.blocks.end()) {
+			keep_saved_layer(layer_id);
 			continue;
 		}
 

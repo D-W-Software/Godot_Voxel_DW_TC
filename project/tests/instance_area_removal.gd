@@ -72,6 +72,8 @@ var _viewer: VoxelViewer
 var _instancer: VoxelInstancer
 ## Of all items that are created
 var _offset_along_normal := 0.0
+## If not set, terrains use a file
+var _memory_stream: VoxelStreamMemory
 
 
 func _initialize() -> void:
@@ -118,12 +120,19 @@ func _run() -> void:
 				await _test_change_while_other_item_loads("fixed", mesh_block_size, 0, kind, then)
 				await _test_change_while_other_item_loads("octree", mesh_block_size, 1, kind, then)
 				await _test_change_while_other_item_loads("clipbox", mesh_block_size, 1, kind, then)
+	for with_memory_stream: bool in [false, true]:
+		for mesh_block_size: int in [16, 32]:
+			for kind: Kind in [Kind.BODY, Kind.SCENE]:
+				for terrain_type: String in ["fixed", "clipbox", "full load octree"]:
+					for then: Then in [Then.SAVE, Then.UNLOAD]:
+						await _test_edit_without_mesh_blocks(terrain_type, mesh_block_size, kind, then, with_memory_stream)
 	for mesh_block_size: int in [16, 32]:
 		await _test_library_change_while_loading(mesh_block_size)
+		await _test_item_without_blocks(mesh_block_size)
 		await _test_scenes_without_sdf(mesh_block_size)
 		await _test_blocky_edit_while_loading(mesh_block_size)
 	print("Instance area removal test ", "FAILED" if _failed else "passed")
-	quit(1 if _failed else 0)
+	quit(1 if _failed or _errors.get_count() > 0 else 0)
 
 
 func _check(ok: bool, what: String) -> void:
@@ -355,6 +364,78 @@ func _test_change_while_other_item_loads(
 	await _remove_terrain()
 
 
+## Edits the terrain where its voxels are loaded, but not its mesh blocks and instances
+func _test_edit_without_mesh_blocks(
+	terrain_type: String, mesh_block_size: int, kind: Kind, then: Then, with_memory_stream: bool
+) -> void:
+	if not _begin_case("%s, mesh blocks of %d, %s, edit without mesh blocks, %s, %s stream" % [
+		terrain_type, mesh_block_size, Kind.find_key(kind), Then.find_key(then), "memory" if with_memory_stream else "file"
+	]):
+		return
+	var lod_index := 0 if terrain_type == "fixed" else 1
+	var is_full_load := terrain_type.begins_with("full load")
+	_memory_stream = VoxelStreamMemory.new() if with_memory_stream else null
+	await _create_terrain(terrain_type, mesh_block_size, _create_item(kind, lod_index))
+
+	# Every instance of the block at the first area is removed, the other blocks keep some
+	var data_block_size := float(16 << lod_index)
+	var saved_areas: Array[Vector2] = []
+	var empty_block := (AREAS[0] / data_block_size).floor()
+	for position in _get_positions():
+		if (Vector2(position.x, position.z) / data_block_size).floor() == empty_block:
+			_instancer.remove_instances_in_sphere(position, TOLERANCE)
+	for area: Vector2 in AREAS.slice(1):
+		var initial_count := _get_count()
+		_instancer.remove_instances_in_sphere(Vector3(area.x, _get_positions()[0].y, area.y), RADIUS)
+		if _get_count() < initial_count:
+			saved_areas.append(area)
+	_check(saved_areas.size() > 0, "instances were removed before")
+	await _reload_blocks()
+	var is_in_saved_block := func(p: Vector3) -> bool:
+		return saved_areas.any(func(area: Vector2) -> bool:
+			return (Vector2(p.x, p.z) / data_block_size).floor() == (area / data_block_size).floor()
+		)
+	var is_in_empty_block := func(p: Vector3) -> bool:
+		return (Vector2(p.x, p.z) / data_block_size).floor() == empty_block
+	var saved := _get_positions().filter(is_in_saved_block)
+	_check(saved.size() > 0, "there are saved instances")
+	_check(not _get_positions().any(is_in_empty_block), "the first block is empty")
+
+	_viewer.position.x = 100000.0
+	await _settle()
+	_change_stream()
+	if not is_full_load:
+		_viewer.requires_visuals = false
+		_viewer.requires_collisions = false
+		_viewer.position.x = 0.0
+	await _settle()
+	_check(_instancer.debug_get_block_count() == 0, "there are no mesh blocks")
+	for area in AREAS:
+		# Only where no instances are left
+		var tool := _terrain.get_voxel_tool()
+		tool.channel = VoxelBuffer.CHANNEL_SDF
+		tool.mode = VoxelTool.MODE_REMOVE
+		tool.do_box(Vector3i(int(area.x) - 3, 0, int(area.y) - 3), Vector3i(int(area.x) + 3, 12, int(area.y) + 3))
+		_check(tool.get_voxel_f(Vector3i(int(area.x), 4, int(area.y))) > 0.0, "the terrain is edited")
+	await _settle()
+	if then == Then.UNLOAD:
+		_viewer.position.x = 100000.0
+		await _settle()
+	var tracker := _terrain.save_modified_blocks()
+	await _settle()
+	_check(tracker.is_complete() and not tracker.has_failed(), "saving completes")
+	_viewer.position.x = 100000.0
+	await _settle()
+	_viewer.requires_visuals = true
+	await _reload_blocks()
+	_check_positions(_get_positions(), [], saved, "after loading")
+	var count := _get_positions().filter(is_in_saved_block).size()
+	_check(count == saved.size(), "%d instead of %d instances in saved blocks" % [count, saved.size()])
+	_check(not _get_positions().any(is_in_empty_block), "the first block stays empty")
+	await _remove_terrain()
+	_memory_stream = null
+
+
 ## An item that is removed and added again meanwhile still gets its saved instances
 func _test_library_change_while_loading(mesh_block_size: int) -> void:
 	if not _begin_case("mesh blocks of %d, library changes while instances load" % mesh_block_size):
@@ -382,6 +463,44 @@ func _test_library_change_while_loading(mesh_block_size: int) -> void:
 	_check(_get_count() == before.size(), "%d instances instead of %d" % [_get_count(), before.size()])
 	_check(_get_count(OTHER_ITEM_ID) > 0, "the new item has instances")
 	_check_positions(_get_positions(), [], before, "after loading")
+	await _remove_terrain()
+
+
+## An item without generator that is added later gets no instances until blocks load again. Its saved ones must stay.
+func _test_item_without_blocks(mesh_block_size: int) -> void:
+	if not _begin_case("mesh blocks of %d, change where another item is not loaded" % mesh_block_size):
+		return
+	await _create_terrain("fixed", mesh_block_size, _create_item(Kind.BODY, 0))
+	await _add_other_item(Kind.BODY, 0)
+	# Only blocks where instances were removed are saved
+	var saved_areas: Array[Vector2] = []
+	for area in AREAS:
+		var initial_count := _get_count()
+		_instancer.remove_instances_in_sphere(Vector3(area.x, _get_positions()[0].y, area.y), RADIUS)
+		if _get_count() < initial_count:
+			saved_areas.append(area)
+	_check(saved_areas.size() > 0, "instances were removed before")
+	await _reload_blocks()
+	var before := _get_positions()
+
+	var other_item := _instancer.library.get_item(OTHER_ITEM_ID)
+	_instancer.library.remove_item(OTHER_ITEM_ID)
+	other_item.generator = null
+	_instancer.library.add_item(OTHER_ITEM_ID, other_item)
+	await _settle()
+	_check(_get_count() > 0 and _get_count(OTHER_ITEM_ID) == 0, "the other item has no instances")
+	var removed: Array[Vector3] = []
+	var kept: Array[Vector3] = []
+	for area in saved_areas:
+		var is_in_block := func(p: Vector3) -> bool:
+			return (Vector2(p.x, p.z) / 16.0).floor() == (area / 16.0).floor()
+		var position: Vector3 = _get_positions().filter(is_in_block)[0]
+		_instancer.remove_instances_in_sphere(position, TOLERANCE)
+		removed.append(position)
+		kept.append_array(before.filter(is_in_block).filter(func(p: Vector3) -> bool: return p != position))
+	await _reload_blocks()
+	_check(_get_count(OTHER_ITEM_ID) > 0, "the other item has its saved instances")
+	_check_positions(_get_positions(), removed, kept, "after loading")
 	await _remove_terrain()
 
 
@@ -526,9 +645,10 @@ func _create_terrain(terrain_type: String, mesh_block_size: int, item: VoxelInst
 		var terrain := VoxelLodTerrain.new()
 		terrain.streaming_system = (
 			VoxelLodTerrain.STREAMING_SYSTEM_LEGACY_OCTREE
-			if terrain_type == "octree"
+			if terrain_type.ends_with("octree")
 			else VoxelLodTerrain.STREAMING_SYSTEM_CLIPBOX
 		)
+		terrain.full_load_mode_enabled = terrain_type.begins_with("full load")
 		terrain.lod_count = LOD_COUNT
 		# All of the terrain has LOD 0
 		terrain.lod_distance = 128.0
@@ -542,8 +662,11 @@ func _create_terrain(terrain_type: String, mesh_block_size: int, item: VoxelInst
 	generator.height = GROUND_HEIGHT
 	_terrain.generator = generator
 	DirAccess.remove_absolute(_database_path)
-	_terrain.stream = VoxelStreamSQLite.new()
-	_terrain.stream.database_path = _database_path
+	if _memory_stream == null:
+		_terrain.stream = VoxelStreamSQLite.new()
+		_terrain.stream.database_path = _database_path
+	else:
+		_terrain.stream = _memory_stream
 	if terrain_type == "blocky":
 		var blocky_library := VoxelBlockyLibrary.new()
 		blocky_library.add_model(VoxelBlockyModelEmpty.new())
@@ -575,7 +698,8 @@ func _create_terrain(terrain_type: String, mesh_block_size: int, item: VoxelInst
 
 
 func _remove_terrain() -> void:
-	(_terrain.stream as VoxelStreamSQLite).database_path = ""
+	if _memory_stream == null:
+		(_terrain.stream as VoxelStreamSQLite).database_path = ""
 	_viewer.queue_free()
 	_terrain.queue_free()
 	await process_frame
@@ -592,6 +716,10 @@ func _reload_blocks() -> void:
 
 ## Next blocks load from the file and not from a cache
 func _change_stream() -> void:
+	if _memory_stream != null:
+		_terrain.stream = null
+		_terrain.stream = _memory_stream
+		return
 	var stream: VoxelStreamSQLite = _terrain.stream
 	stream.flush()
 	stream.database_path = ""

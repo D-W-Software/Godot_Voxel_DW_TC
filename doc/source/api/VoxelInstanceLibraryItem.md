@@ -53,6 +53,8 @@ If not enabled, items will always spawn if generator conditions are met: for exa
 
 If enabled, and if the terrain has a [VoxelStream](VoxelStream.md) supporting instances, this item will be saved in chunks where instances of it got modified (following the same events as voxel modifications), so if you leave and come back, instances of the item will remain in the same state as you left them. Only the transform of items is saved.
 
+Editing the terrain only changes instances that are loaded. Saved instances stay in the stream as they are where voxels are loaded but the instances are not, for example if no viewer there requires meshes. So they can be over removed ground when they load.
+
 Note: saving relies on identifying the item in save files with the same number given in the [VoxelInstanceLibrary](VoxelInstanceLibrary.md). Removing the item or changing its ID can lead saves to load the item incorrectly.
 
 See also [https://voxel-tools.readthedocs.io/en/latest/instancing/#persistence](https://voxel-tools.readthedocs.io/en/latest/instancing/#persistence)
