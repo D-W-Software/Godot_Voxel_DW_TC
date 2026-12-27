@@ -397,9 +397,9 @@ void send_mesh_requests(
 			// All blocks we get here must be in the scheduled state
 			ZN_ASSERT_CONTINUE(mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT);
 
-			const Box3i data_box =
-					Box3i(render_to_data_factor * mesh_to_update.position, Vector3iUtil::create(render_to_data_factor))
-							.padded(1);
+			const Box3i inner_data_box =
+					Box3i(render_to_data_factor * mesh_to_update.position, Vector3iUtil::create(render_to_data_factor));
+			const Box3i data_box = inner_data_box.padded(1);
 
 			if (check_loaded_voxels &&
 				!data.has_all_blocks_in_area_unbound(data_box.clipped(bounds_in_data_blocks), lod_index)) {
@@ -407,6 +407,14 @@ void send_mesh_requests(
 					// The mesh would not show saved voxels. `process_loaded_data_blocks_trigger_meshing` will request
 					// it when the last block of voxels is loaded. If that happened since it ran, it will run again.
 					mesh_block.state = VoxelLodTerrainUpdateData::MESH_NEED_UPDATE;
+					continue;
+				}
+				if ((mesh_block.visual_active || mesh_block.collision_active) &&
+					!data.has_all_blocks_in_area_unbound(inner_data_box.clipped(bounds_in_data_blocks), lod_index)) {
+					// Saved voxels inside the shown block would disappear. `process_cancelled_mesh_updates` will load
+					// them, then request the mesh. Hidden blocks are only shown after octrees checked their voxels.
+					mesh_block.state = VoxelLodTerrainUpdateData::MESH_NEED_UPDATE;
+					lod.cancelled_mesh_updates.insert(mesh_to_update.position);
 					continue;
 				}
 				// The border of the mesh would not show saved voxels. Don't wait for them, so edits are visible even if

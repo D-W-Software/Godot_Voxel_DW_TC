@@ -800,6 +800,73 @@ void test_voxel_lod_terrain_hide_block_beside_unloaded_block_octree() {
 	}
 }
 
+// With mesh blocks bigger than data blocks, voxels inside a shown block can be unloaded too. It must not be meshed
+// without them, even if the viewer came back near enough for its update not to be cancelled.
+void test_voxel_lod_terrain_edit_partly_unloaded_block_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const int saved_value = 5;
+	const Vector3i edit_position(162, 2, 2);
+	Ref<WatchedBlockStream> stream(memnew(WatchedBlockStream));
+	// In the same mesh block as the edit
+	stream->watched_position = Vector3i(11, 0, 0);
+	{
+		VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+		voxels.create(Vector3i(16, 16, 16));
+		voxels.fill(saved_value, CHANNEL);
+		VoxelStream::VoxelQueryData query{ voxels, stream->watched_position, 0, VoxelStream::RESULT_ERROR };
+		stream->save_voxel_block(query);
+	}
+	Config config;
+	config.lod_count = 2;
+	config.mesh_block_size = 32;
+	config.size_in_voxels = Vector3i(256, 64, 64);
+	config.viewer_position = Vector3(72, 32, 32);
+	config.watched_origin = Vector3i(160, 0, 0);
+	config.stream = stream;
+	LodMeshingTester tester(*tree, config);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_block_active(edit_position, 0));
+	ZN_TEST_ASSERT(tester.get_meshed_value(edit_position, 0) == saved_value);
+	const unsigned int build_count = tester.mesher->get_build_count();
+
+	// The saved voxels are unloaded, then in range again. The viewer doesn't move enough for octrees to update.
+	tester.move_viewer(Vector3(63, 32, 32));
+	tester.wait_until_idle();
+	stream->set_paused(true);
+	tester.move_viewer(Vector3(80, 32, 32));
+	tester.process();
+	ZN_TEST_ASSERT(tester.is_block_active(edit_position, 0));
+
+	// The mesh is requested in the first update, or the missing voxels in the second one
+	tester.edit(edit_position, 1);
+	tester.process();
+	tester.process();
+	tester.wait_until([]() { return VoxelEngine::get_singleton().get_stats().meshing_tasks == 0; });
+	tester.process();
+	ZN_TEST_ASSERT(tester.is_block_active(edit_position, 0));
+	ZN_TEST_ASSERT(tester.get_meshed_value(edit_position, 0) == saved_value);
+	ZN_TEST_ASSERT(tester.mesher->get_build_count() == build_count);
+	ZN_TEST_ASSERT(!tester.is_meshed(edit_position, 0));
+	ZN_TEST_ASSERT(VoxelEngine::get_singleton().get_stats().streaming_tasks > 0);
+
+	// Higher than the saved value, so the mesh tells if it has the edit
+	tester.edit(edit_position, saved_value + 1);
+	tester.process();
+	stream->set_paused(false);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_block_active(edit_position, 0));
+	ZN_TEST_ASSERT(tester.is_meshed(edit_position, 0));
+	ZN_TEST_ASSERT(tester.get_meshed_value(edit_position, 0) == saved_value + 1);
+
+	// Nothing repeats
+	const unsigned int final_build_count = tester.mesher->get_build_count();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.mesher->get_build_count() == final_build_count);
+}
+
 // Hidden blocks must not be meshed again and again, even if octrees and mesh requests disagree about which voxels
 // around them exist
 void test_voxel_lod_terrain_bounds_away_from_origin_octree() {
