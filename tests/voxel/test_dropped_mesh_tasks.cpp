@@ -912,6 +912,7 @@ void save_filled_block(
 	stream.save_voxel_block(query);
 }
 
+// Tells if the stream has a voxel in the block of a LOD that contains a position in LOD 0
 bool is_voxel_saved(VoxelStreamMemory &stream, const Vector3i position, const unsigned int lod_index) {
 	const Vector3i lod_position = position >> lod_index;
 	const Vector3i block_position = math::floordiv(lod_position, BLOCK_SIZE);
@@ -1168,7 +1169,6 @@ void test_grown_bounds_generated(
 	check_lod(0);
 }
 
-// Bounds are rounded to blocks of the last LOD. This one is not a multiple of blocks of LOD 1.
 // Same with saved voxels, but the first meshes, or updates of them, are still in progress when the bounds shrink
 void test_shrunk_bounds_while_meshing(SceneTree &tree, const TerrainType type, const bool had_meshes) {
 	const Box3i small_bounds(Vector3i(), Vector3i(2, 4, 4));
@@ -1322,6 +1322,60 @@ void test_edit_behind_viewer_octree(SceneTree &tree, const unsigned int lod_coun
 	}
 }
 
+// With bigger mesh blocks, octrees load voxels further away. These also unload if the size changes back.
+void test_mesh_block_size_change_leave_octree(SceneTree &tree, const unsigned int lod_count, const bool leave_later) {
+	Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+	// From here, voxels of LOD 0 are needed as far as possible
+	const Vector3 viewer_position(8, 32, 32);
+	DroppedMeshTester tester(
+			tree, TERRAIN_OCTREE, WIDE_BOUNDS, WIDE_BOUNDS_VIEW_DISTANCE, viewer_position, lod_count, stream
+	);
+	tester.set_lod_distance(48.f);
+	tester.set_mesh_block_size(32);
+	tester.release_threads();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.get_data().get_block_count() > 0);
+
+	tester.set_mesh_block_size(16);
+	if (leave_later) {
+		tester.wait_until_idle();
+	}
+	tester.set_viewer_position(AWAY_POSITION);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.get_data().get_block_count() == 0);
+}
+
+// Meshes are kept further than voxels. If a parent LOD must be updated before it replaces its children, its voxels load
+// again, even if they are further than where voxels are usually kept. They also unload.
+void test_join_behind_viewer_octree(
+		SceneTree &tree,
+		const Box3i bounds,
+		const unsigned int mesh_block_size,
+		const float distance
+) {
+	const unsigned int lod_count = 3;
+	Ref<CountingStream> stream(memnew(CountingStream));
+	stream->counted_lod_index = 1;
+	const Vector3 viewer_position(8, 8, 8);
+	DroppedMeshTester tester(tree, TERRAIN_OCTREE, bounds, BOUNDS_VIEW_DISTANCE, viewer_position, lod_count, stream);
+	tester.set_lod_distance(48.f);
+	tester.set_mesh_block_size(mesh_block_size);
+	tester.release_threads();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(!stream->loaded_again);
+
+	// The parent is hidden, so it is only updated when it is about to be shown
+	tester.edit_voxel(Vector3i(8, 8, 8), 1);
+	tester.wait_until_idle();
+	tester.set_viewer_position(viewer_position + Vector3(distance, 0, 0));
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(stream->loaded_again);
+
+	tester.set_viewer_position(AWAY_POSITION);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.get_data().get_block_count() == 0);
+}
+
 // Voxels of the last LOD don't load again when a viewer moves a bit, but those far behind a viewer unload
 void test_move_in_last_lod_octree(SceneTree &tree, const unsigned int lod_count, const unsigned int mesh_block_size) {
 	const unsigned int last_lod_index = lod_count - 1;
@@ -1399,6 +1453,7 @@ void test_grown_bounds_leave(
 	}
 }
 
+// Bounds are rounded to blocks of the last LOD. This one is not a multiple of blocks of LOD 1.
 const Box3i BOUNDS_FOR_ONE_LOD(Vector3i(2, 0, -3), Vector3i(3, 3, 3));
 const Box3i BOUNDS_FOR_TWO_LODS(Vector3i(2, 0, -4), Vector3i(4, 4, 4));
 
@@ -1572,7 +1627,6 @@ void test_mesh_block_size_change_while_meshing(SceneTree &tree, const TerrainTyp
 	ZN_TEST_ASSERT(tester.get_visible_blocks(0).size() == tester.get_block_count() / (2 * 2 * 2));
 }
 
-// Tells if the stream has a voxel in the block of a LOD that contains a position in LOD 0
 enum BoundsChangeType { //
 	BOUNDS_CHANGE_SHRINK,
 	BOUNDS_CHANGE_SHRINK_AND_GROW_BEFORE_SAVING,
@@ -1927,6 +1981,28 @@ void test_dropped_mesh_tasks_edit_behind_viewer_octree() {
 	if (tree != nullptr) {
 		test_edit_behind_viewer_octree(*tree, 2);
 		test_edit_behind_viewer_octree(*tree, 3);
+	}
+}
+
+void test_dropped_mesh_tasks_mesh_block_size_change_leave_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		for (const unsigned int lod_count : { 2, 3 }) {
+			test_mesh_block_size_change_leave_octree(*tree, lod_count, false);
+			test_mesh_block_size_change_leave_octree(*tree, lod_count, true);
+		}
+	}
+}
+
+void test_dropped_mesh_tasks_join_behind_viewer_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		const Box3i bounds(Vector3i(-16, -8, -8), Vector3i(64, 16, 16));
+		test_join_behind_viewer_octree(*tree, bounds, 16, 256.f);
+		test_join_behind_viewer_octree(*tree, bounds, 32, 320.f);
+		// The bounds end between the area where voxels are usually kept and the one where meshes are kept
+		const Box3i bounds_behind_viewer(Vector3i(-16, -8, -8), Vector3i(24, 16, 16));
+		test_join_behind_viewer_octree(*tree, bounds_behind_viewer, 32, 384.f);
 	}
 }
 

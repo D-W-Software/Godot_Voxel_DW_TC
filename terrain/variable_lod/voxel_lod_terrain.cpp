@@ -961,6 +961,7 @@ void VoxelLodTerrain::reset_maps() {
 	// viewer moves in the same frame, those that are no longer needed must be unloaded.
 	for (VoxelLodTerrainUpdateData::Lod &lod : _update_data->state.lods) {
 		lod.last_view_distance_data_blocks = 0;
+		lod.last_outer_data_box = Box3i();
 	}
 	_update_data->state.octree_streaming.last_lod_data_box = Box3i();
 

@@ -215,6 +215,9 @@ struct VoxelLodTerrainUpdateData {
 		// These are relative to this LOD, in block coordinates
 		Vector3i last_viewer_data_block_pos;
 		int last_view_distance_data_blocks = 0;
+		// Fork patch: box out of which no voxels remained loaded in the last update, in blocks of voxels. Not used by
+		// the last LOD. Only used by octree streaming.
+		Box3i last_outer_data_box;
 
 		MeshMapState mesh_map_state;
 

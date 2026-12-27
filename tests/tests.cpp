@@ -185,6 +185,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_dropped_mesh_tasks_leave_while_loading_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_leave_after_edit_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_edit_behind_viewer_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesh_block_size_change_leave_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_join_behind_viewer_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_move_in_last_lod_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_bounds_change_full_load);
 	VOXEL_TEST(test_dropped_mesh_tasks_bounds_change_while_loading_clipbox);
