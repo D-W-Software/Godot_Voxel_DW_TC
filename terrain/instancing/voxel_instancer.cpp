@@ -998,7 +998,7 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 			const float h = render_block_size / 2;
 			for (int i = 0; i < instance_count; ++i) {
 				// TODO Optimize: This is very slow the first time, and there is overhead even after that.
-				const Transform3D t = multimesh->get_instance_transform(i);
+				const Transform3D t = get_multimesh_instance_transform(render_block, **multimesh, i);
 				const uint8_t octant_index = VoxelInstanceGenerator::get_octant_index(to_vec3f(t.origin), h);
 				if ((octant_mask & (1 << octant_index)) != 0) {
 					dst.push_back(to_transform3f(t));
@@ -1755,6 +1755,8 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 
 	const VoxelInstanceLibraryMultiMeshItem::Settings &settings = item.get_multimesh_settings();
 
+	block.multimesh_transforms.clear();
+
 	if (transforms.size() == 0) {
 		if (block.multimesh_instance.is_valid()) {
 			block.multimesh_instance.set_multimesh(Ref<MultiMesh>());
@@ -1788,6 +1790,10 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 		// TODO Waiting for Godot to expose the method on the resource object
 		// multimesh->set_as_bulk_array(bulk_array);
 		RenderingServer::get_singleton()->multimesh_set_buffer(multimesh->get_rid(), bulk_array);
+
+		if (!zylann::godot::are_multimesh_transforms_stored()) {
+			block.multimesh_transforms.assign(transforms.data(), transforms.data() + transforms.size());
+		}
 
 		if (!block.multimesh_instance.is_valid()) {
 			block.multimesh_instance.create();
@@ -2084,13 +2090,14 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 				for (int instance_index = 0; instance_index < instance_count; ++instance_index) {
 					// TODO Optimize: This is very slow the first time, and there is overhead even after that.
 					layer_data.instances[instance_index].transform =
-							to_transform3f(multimesh->get_instance_transform(instance_index));
+							to_transform3f(get_multimesh_instance_transform(render_block, **multimesh, instance_index));
 				}
 
 			} else if (render_to_data_factor == 2) {
 				for (int instance_index = 0; instance_index < instance_count; ++instance_index) {
 					// TODO Optimize: This is terrible in MT mode! Think about keeping a local copy...
-					const Transform3D rendered_instance_transform = multimesh->get_instance_transform(instance_index);
+					const Transform3D rendered_instance_transform =
+							get_multimesh_instance_transform(render_block, **multimesh, instance_index);
 					const int instance_octant_index = VoxelInstanceGenerator::get_octant_index(
 							to_vec3f(rendered_instance_transform.origin), half_render_block_size
 					);
@@ -2315,6 +2322,29 @@ VoxelInstancer::MMRemovalAction VoxelInstancer::get_mm_removal_action(
 	return MMRemovalAction();
 }
 
+Transform3D VoxelInstancer::get_multimesh_instance_transform(
+		const Block &block,
+		const MultiMesh &multimesh,
+		const unsigned int instance_index
+) {
+	if (block.multimesh_transforms.size() > 0) {
+		return to_transform3(block.multimesh_transforms[instance_index]);
+	}
+	return multimesh.get_instance_transform(instance_index);
+}
+
+void VoxelInstancer::set_multimesh_instance_transform(
+		Block &block,
+		MultiMesh &multimesh,
+		const unsigned int instance_index,
+		const Transform3D &transform
+) {
+	if (block.multimesh_transforms.size() > 0) {
+		block.multimesh_transforms[instance_index] = to_transform3f(transform);
+	}
+	multimesh.set_instance_transform(instance_index, transform);
+}
+
 void VoxelInstancer::get_instance_positions_local(
 		const Block &block,
 		const unsigned int base_block_size,
@@ -2374,14 +2404,16 @@ void VoxelInstancer::get_instance_positions_local(
 				//      isn't even benefiting from CoW), and it also doesn't cache, so to force it we'd have to do a
 				//      dummy call to `get_instance_transform`. Using our own cache and carefully avoiding Godot
 				//      from populating its own is still better...
-				const Transform3D instance_transform = multimesh->get_instance_transform(instance_index);
+				const Transform3D instance_transform =
+						get_multimesh_instance_transform(block, **multimesh, instance_index);
 				dst_positions.push_back(to_vec3f(instance_transform.origin));
 				dst_normals->push_back(to_vec3f(zylann::godot::BasisUtility::get_up(instance_transform.basis)));
 			}
 		} else {
 			for (unsigned int instance_index = 0; instance_index < instance_count; ++instance_index) {
 				// TODO Optimize: This is very slow the first time, and there is overhead even after that.
-				const Transform3D instance_transform = multimesh->get_instance_transform(instance_index);
+				const Transform3D instance_transform =
+						get_multimesh_instance_transform(block, **multimesh, instance_index);
 				dst_positions.push_back(to_vec3f(instance_transform.origin));
 			}
 		}
@@ -2399,7 +2431,7 @@ void VoxelInstancer::get_instance_transforms_local(const Block &block, StdVector
 
 	for (unsigned int instance_index = 0; instance_index < instance_count; ++instance_index) {
 		// TODO Optimize: This is very slow the first time, and there is overhead even after that.
-		const Transform3D trans = multimesh->get_instance_transform(instance_index);
+		const Transform3D trans = get_multimesh_instance_transform(block, **multimesh, instance_index);
 		dst[instance_index] = to_transform3f(trans);
 	}
 }
@@ -2496,20 +2528,20 @@ void VoxelInstancer::remove_multimesh_instances_by_index(
 
 		Transform3D instance_transform;
 		if (removal_action.is_valid()) {
-			instance_transform = multimesh->get_instance_transform(instance_index);
+			instance_transform = get_multimesh_instance_transform(block, **multimesh, instance_index);
 		}
 
 		// Remove the MultiMesh instance
 		const int last_instance_index = --instance_count;
 		// TODO This is terrible in MT mode! Think about keeping a local copy...
-		const Transform3D last_trans = multimesh->get_instance_transform(last_instance_index);
+		const Transform3D last_trans = get_multimesh_instance_transform(block, **multimesh, last_instance_index);
 		// TODO Also, SETTING transforms internally DOWNLOADS the buffer back to RAM in case it wasn't already,
 		// which Godot presumably uses to update the VRAM buffer in regions. But regions it uses are 512 items wide,
 		// so given our terrain chunks size we often have less items than that so there is very little benefit
 		// compared to uploading the whole buffer. Therefore even if we had our own cache to improve performance on
 		// our side while avoiding the *need* for Godot to have its own cache, we get little to no benefit from the
 		// Godot side.
-		multimesh->set_instance_transform(instance_index, last_trans);
+		set_multimesh_instance_transform(block, **multimesh, instance_index, last_trans);
 
 		// Remove the body if this block has some
 		// TODO In the case of bodies, we could use an overlap check
@@ -2626,6 +2658,7 @@ void VoxelInstancer::remove_floating_instances(const Box3i p_voxel_box) {
 	ERR_FAIL_COND(_parent == nullptr);
 	const int render_block_size = 1 << _parent_mesh_block_size_po2;
 	const int data_block_size = 1 << _parent_data_block_size_po2;
+	const int render_to_data_factor = render_block_size / data_block_size;
 
 	Ref<VoxelTool> maybe_voxel_tool = _parent->get_voxel_tool();
 	ERR_FAIL_COND(maybe_voxel_tool.is_null());
@@ -2683,21 +2716,27 @@ void VoxelInstancer::remove_floating_instances(const Box3i p_voxel_box) {
 							}
 						}
 
+						if (render_to_data_factor > 1 && item->is_persistent()) {
+							// Save the whole block, also the parts that the area does not touch. Its mesh changed, so
+							// if instances were generated again on it, they would be different everywhere.
+							Box3i(block_pos * render_to_data_factor, Vector3iUtil::create(render_to_data_factor))
+									.for_each_cell([&lod](Vector3i data_block_pos) { //
+										lod.modified_blocks.insert(data_block_pos);
+									});
+						}
+
 						if (block.scene_instances.size() > 0) {
 							remove_floating_scene_instances(
-									block,
-									parent_transform,
-									p_voxel_box,
-									voxel_tool,
-									block_size_po2,
-									sd_threshold,
-									sd_offset,
-									bidirectional
+									block, p_voxel_box, voxel_tool, sd_threshold, sd_offset, bidirectional
 							);
 
 						} else {
 							if (mm_item == nullptr) {
 								mm_item = Object::cast_to<VoxelInstanceLibraryMultiMeshItem>(item);
+							}
+							if (mm_item == nullptr) {
+								// Scene item, without scenes in this block
+								continue;
 							}
 
 							MMRemovalAction action = get_mm_removal_action(this, mm_item);
@@ -2767,7 +2806,7 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 	// - A hashmap RID lookup is performed to check `RID_Owner::id_map`
 	for (int instance_index = 0; instance_index < instance_count; ++instance_index) {
 		// TODO Optimize: This is terrible in MT mode! Think about keeping a local copy...
-		const Transform3D instance_transform = multimesh->get_instance_transform(instance_index);
+		const Transform3D instance_transform = get_multimesh_instance_transform(block, **multimesh, instance_index);
 		const Vector3i voxel_pos(math::floor_to_int(instance_transform.origin) + block_origin_in_voxels);
 
 		if (!p_voxel_box.contains(voxel_pos)) {
@@ -2789,13 +2828,13 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 		// Remove the MultiMesh instance
 		const int last_instance_index = --instance_count;
 		// TODO Optimize: This is very slow the first time, and there is overhead even after that.
-		const Transform3D last_trans = multimesh->get_instance_transform(last_instance_index);
+		const Transform3D last_trans = get_multimesh_instance_transform(block, **multimesh, last_instance_index);
 		// TODO Also, SETTING transforms internally DOWNLOADS the buffer back to RAM in case it wasn't already,
 		// which Godot presumably uses to update the VRAM buffer in regions. But regions it uses are 512 items wide, so
 		// given our terrain chunks size we often have less items than that so there is very little benefit compared to
 		// uploading the whole buffer. Therefore even if we had our own cache to improve performance on our side while
 		// avoiding the *need* for Godot to have its own cache, we get little to no benefit from the Godot side.
-		multimesh->set_instance_transform(instance_index, last_trans);
+		set_multimesh_instance_transform(block, **multimesh, instance_index, last_trans);
 
 		// Remove the body if this block has some
 		// TODO In the case of bodies, we could use an overlap check
@@ -2853,19 +2892,14 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 
 void VoxelInstancer::remove_floating_scene_instances(
 		Block &block,
-		const Transform3D &parent_transform,
 		const Box3i p_voxel_box,
 		const VoxelTool &voxel_tool,
-		const int block_size_po2,
 		const float sd_threshold,
 		const float sd_offset,
 		const bool bidirectional
 ) {
 	const unsigned int initial_instance_count = block.scene_instances.size();
 	unsigned int instance_count = initial_instance_count;
-
-	const Transform3D block_global_transform =
-			Transform3D(parent_transform.basis, parent_transform.xform(block.grid_position << block_size_po2));
 
 	// Let's check all instances one by one
 	// Note: the fact we have to query VisualServer in and out is pretty bad though.
@@ -2875,7 +2909,8 @@ void VoxelInstancer::remove_floating_scene_instances(
 		SceneInstance instance = block.scene_instances[instance_index];
 		ERR_CONTINUE(instance.root == nullptr);
 		const Transform3D scene_transform = instance.root->get_transform();
-		const Vector3i voxel_pos(math::floor_to_int(scene_transform.origin + block_global_transform.origin));
+		// Scenes are already in terrain space
+		const Vector3i voxel_pos(math::floor_to_int(scene_transform.origin));
 
 		if (!p_voxel_box.contains(voxel_pos)) {
 			continue;
@@ -3098,7 +3133,7 @@ void VoxelInstancer::on_body_removed(
 			MMRemovalAction action = get_mm_removal_action(this, mm_item.ptr());
 			if (action.is_valid()) {
 				// TODO Optimize: This is very slow the first time, and there is overhead even after that.
-				const Transform3D ltrans = multimesh->get_instance_transform(instance_index);
+				const Transform3D ltrans = get_multimesh_instance_transform(block, **multimesh, instance_index);
 				const Transform3D trans(ltrans.basis, ltrans.origin + get_block_origin(block));
 				pending_actions.add(action, trans);
 			}
@@ -3110,8 +3145,8 @@ void VoxelInstancer::on_body_removed(
 		--visible_count;
 		// Swap-remove
 		// TODO Optimize: This is very slow the first time, and there is overhead even after that.
-		const Transform3D last_trans = multimesh->get_instance_transform(visible_count);
-		multimesh->set_instance_transform(instance_index, last_trans);
+		const Transform3D last_trans = get_multimesh_instance_transform(block, **multimesh, visible_count);
+		set_multimesh_instance_transform(block, **multimesh, instance_index, last_trans);
 		multimesh->set_visible_instance_count(visible_count);
 	}
 
@@ -3440,7 +3475,7 @@ Dictionary VoxelInstancer::debug_get_block_infos(const Vector3 world_position, c
 
 			for (unsigned int instance_index = 0; instance_index < count; ++instance_index) {
 				// TODO Optimize: This is very slow the first time, and there is overhead even after that.
-				const Transform3D instance_transform = mm->get_instance_transform(instance_index);
+				const Transform3D instance_transform = get_multimesh_instance_transform(*block, **mm, instance_index);
 				instances_array[instance_index] = instance_transform;
 			}
 		}

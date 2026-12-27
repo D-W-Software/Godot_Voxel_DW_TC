@@ -148,10 +148,7 @@ func _test_regenerate(terrain_type: String, mesh_block_size: int, lod_index: int
 	item.generator.density = OTHER_DENSITY
 	await _settle()
 
-	# Without a renderer, Godot does not store the transforms of multimeshes, so the instancer finds every instance at the
-	# origin of its block. That only matters if a part of a block is kept.
-	if edit == Edit.NONE or kind == Kind.SCENE or mesh_block_size == 16 or DisplayServer.get_name() != "headless":
-		_check_positions(expected, "after the layer is regenerated")
+	_check_positions(expected, "after the layer is regenerated")
 	if kind == Kind.SCENE:
 		for instance: Variant in kept:
 			_check(

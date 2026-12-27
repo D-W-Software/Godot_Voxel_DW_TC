@@ -317,6 +317,15 @@ jobs:
           grep -q -- "Instance regeneration test passed" instance_regeneration.log
           ! grep -E "^(SCRIPT )?ERROR" instance_regeneration.log
 
+      - name: Check instances removed in an area
+        shell: bash
+        run: |
+          # Fork addition: spheres and edits remove the right instances, also without a renderer (see FORK.md).
+          "$GODOT" --headless --path project -s res://tests/instance_area_removal.gd 2>&1 | tee instance_area_removal.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Instance area removal test passed" instance_area_removal.log
+          ! grep -E "^(SCRIPT )?ERROR" instance_area_removal.log
+
       - name: Check raycasts with huge distances
         shell: bash
         run: |

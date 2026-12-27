@@ -358,15 +358,26 @@ private:
 
 	void remove_floating_scene_instances(
 			Block &block,
-			const Transform3D &parent_transform,
 			const Box3i p_voxel_box,
 			const VoxelTool &voxel_tool,
-			const int block_size_po2,
 			const float sd_threshold,
 			const float sd_offset,
 			const bool bidirectional
 	);
 #endif
+
+	// Transforms of multimesh instances must be accessed with these, so it also works without a renderer
+	static Transform3D get_multimesh_instance_transform(
+			const Block &block,
+			const MultiMesh &multimesh,
+			const unsigned int instance_index
+	);
+	static void set_multimesh_instance_transform(
+			Block &block,
+			MultiMesh &multimesh,
+			const unsigned int instance_index,
+			const Transform3D &transform
+	);
 
 	static void get_instance_positions_local(
 			const Block &block,
@@ -423,6 +434,9 @@ private:
 		// Position in mesh block coordinate system
 		Vector3i grid_position;
 		zylann::godot::DirectMultiMeshInstance multimesh_instance;
+		// Copy of the transforms of the multimesh, only if Godot does not store them (without a renderer). Otherwise
+		// empty. Can have more than the visible instances.
+		StdVector<Transform3f> multimesh_transforms;
 		// For physics we use nodes because it's easier to manage.
 		// Such instances may be less numerous.
 		// If the item associated to this block has no collisions, this will be empty.
