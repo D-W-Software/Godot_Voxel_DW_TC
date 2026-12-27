@@ -6,6 +6,8 @@ namespace zylann::voxel::tests {
 void test_voxel_lod_terrain_older_mesh_result_is_ignored_octree();
 void test_voxel_lod_terrain_older_mesh_result_is_ignored_clipbox();
 void test_voxel_lod_terrain_older_mesh_result_is_ignored_while_loading_octree();
+void test_voxel_lod_terrain_split_while_editing_octree();
+void test_voxel_lod_terrain_join_while_editing_octree();
 void test_voxel_lod_terrain_older_mesh_result_queued_last_octree();
 void test_voxel_lod_terrain_older_mesh_result_queued_last_clipbox();
 void test_voxel_lod_terrain_older_mesh_result_does_not_validate_octree();
@@ -13,6 +15,7 @@ void test_voxel_lod_terrain_older_mesh_result_does_not_validate_clipbox();
 void test_voxel_lod_terrain_older_mesh_result_keeps_visuals_clipbox();
 void test_voxel_lod_terrain_edit_far_block_octree();
 void test_voxel_lod_terrain_edit_far_big_mesh_block_octree();
+void test_voxel_lod_terrain_edit_far_block_beside_split_block_octree();
 void test_voxel_lod_terrain_edit_far_block_while_parent_loads_octree();
 void test_voxel_lod_terrain_parent_shows_saved_edit_octree();
 

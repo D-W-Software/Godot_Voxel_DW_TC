@@ -1941,8 +1941,10 @@ void VoxelLodTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 		// The update task could be running at the same time, so we need to do this atomically.
 		// The state can become "up to date" only if no other unsent update was pending.
 		// Fork patch: nor if a newer request was sent. This result is still applied, otherwise a block that is edited
-		// all the time might never be updated.
-		if (ob.request_number == mesh_block_state.last_mesh_request) {
+		// all the time might never be updated. If the block is not active, any result is enough, otherwise such edits
+		// would prevent octrees from showing it. The newer result will still replace this one.
+		if (ob.request_number == mesh_block_state.last_mesh_request ||
+			!(mesh_block_state.visual_active || mesh_block_state.collision_active)) {
 			VoxelLodTerrainUpdateData::MeshState expected = VoxelLodTerrainUpdateData::MESH_UPDATE_SENT;
 			// TODO We need to separate visuals from collider
 			mesh_block_state.state.compare_exchange_strong(expected, VoxelLodTerrainUpdateData::MESH_UP_TO_DATE);
@@ -2757,7 +2759,9 @@ bool VoxelLodTerrain::is_area_meshed(const Box3i &box_in_voxels, unsigned int lo
 			return false;
 		}
 		const VoxelLodTerrainUpdateData::MeshBlockState &block = it->second;
-		return block.state == VoxelLodTerrainUpdateData::MESH_UP_TO_DATE;
+		// Fork patch: the state can also come from an older request, if the block was not active
+		return block.state == VoxelLodTerrainUpdateData::MESH_UP_TO_DATE &&
+				block.applied_mesh_request == block.last_mesh_request;
 	});
 }
 

@@ -130,6 +130,7 @@ struct Config {
 	VoxelLodTerrain::StreamingSystem streaming_system = VoxelLodTerrain::STREAMING_SYSTEM_LEGACY_OCTREE;
 	unsigned int lod_count = 1;
 	unsigned int mesh_block_size = 16;
+	float lod_distance = 48.f;
 	Vector3i size_in_voxels = Vector3i(16, 16, 16);
 	Vector3 viewer_position = Vector3(8, 8, 8);
 	Vector3i watched_origin;
@@ -155,7 +156,7 @@ public:
 		_terrain = memnew(VoxelLodTerrain);
 		_terrain->set_streaming_system(config.streaming_system);
 		_terrain->set_lod_count(config.lod_count);
-		_terrain->set_lod_distance(48);
+		_terrain->set_lod_distance(config.lod_distance);
 		_terrain->set_view_distance(VIEW_DISTANCE);
 		_terrain->set_mesh_block_size(config.mesh_block_size);
 		// So requests are sent before `process_terrain` returns
@@ -450,6 +451,80 @@ void test_voxel_lod_terrain_older_mesh_result_is_ignored_while_loading_octree() 
 	ZN_TEST_ASSERT(tester.get_shown_value(EDIT_POSITION) == 1);
 }
 
+// If edits go on, there is always a newer mesh request than the result that arrives. The octree must still split.
+void test_voxel_lod_terrain_split_while_editing_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const int edit_count = 3;
+	Config config;
+	config.lod_count = 2;
+	config.size_in_voxels = Vector3i(32, 32, 32);
+	config.paused_builds = edit_count + 1;
+	LodMeshingTester tester(*tree, config);
+	tester.wait_until([&]() { return tester.mesher->get_build_count() == 1; });
+	tester.wait_until_idle(1);
+	ZN_TEST_ASSERT(tester.is_block_active(EDIT_POSITION, 1));
+
+	for (int i = 1; i <= edit_count; ++i) {
+		tester.edit(EDIT_POSITION, i);
+		tester.wait_until([&]() { return tester.mesher->get_build_count() == static_cast<unsigned int>(i + 1); });
+		// The result from before this edit
+		tester.mesher->resume_one();
+		tester.wait_until_idle(1);
+		ZN_TEST_ASSERT(tester.is_block_active(EDIT_POSITION, 0));
+		ZN_TEST_ASSERT(tester.get_shown_value(EDIT_POSITION) == i - 1);
+		ZN_TEST_ASSERT(!tester.is_meshed(EDIT_POSITION, 0));
+	}
+
+	tester.mesher->resume_all();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.get_shown_value(EDIT_POSITION) == edit_count);
+	ZN_TEST_ASSERT(tester.is_meshed(EDIT_POSITION, 0));
+}
+
+// Same, but when children are replaced by their parent
+void test_voxel_lod_terrain_join_while_editing_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const int edit_count = 3;
+	Config config;
+	config.lod_count = 2;
+	config.size_in_voxels = FAR_BLOCKS_SIZE;
+	config.viewer_position = FAR_BLOCK_VISIBLE_POSITION;
+	config.watched_origin = Vector3i(96, 0, 0);
+	config.watched_lod_index = 1;
+	LodMeshingTester tester(*tree, config);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_block_active(FAR_EDIT_POSITION, 0));
+	const unsigned int build_count = tester.mesher->get_build_count();
+
+	// The parent will need a new mesh
+	tester.edit(FAR_EDIT_POSITION, 1);
+	tester.wait_until_idle();
+	tester.mesher->pause_next_builds(edit_count + 1);
+	tester.move_viewer(FAR_BLOCK_PARENT_POSITION);
+	tester.wait_until([&]() { return tester.mesher->get_build_count() == build_count + 1; });
+
+	for (int i = 1; i <= edit_count; ++i) {
+		tester.edit(FAR_EDIT_POSITION, i + 1);
+		tester.wait_until([&]() { return tester.mesher->get_build_count() == build_count + i + 1; });
+		// The result from before this edit
+		tester.mesher->resume_one();
+		tester.wait_until_idle(1);
+		ZN_TEST_ASSERT(tester.is_block_active(FAR_EDIT_POSITION, 1));
+		ZN_TEST_ASSERT(tester.get_shown_value(FAR_EDIT_POSITION) == i);
+	}
+
+	tester.mesher->resume_all();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.get_shown_value(FAR_EDIT_POSITION) == edit_count + 1);
+	ZN_TEST_ASSERT(tester.is_meshed(FAR_EDIT_POSITION, 1));
+}
+
 void test_voxel_lod_terrain_older_mesh_result_queued_last_octree() {
 	SceneTree *tree = get_scene_tree();
 	if (tree != nullptr) {
@@ -539,6 +614,33 @@ void test_voxel_lod_terrain_edit_far_big_mesh_block_octree() {
 	tester.edit(FAR_EDIT_POSITION, 1);
 	tester.wait_until_idle();
 	ZN_TEST_ASSERT(tester.get_shown_value(FAR_EDIT_POSITION) == 1);
+}
+
+// The parent is beyond its split distance, but can't be shown because another of its children stays split. It needs a
+// LOD distance shorter than mesh blocks.
+void test_voxel_lod_terrain_edit_far_block_beside_split_block_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const Vector3i edit_position(70, 70, 70);
+	Config config;
+	config.lod_count = 3;
+	config.mesh_block_size = 32;
+	config.lod_distance = 16.f;
+	config.size_in_voxels = Vector3i(128, 128, 128);
+	config.viewer_position = Vector3(30, 30, 30);
+	LodMeshingTester tester(*tree, config);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_block_active(edit_position, 1));
+
+	tester.move_viewer(Vector3(19, 19, 19));
+	tester.wait_until_idle();
+	tester.edit(edit_position, 1);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_block_active(EDIT_POSITION, 0));
+	ZN_TEST_ASSERT(tester.is_block_active(edit_position, 1));
+	ZN_TEST_ASSERT(tester.get_shown_value(edit_position) == 1);
 }
 
 void test_voxel_lod_terrain_edit_far_block_while_parent_loads_octree() {

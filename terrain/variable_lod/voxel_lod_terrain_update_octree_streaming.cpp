@@ -530,6 +530,18 @@ bool check_block_loaded_and_meshed(
 	return check_block_mesh_updated(state, data, *mesh_block, p_mesh_block_pos, lod_index, blocks_to_load, settings);
 }
 
+// Fork patch: octrees only replace children with their parent if none of them is split
+bool has_split_sibling(const VoxelLodTerrainUpdateData::Lod &lod, const Vector3i bpos) {
+	const Vector3i parent_bpos = bpos >> 1;
+	for (unsigned int i = 0; i < 8; ++i) {
+		const auto it = lod.mesh_map_state.map.find(LodOctree::get_child_position(parent_bpos, i));
+		if (it != lod.mesh_map_state.map.end() && !it->second.visual_active) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // Fork patch: active blocks whose update was cancelled must not keep an old mesh, for example without the last edits
 void process_cancelled_mesh_updates(
 		VoxelLodTerrainUpdateData::State &state,
@@ -557,7 +569,8 @@ void process_cancelled_mesh_updates(
 			}
 			if (LodOctree::is_below_split_distance(
 						bpos >> 1, lod_index + 1, viewer_pos / mesh_block_size, settings.lod_distance / mesh_block_size
-				)) {
+				) ||
+				has_split_sibling(lod, bpos)) {
 				// The block remains, so load missing voxels, then request the mesh
 				check_block_loaded_and_meshed(state, settings, data, bpos, lod_index, data_blocks_to_load);
 			} else {
