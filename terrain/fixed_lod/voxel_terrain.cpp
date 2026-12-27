@@ -2169,6 +2169,9 @@ void init_sparse_grid_priority_dependency(
 	// since they are used to provide neighbors when meshing
 	dep.drop_distance_squared =
 			math::squared(shared_viewers_data->highest_view_distance + 2.f * transformed_block_radius);
+
+	// Fork patch: corners of the area around a viewer can be further than that if the view distance is small
+	dep.include_current_distance(2.f * transformed_block_radius);
 }
 
 void request_block_load(
@@ -3130,12 +3133,12 @@ bool VoxelTerrain::has_data_block(Vector3i position) const {
 
 // Fork patch: returns `true` if the pending mesh request of the block can be used instead of sending a new one
 bool VoxelTerrain::try_merge_mesh_request(
-		VoxelMeshBlockVT &mesh_block,
+		const VoxelMeshBlockVT &mesh_block,
 		const Span<const std::shared_ptr<VoxelBuffer>> buffers,
 		const bool require_visual,
 		const bool collision_hint
 ) const {
-	VoxelMeshBlockVT::PendingMeshRequest &request = mesh_block.pending_mesh_request;
+	const VoxelMeshBlockVT::PendingMeshRequest &request = mesh_block.pending_mesh_request;
 	if (request.started == nullptr) {
 		return false;
 	}
@@ -3156,7 +3159,6 @@ bool VoxelTerrain::try_merge_mesh_request(
 	if (*request.started) {
 		return false;
 	}
-	request.has_merged_updates = true;
 	return true;
 }
 
@@ -3274,7 +3276,6 @@ void VoxelTerrain::process_meshing() {
 		request.number = request_number;
 		request.require_visual = require_visual;
 		request.collision_hint = collision_hint;
-		request.has_merged_updates = false;
 		request.meshing_dependency = _meshing_dependency.get();
 		request.buffers.clear();
 		for (unsigned int i = 0; i < blocks_count; ++i) {
@@ -3309,9 +3310,9 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 	}
 
 	// Fork patch
-	bool has_merged_updates = false;
+	bool is_last_request = false;
 	if (block->pending_mesh_request.started != nullptr && block->pending_mesh_request.number == ob.request_number) {
-		has_merged_updates = block->pending_mesh_request.has_merged_updates;
+		is_last_request = true;
 		block->pending_mesh_request = VoxelMeshBlockVT::PendingMeshRequest();
 	}
 
@@ -3323,11 +3324,11 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 
 	if (ob.type == VoxelEngine::BlockMeshOutput::TYPE_DROPPED) {
 		// That block is loaded, but its meshing request was dropped.
-		// TODO Not sure what to do in this case, the code sending update queries has to be tweaked
 		ZN_PRINT_VERBOSE("Received a block mesh drop while we were still expecting it");
 		++_stats.dropped_block_meshs;
-		// Fork patch: other updates relied on that request
-		if (has_merged_updates && _mesher.is_valid()) {
+		// Fork patch: request it again. It can't be dropped again unless viewers move further away. If there is a more
+		// recent request, it is enough.
+		if (is_last_request && _mesher.is_valid()) {
 			try_schedule_mesh_update(*block);
 		}
 		return;
