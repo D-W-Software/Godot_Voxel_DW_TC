@@ -999,6 +999,114 @@ void add_unloaded_saving_blocks(VoxelLodTerrainUpdateData::Lod &lod, Span<const 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+namespace {
+
+// Unloads voxels outside the bounds. Unsaved ones are added to `blocks_to_save`, unless it is null.
+void unload_data_blocks_outside_bounds(
+		VoxelLodTerrainUpdateData::State &state,
+		VoxelData &data,
+		const Box3i bounds_in_voxels,
+		StdVector<VoxelData::BlockToSave> *blocks_to_save
+) {
+	ZN_PROFILE_SCOPE();
+	const unsigned int lod_count = data.get_lod_count();
+	StdVector<Vector3i> positions;
+
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+		const Box3i bounds_in_blocks = bounds_in_voxels.downscaled(data.get_block_size() << lod_index);
+
+		{
+			// If they are still loading, their voxels will be ignored
+			MutexLock mlock(lod.loading_blocks_mutex);
+			for (auto it = lod.loading_blocks.begin(); it != lod.loading_blocks.end();) {
+				if (bounds_in_blocks.contains(it->first)) {
+					++it;
+				} else {
+					it = lod.loading_blocks.erase(it);
+				}
+			}
+		}
+
+		// Blocks can't be removed while iterating them
+		positions.clear();
+		data.for_each_block_at_lod_r(
+				[&positions, bounds_in_blocks](const Vector3i bpos, const VoxelDataBlock &block) {
+					if (!bounds_in_blocks.contains(bpos)) {
+						positions.push_back(bpos);
+					}
+				},
+				lod_index
+		);
+
+		const unsigned int to_save_index0 = blocks_to_save != nullptr ? blocks_to_save->size() : 0;
+		for (const Vector3i bpos : positions) {
+			data.unload_blocks(Box3i(bpos, Vector3i(1, 1, 1)), lod_index, blocks_to_save);
+		}
+		if (blocks_to_save != nullptr) {
+			add_unloaded_saving_blocks(lod, to_span(*blocks_to_save).sub(to_save_index0));
+		}
+	}
+}
+
+void unload_mesh_blocks_outside_bounds(
+		VoxelLodTerrainUpdateData::State &state,
+		const VoxelLodTerrainUpdateData::Settings &settings,
+		const Box3i bounds_in_voxels,
+		const unsigned int lod_count
+) {
+	ZN_PROFILE_SCOPE();
+
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+		const Box3i bounds_in_blocks = bounds_in_voxels.downscaled(1 << (settings.mesh_block_size_po2 + lod_index));
+
+		unordered_remove_if(
+				lod.mesh_blocks_pending_update,
+				[bounds_in_blocks](const VoxelLodTerrainUpdateData::MeshToUpdate &mtu) { //
+					return !bounds_in_blocks.contains(mtu.position);
+				}
+		);
+
+		RWLockWrite wlock(lod.mesh_map_state.map_lock);
+		for (auto it = lod.mesh_map_state.map.begin(); it != lod.mesh_map_state.map.end();) {
+			if (bounds_in_blocks.contains(it->first)) {
+				++it;
+			} else {
+				lod.mesh_blocks_to_unload.push_back(it->first);
+				it = lod.mesh_map_state.map.erase(it);
+			}
+		}
+	}
+}
+
+// Fork patch: blocks follow the bounds when they change. Blocks are found by iterating those that exist, because bounds
+// can be huge.
+void process_bounds_change(
+		VoxelLodTerrainUpdateData::State &state,
+		const VoxelLodTerrainUpdateData::Settings &settings,
+		VoxelData &data,
+		StdVector<VoxelData::BlockToSave> *blocks_to_save
+) {
+	const Box3i bounds_in_voxels = data.get_bounds();
+	if (bounds_in_voxels == state.last_bounds_in_voxels) {
+		return;
+	}
+	ZN_PROFILE_SCOPE();
+
+	if (settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
+		// Clipbox streaming does it by comparing boxes of viewers
+		if (data.is_streaming_enabled()) {
+			unload_data_blocks_outside_bounds(state, data, bounds_in_voxels, blocks_to_save);
+		}
+		unload_mesh_blocks_outside_bounds(state, settings, bounds_in_voxels, data.get_lod_count());
+	}
+
+	state.last_bounds_in_voxels = bounds_in_voxels;
+}
+
+} // namespace
+
 void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 	ZN_PROFILE_SCOPE();
 
@@ -1076,6 +1184,7 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 		// update would find that they didn't move, so it would not create mesh blocks around them.
 
 	} else if (settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
+		process_bounds_change(state, settings, data, data_blocks_to_save);
 		forget_dropped_loading_blocks(state, data, _shared_viewers_data, _volume_transform, settings);
 		process_octree_streaming(
 				state,
@@ -1088,6 +1197,7 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 				stream_enabled
 		);
 	} else {
+		process_bounds_change(state, settings, data, data_blocks_to_save);
 		process_clipbox_streaming(
 				state,
 				data,

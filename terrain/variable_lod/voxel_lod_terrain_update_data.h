@@ -367,6 +367,9 @@ struct VoxelLodTerrainUpdateData {
 		StdVector<Box3i> changed_generated_areas;
 		BinaryMutex changed_generated_areas_mutex;
 
+		// Fork patch: bounds of the terrain when the update task last processed blocks, to detect when they change
+		Box3i last_bounds_in_voxels;
+
 		// Fork patch: number of the last mesh request of the terrain, see `MeshBlockTask::request_number`. Never reset,
 		// so results of blocks that were removed and added again are older too.
 		uint64_t last_mesh_request = 0;

@@ -775,21 +775,41 @@ void test_bounds(SceneTree &tree, const TerrainType type, const Box3i bounds) {
 }
 
 // Blocks outside the new bounds are unloaded when bounds change around a viewer
-void test_bounds_change(SceneTree &tree, const TerrainType type, const unsigned int lod_count) {
+void test_bounds_change(
+		SceneTree &tree,
+		const TerrainType type,
+		const unsigned int lod_count,
+		const bool while_loading = false
+) {
 	const Box3i smaller_bounds(Vector3i(0, 4, -4), Vector3i(4, 8, 8));
 	const Box3i separate_bounds(Vector3i(-4, 4, -4), Vector3i(4, 8, 8));
 
 	const Vector3 viewer_position = get_center(BOUNDS_ABOVE_ORIGIN);
-	DroppedMeshTester tester(tree, type, BOUNDS_ABOVE_ORIGIN, BOUNDS_VIEW_DISTANCE, viewer_position, lod_count);
+	// Blocks load in threads if there is a stream
+	Ref<VoxelStreamMemory> stream;
+	if (while_loading) {
+		stream = Ref<VoxelStreamMemory>(memnew(VoxelStreamMemory));
+	}
+	DroppedMeshTester tester(tree, type, BOUNDS_ABOVE_ORIGIN, BOUNDS_VIEW_DISTANCE, viewer_position, lod_count, stream);
 	if (type != TERRAIN_FIXED_LOD) {
 		tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
 	}
-	tester.release_threads();
-	tester.wait_until_idle();
-	ZN_TEST_ASSERT(tester.are_only_bounds_loaded(lod_count));
+	if (while_loading) {
+		tester.process_terrain();
+		tester.process_terrain();
+		ZN_TEST_ASSERT(!DroppedMeshTester::is_idle());
+	} else {
+		tester.release_threads();
+		tester.wait_until_idle();
+		ZN_TEST_ASSERT(tester.are_only_bounds_loaded(lod_count));
+	}
 
 	for (const Box3i bounds : { smaller_bounds, separate_bounds, BOUNDS_ABOVE_ORIGIN }) {
 		tester.set_bounds(bounds);
+		if (while_loading) {
+			tester.process_terrain();
+			tester.run_tasks();
+		}
 		tester.wait_until_idle();
 		ZN_TEST_ASSERT(tester.are_only_bounds_loaded(lod_count));
 		for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
@@ -801,7 +821,18 @@ void test_bounds_change(SceneTree &tree, const TerrainType type, const unsigned 
 	tester.set_bounds(smaller_bounds);
 	tester.set_viewer_position(AWAY_POSITION);
 	tester.wait_until_idle();
-	ZN_TEST_ASSERT(tester.get_data().get_block_count() == 0);
+	if (type == TERRAIN_OCTREE) {
+		// Octrees don't unload voxels of the last LOD when viewers leave, but they are not needed outside the bounds
+		const unsigned int last_lod_index = lod_count - 1;
+		ZN_TEST_ASSERT(
+				tester.get_data().get_block_count() ==
+				tester.get_block_count_in_lods(lod_count) -
+						(last_lod_index == 0 ? 0 : tester.get_block_count_in_lods(last_lod_index))
+		);
+		ZN_TEST_ASSERT(!tester.is_meshed(last_lod_index));
+	} else {
+		ZN_TEST_ASSERT(tester.get_data().get_block_count() == 0);
+	}
 }
 
 // Bounds are rounded to blocks of the last LOD. This one is not a multiple of blocks of LOD 1.
@@ -1133,6 +1164,29 @@ void test_dropped_mesh_tasks_bounds_change_clipbox() {
 	SceneTree *tree = get_scene_tree();
 	if (tree != nullptr) {
 		test_bounds_change(*tree, TERRAIN_CLIPBOX, BOUNDS_LOD_COUNT);
+	}
+}
+
+void test_dropped_mesh_tasks_bounds_change_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_bounds_change(*tree, TERRAIN_OCTREE, 1);
+		test_bounds_change(*tree, TERRAIN_OCTREE, BOUNDS_LOD_COUNT);
+	}
+}
+
+void test_dropped_mesh_tasks_bounds_change_while_loading_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_bounds_change(*tree, TERRAIN_CLIPBOX, BOUNDS_LOD_COUNT, true);
+	}
+}
+
+void test_dropped_mesh_tasks_bounds_change_while_loading_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_bounds_change(*tree, TERRAIN_OCTREE, 1, true);
+		test_bounds_change(*tree, TERRAIN_OCTREE, BOUNDS_LOD_COUNT, true);
 	}
 }
 
