@@ -92,6 +92,12 @@ void test_dropped_mesh_tasks_saved_voxels_leave_clipbox();
 void test_dropped_mesh_tasks_saved_voxels_octree();
 void test_dropped_mesh_tasks_leave_after_drop_octree();
 void test_dropped_mesh_tasks_leave_after_updates_clipbox();
+void test_dropped_mesh_tasks_leave_while_applying_load_clipbox();
+void test_dropped_mesh_tasks_leave_while_applying_load_octree();
+void test_dropped_mesh_tasks_apply_load_while_leaving_clipbox();
+void test_dropped_mesh_tasks_join_while_applying_load_clipbox();
+void test_dropped_mesh_tasks_apply_load_while_joining_clipbox();
+void test_dropped_mesh_tasks_apply_load_while_requesting_octree();
 
 } // namespace zylann::voxel::tests
 

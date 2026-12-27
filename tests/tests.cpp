@@ -230,6 +230,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_dropped_mesh_tasks_saved_voxels_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_leave_after_drop_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_leave_after_updates_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_leave_while_applying_load_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_leave_while_applying_load_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_apply_load_while_leaving_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_join_while_applying_load_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_apply_load_while_joining_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_apply_load_while_requesting_octree);
 	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_is_ignored_octree);
 	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_is_ignored_clipbox);
 	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_is_ignored_while_loading_octree);
