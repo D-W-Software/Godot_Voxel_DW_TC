@@ -168,6 +168,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_dropped_mesh_tasks_bounds_change_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_grown_bounds_clipbox);
 	VOXEL_TEST(test_dropped_mesh_tasks_grown_bounds_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_grown_bounds_generated_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_grown_bounds_generated_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_grown_bounds_generated_full_load_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_grown_bounds_generated_full_load_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_shrunk_bounds_while_loading_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_shrunk_bounds_while_loading_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_bounds_change_full_load);
 	VOXEL_TEST(test_dropped_mesh_tasks_bounds_change_while_loading_clipbox);
 	VOXEL_TEST(test_dropped_mesh_tasks_bounds_change_while_loading_octree);
@@ -175,6 +181,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_dropped_mesh_tasks_mesh_block_size_change_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_mesh_block_size_change_while_loading_clipbox);
 	VOXEL_TEST(test_dropped_mesh_tasks_mesh_block_size_change_while_loading_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesh_block_size_change_two_viewers_clipbox);
 	VOXEL_TEST(test_dropped_mesh_tasks_mesh_block_size_change_while_meshing_clipbox);
 	VOXEL_TEST(test_dropped_mesh_tasks_mesh_block_size_change_while_meshing_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_unsaved_edits_outside_bounds_clipbox);

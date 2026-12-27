@@ -1089,7 +1089,8 @@ void unload_mesh_blocks_outside_bounds(
 }
 
 // Meshes at the edge of smaller bounds were made without the voxels around them. Updates them after these are loaded.
-void update_mesh_blocks_at_old_bounds(
+// Meshes that wait for voxels outside of the new bounds are checked again, because these voxels will not be loaded.
+void update_mesh_blocks_at_changed_bounds(
 		VoxelLodTerrainUpdateData::State &state,
 		const VoxelLodTerrainUpdateData::Settings &settings,
 		const VoxelData &data,
@@ -1099,6 +1100,8 @@ void update_mesh_blocks_at_old_bounds(
 	ZN_PROFILE_SCOPE();
 	const unsigned int lod_count = data.get_lod_count();
 	const int mesh_to_data_factor = (1 << settings.mesh_block_size_po2) / data.get_block_size();
+	const bool is_octree = settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE;
+	StdVector<VoxelLodTerrainUpdateData::BlockLocation> blocks_to_check;
 
 	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
 		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
@@ -1110,20 +1113,40 @@ void update_mesh_blocks_at_old_bounds(
 		for (auto it = lod.mesh_map_state.map.begin(); it != lod.mesh_map_state.map.end(); ++it) {
 			const Vector3i bpos = it->first;
 			const Box3i data_box(bpos * mesh_to_data_factor, Vector3iUtil::create(mesh_to_data_factor));
-			if (!new_bounds_in_blocks.contains(data_box) ||
-				old_bounds_in_blocks.contains(data_box.padded(1).clipped(new_bounds_in_blocks))) {
+			if (!new_bounds_in_blocks.contains(data_box)) {
 				continue;
 			}
-			if (settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
+			const Box3i padded_data_box = data_box.padded(1);
+			if (old_bounds_in_blocks.contains(padded_data_box.clipped(new_bounds_in_blocks))) {
+				// Octrees check it on every update. In full load mode, there is nothing to wait for.
+				if (!is_octree && data.is_streaming_enabled() &&
+					(it->second.state == VoxelLodTerrainUpdateData::MESH_NEVER_UPDATED ||
+					 it->second.state == VoxelLodTerrainUpdateData::MESH_NEED_UPDATE) &&
+					!new_bounds_in_blocks.contains(padded_data_box.clipped(old_bounds_in_blocks))) {
+					blocks_to_check.push_back(
+							VoxelLodTerrainUpdateData::BlockLocation{ data_box.position,
+																	  static_cast<uint8_t>(lod_index) }
+					);
+				}
+				continue;
+			}
+			if (is_octree && data.is_streaming_enabled()) {
 				// `process_mesh_blocks_missing_neighbors` will load the voxels
 				lod.mesh_blocks_missing_neighbors.insert(bpos);
 			} else {
-				// `send_mesh_requests` postpones it until voxels are loaded
+				// If voxels are streamed, `send_mesh_requests` postpones it until they are loaded
 				VoxelLodTerrainUpdateTask::schedule_mesh_update(
 						it->second, bpos, lod.mesh_blocks_pending_update, it->second.mesh_viewers.get() > 0
 				);
 			}
 		}
+	}
+
+	if (blocks_to_check.size() > 0) {
+		// As if one of their blocks of voxels was just loaded. `process_loaded_data_blocks_trigger_meshing` requests
+		// the meshes in this update if they have all voxels, otherwise they still wait for the last one.
+		MutexLock mlock(state.clipbox_streaming.loaded_data_blocks_mutex);
+		append_array(state.clipbox_streaming.loaded_data_blocks, blocks_to_check);
 	}
 }
 
@@ -1149,10 +1172,8 @@ void process_bounds_change(
 		unload_mesh_blocks_outside_bounds(state, settings, bounds_in_voxels, data.get_lod_count());
 	}
 
-	// In full load mode, meshes already have the voxels outside the bounds
-	if (data.is_streaming_enabled()) {
-		update_mesh_blocks_at_old_bounds(state, settings, data, state.last_bounds_in_voxels, bounds_in_voxels);
-	}
+	// Also in full load mode: meshes already have the saved voxels outside the bounds, but not the generated ones
+	update_mesh_blocks_at_changed_bounds(state, settings, data, state.last_bounds_in_voxels, bounds_in_voxels);
 
 	state.last_bounds_in_voxels = bounds_in_voxels;
 }

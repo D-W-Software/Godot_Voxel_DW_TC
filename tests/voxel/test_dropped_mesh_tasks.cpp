@@ -37,11 +37,14 @@ const int BLOCK_SIZE = 16;
 const Vector3 NEAR_POSITION(15, 15, 15);
 const Vector3 AWAY_POSITION(10000, 8, 8);
 
-// Makes nothing. Counts generated blocks.
+// Makes nothing, unless a value is set. Counts generated blocks.
 class CountingGenerator : public VoxelGenerator {
 public:
 	Result generate_block(VoxelQueryData input) override {
 		++count;
+		if (value != 0) {
+			input.voxel_buffer.fill(value, VoxelBuffer::CHANNEL_TYPE);
+		}
 		return Result();
 	}
 
@@ -50,10 +53,12 @@ public:
 	}
 
 	std::atomic_uint32_t count = { 0 };
+	std::atomic_uint32_t value = { 0 };
 };
 
 // Makes a triangle if the voxel in the middle or the voxel next to the middle of the +X side is not 0, otherwise an
-// empty mesh. Counts meshes.
+// empty mesh. Can also make it only if the +X side is a surface, where the voxel in the middle is not 0 but the one
+// next to the side is. Counts meshes.
 class CountingMesher : public VoxelMesher {
 public:
 	CountingMesher() {
@@ -64,8 +69,10 @@ public:
 		++count;
 		const Vector3i center = input.voxels.get_size() / 2;
 		const Vector3i neighbor(input.voxels.get_size().x - 1, center.y, center.z);
-		if (input.voxels.get_voxel(center, VoxelBuffer::CHANNEL_TYPE) != 0 ||
-			(check_neighbor && input.voxels.get_voxel(neighbor, VoxelBuffer::CHANNEL_TYPE) != 0)) {
+		const bool is_center_filled = input.voxels.get_voxel(center, VoxelBuffer::CHANNEL_TYPE) != 0;
+		const bool is_neighbor_filled = input.voxels.get_voxel(neighbor, VoxelBuffer::CHANNEL_TYPE) != 0;
+		if (only_surfaces ? (is_center_filled && !is_neighbor_filled)
+						  : (is_center_filled || (check_neighbor && is_neighbor_filled))) {
 			PackedVector3Array vertices;
 			vertices.push_back(Vector3(0, 0, 0));
 			vertices.push_back(Vector3(1, 0, 0));
@@ -88,6 +95,7 @@ public:
 
 	std::atomic_uint32_t count = { 0 };
 	std::atomic_bool check_neighbor = { false };
+	std::atomic_bool only_surfaces = { false };
 };
 
 // Supports the cases that matter when all blocks are loaded while some are not saved
@@ -191,6 +199,9 @@ public:
 		release_threads();
 		wait_until_idle();
 		VoxelEngine::get_singleton().remove_viewer(_viewer_id);
+		if (_has_second_viewer) {
+			remove_second_viewer();
+		}
 		_terrain->get_parent()->remove_child(_terrain);
 		memdelete(_terrain);
 	}
@@ -206,6 +217,34 @@ public:
 
 	void set_viewer_position(const Vector3 position) {
 		VoxelEngine::get_singleton().set_viewer_position(_viewer_id, position);
+	}
+
+	// Without meshes, the viewer still loads voxels
+	void set_viewer_requires_meshes(const bool enabled) {
+		VoxelEngine &engine = VoxelEngine::get_singleton();
+		engine.set_viewer_requires_visuals(_viewer_id, enabled);
+		engine.set_viewer_requires_collisions(_viewer_id, enabled);
+	}
+
+	void add_second_viewer(const Vector3 position, const unsigned int view_distance) {
+		ZN_TEST_ASSERT(!_has_second_viewer);
+		VoxelEngine &engine = VoxelEngine::get_singleton();
+		_second_viewer_id = engine.add_viewer();
+		_has_second_viewer = true;
+		engine.set_viewer_distances(_second_viewer_id, VoxelEngine::Viewer::Distances{ view_distance, view_distance });
+		engine.set_viewer_requires_visuals(_second_viewer_id, true);
+		engine.set_viewer_position(_second_viewer_id, position);
+	}
+
+	void set_second_viewer_position(const Vector3 position) {
+		ZN_TEST_ASSERT(_has_second_viewer);
+		VoxelEngine::get_singleton().set_viewer_position(_second_viewer_id, position);
+	}
+
+	void remove_second_viewer() {
+		ZN_TEST_ASSERT(_has_second_viewer);
+		VoxelEngine::get_singleton().remove_viewer(_second_viewer_id);
+		_has_second_viewer = false;
 	}
 
 	void remesh_all_blocks() {
@@ -422,6 +461,8 @@ private:
 	VoxelLodTerrain *_lod_terrain = nullptr;
 	Box3i _bounds_in_blocks;
 	ViewerID _viewer_id;
+	ViewerID _second_viewer_id;
+	bool _has_second_viewer = false;
 	std::shared_ptr<BlockerTask::State> _blocker;
 };
 
@@ -961,6 +1002,140 @@ void test_grown_bounds(SceneTree &tree, const TerrainType type) {
 	}
 }
 
+// Bounds grow, then shrink again before the voxels of the new blocks are loaded. Meshes that waited for voxels outside
+// the last bounds must not wait anymore.
+void test_shrunk_bounds_while_loading(
+		SceneTree &tree,
+		const TerrainType type,
+		const unsigned int lod_count,
+		const int last_size_x,
+		// If false, only the voxels inside the first bounds are loaded when bounds grow
+		const bool had_meshes
+) {
+	const Box3i small_bounds(Vector3i(), Vector3i(2, 4, 4));
+	const Box3i last_bounds(Vector3i(), Vector3i(last_size_x, 4, 4));
+
+	Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+	// All voxels of LOD 0 outside the first bounds
+	Box3i(Vector3i(2, 0, 0), Vector3i(2, 4, 4)).for_each_cell([&stream](const Vector3i position) {
+		save_filled_block(**stream, position, 1);
+	});
+
+	const Vector3 viewer_position = get_center(BOUNDS_IN_BLOCKS);
+	DroppedMeshTester tester(tree, type, small_bounds, BOUNDS_VIEW_DISTANCE, viewer_position, lod_count, stream);
+	tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+	tester.mesher->check_neighbor = true;
+	tester.set_viewer_requires_meshes(had_meshes);
+	tester.release_threads();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.are_only_bounds_loaded(lod_count));
+	ZN_TEST_ASSERT(tester.is_meshed(0) == had_meshes);
+	const unsigned int old_mesh_count = tester.mesher->count;
+
+	tester.block_threads();
+	tester.set_viewer_requires_meshes(true);
+	tester.set_bounds(BOUNDS_IN_BLOCKS);
+	tester.process_terrain();
+	tester.process_terrain();
+	ZN_TEST_ASSERT(!DroppedMeshTester::is_idle());
+
+	// While its mesh waits
+	const Vector3i edited_block(1, 1, 1);
+	tester.edit_voxel(edited_block * BLOCK_SIZE + Vector3iUtil::create(BLOCK_SIZE / 2), 1);
+	tester.process_terrain();
+
+	tester.set_bounds(last_bounds);
+	tester.process_terrain();
+	tester.run_tasks();
+	tester.wait_until_idle();
+
+	ZN_TEST_ASSERT(tester.are_only_bounds_loaded(lod_count));
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		// Octrees update hidden blocks when they are shown
+		if (type == TERRAIN_CLIPBOX || lod_index == 0) {
+			ZN_TEST_ASSERT(tester.is_meshed(lod_index));
+		}
+	}
+
+	const StdVector<Vector3i> visible_blocks = tester.get_visible_blocks(0);
+	if (last_size_x == 2) {
+		ZN_TEST_ASSERT(visible_blocks.size() == 1);
+		ZN_TEST_ASSERT(contains(visible_blocks, edited_block));
+	} else {
+		// Blocks inside the last bounds were still loading, so meshes had to wait for them
+		const Box3i expected(Vector3i(1, 0, 0), Vector3i(last_size_x - 1, 4, 4));
+		ZN_TEST_ASSERT(visible_blocks.size() == Vector3iUtil::get_volume_u64(expected.size));
+		for (const Vector3i position : visible_blocks) {
+			ZN_TEST_ASSERT(expected.contains(position));
+		}
+	}
+
+	if (type == TERRAIN_CLIPBOX) {
+		// Each block once, except those that already had a mesh and are not at the old edge
+		unsigned int expected_count = 0;
+		for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+			const Vector3i size = last_bounds.size / (1 << lod_index);
+			const int kept_size_x = had_meshes ? (2 >> lod_index) - 1 : 0;
+			expected_count += (size.x - kept_size_x) * size.y * size.z;
+		}
+		ZN_TEST_ASSERT(tester.mesher->count == old_mesh_count + expected_count);
+	}
+}
+
+void test_shrunk_bounds_while_loading(SceneTree &tree, const TerrainType type) {
+	for (const bool had_meshes : { true, false }) {
+		if (type == TERRAIN_OCTREE && !had_meshes) {
+			// Octrees make meshes for all viewers
+			continue;
+		}
+		test_shrunk_bounds_while_loading(tree, type, 1, 2, had_meshes);
+		test_shrunk_bounds_while_loading(tree, type, 1, 3, had_meshes);
+		test_shrunk_bounds_while_loading(tree, type, 2, 2, had_meshes);
+	}
+}
+
+// Meshes at the old edge had a surface there, because nothing is generated outside the bounds
+void test_grown_bounds_generated(
+		SceneTree &tree,
+		const TerrainType type,
+		const unsigned int lod_count,
+		const bool full_load
+) {
+	const Box3i small_bounds(Vector3i(), Vector3i(2, 4, 4));
+	// Nothing is saved
+	Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+	const Vector3 viewer_position = get_center(BOUNDS_IN_BLOCKS);
+	DroppedMeshTester tester(tree, type, small_bounds, BOUNDS_VIEW_DISTANCE, viewer_position, lod_count, stream);
+	tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+	tester.generator->value = 1;
+	tester.mesher->only_surfaces = true;
+	tester.set_full_load_mode_enabled(full_load);
+	tester.run_tasks();
+	tester.wait_until_idle();
+
+	const auto check_lod = [&tester](const unsigned int lod_index) {
+		const Vector3i size = tester.get_bounds_in_blocks().size / (1 << lod_index);
+		ZN_TEST_ASSERT(tester.is_meshed(lod_index));
+		const StdVector<Vector3i> visible_blocks = tester.get_visible_blocks(lod_index);
+		ZN_TEST_ASSERT(visible_blocks.size() == static_cast<unsigned int>(size.y * size.z));
+		for (const Vector3i position : visible_blocks) {
+			ZN_TEST_ASSERT(position.x == size.x - 1);
+		}
+	};
+
+	check_lod(0);
+	tester.set_bounds(BOUNDS_IN_BLOCKS);
+	tester.wait_until_idle();
+	check_lod(0);
+
+	if (lod_count == 2) {
+		// Hidden blocks can be updated when they are shown
+		tester.set_viewer_position(PARENT_LOD_POSITION);
+		tester.wait_until_idle();
+		check_lod(1);
+	}
+}
+
 // Bounds are rounded to blocks of the last LOD. This one is not a multiple of blocks of LOD 1.
 const Box3i BOUNDS_FOR_ONE_LOD(Vector3i(2, 0, -3), Vector3i(3, 3, 3));
 const Box3i BOUNDS_FOR_TWO_LODS(Vector3i(2, 0, -4), Vector3i(4, 4, 4));
@@ -1065,6 +1240,44 @@ void test_mesh_block_size_change(SceneTree &tree, const TerrainType type, const 
 		}
 		tester.set_mesh_block_size(mesh_block_size);
 	}
+}
+
+// Viewers must not be counted twice, or forgotten, if one of them leaves when the size of mesh blocks changes
+void test_mesh_block_size_change_two_viewers(SceneTree &tree, const bool remove_viewer, const bool while_loading) {
+	const unsigned int lod_count = 2;
+	Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+	const Vector3 viewer_position = get_center(BOUNDS_IN_BLOCKS);
+	DroppedMeshTester tester(
+			tree, TERRAIN_CLIPBOX, BOUNDS_IN_BLOCKS, BOUNDS_VIEW_DISTANCE, viewer_position, lod_count, stream
+	);
+	tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+	tester.add_second_viewer(viewer_position, BOUNDS_VIEW_DISTANCE);
+	if (while_loading) {
+		tester.process_terrain();
+		tester.process_terrain();
+		ZN_TEST_ASSERT(!DroppedMeshTester::is_idle());
+	} else {
+		tester.release_threads();
+		tester.wait_until_idle();
+		check_loaded_and_meshed(tester, lod_count);
+	}
+
+	tester.set_mesh_block_size(32);
+	if (remove_viewer) {
+		tester.remove_second_viewer();
+	} else {
+		tester.set_second_viewer_position(viewer_position + AWAY_POSITION);
+	}
+	tester.process_terrain();
+	tester.run_tasks();
+	tester.wait_until_idle();
+	// The first viewer still needs everything
+	check_loaded_and_meshed(tester, lod_count);
+
+	tester.set_viewer_position(viewer_position + AWAY_POSITION);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.get_data().get_block_count() == 0);
+	ZN_TEST_ASSERT(!tester.is_meshed(lod_count - 1));
 }
 
 // Meshes that were requested before the size of mesh blocks changed have the wrong size, so they must not be shown
@@ -1335,6 +1548,52 @@ void test_dropped_mesh_tasks_grown_bounds_octree() {
 	}
 }
 
+void test_dropped_mesh_tasks_grown_bounds_generated_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_grown_bounds_generated(*tree, TERRAIN_CLIPBOX, 1, false);
+		test_grown_bounds_generated(*tree, TERRAIN_CLIPBOX, 2, false);
+	}
+}
+
+void test_dropped_mesh_tasks_grown_bounds_generated_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_grown_bounds_generated(*tree, TERRAIN_OCTREE, 1, false);
+		test_grown_bounds_generated(*tree, TERRAIN_OCTREE, 2, false);
+	}
+}
+
+void test_dropped_mesh_tasks_grown_bounds_generated_full_load_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_grown_bounds_generated(*tree, TERRAIN_CLIPBOX, 1, true);
+		test_grown_bounds_generated(*tree, TERRAIN_CLIPBOX, 2, true);
+	}
+}
+
+void test_dropped_mesh_tasks_grown_bounds_generated_full_load_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_grown_bounds_generated(*tree, TERRAIN_OCTREE, 1, true);
+		test_grown_bounds_generated(*tree, TERRAIN_OCTREE, 2, true);
+	}
+}
+
+void test_dropped_mesh_tasks_shrunk_bounds_while_loading_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_shrunk_bounds_while_loading(*tree, TERRAIN_CLIPBOX);
+	}
+}
+
+void test_dropped_mesh_tasks_shrunk_bounds_while_loading_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_shrunk_bounds_while_loading(*tree, TERRAIN_OCTREE);
+	}
+}
+
 // In full load mode, voxels outside the bounds remain loaded, but have no mesh
 void test_dropped_mesh_tasks_bounds_change_full_load() {
 	SceneTree *tree = get_scene_tree();
@@ -1404,6 +1663,16 @@ void test_dropped_mesh_tasks_mesh_block_size_change_while_loading_octree() {
 	SceneTree *tree = get_scene_tree();
 	if (tree != nullptr) {
 		test_mesh_block_size_change(*tree, TERRAIN_OCTREE, true);
+	}
+}
+
+void test_dropped_mesh_tasks_mesh_block_size_change_two_viewers_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		for (const bool while_loading : { false, true }) {
+			test_mesh_block_size_change_two_viewers(*tree, true, while_loading);
+			test_mesh_block_size_change_two_viewers(*tree, false, while_loading);
+		}
 	}
 }
 
