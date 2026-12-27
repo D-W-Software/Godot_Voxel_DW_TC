@@ -41,14 +41,6 @@ Box3i get_octree_region_box(
 	return Box3i::from_center_extents(viewer_octree_pos, Vector3iUtil::create(octree_region_extent));
 }
 
-// Gets how far from the viewer voxels of LODs below the last one remain loaded, in blocks of voxels
-int get_data_block_region_extent(const VoxelLodTerrainUpdateData::Settings &settings, const int data_block_size) {
-	const int factor = (1 << settings.mesh_block_size_po2) / data_block_size;
-	// Fork patch: with mesh blocks bigger than blocks of voxels, octrees load voxels one block further. They would
-	// never be unloaded if they were outside.
-	return VoxelEngine::get_octree_lod_block_region_extent(settings.lod_distance, data_block_size) + factor - 1;
-}
-
 // Fork patch: gets the box in which voxels of the last LOD remain loaded, in blocks of voxels. It can reach out of the
 // bounds.
 Box3i get_last_lod_data_box(
@@ -70,7 +62,9 @@ Box3i get_last_lod_data_box(
 		const Vector3i viewer_block_pos = VoxelDataMap::voxel_to_block_b(
 				get_viewer_position_in_voxels(viewer_pos), data.get_block_size_po2() + lod_count - 2
 		);
-		const int extent = get_data_block_region_extent(settings, data_block_size);
+		// Bigger mesh blocks need voxels further, see `process_unload_data_blocks_sliding_box`
+		const int extent =
+				VoxelEngine::get_octree_lod_block_region_extent(settings.lod_distance, data_block_size) + factor - 1;
 		box.merge_with(Box3i::from_center_extents(viewer_block_pos, Vector3iUtil::create(extent)).downscaled(2));
 	}
 	return box;
@@ -123,8 +117,9 @@ void process_unload_data_blocks_sliding_box(
 	// This should be the same distance relatively to each LOD
 	const int data_block_size = data.get_block_size();
 	const int data_block_size_po2 = data.get_block_size_po2();
-	const int data_block_region_extent =
-			p_viewer_pos_valid ? get_data_block_region_extent(settings, data_block_size) : 0; // No viewer
+	const int data_block_region_extent = p_viewer_pos_valid
+			? VoxelEngine::get_octree_lod_block_region_extent(settings.lod_distance, data_block_size)
+			: 0; // No viewer
 	const Box3i bounds_in_voxels = data.get_bounds();
 
 	const int mesh_block_size = 1 << settings.mesh_block_size_po2;
@@ -185,6 +180,20 @@ void process_unload_data_blocks_sliding_box(
 			ZN_PROFILE_SCOPE_NAMED("Unload data");
 
 			unload_data_blocks_out_of_box(lod, data, lod_index, prev_box, new_box, blocks_to_save);
+
+			// Fork patch: with mesh blocks bigger than blocks of voxels, octrees can load voxels one block further than
+			// this box. These would never be unloaded.
+			const int margin = mesh_block_size / data_block_size - 1;
+			if (margin > 0) {
+				unload_data_blocks_out_of_box(
+						lod,
+						data,
+						lod_index,
+						prev_box.padded(margin),
+						p_viewer_pos_valid ? new_box.padded(margin) : Box3i(),
+						blocks_to_save
+				);
+			}
 		}
 
 		{
