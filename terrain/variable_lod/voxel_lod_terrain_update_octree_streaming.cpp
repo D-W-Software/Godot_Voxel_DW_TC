@@ -678,25 +678,28 @@ void process_mesh_blocks_missing_neighbors(
 			}
 			VoxelLodTerrainUpdateData::MeshBlockState &mesh_block = mesh_block_it->second;
 
-			if (mesh_block.visual_active || mesh_block.collision_active) {
-				if (!will_block_remain(lod, settings, bpos, lod_index, lod_count, viewer_pos)) {
-					// The parent will replace it. Octrees might not have noticed yet
-					state.octree_streaming.force_update_octrees_next_update = true;
-					++it;
-					continue;
-				}
-				if (!check_data_blocks_loaded(
-							lod,
-							data,
-							get_data_blocks_of_mesh_block(settings, data, bpos, lod_index, true),
-							lod_index,
-							data_blocks_to_load
-					)) {
-					++it;
-					continue;
-				}
+			if (!(mesh_block.visual_active || mesh_block.collision_active)) {
+				// Update it when it is shown again. Its state must not change here: it could be meshed on every update
+				// and never be shown, if octrees don't load the missing voxels.
+				++it;
+				continue;
 			}
-			// If it is not active, octrees will request the update when they need it
+			if (!will_block_remain(lod, settings, bpos, lod_index, lod_count, viewer_pos)) {
+				// The parent will replace it. Octrees might not have noticed yet
+				state.octree_streaming.force_update_octrees_next_update = true;
+				++it;
+				continue;
+			}
+			if (!check_data_blocks_loaded(
+						lod,
+						data,
+						get_data_blocks_of_mesh_block(settings, data, bpos, lod_index, true),
+						lod_index,
+						data_blocks_to_load
+				)) {
+				++it;
+				continue;
+			}
 			VoxelLodTerrainUpdateTask::schedule_mesh_update(mesh_block, bpos, lod.mesh_blocks_pending_update, true);
 			it = lod.mesh_blocks_missing_neighbors.erase(it);
 		}

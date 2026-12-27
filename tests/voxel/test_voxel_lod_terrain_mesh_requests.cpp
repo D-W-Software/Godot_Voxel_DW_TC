@@ -155,6 +155,7 @@ struct Config {
 	unsigned int mesh_block_size = 16;
 	float lod_distance = 48.f;
 	Vector3i size_in_voxels = Vector3i(16, 16, 16);
+	Vector3i bounds_origin;
 	Vector3 viewer_position = Vector3(8, 8, 8);
 	Vector3i watched_origin;
 	unsigned int watched_lod_index = 0;
@@ -186,7 +187,7 @@ public:
 		_terrain->set_mesh_block_size(config.mesh_block_size);
 		// So requests are sent before `process_terrain` returns
 		_terrain->set_threaded_update_enabled(false);
-		_terrain->set_voxel_bounds(Box3i(Vector3i(), config.size_in_voxels));
+		_terrain->set_voxel_bounds(Box3i(config.bounds_origin, config.size_in_voxels));
 		Ref<VoxelStream> stream = config.stream;
 		if (stream.is_null()) {
 			stream = Ref<VoxelStream>(memnew(VoxelStreamMemory));
@@ -797,6 +798,28 @@ void test_voxel_lod_terrain_hide_block_beside_unloaded_block_octree() {
 	if (tree != nullptr) {
 		test_edit_beside_unloaded_block(*tree, false, true);
 	}
+}
+
+// Hidden blocks must not be meshed again and again, even if octrees and mesh requests disagree about which voxels
+// around them exist
+void test_voxel_lod_terrain_bounds_away_from_origin_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const Vector3i origin(512, 0, 0);
+	Config config;
+	config.lod_count = 2;
+	config.size_in_voxels = Vector3i(64, 64, 64);
+	config.bounds_origin = origin;
+	config.viewer_position = Vector3(origin) + Vector3(8, 8, 8);
+	LodMeshingTester tester(*tree, config);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.is_block_active(origin + EDIT_POSITION, 0));
+
+	tester.edit(origin + EDIT_POSITION, 1);
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.get_shown_value(origin + EDIT_POSITION) == 1);
 }
 
 // With mesh blocks bigger than data blocks, meshes are unloaded further than voxels

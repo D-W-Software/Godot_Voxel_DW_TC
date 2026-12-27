@@ -20,6 +20,7 @@ void test_voxel_lod_terrain_edit_far_block_while_parent_loads_octree();
 void test_voxel_lod_terrain_edit_beside_unloaded_block_octree();
 void test_voxel_lod_terrain_edit_far_block_beside_unloaded_block_octree();
 void test_voxel_lod_terrain_hide_block_beside_unloaded_block_octree();
+void test_voxel_lod_terrain_bounds_away_from_origin_octree();
 void test_voxel_lod_terrain_parent_shows_saved_edit_octree();
 
 } // namespace zylann::voxel::tests
