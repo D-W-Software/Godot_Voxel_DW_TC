@@ -90,6 +90,8 @@ public:
 	}
 
 	// Blocks and wait for all tasks to finish (assuming no more are getting added!)
+	// Fork: threads that failed to start are reported and not waited for. If there is no thread to run the remaining
+	// tasks, an error is reported and they stay in the queue.
 	void wait_for_all_tasks();
 
 	State get_thread_debug_state(uint32_t i) const;
@@ -115,9 +117,13 @@ private:
 		State debug_state = STATE_STOPPED;
 		StdString name;
 		std::atomic<const char *> debug_running_task_name = { nullptr };
+		std::atomic_bool start_failure_reported = { false };
 
 		void wait_to_finish_and_reset() {
-			thread.wait_to_finish();
+			if (thread.is_started()) {
+				thread.wait_to_finish();
+			}
+			start_failure_reported = false;
 			pool = nullptr;
 			index = 0;
 			stop = false;
@@ -132,6 +138,7 @@ private:
 
 	void create_thread(ThreadData &d, uint32_t i);
 	void destroy_all_threads();
+	static bool check_start_failure(ThreadData &d);
 
 #ifdef ZN_THREADED_TASK_RUNNER_CHECK_DUPLICATE_TASKS
 	void debug_add_owned_task(IThreadedTask *task);
