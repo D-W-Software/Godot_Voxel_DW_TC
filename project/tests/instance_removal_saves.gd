@@ -5,19 +5,20 @@ extends SceneTree
 ##   godot --headless --path project -s res://tests/instance_removal_saves.gd
 
 enum Kind { BODY, SCENE }
+## Where instances are, in the block that spawns them
+enum Place { INSIDE, ACROSS_MIDDLE, OUTSIDE }
 
 const ITEM_ID := 1
 const LOD_COUNT := 2
 const DENSITY := 0.03
 const HALF_SIDE := 64
 const GROUND_HEIGHT := 8.5
-## Moves instances out of the block that spawns them, when the ground is right below its top
-const OFFSET_OUT_OF_BLOCK := 2.0
+## Moves instances across the middle or out of the block that spawns them, when the ground is right below
+const OFFSET_ALONG_NORMAL := 2.0
 ## The instances nearest to these are removed. They are in different blocks, also when positions are not scaled by the LOD.
 const TARGETS: Array[Vector2] = [Vector2(40, 8), Vector2(-40, -8), Vector2(8, -56), Vector2(-8, 40)]
 ## Saved positions are slightly rounded
 const TOLERANCE := 0.02
-const DATABASE_PATH := "user://instance_removal_saves.sqlite"
 const TIMEOUT_FRAMES := 3000
 ## More than the terrain needs to go through all its steps (loading, meshing, spawning...) when no task is slow
 const SETTLE_FRAMES := 10
@@ -53,6 +54,9 @@ var _errors := ErrorCounter.new()
 var _failed := false
 var _case_number := 0
 var _case := ""
+## Own folder, so that tests which run at the same time do not share the file
+var _directory: DirAccess
+var _database_path := ""
 var _terrain: VoxelNode
 var _viewer: VoxelViewer
 var _instancer: VoxelInstancer
@@ -60,6 +64,8 @@ var _instancer: VoxelInstancer
 
 func _initialize() -> void:
 	OS.add_logger(_errors)
+	_directory = DirAccess.create_temp("instance_removal_saves")
+	_database_path = _directory.get_current_dir().path_join("instances.sqlite")
 	_run.call_deferred()
 
 
@@ -74,13 +80,16 @@ func _process(_delta: float) -> bool:
 func _run() -> void:
 	for mesh_block_size: int in [16, 32]:
 		for kind: Kind in [Kind.BODY, Kind.SCENE]:
-			for out_of_block: bool in [false, true]:
-				await _test("fixed", mesh_block_size, 0, kind, out_of_block)
+			for place: Place in [Place.INSIDE, Place.ACROSS_MIDDLE, Place.OUTSIDE]:
+				if place == Place.ACROSS_MIDDLE and mesh_block_size == 16:
+					# Such a block is not saved in several parts
+					continue
+				await _test("fixed", mesh_block_size, 0, kind, place)
 				for lod_index in LOD_COUNT:
 					for terrain_type: String in ["octree", "clipbox"]:
-						await _test(terrain_type, mesh_block_size, lod_index, kind, out_of_block)
+						await _test(terrain_type, mesh_block_size, lod_index, kind, place)
 	# Bodies are used again for other instances
-	await _test("fixed", 32, 0, Kind.BODY, false, true)
+	await _test("fixed", 32, 0, Kind.BODY, Place.INSIDE, true)
 	print("Instance removal saves test ", "FAILED" if _failed else "passed")
 	quit(1 if _failed else 0)
 
@@ -92,7 +101,7 @@ func _check(ok: bool, what: String) -> void:
 
 
 func _test(
-	terrain_type: String, mesh_block_size: int, lod_index: int, kind: Kind, out_of_block: bool, regenerate := false
+	terrain_type: String, mesh_block_size: int, lod_index: int, kind: Kind, place: Place, regenerate := false
 ) -> void:
 	_case_number += 1
 	var only := OS.get_cmdline_user_args()
@@ -100,12 +109,17 @@ func _test(
 		return
 	_case = "case %d (%s, mesh blocks of %d, LOD %d, %s%s%s)" % [
 		_case_number, terrain_type, mesh_block_size, lod_index, "bodies" if kind == Kind.BODY else "scenes",
-		", out of their block" if out_of_block else "", ", regenerated" if regenerate else ""
+		["", ", across the middle", ", out of their block"][place], ", regenerated" if regenerate else ""
 	]
 	print(_case)
 
 	var block_size := mesh_block_size << lod_index
-	var offset := OFFSET_OUT_OF_BLOCK if out_of_block else 0.0
+	var offset := 0.0 if place == Place.INSIDE else OFFSET_ALONG_NORMAL
+	var ground_height := GROUND_HEIGHT
+	if place == Place.ACROSS_MIDDLE:
+		ground_height = block_size / 2.0 - 1.0
+	elif place == Place.OUTSIDE:
+		ground_height = block_size - 1.0
 	var item := _create_item(kind)
 	item.persistent = true
 	item.lod_index = lod_index
@@ -114,7 +128,7 @@ func _test(
 	item.generator.offset_along_normal = offset
 	# Not on the sides of the terrain
 	item.generator.max_slope_degrees = 45.0
-	_create_terrain(terrain_type, mesh_block_size, block_size - 1.0 if out_of_block else GROUND_HEIGHT, item)
+	_create_terrain(terrain_type, mesh_block_size, ground_height, item)
 	await _settle()
 	if regenerate:
 		item.generator.density = DENSITY * 2.0
@@ -163,7 +177,7 @@ func _test(
 	_viewer.queue_free()
 	_terrain.queue_free()
 	await process_frame
-	DirAccess.remove_absolute(DATABASE_PATH)
+	DirAccess.remove_absolute(_database_path)
 
 
 func _create_item(kind: Kind) -> VoxelInstanceLibraryItem:
@@ -185,14 +199,14 @@ func _create_item(kind: Kind) -> VoxelInstanceLibraryItem:
 ## VoxelStreamMemory does not give instances back
 func _create_stream() -> VoxelStreamSQLite:
 	var stream := VoxelStreamSQLite.new()
-	stream.database_path = DATABASE_PATH
+	stream.database_path = _database_path
 	return stream
 
 
 func _create_terrain(
 	terrain_type: String, mesh_block_size: int, ground_height: float, item: VoxelInstanceLibraryItem
 ) -> void:
-	DirAccess.remove_absolute(DATABASE_PATH)
+	DirAccess.remove_absolute(_database_path)
 	var bounds := AABB(Vector3(-HALF_SIDE, -64, -HALF_SIDE), Vector3(HALF_SIDE * 2, 192, HALF_SIDE * 2))
 	if terrain_type == "fixed":
 		var terrain := VoxelTerrain.new()
