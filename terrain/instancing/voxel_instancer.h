@@ -248,6 +248,7 @@ private:
 
 	Vector3 get_block_origin(const Block &block) const;
 	Vector3i get_data_block_position(const Block &block, const Vector3 instance_position_in_block) const;
+	void mark_moved_scenes_as_modified(const unsigned int lod_index, const Vector3i render_grid_position);
 
 	SceneInstance create_scene_instance(
 			const VoxelInstanceLibrarySceneItem &scene_item,
@@ -355,7 +356,7 @@ private:
 			PendingRemovalActions &pending_actions
 	);
 
-	static void remove_floating_scene_instances(
+	void remove_floating_scene_instances(
 			Block &block,
 			const Transform3D &parent_transform,
 			const Box3i p_voxel_box,
@@ -376,7 +377,7 @@ private:
 
 	static void get_instance_transforms_local(const Block &block, StdVector<Transform3f> &dst);
 
-	static void remove_instances_by_index(
+	void remove_instances_by_index(
 			Block &block,
 			const uint32_t base_block_size,
 			Span<const uint32_t> ascending_indices,
@@ -384,7 +385,7 @@ private:
 			PendingRemovalActions &pending_actions
 	);
 
-	static void remove_scene_instances_by_index(Block &block, Span<const uint32_t> ascending_indices);
+	void remove_scene_instances_by_index(Block &block, Span<const uint32_t> ascending_indices);
 
 	static void remove_multimesh_instances_by_index(
 			Block &block,
@@ -472,9 +473,19 @@ private:
 		// Keys follows the data block coordinate system.
 		StdUnorderedSet<Vector3i> edited_data_blocks;
 
+		// Blocks modified since they were loaded, which are saved now.
+		// Keys follows the data block coordinate system.
+		StdUnorderedSet<Vector3i> saved_blocks;
+
 		std::shared_ptr<InstancerQuickReloadingCache> quick_reload_cache;
 
 		// FixedArray<MeshLodDistances, VoxelInstanceLibraryMultiMeshItem::MAX_MESH_LODS> mesh_lod_distances;
+
+		inline bool is_edited(const Vector3i data_block_pos) const {
+			return edited_data_blocks.find(data_block_pos) != edited_data_blocks.end() ||
+					modified_blocks.find(data_block_pos) != modified_blocks.end() ||
+					saved_blocks.find(data_block_pos) != saved_blocks.end();
+		}
 	};
 
 	UpMode _up_mode = UP_MODE_POSITIVE_Y;

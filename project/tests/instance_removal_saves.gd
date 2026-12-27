@@ -196,7 +196,7 @@ func _create_item(kind: Kind) -> VoxelInstanceLibraryItem:
 	return item
 
 
-## VoxelStreamMemory does not give instances back
+## Instances go through the file format, which VoxelStreamMemory does not use
 func _create_stream() -> VoxelStreamSQLite:
 	var stream := VoxelStreamSQLite.new()
 	stream.database_path = _database_path
