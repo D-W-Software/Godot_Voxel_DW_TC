@@ -584,6 +584,22 @@ void test_instance_ground_finder_models() {
 		ZN_TEST_ASSERT(is_floating(c.position, Box3i(voxel, Vector3i(3, 3, 3))));
 	}
 
+	// At LOD 1, models are twice as large. Their top can be in the middle of a voxel.
+	{
+		const Vector3i lod_voxel(4, 4, 4);
+		const Box3i edited_box(lod_voxel, Vector3i(1, 1, 1));
+		const Vector3 position(1, 7, 1);
+		const auto is_floating_at_lod1 = [&](const Box3i box) {
+			InstanceGroundFinder finder(data, mesher);
+			finder.set_placement(placement);
+			return finder.is_floating(position, up, lod_voxel, 1, box);
+		};
+		voxels->set_voxel(HIGH_3, lod_voxel, VoxelBuffer::CHANNEL_TYPE);
+		ZN_TEST_ASSERT(!is_floating_at_lod1(block_box));
+		voxels->set_voxel(AIR, lod_voxel, VoxelBuffer::CHANNEL_TYPE);
+		ZN_TEST_ASSERT(is_floating_at_lod1(edited_box));
+	}
+
 	// A plant and an inset model do not hold what was on the voxel below or beside them
 	voxels->set_voxel(PLANT, voxel, VoxelBuffer::CHANNEL_TYPE);
 	ZN_TEST_ASSERT(is_floating(Vector3(0.3, 0, 0.6), block_box));
@@ -593,10 +609,22 @@ void test_instance_ground_finder_models() {
 	ZN_TEST_ASSERT(!is_floating(Vector3(0.5, -3.5, 0.5), block_box));
 	ZN_TEST_ASSERT(is_floating(Vector3(0.5, -0.5, 0.5), block_box));
 
-	// The instances of these are not looked for, so all stay
-	library->add_model(make_box_model(Vector3(0, 0, 0), Vector3(1, 100, 1)));
+	// This model is too large to look for it around each instance. Instances are kept only near a voxel that has it, or
+	// where it could be in voxels that are not loaded.
+	const uint32_t too_large_model = library->add_model(make_box_model(Vector3(0, 0, 0), Vector3(1, 100, 1)));
 	library->bake();
-	ZN_TEST_ASSERT(!is_floating(Vector3(0.5, -0.5, 0.5), block_box));
+	const Vector3 position(0.5, 3.5, 0.5);
+	ZN_TEST_ASSERT(!is_floating(position, block_box));
+	data.set_bounds(block_box);
+	ZN_TEST_ASSERT(is_floating(position, block_box));
+	voxels->set_voxel(too_large_model, Vector3i(6, 2, 6), VoxelBuffer::CHANNEL_TYPE);
+	ZN_TEST_ASSERT(!is_floating(position, block_box));
+	voxels->set_voxel(AIR, Vector3i(6, 2, 6), VoxelBuffer::CHANNEL_TYPE);
+	// Smaller models are found as before
+	voxels->set_voxel(HIGH_3, voxel, VoxelBuffer::CHANNEL_TYPE);
+	ZN_TEST_ASSERT(!is_floating(position, block_box));
+	voxels->set_voxel(AIR, voxel, VoxelBuffer::CHANNEL_TYPE);
+	ZN_TEST_ASSERT(is_floating(position, Box3i(voxel, Vector3i(1, 1, 1))));
 }
 
 void test_instance_generator_material_filter_issue774() {

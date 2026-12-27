@@ -4,6 +4,9 @@
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../meshers/cubes/voxel_mesher_cubes.h"
 #include "../../storage/voxel_data.h"
+#include "../../util/containers/fixed_array.h"
+#include "../../util/io/log.h"
+#include "../../util/math/box3i_areas.h"
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
 
@@ -24,8 +27,10 @@ const float POSITION_PRECISION = 2.5e-7f;
 // The normalized up direction must differ at least by this from the direction of a side to be above or below
 const real_t MIN_VERTICAL_DOT = 0.1f;
 
-// The cost of looking for larger models would be too high
-const float MAX_MODELS_BOUNDS_SIZE = 16.f;
+// Limits how many chunks are searched for models that are too large, around each chunk with instances
+const uint64_t MAX_CHUNKS_NEAR_TOO_LARGE_MODEL = 512;
+// Limits memory usage when the edited area is very large
+const unsigned int MAX_CHUNK_RESULTS = 1 << 16;
 
 bool has_oversized_bounds(const Vector3f bounds_min, const Vector3f bounds_max) {
 	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
@@ -90,10 +95,10 @@ InstanceGroundFinder::InstanceGroundFinder(const VoxelData &data, const Ref<Voxe
 		_models_bounds_min = baked_data.models_bounds_min;
 		_models_bounds_max = baked_data.models_bounds_max;
 		_has_oversized_models = has_oversized_bounds(_models_bounds_min, _models_bounds_max);
-		const Vector3f bounds_size = _models_bounds_max - _models_bounds_min;
-		if (math::max(bounds_size.x, math::max(bounds_size.y, bounds_size.z)) <= MAX_MODELS_BOUNDS_SIZE) {
-			_mode = MODE_BLOCKY;
-		}
+		_has_too_large_models = baked_data.has_too_large_models;
+		_too_large_models_bounds_min = baked_data.too_large_models_bounds_min;
+		_too_large_models_bounds_max = baked_data.too_large_models_bounds_max;
+		_mode = MODE_BLOCKY;
 		return;
 	}
 
@@ -110,10 +115,11 @@ Box3i InstanceGroundFinder::get_affected_box(const Box3i edited_box, const unsig
 	}
 	// The surface can be on the border of its voxel, so there is always one more voxel on each side
 	const Vector3f margin(SURFACE_MARGIN, SURFACE_MARGIN, SURFACE_MARGIN);
-	const int lod_voxel_size = 1 << lod_index;
+	const float lod_voxel_size = 1 << lod_index;
+	// Scaled before rounding, because the surface can be in the middle of a voxel of the mesh
 	return Box3i::from_min_max(
-			edited_box.position + math::floor_to_int(_models_bounds_min - margin) * lod_voxel_size,
-			edited_box.position + edited_box.size + math::floor_to_int(_models_bounds_max + margin) * lod_voxel_size
+			edited_box.position + math::floor_to_int((_models_bounds_min - margin) * lod_voxel_size),
+			edited_box.position + edited_box.size + math::floor_to_int((_models_bounds_max + margin) * lod_voxel_size)
 	);
 }
 
@@ -139,11 +145,11 @@ bool InstanceGroundFinder::is_floating(
 	unsigned int candidate_count = 0;
 	{
 		FixedArray<float, 3> distances;
+		fill(distances, 0.f);
 		unsigned int distance_count = 1;
 		if (_placement.is_offset_known) {
 			distances[0] = _placement.offset;
 		} else {
-			distances[0] = 0.f;
 			distances[1] = 0.5f * lod_voxel_size;
 			distances[2] = 0.95f * lod_voxel_size;
 			distance_count = 3;
@@ -185,6 +191,19 @@ bool InstanceGroundFinder::is_floating(
 		}
 		if (is_touching_oversized_model(candidate.position, origin, lod_voxel_size, margin)) {
 			return false;
+		}
+	}
+
+	if (_has_too_large_models) {
+		for (unsigned int i = 0; i < candidate_count; ++i) {
+			if (is_near_too_large_model(origin + math::floor_to_int(candidates[i].position), lod_index)) {
+				ZN_PRINT_WARNING_ONCE(
+						"The library has models that are too large to tell precisely which instances are on them. "
+						"Instances near such models are kept when the terrain is edited, even without ground. "
+						"See the documentation of VoxelInstancer."
+				);
+				return false;
+			}
 		}
 	}
 
@@ -329,6 +348,89 @@ bool InstanceGroundFinder::is_touching_oversized_model(
 	return false;
 }
 
+bool InstanceGroundFinder::is_near_too_large_model(const Vector3i position, const unsigned int lod_index) {
+	if (lod_index != _chunks_near_too_large_models_lod_index) {
+		_chunks_near_too_large_models.clear();
+		_chunks_near_too_large_models_lod_index = lod_index;
+	}
+	const Vector3i chunk_position = position >> CHUNK_SIZE_PO2;
+	const auto it = _chunks_near_too_large_models.find(chunk_position);
+	if (it != _chunks_near_too_large_models.end()) {
+		return it->second;
+	}
+
+	ZN_PROFILE_SCOPE();
+
+	// Voxels with a model that can reach the chunk. Computed in floats and limited, because models can have any size.
+	const float max_distance = 1 << 28;
+	Vector3i distance_before;
+	Vector3i distance_after;
+	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+		const float lod_voxel_size = 1 << lod_index;
+		distance_before[axis] = static_cast<int>(Math::ceil(
+				math::min((_too_large_models_bounds_max[axis] + SURFACE_MARGIN) * lod_voxel_size, max_distance)
+		));
+		distance_after[axis] = static_cast<int>(Math::ceil(
+				math::min((SURFACE_MARGIN - _too_large_models_bounds_min[axis]) * lod_voxel_size, max_distance)
+		));
+	}
+	const Vector3i one(1, 1, 1);
+	const Vector3i chunk_origin = chunk_position << CHUNK_SIZE_PO2;
+	const Box3i voxel_box = Box3i::from_min_max(
+			chunk_origin - distance_before - one,
+			chunk_origin + Vector3iUtil::create(1 << CHUNK_SIZE_PO2) + distance_after + one
+	);
+	// There are no models outside of the terrain
+	const Box3i clipped_box = voxel_box.clipped(_data.get_bounds());
+
+	bool is_near = false;
+	if (!clipped_box.is_empty()) {
+		const Box3i chunk_box = clipped_box.downscaled(1 << CHUNK_SIZE_PO2);
+		is_near = has_more_cells_than(chunk_box, MAX_CHUNKS_NEAR_TOO_LARGE_MODEL) ||
+				!chunk_box.all_cells_match([this](const Vector3i pos) { return !has_too_large_model_in_chunk(pos); });
+	}
+
+	if (_chunks_near_too_large_models.size() >= MAX_CHUNK_RESULTS) {
+		_chunks_near_too_large_models.clear();
+	}
+	_chunks_near_too_large_models.insert({ chunk_position, is_near });
+	return is_near;
+}
+
+bool InstanceGroundFinder::has_too_large_model_in_chunk(const Vector3i chunk_position) {
+	const auto it = _chunks_with_too_large_models.find(chunk_position);
+	if (it != _chunks_with_too_large_models.end()) {
+		return it->second;
+	}
+
+	// If it is not loaded, there can be one
+	bool has_model = true;
+	const VoxelBuffer *chunk = try_get_chunk(chunk_position);
+
+	if (chunk != nullptr) {
+		uint32_t last_value = chunk->get_voxel(Vector3i(), _channel);
+		has_model = get_voxel_info(last_value).is_too_large;
+
+		if (!has_model && !chunk->is_uniform(_channel)) {
+			const Box3i box(Vector3i(), chunk->get_size());
+			has_model = !box.all_cells_match([this, chunk, &last_value](const Vector3i pos) {
+				const uint32_t value = chunk->get_voxel(pos, _channel);
+				if (value == last_value) {
+					return true;
+				}
+				last_value = value;
+				return !get_voxel_info(value).is_too_large;
+			});
+		}
+	}
+
+	if (_chunks_with_too_large_models.size() >= MAX_CHUNK_RESULTS) {
+		_chunks_with_too_large_models.clear();
+	}
+	_chunks_with_too_large_models.insert({ chunk_position, has_model });
+	return has_model;
+}
+
 bool InstanceGroundFinder::is_touching_inner_triangles(
 		const uint32_t value,
 		const Vector3f position,
@@ -358,9 +460,7 @@ bool InstanceGroundFinder::is_touching_inner_triangles(
 	return false;
 }
 
-bool InstanceGroundFinder::try_get_voxel(const Vector3i position, uint32_t &out_value) {
-	const Vector3i chunk_position = position >> CHUNK_SIZE_PO2;
-
+const VoxelBuffer *InstanceGroundFinder::try_get_chunk(const Vector3i chunk_position) {
 	if (!_has_last_chunk || chunk_position != _last_chunk_position) {
 		auto it = _chunks.find(chunk_position);
 		if (it == _chunks.end()) {
@@ -383,10 +483,16 @@ bool InstanceGroundFinder::try_get_voxel(const Vector3i position, uint32_t &out_
 		_has_last_chunk = true;
 	}
 
-	if (_last_chunk == nullptr) {
+	return _last_chunk;
+}
+
+bool InstanceGroundFinder::try_get_voxel(const Vector3i position, uint32_t &out_value) {
+	const Vector3i chunk_position = position >> CHUNK_SIZE_PO2;
+	const VoxelBuffer *chunk = try_get_chunk(chunk_position);
+	if (chunk == nullptr) {
 		return false;
 	}
-	out_value = _last_chunk->get_voxel(position - (chunk_position << CHUNK_SIZE_PO2), _channel);
+	out_value = chunk->get_voxel(position - (chunk_position << CHUNK_SIZE_PO2), _channel);
 	return true;
 }
 
@@ -418,8 +524,13 @@ const InstanceGroundFinder::VoxelInfo &InstanceGroundFinder::get_voxel_info(cons
 			info.is_fluid = baked_model.fluid_index != blocky::NULL_FLUID_INDEX;
 			info.empty_sides_mask = baked_model.model.empty_sides_mask;
 
-			if (_has_oversized_models && blocky::try_get_model_bounds(baked_model, info.bounds_min, info.bounds_max)) {
+			if ((_has_oversized_models || _has_too_large_models) &&
+				blocky::try_get_model_bounds(baked_model, info.bounds_min, info.bounds_max)) {
 				info.is_oversized = has_oversized_bounds(info.bounds_min, info.bounds_max);
+				for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+					info.is_too_large = info.is_too_large || info.bounds_min[axis] < _models_bounds_min[axis] ||
+							info.bounds_max[axis] > _models_bounds_max[axis];
+				}
 			}
 		}
 	}

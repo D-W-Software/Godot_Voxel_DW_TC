@@ -28,7 +28,7 @@ public:
 		MODE_SDF,
 		MODE_BLOCKY,
 		MODE_CUBES,
-		// It is not known what the mesher makes of voxels, or models are too large to look for them
+		// It is not known what the mesher makes of voxels
 		MODE_UNKNOWN
 	};
 
@@ -77,6 +77,8 @@ private:
 		bool is_fluid = false;
 		// The model is larger than its voxel
 		bool is_oversized = false;
+		// The model is too large to look for it around each instance
+		bool is_too_large = false;
 		// Bits are indexed with the Cube::Side enum
 		uint8_t empty_sides_mask = 0;
 		Vector3f bounds_min;
@@ -98,9 +100,15 @@ private:
 			const float margin
 	);
 
+	// Tells if a too large model might reach the position, in voxels of the terrain. Not precise.
+	bool is_near_too_large_model(const Vector3i position, const unsigned int lod_index);
+	bool has_too_large_model_in_chunk(const Vector3i chunk_position);
+
 	// The position is relative to the voxel
 	bool is_touching_inner_triangles(const uint32_t value, const Vector3f position, const float margin) const;
 
+	// Returns null if the chunk is not loaded
+	const VoxelBuffer *try_get_chunk(const Vector3i chunk_position);
 	// Returns false if the voxel is not loaded
 	bool try_get_voxel(const Vector3i position, uint32_t &out_value);
 	const VoxelInfo &get_voxel_info(const uint32_t value);
@@ -111,9 +119,12 @@ private:
 	Mode _mode = MODE_UNKNOWN;
 	VoxelBuffer::ChannelId _channel = VoxelBuffer::CHANNEL_TYPE;
 	bool _has_oversized_models = false;
-	// Bounds of all models, relative to their voxel
+	// Bounds of all models together, relative to their voxel. Those that are too large are not included.
 	Vector3f _models_bounds_min;
 	Vector3f _models_bounds_max = Vector3f(1.f, 1.f, 1.f);
+	bool _has_too_large_models = false;
+	Vector3f _too_large_models_bounds_min;
+	Vector3f _too_large_models_bounds_max;
 
 	// Chunks that are not loaded are null
 	StdUnorderedMap<Vector3i, UniquePtr<VoxelBuffer>> _chunks;
@@ -122,6 +133,11 @@ private:
 	bool _has_last_chunk = false;
 
 	StdUnorderedMap<uint32_t, VoxelInfo> _voxel_infos;
+
+	// Results per chunk
+	StdUnorderedMap<Vector3i, bool> _chunks_with_too_large_models;
+	StdUnorderedMap<Vector3i, bool> _chunks_near_too_large_models;
+	unsigned int _chunks_near_too_large_models_lod_index = 0;
 };
 
 } // namespace zylann::voxel

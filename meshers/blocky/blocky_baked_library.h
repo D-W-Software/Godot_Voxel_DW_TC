@@ -226,9 +226,14 @@ struct BakedLibrary {
 	// Fork patch: changes every time a library is baked, and is never the same for two libraries. 0 if not baked.
 	uint32_t bake_id = 0;
 
-	// Fork patch: bounds of all models together, relative to their voxel. The voxel itself is always included.
+	// Fork patch: bounds of models together, relative to their voxel. The voxel itself is always included.
+	// Models that would make them too large are not included, see `generate_models_bounds`.
 	Vector3f models_bounds_min;
 	Vector3f models_bounds_max = Vector3f(1.f, 1.f, 1.f);
+	// Bounds of the other models together
+	bool has_too_large_models = false;
+	Vector3f too_large_models_bounds_min;
+	Vector3f too_large_models_bounds_max = Vector3f(1.f, 1.f, 1.f);
 
 	inline bool has_model(uint32_t i) const {
 		return i < models.size();

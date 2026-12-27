@@ -2814,10 +2814,8 @@ void VoxelInstancer::apply_edits_made_while_loading() {
 	if (_parent == nullptr || _library.is_null()) {
 		return;
 	}
-	if (std::all_of(_lods.begin(), _lods.end(), [](const Lod &lod) { return lod.edits_while_loading.empty(); })) {
-		return;
-	}
-	InstanceGroundFinder ground_finder(_parent->get_storage(), _parent->get_mesher());
+	// Created when it is needed, because this runs every frame. Shared by all edits, so voxels are read once.
+	UniquePtr<InstanceGroundFinder> ground_finder;
 	PendingRemovalActions pending_actions;
 
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
@@ -2828,8 +2826,12 @@ void VoxelInstancer::apply_edits_made_while_loading() {
 				++it;
 				continue;
 			}
+			if (ground_finder == nullptr) {
+				ground_finder =
+						make_unique_instance<InstanceGroundFinder>(_parent->get_storage(), _parent->get_mesher());
+			}
 			for (const Box3i &box : it->second) {
-				remove_floating_instances(box, lod_index, it->first, ground_finder, pending_actions);
+				remove_floating_instances(box, lod_index, it->first, *ground_finder, pending_actions);
 			}
 			it = edits_while_loading.erase(it);
 		}

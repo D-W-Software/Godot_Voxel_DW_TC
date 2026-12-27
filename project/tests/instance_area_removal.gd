@@ -102,6 +102,8 @@ class LargeModelsGenerator extends VoxelGeneratorScript:
 
 ## A floor, and models reaching over the floor of the next block
 class BorderModelsGenerator extends VoxelGeneratorScript:
+	var mesh_block_size := 16
+
 	func _get_used_channels_mask() -> int:
 		return 1 << VoxelBuffer.CHANNEL_TYPE
 
@@ -113,7 +115,11 @@ class BorderModelsGenerator extends VoxelGeneratorScript:
 					var pos := origin + Vector3i(x, y, z) * (1 << lod)
 					if pos.y < 0:
 						buffer.set_voxel(CUBE, x, y, z, VoxelBuffer.CHANNEL_TYPE)
-					elif pos.y == 0 and posmod(pos.x, 32) == 15 and posmod(pos.z, 8) == 4:
+					elif (
+						pos.y == 0
+						and posmod(pos.x, 2 * mesh_block_size) == mesh_block_size - 1
+						and posmod(pos.z, 8) == 4
+					):
 						buffer.set_voxel(WIDE, x, y, z, VoxelBuffer.CHANNEL_TYPE)
 
 
@@ -224,7 +230,9 @@ func _run() -> void:
 		await _test_ground_of_large_models("blocky", 16, kind)
 		await _test_ground_of_large_models("blocky", 32, kind)
 		await _test_ground_of_large_models("blocky clipbox", 16, kind)
-		await _test_ground_of_model_in_next_block(kind)
+		await _test_ground_of_model_in_next_block("blocky", 16, kind)
+		await _test_ground_of_model_in_next_block("blocky", 32, kind)
+		await _test_ground_of_model_in_next_block("blocky clipbox", 16, kind)
 	print("Instance area removal test ", "FAILED" if _failed else "passed")
 	quit(1 if _failed or _errors.get_count() > 0 else 0)
 
@@ -856,37 +864,41 @@ func _test_ground_of_large_models(terrain_type: String, mesh_block_size: int, ki
 
 
 ## When the ground of instances is a model from the next block, an edit in that block removes them
-func _test_ground_of_model_in_next_block(kind: Kind) -> void:
-	if not _begin_case("ground, model in the next block, %s" % Kind.find_key(kind)):
+func _test_ground_of_model_in_next_block(terrain_type: String, mesh_block_size: int, kind: Kind) -> void:
+	if not _begin_case("ground, model in the next block, %s, mesh blocks of %d, %s" % [
+		terrain_type, mesh_block_size, Kind.find_key(kind)
+	]):
 		return
-	_custom_generator = BorderModelsGenerator.new()
+	var generator_with_models := BorderModelsGenerator.new()
+	generator_with_models.mesh_block_size = mesh_block_size
+	_custom_generator = generator_with_models
 	_custom_blocky_library = _create_large_model_library()
 	var item := _create_shapes_item(0)
 	item.generator.density = 2.0
 	item.generator.max_slope_degrees = 45.0
-	await _create_terrain("blocky", 16, item)
+	await _create_terrain(terrain_type, mesh_block_size, item)
 	var before := _get_positions()
 	await _remove_terrain()
 	var generator := item.generator
 	item = _create_item(kind, 0)
 	item.generator = generator
-	await _create_terrain("blocky", 16, item)
+	await _create_terrain(terrain_type, mesh_block_size, item)
 
 	# On the floor and below the models
 	var is_below_model := func(p: Vector3) -> bool:
-		var x := fposmod(p.x, 32.0)
+		var x := fposmod(p.x, 2.0 * mesh_block_size) - mesh_block_size
 		var z := fposmod(p.z, 8.0)
-		return absf(p.y) < 0.05 and x > 16.05 and x < 17.45 and z > 4.05 and z < 4.95
+		return absf(p.y) < 0.05 and x > 0.05 and x < 1.45 and z > 4.05 and z < 4.95
 	var below := before.filter(is_below_model)
-	_check(below.size() > 50, "there are instances below models (%d)" % below.size())
+	_check(below.size() > 25, "there are instances below models (%d)" % below.size())
 
 	# The models hold them without the floor
 	var tool := _terrain.get_voxel_tool()
 	tool.channel = VoxelBuffer.CHANNEL_TYPE
 	tool.value = 0
-	for x in range(-HALF_SIDE, HALF_SIDE, 32):
+	for x in range(-HALF_SIDE + mesh_block_size, HALF_SIDE, 2 * mesh_block_size):
 		for z in range(-HALF_SIDE, HALF_SIDE, 8):
-			tool.do_box(Vector3i(x + 16, -1, z + 4), Vector3i(x + 17, -1, z + 4))
+			tool.do_box(Vector3i(x, -1, z + 4), Vector3i(x + 1, -1, z + 4))
 	await _settle()
 	var count := _get_count()
 	if kind != Kind.NO_BODY:
@@ -895,9 +907,9 @@ func _test_ground_of_model_in_next_block(kind: Kind) -> void:
 	_terrain.save_modified_blocks()
 	await _settle()
 
-	for x in range(-HALF_SIDE, HALF_SIDE, 32):
+	for x in range(-HALF_SIDE + mesh_block_size, HALF_SIDE, 2 * mesh_block_size):
 		for z in range(-HALF_SIDE, HALF_SIDE, 8):
-			tool.do_box(Vector3i(x + 15, 0, z + 4), Vector3i(x + 15, 0, z + 4))
+			tool.do_box(Vector3i(x - 1, 0, z + 4), Vector3i(x - 1, 0, z + 4))
 	await _settle()
 	_check(_get_count() <= count - below.size(), "%d instances instead of up to %d" % [
 		_get_count(), count - below.size()
