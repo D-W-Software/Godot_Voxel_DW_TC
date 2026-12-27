@@ -298,7 +298,7 @@ Enables GPU block generation, which can speed it up. This is only valid for gene
 
 Maximum distance viewers can have. If a viewer has a larger distance, it will be clamped. Note that this is only a hint and not an exact boundary. Terrain may load within that distance, but can continue beyond it, rounding up to block size of the biggest LOD.
 
-Voxels are only kept near viewers. Without a stream, edits are lost when their blocks unload. In LOD 0 this can happen well within this distance, depending on [lod_distance](VoxelLodTerrain.md#i_lod_distance). It also happens when there is no viewer, even for a single update, for example while the viewer is moved to another parent node. To keep edits, assign a [VoxelNode.stream](VoxelNode.md#i_stream) ([VoxelStreamMemory](VoxelStreamMemory.md) keeps them in memory), or enable [full_load_mode_enabled](VoxelLodTerrain.md#i_full_load_mode_enabled).
+Voxels are only kept near viewers. Without a stream, edits are lost when their blocks unload. In LOD 0 this can happen well within this distance, depending on [lod_distance](VoxelLodTerrain.md#i_lod_distance). It also happens when there is no viewer, even for a single update, for example if the viewer is removed and added again in a later frame. To keep edits, assign a [VoxelNode.stream](VoxelNode.md#i_stream) ([VoxelStreamMemory](VoxelStreamMemory.md) keeps them in memory), or enable [full_load_mode_enabled](VoxelLodTerrain.md#i_full_load_mode_enabled).
 
 If your terrain size is finite (like an island or planet) and you want to keep it in view, you may want to set this value to a very large number. This is mainly useful for infinite terrains where a cap is desired.
 
