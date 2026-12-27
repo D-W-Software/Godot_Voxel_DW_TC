@@ -366,9 +366,20 @@ void send_mesh_requests(
 	const int render_to_data_factor = mesh_block_size / data_block_size;
 	const unsigned int lod_count = data.get_lod_count();
 
+	// Fork patch: with clipbox streaming, blocks can be active before their voxels are loaded, so their mesh can be
+	// requested too early. With octree streaming, blocks only become active once their voxels were loaded.
+	const bool check_loaded_voxels = data.is_streaming_enabled() &&
+			settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_CLIPBOX;
+	const Box3i bounds_in_voxels = data.get_bounds();
+
 	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
 		ZN_PROFILE_SCOPE();
 		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+		// Same as the bounds of the blocks that clipbox streaming loads
+		const int data_block_size_po2_at_lod = data.get_block_size_po2() + lod_index;
+		const Box3i bounds_in_data_blocks =
+				Box3i(bounds_in_voxels.position >> data_block_size_po2_at_lod,
+					  bounds_in_voxels.size >> data_block_size_po2_at_lod);
 
 		for (unsigned int bi = 0; bi < lod.mesh_blocks_pending_update.size(); ++bi) {
 			ZN_PROFILE_SCOPE();
@@ -384,6 +395,18 @@ void send_mesh_requests(
 
 			// All blocks we get here must be in the scheduled state
 			ZN_ASSERT_CONTINUE(mesh_block.state == VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT);
+
+			const Box3i data_box =
+					Box3i(render_to_data_factor * mesh_to_update.position, Vector3iUtil::create(render_to_data_factor))
+							.padded(1);
+
+			if (check_loaded_voxels &&
+				!data.has_all_blocks_in_area_unbound(data_box.clipped(bounds_in_data_blocks), lod_index)) {
+				// The mesh would not show saved voxels. `process_loaded_data_blocks_trigger_meshing` will request it
+				// when the last block of voxels is loaded. If that happened since it ran, it will run again.
+				mesh_block.state = VoxelLodTerrainUpdateData::MESH_NEED_UPDATE;
+				continue;
+			}
 
 			// Get block and its neighbors
 			// VoxelEngine::BlockMeshInput mesh_request;
@@ -419,10 +442,6 @@ void send_mesh_requests(
 				task->require_detail_texture = true;
 			}
 #endif
-
-			const Box3i data_box =
-					Box3i(render_to_data_factor * mesh_to_update.position, Vector3iUtil::create(render_to_data_factor))
-							.padded(1);
 
 			// Iteration order matters for thread access.
 			// The array also implicitly encodes block position due to the convention being used,

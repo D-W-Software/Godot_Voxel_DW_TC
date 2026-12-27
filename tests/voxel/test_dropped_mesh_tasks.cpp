@@ -50,7 +50,7 @@ public:
 	std::atomic_uint32_t count = { 0 };
 };
 
-// Makes empty meshes. Counts them.
+// Makes a triangle if the voxel in the middle is not 0, otherwise an empty mesh. Counts meshes.
 class CountingMesher : public VoxelMesher {
 public:
 	CountingMesher() {
@@ -59,6 +59,21 @@ public:
 
 	void build(Output &output, const Input &input) override {
 		++count;
+		if (input.voxels.get_voxel(input.voxels.get_size() / 2, VoxelBuffer::CHANNEL_TYPE) != 0) {
+			PackedVector3Array vertices;
+			vertices.push_back(Vector3(0, 0, 0));
+			vertices.push_back(Vector3(1, 0, 0));
+			vertices.push_back(Vector3(0, 1, 0));
+			PackedInt32Array indices;
+			indices.push_back(0);
+			indices.push_back(1);
+			indices.push_back(2);
+			Output::Surface surface;
+			surface.arrays.resize(Mesh::ARRAY_MAX);
+			surface.arrays[Mesh::ARRAY_VERTEX] = vertices;
+			surface.arrays[Mesh::ARRAY_INDEX] = indices;
+			output.surfaces.push_back(surface);
+		}
 	}
 
 	int get_used_channels_mask() const override {
@@ -183,6 +198,14 @@ public:
 		_lod_terrain->post_edit_area(Box3i(center, Vector3i(1, 1, 1)), true);
 	}
 
+	// Only for `VoxelLodTerrain`. Updates meshes of all blocks, as if a modifier changed.
+	void update_generated_area() {
+		ZN_TEST_ASSERT(_lod_terrain != nullptr);
+		_lod_terrain->post_edit_modifiers(
+				Box3i(_bounds_in_blocks.position * BLOCK_SIZE, _bounds_in_blocks.size * BLOCK_SIZE)
+		);
+	}
+
 	unsigned int get_block_count() const {
 		return Vector3iUtil::get_volume_u64(_bounds_in_blocks.size);
 	}
@@ -193,6 +216,14 @@ public:
 			return _lod_terrain->call("is_area_meshed", aabb, lod_index);
 		}
 		return _terrain->call("is_area_meshed", aabb);
+	}
+
+	// Only for `VoxelLodTerrain`. Gets positions of blocks that have a mesh that is not empty.
+	StdVector<Vector3i> get_visible_blocks(const int lod_index) const {
+		ZN_TEST_ASSERT(_lod_terrain != nullptr);
+		StdVector<Vector3i> positions;
+		_lod_terrain->get_meshed_block_positions_at_lod(lod_index, positions);
+		return positions;
 	}
 
 	void block_threads() {
@@ -656,6 +687,124 @@ void test_dropped_mesh_tasks_remesh_while_loading_clipbox() {
 
 	tester.wait_until_idle();
 	ZN_TEST_ASSERT(tester.is_meshed(1));
+}
+
+namespace {
+
+enum UpdateType { //
+	UPDATE_NONE,
+	UPDATE_REMESH_ALL,
+	UPDATE_GENERATED_AREA,
+	UPDATE_MESHER_CHANGE,
+	UPDATE_REMESH_ALL_AND_MESHER_CHANGE
+};
+
+// All meshes are updated while voxels are loading. LOD 1 is already shown then, if clipbox streaming is used. In the
+// end, meshes must show the saved voxels, and none must be made before its voxels are loaded.
+void test_saved_voxels(SceneTree &tree, const TerrainType type, const UpdateType update, const bool leave = false) {
+	const Vector3i saved_block(1, 1, 1);
+	for (const bool has_saved_block : { true, false }) {
+		// Blocks load in threads if there is a stream
+		Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+		if (has_saved_block) {
+			VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+			voxels.create(Vector3iUtil::create(BLOCK_SIZE));
+			voxels.fill(1, VoxelBuffer::CHANNEL_TYPE);
+			VoxelStream::VoxelQueryData query{ voxels, saved_block, 1, VoxelStream::RESULT_ERROR };
+			stream->save_voxel_block(query);
+		}
+
+		DroppedMeshTester tester(tree, type, BOUNDS_IN_BLOCKS, FAR_VIEW_DISTANCE, NEAR_POSITION, 2, stream);
+		tester.process_terrain();
+		tester.set_viewer_position(PARENT_LOD_POSITION);
+		tester.process_terrain();
+
+		Ref<CountingMesher> old_mesher = tester.mesher;
+		if (update == UPDATE_REMESH_ALL || update == UPDATE_REMESH_ALL_AND_MESHER_CHANGE) {
+			tester.remesh_all_blocks();
+			tester.process_terrain();
+		}
+		if (update == UPDATE_GENERATED_AREA) {
+			tester.update_generated_area();
+			tester.process_terrain();
+		}
+		if (update == UPDATE_MESHER_CHANGE || update == UPDATE_REMESH_ALL_AND_MESHER_CHANGE) {
+			tester.change_mesher();
+			tester.process_terrain();
+		}
+		const int early_meshing_tasks = VoxelEngine::get_singleton().get_stats().meshing_tasks;
+
+		if (leave) {
+			// Loading is cancelled
+			tester.set_viewer_position(AWAY_POSITION);
+			tester.process_terrain();
+			tester.run_tasks();
+			tester.wait_until_idle();
+			ZN_TEST_ASSERT(!tester.is_meshed(1));
+			tester.set_viewer_position(PARENT_LOD_POSITION);
+		}
+
+		tester.run_tasks();
+		tester.wait_until_idle();
+		ZN_TEST_ASSERT(tester.is_meshed(1));
+		StdVector<Vector3i> expected_positions;
+		if (has_saved_block) {
+			expected_positions.push_back(saved_block);
+		}
+		ZN_TEST_ASSERT(tester.get_visible_blocks(1) == expected_positions);
+		ZN_TEST_ASSERT(early_meshing_tasks == 0);
+		// Once each
+		ZN_TEST_ASSERT(tester.mesher->count == LOD1_BLOCK_COUNT);
+		ZN_TEST_ASSERT(old_mesher == tester.mesher || old_mesher->count == 0);
+	}
+}
+
+} // namespace
+
+void test_dropped_mesh_tasks_saved_voxels_remesh_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_saved_voxels(*tree, TERRAIN_CLIPBOX, UPDATE_NONE);
+		test_saved_voxels(*tree, TERRAIN_CLIPBOX, UPDATE_REMESH_ALL);
+	}
+}
+
+void test_dropped_mesh_tasks_saved_voxels_generated_area_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_saved_voxels(*tree, TERRAIN_CLIPBOX, UPDATE_GENERATED_AREA);
+	}
+}
+
+void test_dropped_mesh_tasks_saved_voxels_mesher_change_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_saved_voxels(*tree, TERRAIN_CLIPBOX, UPDATE_MESHER_CHANGE);
+	}
+}
+
+void test_dropped_mesh_tasks_saved_voxels_remesh_and_mesher_change_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_saved_voxels(*tree, TERRAIN_CLIPBOX, UPDATE_REMESH_ALL_AND_MESHER_CHANGE);
+	}
+}
+
+void test_dropped_mesh_tasks_saved_voxels_leave_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_saved_voxels(*tree, TERRAIN_CLIPBOX, UPDATE_REMESH_ALL, true);
+	}
+}
+
+void test_dropped_mesh_tasks_saved_voxels_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_saved_voxels(*tree, TERRAIN_OCTREE, UPDATE_REMESH_ALL);
+		test_saved_voxels(*tree, TERRAIN_OCTREE, UPDATE_GENERATED_AREA);
+		test_saved_voxels(*tree, TERRAIN_OCTREE, UPDATE_MESHER_CHANGE);
+		test_saved_voxels(*tree, TERRAIN_OCTREE, UPDATE_REMESH_ALL_AND_MESHER_CHANGE);
+	}
 }
 
 // With octree streaming, blocks can be removed in the same update that would request their dropped mesh again. If that

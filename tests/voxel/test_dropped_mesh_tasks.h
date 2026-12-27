@@ -22,6 +22,12 @@ void test_dropped_mesh_tasks_small_view_distance();
 void test_dropped_mesh_tasks_far_lod_block();
 void test_dropped_mesh_tasks_far_parent_lod_clipbox();
 void test_dropped_mesh_tasks_remesh_while_loading_clipbox();
+void test_dropped_mesh_tasks_saved_voxels_remesh_clipbox();
+void test_dropped_mesh_tasks_saved_voxels_generated_area_clipbox();
+void test_dropped_mesh_tasks_saved_voxels_mesher_change_clipbox();
+void test_dropped_mesh_tasks_saved_voxels_remesh_and_mesher_change_clipbox();
+void test_dropped_mesh_tasks_saved_voxels_leave_clipbox();
+void test_dropped_mesh_tasks_saved_voxels_octree();
 void test_dropped_mesh_tasks_leave_after_drop_octree();
 void test_dropped_mesh_tasks_leave_after_updates_clipbox();
 

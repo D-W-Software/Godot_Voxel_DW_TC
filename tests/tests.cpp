@@ -159,6 +159,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_dropped_mesh_tasks_far_lod_block);
 	VOXEL_TEST(test_dropped_mesh_tasks_far_parent_lod_clipbox);
 	VOXEL_TEST(test_dropped_mesh_tasks_remesh_while_loading_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_saved_voxels_remesh_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_saved_voxels_generated_area_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_saved_voxels_mesher_change_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_saved_voxels_remesh_and_mesher_change_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_saved_voxels_leave_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_saved_voxels_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_leave_after_drop_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_leave_after_updates_clipbox);
 	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);
