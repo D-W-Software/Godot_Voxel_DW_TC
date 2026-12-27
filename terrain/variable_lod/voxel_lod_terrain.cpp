@@ -311,6 +311,15 @@ void VoxelLodTerrain::set_stream(Ref<VoxelStream> p_stream) {
 
 	StreamingDependency::reset(_streaming_dependency, p_stream, get_generator());
 
+	// Fork patch: blocks of the previous stream must not go to the new one. Pending saves keep their own stream. An
+	// update task that is running can add blocks, so wait for it. One that didn't start yet will do nothing, because
+	// its dependency is no longer valid.
+	_update_data->wait_for_end_of_task();
+	for (VoxelLodTerrainUpdateData::Lod &lod : _update_data->state.lods) {
+		MutexLock mlock(lod.unloaded_saving_blocks_mutex);
+		lod.unloaded_saving_blocks.clear();
+	}
+
 #ifdef VOXEL_ENABLE_INSTANCER
 	if (_instancer != nullptr) {
 		_instancer->discard_unsaved_blocks();
@@ -756,6 +765,7 @@ void VoxelLodTerrain::start_streamer() {
 			ZN_ASSERT(_streaming_dependency != nullptr);
 
 			_data->set_full_load_completed(false);
+			restore_saving_blocks();
 
 			LoadAllBlocksDataTask *task = ZN_NEW(LoadAllBlocksDataTask);
 			task->volume_id = _volume_id;
@@ -779,7 +789,7 @@ void VoxelLodTerrain::stop_streamer() {
 		lod.dropped_loading_blocks.clear();
 
 		lod.quick_reloading_blocks.clear();
-		lod.unloaded_saving_blocks.clear();
+		// Fork patch: `unloaded_saving_blocks` is kept, because the stream might not have these blocks yet
 	}
 
 	//_reception_buffers.data_output.clear();
@@ -914,9 +924,6 @@ void VoxelLodTerrain::_set_lod_count(int p_lod_count) {
 	Ref<VoxelStream> stream = get_stream();
 	Ref<VoxelGenerator> generator = get_generator();
 	if ((stream.is_valid() && stream->is_runnable()) || (generator.is_valid() && generator->is_runnable())) {
-		if (is_full_load_mode_enabled()) {
-			restore_saving_blocks();
-		}
 		start_streamer();
 	}
 }

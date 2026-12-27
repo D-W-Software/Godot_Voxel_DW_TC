@@ -209,6 +209,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_change_full_load);
 	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_change_full_load_while_saving);
 	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_change_full_load_failed_save);
+	VOXEL_TEST(test_dropped_mesh_tasks_restart_while_saving);
+	VOXEL_TEST(test_dropped_mesh_tasks_restart_failed_save);
+	VOXEL_TEST(test_dropped_mesh_tasks_restart_full_load_old_content);
+	VOXEL_TEST(test_dropped_mesh_tasks_restart_full_load_mode_change);
+	VOXEL_TEST(test_dropped_mesh_tasks_restart_with_fewer_lods);
+	VOXEL_TEST(test_dropped_mesh_tasks_restart_releases_saved_blocks);
+	VOXEL_TEST(test_dropped_mesh_tasks_unsaved_edits_do_not_go_to_another_stream);
+	VOXEL_TEST(test_dropped_mesh_tasks_restart_before_queued_update);
 	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_and_bounds_order);
 	VOXEL_TEST(test_dropped_mesh_tasks_bounds_missing_blocks);
 	VOXEL_TEST(test_dropped_mesh_tasks_far_lod_block);

@@ -27,6 +27,7 @@
 		</member>
 		<member name="directory" type="String" setter="set_directory" getter="get_directory" default="&quot;&quot;">
 			Directory under which the data is saved.
+			After the directory changes, terrains using the stream can still keep blocks that could not be saved in the previous one, also after they restart. They use them when these blocks load again, and can save them into the new directory, as [VoxelTerrain] does the next time [method VoxelNode.save_modified_blocks] is called. To open another world, assign a new stream to the terrain instead of changing the directory.
 		</member>
 		<member name="region_size_po2" type="int" setter="set_region_size_po2" getter="get_region_size_po2" default="4">
 		</member>
