@@ -17,6 +17,7 @@ nav:
   - 'quick_start.md'
   - 'overview.md'
   - 'blocky_terrain.md'
+  - 'blocky_shaders.md'
   - 'smooth_terrain.md'
   - 'generators.md'
   - 'graph_nodes.md'
