@@ -94,6 +94,7 @@ void VoxelInstancer::clear_blocks() {
 		lod.modified_blocks.clear();
 		lod.saved_blocks.clear();
 		lod.edits_while_loading.clear();
+		lod.reloading_blocks.clear();
 	}
 }
 
@@ -128,6 +129,7 @@ void VoxelInstancer::discard_unsaved_blocks() {
 		lod.edited_data_blocks.clear();
 		lod.saved_blocks.clear();
 		lod.edits_while_loading.clear();
+		lod.reloading_blocks.clear();
 		// Loading tasks can still be using the previous cache
 		lod.quick_reload_cache = nullptr;
 	}
@@ -336,7 +338,7 @@ void VoxelInstancer::process_task_results() {
 			for (bpos.z = minp.z; bpos.z < maxp.z; ++bpos.z) {
 				for (bpos.y = minp.y; bpos.y < maxp.y; ++bpos.y) {
 					for (bpos.x = minp.x; bpos.x < maxp.x; ++bpos.x) {
-						if ((output.edited_mask & (1 << i)) != 0) {
+						if ((output.edited_mask & block.octants_in_bounds & (1 << i)) != 0) {
 							lod.edited_data_blocks.insert(bpos);
 						}
 						++i;
@@ -370,6 +372,17 @@ void VoxelInstancer::process_task_results() {
 				fb.grid_position = output.render_block_position;
 				fb.layer_id = output.layer_id;
 				_fading_in_blocks.push_back(fb);
+			}
+		}
+	}
+
+	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
+		Lod &lod = _lods[lod_index];
+		for (auto it = lod.reloading_blocks.begin(); it != lod.reloading_blocks.end();) {
+			if (get_render_block_state(lod_index, it->first, false) == RENDER_BLOCK_LOADED) {
+				it = lod.reloading_blocks.erase(it);
+			} else {
+				++it;
 			}
 		}
 	}
@@ -1092,6 +1105,7 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 				continue;
 			}
 		}
+		octant_mask &= block.octants_in_bounds;
 
 		StdVector<Transform3f> &transform_cache = get_tls_transform_cache();
 		transform_cache.clear();
@@ -1319,6 +1333,17 @@ void VoxelInstancer::remove_layer(int layer_id) {
 
 	clear_blocks_in_layer(layer_id);
 
+	for (auto it = lod.reloading_blocks.begin(); it != lod.reloading_blocks.end(); ++it) {
+		StdVector<KeptInstanceLayer> &kept_layers = it->second;
+		for (size_t i = 0; i < kept_layers.size(); ++i) {
+			if (kept_layers[i].layer_id == layer_id) {
+				kept_layers[i] = std::move(kept_layers.back());
+				kept_layers.pop_back();
+				break;
+			}
+		}
+	}
+
 	_layers.erase(layer_id);
 }
 
@@ -1414,6 +1439,7 @@ void VoxelInstancer::on_mesh_block_exit(const Vector3i render_grid_position, con
 	ZN_PROFILE_SCOPE();
 
 	Lod &lod = _lods[lod_index];
+	lod.reloading_blocks.erase(render_grid_position);
 
 	BufferedTaskScheduler &scheduler = BufferedTaskScheduler::get_for_current_thread();
 
@@ -1469,6 +1495,106 @@ void VoxelInstancer::on_mesh_block_exit(const Vector3i render_grid_position, con
 			remove_block(block_it->second, _fading_enabled);
 		}
 	}
+}
+
+void VoxelInstancer::on_mesh_block_exit_before_reload(
+		const Vector3i render_grid_position,
+		const unsigned int lod_index
+) {
+	if (lod_index >= _lods.size()) {
+		return;
+	}
+	ZN_PROFILE_SCOPE();
+
+	Lod &lod = _lods[lod_index];
+
+	// Scenes that moved to another data block count as edits too
+	mark_moved_scenes_as_modified(lod_index, render_grid_position);
+
+	const int render_to_data_factor = 1 << (_parent_mesh_block_size_po2 - _parent_data_block_size_po2);
+	const float half_block_size = (1 << (_parent_mesh_block_size_po2 + lod_index)) / 2;
+	const auto get_octant_index = [render_to_data_factor, half_block_size](const Transform3f &t) {
+		return render_to_data_factor == 1 ? 0 : VoxelInstanceGenerator::get_octant_index(t.origin, half_block_size);
+	};
+
+	// Not more than data blocks that stay in the bounds. Others can unload and lose their edits.
+	uint8_t edited_mask = 0;
+	const Vector3i data_pos0 = render_grid_position * render_to_data_factor;
+	const unsigned int octant_count = render_to_data_factor == 1 ? 1 : 8;
+	const uint8_t octants_in_bounds = get_octants_in_bounds(render_grid_position);
+	for (unsigned int i = 0; i < octant_count; ++i) {
+		const Vector3i data_pos = data_pos0 + Vector3i(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+		if ((octants_in_bounds & (1 << i)) != 0 && lod.is_edited(data_pos)) {
+			edited_mask |= (1 << i);
+		}
+	}
+
+	// If the last reload is not done, instances kept for it are still needed
+	StdVector<KeptInstanceLayer> kept_layers;
+	auto reloading_block_it = lod.reloading_blocks.find(render_grid_position);
+	if (reloading_block_it != lod.reloading_blocks.end()) {
+		kept_layers = std::move(reloading_block_it->second);
+	}
+
+	StdVector<Transform3f> transforms;
+
+	for (const int layer_id : lod.layers) {
+		const Layer &layer = get_layer(layer_id);
+		size_t kept_index;
+		const bool was_kept =
+				find(to_span_const(kept_layers), kept_index, [layer_id](const KeptInstanceLayer &kept_layer) {
+					return kept_layer.layer_id == layer_id;
+				});
+
+		transforms.clear();
+		uint8_t octant_mask = 0;
+
+		const auto block_it = layer.blocks.find(render_grid_position);
+		if (block_it != layer.blocks.end() && !_blocks[block_it->second]->loading) {
+			const Block &block = *_blocks[block_it->second];
+			octant_mask = edited_mask & block.octants_in_bounds;
+			if (octant_mask != 0) {
+				if (block.multimesh_instance.is_valid()) {
+					get_instance_transforms_local(block, transforms);
+				}
+				const Vector3 block_origin = get_block_origin(block);
+				for (const SceneInstance &instance : block.scene_instances) {
+					ERR_CONTINUE(instance.root == nullptr);
+					transforms.push_back(to_transform3f(instance.root->get_transform().translated(-block_origin)));
+				}
+			}
+		} else if (was_kept) {
+			octant_mask = kept_layers[kept_index].octant_mask & octants_in_bounds;
+			transforms = std::move(kept_layers[kept_index].transforms);
+		}
+
+		if (octant_mask == 0) {
+			if (was_kept) {
+				kept_layers[kept_index] = std::move(kept_layers.back());
+				kept_layers.pop_back();
+			}
+			continue;
+		}
+		if (!was_kept) {
+			kept_index = kept_layers.size();
+			kept_layers.push_back(KeptInstanceLayer());
+		}
+		KeptInstanceLayer &kept_layer = kept_layers[kept_index];
+		kept_layer.layer_id = layer_id;
+		kept_layer.octant_mask = octant_mask;
+		kept_layer.transforms.clear();
+		for (const Transform3f &t : transforms) {
+			if ((octant_mask & (1 << get_octant_index(t))) != 0) {
+				kept_layer.transforms.push_back(t);
+			}
+		}
+	}
+
+	// Also saves what was modified
+	on_mesh_block_exit(render_grid_position, lod_index);
+
+	// Even if empty, so that edits made until the block is loaded again are known
+	lod.reloading_blocks[render_grid_position] = std::move(kept_layers);
 }
 
 void VoxelInstancer::save_all_modified_blocks(
@@ -1725,6 +1851,23 @@ VoxelInstancer::SceneInstance VoxelInstancer::create_scene_instance(
 	return instance;
 }
 
+// Gets which data blocks of a render block are inside the bounds of the terrain, one bit each. Bounds can end in the
+// middle of a render block. `VoxelLodTerrain` rounds its bounds so that this does not happen.
+uint8_t VoxelInstancer::get_octants_in_bounds(const Vector3i render_grid_position) const {
+	const VoxelTerrain *terrain = Object::cast_to<VoxelTerrain>(_parent);
+	if (terrain == nullptr || _parent_mesh_block_size_po2 <= _parent_data_block_size_po2) {
+		return 0xff;
+	}
+	const Box3i bounds_in_blocks = terrain->get_applied_bounds().downscaled(1 << _parent_data_block_size_po2);
+	uint8_t mask = 0;
+	for (unsigned int i = 0; i < 8; ++i) {
+		if (bounds_in_blocks.contains(render_grid_position * 2 + Vector3i(i & 1, (i >> 1) & 1, (i >> 2) & 1))) {
+			mask |= (1 << i);
+		}
+	}
+	return mask;
+}
+
 unsigned int VoxelInstancer::create_block(
 		Layer &layer,
 		const uint16_t layer_id,
@@ -1738,6 +1881,7 @@ unsigned int VoxelInstancer::create_block(
 	block->grid_position = grid_position;
 	block->loading = load_id != 0;
 	block->load_id = load_id;
+	block->octants_in_bounds = get_octants_in_bounds(grid_position);
 	const unsigned int block_index = _blocks.size();
 	_blocks.push_back(std::move(block));
 #ifdef DEBUG_ENABLED
@@ -2038,6 +2182,13 @@ void VoxelInstancer::create_render_blocks(
 		pending_layer_ids.push_back(layer_id);
 	}
 
+	StdVector<KeptInstanceLayer> kept_layers;
+	const auto reloading_block_it = lod.reloading_blocks.find(render_grid_position);
+	if (reloading_block_it != lod.reloading_blocks.end()) {
+		// Copied, because bounds can change again before the block is loaded
+		kept_layers = reloading_block_it->second;
+	}
+
 	LoadInstanceChunkTask *task = ZN_NEW(LoadInstanceChunkTask(
 			_loading_results,
 			stream,
@@ -2053,7 +2204,9 @@ void VoxelInstancer::create_render_blocks(
 			data_block_size,
 			_up_mode,
 			_last_load_id,
-			std::move(pending_layer_ids)
+			std::move(pending_layer_ids),
+			get_octants_in_bounds(render_grid_position),
+			std::move(kept_layers)
 	));
 
 	VoxelEngine::get_singleton().push_async_io_task(task);
@@ -2136,6 +2289,11 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 		CRASH_COND(render_block_index >= _blocks.size());
 #endif
 		Block &render_block = *_blocks[render_block_index];
+
+		if (render_to_data_factor == 2 && (render_block.octants_in_bounds & (1 << octant_index)) == 0) {
+			// Outside the bounds of the terrain. Nothing was loaded there, and saved instances must stay.
+			return nullptr;
+		}
 
 		if (render_block.loading) {
 			keep_saved_layer(layer_id);
@@ -2741,7 +2899,8 @@ void VoxelInstancer::on_area_edited(Box3i p_voxel_box) {
 
 		p_voxel_box.downscaled(lod_block_size).for_each_cell([&](const Vector3i render_block_pos) {
 			const RenderBlockState state = get_render_block_state(lod_index, render_block_pos, false);
-			if (state != RENDER_BLOCK_LOADING && state != RENDER_BLOCK_PARTLY_LOADED) {
+			if (state != RENDER_BLOCK_LOADING && state != RENDER_BLOCK_PARTLY_LOADED &&
+				lod.reloading_blocks.find(render_block_pos) == lod.reloading_blocks.end()) {
 				return;
 			}
 			StdVector<Box3i> &edits = lod.edits_while_loading[render_block_pos];
@@ -3407,6 +3566,7 @@ void VoxelInstancer::set_mesh_block_size_po2(unsigned int p_mesh_block_size_po2)
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		// Keys are not valid with another size
 		_lods[lod_index].edits_while_loading.clear();
+		_lods[lod_index].reloading_blocks.clear();
 	}
 }
 

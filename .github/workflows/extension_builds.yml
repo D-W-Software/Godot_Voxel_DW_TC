@@ -262,6 +262,11 @@ jobs:
           test ${PIPESTATUS[0]} -eq 0
           grep -q -- "BOUNDS SHRINK OK" bounds_shrink.log
           if grep "SCRIPT ERROR" bounds_shrink.log; then exit 1; fi
+          # Fork addition: instances after bounds change are those of a new terrain, and edits stay (see FORK.md).
+          timeout 900 "$GODOT" --headless --path project -s res://tests/instance_bounds.gd 2>&1 | tee instance_bounds.log
+          test ${PIPESTATUS[0]} -eq 0
+          grep -q -- "Instance bounds test passed" instance_bounds.log
+          if grep "SCRIPT ERROR" instance_bounds.log; then exit 1; fi
 
       - name: Check VoxelTerrain's block signals
         shell: bash

@@ -28,7 +28,9 @@ LoadInstanceChunkTask::LoadInstanceChunkTask(
 		const uint8_t data_block_size,
 		const UpMode up_mode,
 		const uint32_t load_id,
-		StdVector<uint16_t> &&pending_layer_ids
+		StdVector<uint16_t> &&pending_layer_ids,
+		const uint8_t octants_in_bounds,
+		StdVector<KeptInstanceLayer> &&kept_layers
 ) :
 		_output_queue(output_queue),
 		_stream(stream),
@@ -44,7 +46,9 @@ LoadInstanceChunkTask::LoadInstanceChunkTask(
 		_data_block_size(data_block_size),
 		_up_mode(up_mode),
 		_load_id(load_id),
-		_pending_layer_ids(std::move(pending_layer_ids)) //
+		_pending_layer_ids(std::move(pending_layer_ids)),
+		_octants_in_bounds(octants_in_bounds),
+		_kept_layers(std::move(kept_layers)) //
 {
 #ifdef DEBUG_ENABLED
 	ZN_ASSERT(_output_queue != nullptr);
@@ -66,6 +70,14 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 	};
 
 	StdVector<Layer> layers;
+
+	for (KeptInstanceLayer &kept_layer : _kept_layers) {
+		Layer layer;
+		layer.id = kept_layer.layer_id;
+		layer.edited_mask = _instance_block_size == _data_block_size ? 0xff : kept_layer.octant_mask;
+		layer.transforms = std::move(kept_layer.transforms);
+		layers.push_back(std::move(layer));
+	}
 
 	// Try loading saved blocks
 	if (_stream.is_valid()) {
@@ -150,6 +162,11 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 		for (unsigned int octant_index = 0; octant_index < query_count; ++octant_index) {
 			const VoxelStream::InstancesQueryData &query = queries[octant_index];
 
+			if ((_octants_in_bounds & (1 << octant_index)) == 0) {
+				// Stays in the stream
+				continue;
+			}
+
 			if (query.result == VoxelStream::RESULT_BLOCK_FOUND) {
 				if (query.data == nullptr) {
 					// There must be no instances here at all, they were edited out
@@ -182,6 +199,11 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 					}
 
 					Layer &layer = layers[layer_index];
+
+					if ((layer.edited_mask & (1 << octant_index)) != 0) {
+						// Kept, which is more recent
+						continue;
+					}
 
 					if (query_count > 1) {
 						// Mark octant as modified so the generator may skip it
@@ -238,6 +260,7 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 					}
 
 					Layer &layer = layers[layer_index];
+					layer.edited_mask |= static_cast<uint8_t>(~_octants_in_bounds);
 					if (layer.edited_mask == 0xff) {
 						// Nothing to generate
 						continue;

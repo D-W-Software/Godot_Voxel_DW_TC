@@ -1476,6 +1476,17 @@ void VoxelTerrain::update_blocks_at_changed_bounds() {
 	_mesh_map.for_each_block([this, old_bounds_in_blocks, new_bounds_in_blocks, factor](VoxelMeshBlockVT &block) {
 		const Box3i data_box = Box3i(block.position * factor, Vector3iUtil::create(factor)).padded(1);
 		if (data_box.clipped(old_bounds_in_blocks) != data_box.clipped(new_bounds_in_blocks)) {
+			// Instances depend on the mesh, and some can be outside, or missing in the area that was added
+			block.instancer_mesh_request = VoxelMeshBlockVT::NO_MESH_REQUEST;
+#ifdef VOXEL_ENABLE_INSTANCER
+			// If a part was cut off, instances have to go before edits see no ground there. Otherwise they stay until
+			// the new mesh is there.
+			if (_instancer != nullptr && block.mesh_viewers.get() > 0 &&
+				!new_bounds_in_blocks.contains(data_box.padded(-1).clipped(old_bounds_in_blocks))) {
+				_instancer->on_mesh_block_exit_before_reload(block.position, 0);
+				block.is_instancer_exited = true;
+			}
+#endif
 			try_schedule_mesh_update(block);
 		}
 	});
@@ -1784,8 +1795,9 @@ void VoxelTerrain::set_instancer(VoxelInstancer *instancer) {
 
 void VoxelTerrain::get_meshed_block_positions(StdVector<Vector3i> &out_positions) const {
 	_mesh_map.for_each_block([&out_positions](const VoxelMeshBlockVT &mesh_block) {
-		// Fork patch: blocks without mesh viewers are hidden, their mesh only waits to be freed
-		if (mesh_block.has_mesh() && mesh_block.mesh_viewers.get() > 0) {
+		// Fork patch: blocks without mesh viewers are hidden, their mesh only waits to be freed. Blocks that
+		// exited because bounds changed will enter again.
+		if (mesh_block.has_mesh() && mesh_block.mesh_viewers.get() > 0 && !mesh_block.is_instancer_exited) {
 			out_positions.push_back(mesh_block.position);
 		}
 	});
@@ -3270,6 +3282,10 @@ void VoxelTerrain::process_meshing() {
 			mesh_block->collision_mesh_request == VoxelMeshBlockVT::NO_MESH_REQUEST) {
 			mesh_block->collision_mesh_request = request_number;
 		}
+		if (mesh_block->instancer_mesh_request == VoxelMeshBlockVT::NO_MESH_REQUEST && require_visual &&
+			_data->has_all_blocks_in_area(data_box, 0)) {
+			mesh_block->instancer_mesh_request = request_number;
+		}
 		if (merged) {
 			mesh_block->is_in_update_list = false;
 			continue;
@@ -3437,7 +3453,22 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 		}
 #endif
 	}
-	if (ob.surfaces.surfaces.size() > 0 && mesh.is_valid() && (!block->has_mesh() || block->is_instancer_exited)) {
+	// Fork patch: when bounds changed, instances load again, but not with a mesh from before
+	const bool is_mesh_in_bounds = ob.request_number >= block->instancer_mesh_request;
+	if (is_mesh_in_bounds) {
+#ifdef VOXEL_ENABLE_INSTANCER
+		if (_instancer != nullptr && block->instancer_mesh_request != 0 && mesh.is_valid() && block->has_mesh() &&
+			!block->is_instancer_exited) {
+			_instancer->on_mesh_block_exit_before_reload(ob.position, ob.lod);
+			block->is_instancer_exited = true;
+		}
+#endif
+		block->instancer_mesh_request = 0;
+	} else if (!block->has_mesh()) {
+		block->is_instancer_exited = true;
+	}
+	if (ob.surfaces.surfaces.size() > 0 && mesh.is_valid() && is_mesh_in_bounds &&
+		(!block->has_mesh() || block->is_instancer_exited)) {
 		block->is_instancer_exited = false;
 		// TODO The mesh could come from an edited region!
 		// We would have to know if specific voxels got edited, or different from the generator
