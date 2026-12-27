@@ -12,15 +12,14 @@ const STONE := 1
 const LAMP := 2
 const RED_LAMP := 3
 const BLUE_LAMP := 4
-const REGION_DIR := "user://light_updates_regions"
-const PORT := 29571
-const COLORED_PORT := 29574
 ## No wait depends on the number of frames: how many there are while voxel threads work differs between computers
 const TIME_LIMIT_MSEC := 60000
 ## After this long, edits are meshed even if their light is not computed yet
 const EDIT_MESH_DELAY_MSEC := 100
 
 var _failed := false
+# Another one for each process, as this test can run several times at once
+var _region_dir := "user://light_updates_regions_%d" % OS.get_process_id()
 
 
 class FlatStone extends VoxelGeneratorScript:
@@ -137,8 +136,8 @@ func _run() -> void:
 	if only.has("colored"):
 		await _test_colored_light()
 	if only.has("multiplayer"):
-		await _test_multiplayer(PORT, false)
-		await _test_multiplayer(COLORED_PORT, true)
+		await _test_multiplayer(false)
+		await _test_multiplayer(true)
 	if only.has("shadows"):
 		await _test_culled_shadows()
 	print("Light updates test ", "FAILED" if _failed else "passed")
@@ -821,12 +820,12 @@ func _remove_dir(path: String) -> void:
 
 func _make_region_stream() -> VoxelStreamRegionFiles:
 	var stream := VoxelStreamRegionFiles.new()
-	stream.directory = REGION_DIR
+	stream.directory = _region_dir
 	return stream
 
 
 func _test_colored_light() -> void:
-	_remove_dir(REGION_DIR)
+	_remove_dir(_region_dir)
 	var library := _make_colored_library()
 	var terrain := _make_terrain(library)
 	terrain.stream = _make_region_stream()
@@ -893,11 +892,11 @@ func _test_colored_light() -> void:
 	_check(vt.get_voxel_light(red + Vector3i.UP) == Vector2i(15, 13), "loaded blocks are lit again")
 	terrain.queue_free()
 	await process_frame
-	_remove_dir(REGION_DIR)
+	_remove_dir(_region_dir)
 
 
 ## `colored`: both sides have colored light, and the lamps are red.
-func _test_multiplayer(port: int, colored: bool) -> void:
+func _test_multiplayer(colored: bool) -> void:
 	var what := "multiplayer, colored" if colored else "multiplayer"
 	var server_root := Node3D.new()
 	server_root.name = "ServerRoot"
@@ -910,7 +909,9 @@ func _test_multiplayer(port: int, colored: bool) -> void:
 	var server_peer := ENetMultiplayerPeer.new()
 	var client_peer := ENetMultiplayerPeer.new()
 	server_peer.set_bind_ip("127.0.0.1")
-	_check(server_peer.create_server(port) == OK, "create server")
+	# 0: a free port chosen by the system, so this test can run several times at once
+	_check(server_peer.create_server(0) == OK, "create server")
+	var port := server_peer.host.get_local_port()
 	_check(client_peer.create_client("127.0.0.1", port) == OK, "create client")
 	server_root.multiplayer.multiplayer_peer = server_peer
 	client_root.multiplayer.multiplayer_peer = client_peer
