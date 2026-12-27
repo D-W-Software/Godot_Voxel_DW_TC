@@ -1039,8 +1039,8 @@ void VoxelLodTerrain::reset_mesh_maps() {
 	// Reset previous state caches to force rebuilding the view area
 	state.octree_streaming.last_octree_region_box = Box3i();
 	state.octree_streaming.lod_octrees.clear();
-	// Fork patch: viewers remain paired, because voxels remain loaded and count their viewers. Only forget their meshes,
-	// so these are requested again on next process.
+	// Fork patch: viewers remain paired, because voxels remain loaded and count their viewers. Only forget their
+	// meshes, so these are requested again on next process.
 	for (VoxelLodTerrainUpdateData::PairedViewer &paired_viewer : state.clipbox_streaming.paired_viewers) {
 		fill(paired_viewer.state.mesh_box_per_lod, Box3i());
 	}

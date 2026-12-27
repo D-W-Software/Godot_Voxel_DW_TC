@@ -1106,7 +1106,9 @@ bool is_voxel_saved(VoxelStreamMemory &stream, const Vector3i position, const un
 	const Vector3i block_position = math::floordiv(lod_position, BLOCK_SIZE);
 	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
 	voxels.create(Vector3iUtil::create(BLOCK_SIZE));
-	VoxelStream::VoxelQueryData query{ voxels, block_position, static_cast<uint8_t>(lod_index), VoxelStream::RESULT_ERROR };
+	VoxelStream::VoxelQueryData query{
+		voxels, block_position, static_cast<uint8_t>(lod_index), VoxelStream::RESULT_ERROR
+	};
 	stream.load_voxel_block(query);
 	return query.result == VoxelStream::RESULT_BLOCK_FOUND &&
 			voxels.get_voxel(lod_position - block_position * BLOCK_SIZE, VoxelBuffer::CHANNEL_TYPE) != 0;
