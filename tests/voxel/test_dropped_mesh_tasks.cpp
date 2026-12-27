@@ -275,6 +275,13 @@ public:
 		_bounds_in_blocks = _lod_terrain->get_voxel_bounds().downscaled(BLOCK_SIZE);
 	}
 
+	// Only for `VoxelLodTerrain`. The terrain can round its bounds differently.
+	void set_mesh_block_size(const unsigned int mesh_block_size) {
+		ZN_TEST_ASSERT(_lod_terrain != nullptr);
+		_lod_terrain->set_mesh_block_size(mesh_block_size);
+		_bounds_in_blocks = _lod_terrain->get_voxel_bounds().downscaled(BLOCK_SIZE);
+	}
+
 	// Only for `VoxelLodTerrain`
 	void set_full_load_mode_enabled(const bool enabled) {
 		ZN_TEST_ASSERT(_lod_terrain != nullptr);
@@ -322,6 +329,16 @@ public:
 			}
 		}
 		return data.get_block_count() == get_block_count_in_lods(lod_count);
+	}
+
+	// Tells if the voxels of a block are loaded anywhere in an area
+	bool has_loaded_blocks(const Box3i area_in_blocks, const unsigned int lod_index) const {
+		const VoxelData &data = get_data();
+		bool found = false;
+		area_in_blocks.for_each_cell([&data, lod_index, &found](const Vector3i position) {
+			found = found || data.has_block(position, lod_index);
+		});
+		return found;
 	}
 
 	void block_threads() {
@@ -861,6 +878,144 @@ void save_filled_block(VoxelStreamMemory &stream, const Vector3i position, const
 	stream.save_voxel_block(query);
 }
 
+// Voxels are not loaded again when the size of mesh blocks changes, so they must not be counted twice
+void test_mesh_block_size_change(SceneTree &tree, const TerrainType type, const bool while_loading) {
+	const unsigned int lod_count = 2;
+	// Blocks load in threads if there is a stream
+	Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+	const Vector3 viewer_position = get_center(BOUNDS_IN_BLOCKS);
+	DroppedMeshTester tester(tree, type, BOUNDS_IN_BLOCKS, BOUNDS_VIEW_DISTANCE, viewer_position, lod_count, stream);
+	tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+	if (while_loading) {
+		tester.process_terrain();
+		tester.process_terrain();
+		ZN_TEST_ASSERT(!DroppedMeshTester::is_idle());
+	}
+
+	for (const unsigned int mesh_block_size : { 32, 16 }) {
+		tester.set_viewer_position(viewer_position);
+		if (!while_loading) {
+			tester.release_threads();
+			tester.wait_until_idle();
+		}
+		tester.set_mesh_block_size(mesh_block_size);
+		tester.process_terrain();
+		tester.run_tasks();
+		tester.wait_until_idle();
+		check_loaded_and_meshed(tester, lod_count);
+
+		// Also when the viewer leaves before the terrain has processed the change
+		for (const bool change_again : { false, true }) {
+			tester.set_viewer_position(viewer_position);
+			tester.wait_until_idle();
+			check_loaded_and_meshed(tester, lod_count);
+
+			if (change_again) {
+				tester.set_mesh_block_size(mesh_block_size == 32 ? 16 : 32);
+			}
+			tester.set_viewer_position(viewer_position + AWAY_POSITION);
+			tester.wait_until_idle();
+			ZN_TEST_ASSERT(!tester.has_loaded_blocks(BOUNDS_IN_BLOCKS, 0));
+			ZN_TEST_ASSERT(!tester.is_meshed(lod_count - 1));
+			if (type == TERRAIN_CLIPBOX) {
+				ZN_TEST_ASSERT(tester.get_data().get_block_count() == 0);
+			}
+		}
+		tester.set_mesh_block_size(mesh_block_size);
+	}
+}
+
+// Tells if the stream has a voxel in the block of a LOD that contains a position in LOD 0
+bool is_voxel_saved(VoxelStreamMemory &stream, const Vector3i position, const unsigned int lod_index) {
+	const Vector3i lod_position = position >> lod_index;
+	const Vector3i block_position = math::floordiv(lod_position, BLOCK_SIZE);
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	voxels.create(Vector3iUtil::create(BLOCK_SIZE));
+	VoxelStream::VoxelQueryData query{ voxels, block_position, static_cast<uint8_t>(lod_index), VoxelStream::RESULT_ERROR };
+	stream.load_voxel_block(query);
+	return query.result == VoxelStream::RESULT_BLOCK_FOUND &&
+			voxels.get_voxel(lod_position - block_position * BLOCK_SIZE, VoxelBuffer::CHANNEL_TYPE) != 0;
+}
+
+enum BoundsChangeType { //
+	BOUNDS_CHANGE_SHRINK,
+	BOUNDS_CHANGE_SHRINK_AND_GROW_BEFORE_SAVING,
+	BOUNDS_CHANGE_MESH_BLOCK_SIZE
+};
+
+// An edit is not lost when its block leaves the bounds before the terrain has processed the edit
+void test_unsaved_edit_outside_bounds(
+		SceneTree &tree,
+		const TerrainType type,
+		const unsigned int lod_count,
+		const BoundsChangeType change
+) {
+	// A multiple of mesh blocks of 16 voxels in LOD 0, but not of 32
+	const Box3i odd_bounds(Vector3i(), Vector3i(3, 4, 4));
+	const Vector3i edited_voxel = Vector3i(3, 1, 1) * BLOCK_SIZE + Vector3iUtil::create(BLOCK_SIZE / 2);
+
+	Ref<VoxelStreamMemory> stream(memnew(VoxelStreamMemory));
+	const Vector3 viewer_position = get_center(BOUNDS_IN_BLOCKS);
+	DroppedMeshTester tester(
+			tree,
+			type,
+			change == BOUNDS_CHANGE_MESH_BLOCK_SIZE ? odd_bounds : BOUNDS_IN_BLOCKS,
+			BOUNDS_VIEW_DISTANCE,
+			viewer_position,
+			lod_count,
+			stream
+	);
+	tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+	if (change == BOUNDS_CHANGE_MESH_BLOCK_SIZE) {
+		tester.set_mesh_block_size(32);
+		ZN_TEST_ASSERT(tester.get_bounds_in_blocks() == BOUNDS_IN_BLOCKS);
+	}
+	tester.release_threads();
+	tester.wait_until_idle();
+	check_loaded_and_meshed(tester, lod_count);
+
+	if (change == BOUNDS_CHANGE_SHRINK_AND_GROW_BEFORE_SAVING) {
+		tester.block_threads();
+	}
+	tester.edit_voxel(edited_voxel, 1);
+
+	if (change == BOUNDS_CHANGE_MESH_BLOCK_SIZE) {
+		tester.set_mesh_block_size(16);
+		ZN_TEST_ASSERT(tester.get_bounds_in_blocks() == odd_bounds);
+	} else {
+		tester.set_bounds(Box3i(Vector3i(), Vector3i(2, 4, 4)));
+	}
+
+	if (change == BOUNDS_CHANGE_SHRINK_AND_GROW_BEFORE_SAVING) {
+		tester.process_terrain();
+		ZN_TEST_ASSERT(!tester.get_data().has_block(Vector3i(3, 1, 1), 0));
+		ZN_TEST_ASSERT(!is_voxel_saved(**stream, edited_voxel, 0));
+		tester.set_bounds(BOUNDS_IN_BLOCKS);
+		tester.process_terrain();
+		tester.run_tasks();
+	} else {
+		tester.wait_until_idle();
+		check_loaded_and_meshed(tester, lod_count);
+		for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+			ZN_TEST_ASSERT(is_voxel_saved(**stream, edited_voxel, lod_index));
+		}
+		tester.set_bounds(BOUNDS_IN_BLOCKS);
+	}
+
+	tester.wait_until_idle();
+	check_loaded_and_meshed(tester, lod_count);
+	ZN_TEST_ASSERT(tester.get_voxel(edited_voxel) == 1);
+}
+
+void test_unsaved_edits_outside_bounds(SceneTree &tree, const TerrainType type) {
+	for (const unsigned int lod_count : { 1, 2 }) {
+		test_unsaved_edit_outside_bounds(tree, type, lod_count, BOUNDS_CHANGE_SHRINK);
+		test_unsaved_edit_outside_bounds(tree, type, lod_count, BOUNDS_CHANGE_SHRINK_AND_GROW_BEFORE_SAVING);
+	}
+	// With 2 LODs, both sizes round these bounds to the same blocks
+	test_unsaved_edit_outside_bounds(tree, type, 1, BOUNDS_CHANGE_MESH_BLOCK_SIZE);
+}
+
 // All blocks are loaded again while the stream doesn't have the last version of one of them
 void test_lod_count_change_full_load_unsaved(
 		SceneTree &tree,
@@ -978,6 +1133,48 @@ void test_dropped_mesh_tasks_bounds_change_clipbox() {
 	SceneTree *tree = get_scene_tree();
 	if (tree != nullptr) {
 		test_bounds_change(*tree, TERRAIN_CLIPBOX, BOUNDS_LOD_COUNT);
+	}
+}
+
+void test_dropped_mesh_tasks_mesh_block_size_change_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_mesh_block_size_change(*tree, TERRAIN_CLIPBOX, false);
+	}
+}
+
+void test_dropped_mesh_tasks_mesh_block_size_change_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_mesh_block_size_change(*tree, TERRAIN_OCTREE, false);
+	}
+}
+
+void test_dropped_mesh_tasks_mesh_block_size_change_while_loading_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_mesh_block_size_change(*tree, TERRAIN_CLIPBOX, true);
+	}
+}
+
+void test_dropped_mesh_tasks_mesh_block_size_change_while_loading_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_mesh_block_size_change(*tree, TERRAIN_OCTREE, true);
+	}
+}
+
+void test_dropped_mesh_tasks_unsaved_edits_outside_bounds_clipbox() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_unsaved_edits_outside_bounds(*tree, TERRAIN_CLIPBOX);
+	}
+}
+
+void test_dropped_mesh_tasks_unsaved_edits_outside_bounds_octree() {
+	SceneTree *tree = get_scene_tree();
+	if (tree != nullptr) {
+		test_unsaved_edits_outside_bounds(*tree, TERRAIN_OCTREE);
 	}
 }
 
