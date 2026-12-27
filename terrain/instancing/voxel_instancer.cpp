@@ -315,11 +315,13 @@ void VoxelInstancer::process_task_results() {
 		}
 
 		Block &block = *_blocks[block_it->second];
-		if (block.pending_load_id != 0 && block.pending_load_id != output.load_id) {
-			// The block unloaded before it was done, and is loading again. This result can be out of date.
+		// Compared this way because IDs can wrap around
+		if (block.load_id != 0 && static_cast<int32_t>(output.load_id - block.load_id) < 0) {
+			// The block unloaded before this load was done, and was loaded again since. This result can be out of date.
 			continue;
 		}
-		block.pending_load_id = 0;
+		block.load_id = output.load_id;
+		block.loading = false;
 
 		if (output.nothing_to_load) {
 			continue;
@@ -1417,6 +1419,7 @@ void VoxelInstancer::on_mesh_block_exit(const Vector3i render_grid_position, con
 
 	// Blocks that are still loading look as if they had no instances, so saving them would overwrite the saved ones.
 	// Areas edited in the meantime stay in `edits_while_loading`.
+	// If only some items are loading, the saved instances of these are kept.
 	const bool can_save = _parent != nullptr && _parent->get_stream().is_valid() &&
 			get_render_block_state(lod_index, render_grid_position, true) != RENDER_BLOCK_LOADING;
 
@@ -1495,10 +1498,13 @@ void VoxelInstancer::save_all_modified_blocks(
 		StdUnorderedSet<Vector3i> loading_blocks;
 		for (auto it = lod.modified_blocks.begin(); it != lod.modified_blocks.end(); ++it) {
 			const Vector3i render_block_pos = math::floordiv(*it, render_to_data_factor);
-			if (get_render_block_state(lod_index, render_block_pos, true) == RENDER_BLOCK_LOADING) {
-				// Looks as if it had no instances, so saving it would overwrite the saved ones. Stays modified, to be
-				// saved the next time or when it unloads.
+			const RenderBlockState state = get_render_block_state(lod_index, render_block_pos, true);
+			if (state == RENDER_BLOCK_LOADING || state == RENDER_BLOCK_PARTLY_LOADED) {
+				// Stays modified, so that items that are loading are saved the next time or when the block unloads
 				loading_blocks.insert(*it);
+			}
+			if (state == RENDER_BLOCK_LOADING) {
+				// Looks as if it had no instances, so saving it would overwrite the saved ones
 				continue;
 			}
 			// Cached too, because the save can fail, and the block can unload before we know
@@ -1718,14 +1724,15 @@ unsigned int VoxelInstancer::create_block(
 		Layer &layer,
 		const uint16_t layer_id,
 		const Vector3i grid_position,
-		const uint32_t pending_load_id
+		const uint32_t load_id
 ) {
 	UniquePtr<Block> block = make_unique_instance<Block>();
 	block->layer_id = layer_id;
 	block->current_mesh_lod = 0;
 	block->lod_index = layer.lod_index;
 	block->grid_position = grid_position;
-	block->pending_load_id = pending_load_id;
+	block->loading = load_id != 0;
+	block->load_id = load_id;
 	const unsigned int block_index = _blocks.size();
 	_blocks.push_back(std::move(block));
 #ifdef DEBUG_ENABLED
@@ -2006,7 +2013,7 @@ void VoxelInstancer::create_render_blocks(
 
 	++_last_load_id;
 	if (_last_load_id == 0) {
-		// 0 means not loading
+		// 0 means no load
 		++_last_load_id;
 	}
 	StdVector<uint16_t> pending_layer_ids;
@@ -2077,6 +2084,29 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 	const int octant_index =
 			VoxelInstanceGenerator::get_octant_index(data_grid_pos.x & 1, data_grid_pos.y & 1, data_grid_pos.z & 1);
 
+	// Saved instances of items that are still loading must be kept. If the last save is not finished or failed, these
+	// are in the cache, otherwise in the stream.
+	const auto keep_saved_layer = [&lod, &block_data, data_grid_pos](const uint16_t layer_id) {
+		if (lod.quick_reload_cache != nullptr) {
+			MutexLock mlock(lod.quick_reload_cache->mutex);
+			const auto chunk_it = lod.quick_reload_cache->map.find(data_grid_pos);
+			if (chunk_it != lod.quick_reload_cache->map.end() && chunk_it->second.data != nullptr) {
+				const InstanceBlockData &cached_data = *chunk_it->second.data;
+				for (const InstanceBlockData::LayerData &cached_layer : cached_data.layers) {
+					if (cached_layer.id == layer_id) {
+						block_data->layers.push_back(cached_layer);
+						return;
+					}
+				}
+				if (!contains(to_span_const(cached_data.layer_ids_to_keep), layer_id)) {
+					// It was not saved
+					return;
+				}
+			}
+		}
+		block_data->layer_ids_to_keep.push_back(layer_id);
+	};
+
 	for (auto it = lod.layers.begin(); it != lod.layers.end(); ++it) {
 		const int layer_id = *it;
 
@@ -2100,6 +2130,11 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 		CRASH_COND(render_block_index >= _blocks.size());
 #endif
 		Block &render_block = *_blocks[render_block_index];
+
+		if (render_block.loading) {
+			keep_saved_layer(layer_id);
+			continue;
+		}
 
 		block_data->layers.push_back(InstanceBlockData::LayerData());
 		InstanceBlockData::LayerData &layer_data = block_data->layers.back();
@@ -2699,23 +2734,23 @@ void VoxelInstancer::on_area_edited(Box3i p_voxel_box) {
 		const int lod_block_size = render_block_size << lod_index;
 
 		p_voxel_box.downscaled(lod_block_size).for_each_cell([&](const Vector3i render_block_pos) {
-			if (get_render_block_state(lod_index, render_block_pos, false) != RENDER_BLOCK_LOADING) {
+			const RenderBlockState state = get_render_block_state(lod_index, render_block_pos, false);
+			if (state != RENDER_BLOCK_LOADING && state != RENDER_BLOCK_PARTLY_LOADED) {
 				return;
 			}
-			const Box3i box =
-					p_voxel_box.clipped(Box3i(render_block_pos * lod_block_size, Vector3iUtil::create(lod_block_size)));
 			StdVector<Box3i> &edits = lod.edits_while_loading[render_block_pos];
 			for (const Box3i &edit : edits) {
-				if (edit.contains(box)) {
+				if (edit.contains(p_voxel_box)) {
 					return;
 				}
 			}
-			edits.push_back(box);
+			// Not clipped, because instances can be outside of their block
+			edits.push_back(p_voxel_box);
 		});
 	}
 
 	PendingRemovalActions pending_actions;
-	remove_floating_instances(p_voxel_box, -1, pending_actions);
+	remove_floating_instances(p_voxel_box, -1, Vector3i(), pending_actions);
 	pending_actions.run();
 }
 
@@ -2724,7 +2759,8 @@ VoxelInstancer::RenderBlockState VoxelInstancer::get_render_block_state(
 		const Vector3i render_grid_position,
 		const bool only_persistent
 ) const {
-	RenderBlockState state = RENDER_BLOCK_NOT_LOADED;
+	bool has_loading_items = false;
+	bool has_loaded_items = false;
 	for (const int layer_id : _lods[lod_index].layers) {
 		const Layer &layer = get_layer_const(layer_id);
 		const auto block_it = layer.blocks.find(render_grid_position);
@@ -2737,12 +2773,16 @@ VoxelInstancer::RenderBlockState VoxelInstancer::get_render_block_state(
 				continue;
 			}
 		}
-		if (_blocks[block_it->second]->pending_load_id != 0) {
-			return RENDER_BLOCK_LOADING;
+		if (_blocks[block_it->second]->loading) {
+			has_loading_items = true;
+		} else {
+			has_loaded_items = true;
 		}
-		state = RENDER_BLOCK_LOADED;
 	}
-	return state;
+	if (has_loading_items) {
+		return has_loaded_items ? RENDER_BLOCK_PARTLY_LOADED : RENDER_BLOCK_LOADING;
+	}
+	return has_loaded_items ? RENDER_BLOCK_LOADED : RENDER_BLOCK_NOT_LOADED;
 }
 
 // Instances that were loading during an edit can come from a save, or from the mesh as it was before
@@ -2761,7 +2801,7 @@ void VoxelInstancer::apply_edits_made_while_loading() {
 				continue;
 			}
 			for (const Box3i &box : it->second) {
-				remove_floating_instances(box, lod_index, pending_actions);
+				remove_floating_instances(box, lod_index, it->first, pending_actions);
 			}
 			it = edits_while_loading.erase(it);
 		}
@@ -2775,6 +2815,7 @@ void VoxelInstancer::apply_edits_made_while_loading() {
 void VoxelInstancer::remove_floating_instances(
 		const Box3i p_voxel_box,
 		const int only_lod_index,
+		const Vector3i only_render_block,
 		PendingRemovalActions &pending_actions
 ) {
 	ZN_PROFILE_SCOPE();
@@ -2804,7 +2845,8 @@ void VoxelInstancer::remove_floating_instances(
 			continue;
 		}
 
-		const Box3i render_blocks_box = p_voxel_box.downscaled(render_block_size << lod_index);
+		const Box3i render_blocks_box = only_lod_index != -1 ? Box3i(only_render_block, Vector3i(1, 1, 1))
+															 : p_voxel_box.downscaled(render_block_size << lod_index);
 
 		// Remove floating instances
 		for (const int layer_id : lod.layers) {
@@ -2889,7 +2931,12 @@ void VoxelInstancer::remove_floating_instances(
 			}
 		}
 
-		const Box3i data_blocks_box = p_voxel_box.downscaled(data_block_size << lod_index);
+		Box3i data_blocks_box = p_voxel_box.downscaled(data_block_size << lod_index);
+		if (only_lod_index != -1) {
+			data_blocks_box = data_blocks_box.clipped(
+					Box3i(only_render_block * render_to_data_factor, Vector3iUtil::create(render_to_data_factor))
+			);
+		}
 
 		// All instances have to be frozen as edited.
 		// Because even if none of them were removed or added, the ground on which they can spawn has
@@ -3093,6 +3140,7 @@ void VoxelInstancer::remove_floating_scene_instances(
 void VoxelInstancer::remove_floating_instances(
 		const Box3i voxel_box,
 		const int only_lod_index,
+		const Vector3i only_render_block,
 		PendingRemovalActions &pending_actions
 ) {
 	ZN_PROFILE_SCOPE();
@@ -3392,6 +3440,32 @@ void VoxelInstancer::debug_get_instance_counts(StdUnorderedMap<uint32_t, uint32_
 		counts_per_layer[block.layer_id] += count;
 	}
 }
+
+#ifdef VOXEL_TESTS
+
+void VoxelInstancer::_b_debug_hold_loading_results(const int item_id) {
+	if (_debug_held_loading_results == nullptr) {
+		_debug_held_loading_results = make_shared_instance<InstancerTaskOutputQueue>();
+	}
+	MutexLock mlock(_loading_results->mutex);
+	StdVector<InstanceLoadingTaskOutput> kept_results;
+	for (InstanceLoadingTaskOutput &output : _loading_results->results) {
+		const bool hold = item_id == -1 || item_id == static_cast<int>(output.layer_id);
+		(hold ? _debug_held_loading_results->results : kept_results).push_back(std::move(output));
+	}
+	_loading_results->results = std::move(kept_results);
+}
+
+void VoxelInstancer::_b_debug_release_loading_results() {
+	ZN_ASSERT_RETURN(_debug_held_loading_results != nullptr);
+	MutexLock mlock(_loading_results->mutex);
+	for (InstanceLoadingTaskOutput &output : _debug_held_loading_results->results) {
+		_loading_results->results.push_back(std::move(output));
+	}
+	_debug_held_loading_results->results.clear();
+}
+
+#endif
 
 Dictionary VoxelInstancer::_b_debug_get_instance_counts() const {
 	Dictionary d;
@@ -3706,6 +3780,12 @@ void VoxelInstancer::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("debug_get_block_count"), &VoxelInstancer::debug_get_block_count);
 	ClassDB::bind_method(D_METHOD("debug_get_instance_counts"), &VoxelInstancer::_b_debug_get_instance_counts);
+#ifdef VOXEL_TESTS
+	ClassDB::bind_method(
+			D_METHOD("_debug_hold_loading_results", "item_id"), &VoxelInstancer::_b_debug_hold_loading_results
+	);
+	ClassDB::bind_method(D_METHOD("_debug_release_loading_results"), &VoxelInstancer::_b_debug_release_loading_results);
+#endif
 	ClassDB::bind_method(D_METHOD("debug_dump_as_scene", "fpath"), &VoxelInstancer::debug_dump_as_scene);
 	ClassDB::bind_method(D_METHOD("debug_set_draw_enabled", "enabled"), &VoxelInstancer::debug_set_draw_enabled);
 	ClassDB::bind_method(D_METHOD("debug_is_draw_enabled"), &VoxelInstancer::debug_is_draw_enabled);

@@ -1,6 +1,7 @@
 #include "load_instance_block_task.h"
 #include "../../engine/buffered_task_scheduler.h"
 #include "../../streams/instance_data.h"
+#include "../../streams/save_block_data_task.h"
 #include "../../util/containers/container_funcs.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/array_mesh.h"
@@ -126,6 +127,14 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 			}
 
 			_stream->load_instance_blocks(to_span(stream_queries, stream_queries_count));
+
+			// Blocks in the cache can lack items that were still loading when they were saved
+			for (unsigned int query_index = 0; query_index < query_count; ++query_index) {
+				VoxelStream::InstancesQueryData &query = queries[query_index];
+				if (query.data != nullptr) {
+					load_instance_layers_to_keep(**_stream, query.position_in_blocks, query.lod_index, *query.data);
+				}
+			}
 
 			for (unsigned int i = 0; i < stream_queries_count; ++i) {
 				const unsigned int octant_index = stream_queries_octant_indices[i];

@@ -191,7 +191,7 @@ private:
 			Layer &layer,
 			const uint16_t layer_id,
 			const Vector3i grid_position,
-			const uint32_t pending_load_id
+			const uint32_t load_id
 	);
 	void remove_block(const unsigned int block_index, const bool with_fade_out);
 	void set_world(World3D *world);
@@ -343,6 +343,8 @@ private:
 	enum RenderBlockState { //
 		RENDER_BLOCK_NOT_LOADED,
 		RENDER_BLOCK_LOADING,
+		// Some items are loading, others are there
+		RENDER_BLOCK_PARTLY_LOADED,
 		RENDER_BLOCK_LOADED
 	};
 
@@ -353,10 +355,11 @@ private:
 	) const;
 	void apply_edits_made_while_loading();
 
-	// If `only_lod_index` is -1, all LODs are processed
+	// If `only_lod_index` is -1, all render blocks touching the box are processed. Otherwise, only the given one.
 	void remove_floating_instances(
 			const Box3i voxel_box,
 			const int only_lod_index,
+			const Vector3i only_render_block,
 			PendingRemovalActions &pending_actions
 	);
 
@@ -432,6 +435,12 @@ private:
 	);
 
 	Dictionary _b_debug_get_instance_counts() const;
+#ifdef VOXEL_TESTS
+	// Hold back results of loading tasks that are not processed yet, to test every order they can arrive in.
+	// If the item ID is -1, results of all items are held.
+	void _b_debug_hold_loading_results(const int item_id);
+	void _b_debug_release_loading_results();
+#endif
 
 	static void _bind_methods();
 
@@ -443,10 +452,13 @@ private:
 		uint8_t current_mesh_lod = 0;
 		// LOD index corresponding to the terrain's ground chunk system
 		uint8_t lod_index = 0;
-		// If not 0, the block is waiting to be populated asynchronously, by the load with this ID. We create blocks in
-		// this state so when async generation completes, we can check if the block is still present. Such a block must
-		// not be saved, because it looks as if it had no instances.
-		uint32_t pending_load_id = 0;
+		// If true, the block is waiting to be populated asynchronously. We create blocks in this state so when async
+		// generation completes, we can check if the block is still present. Such a block must not be saved, because it
+		// looks as if it had no instances.
+		bool loading = false;
+		// Load that populates or populated the block, 0 if there was none. Results of older loads can still arrive
+		// after it is done, and are out of date.
+		uint32_t load_id = 0;
 		// Used for distance-filtered colliders feature
 		bool distance_colliders_active = false;
 		// Position in mesh block coordinate system
@@ -550,6 +562,9 @@ private:
 	uint32_t _collision_distance_update_budget_microseconds = 500;
 
 	std::shared_ptr<InstancerTaskOutputQueue> _loading_results;
+#ifdef VOXEL_TESTS
+	std::shared_ptr<InstancerTaskOutputQueue> _debug_held_loading_results;
+#endif
 	uint32_t _last_load_id = 0;
 
 	struct FadingInBlock {

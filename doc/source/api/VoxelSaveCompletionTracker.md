@@ -28,6 +28,8 @@ If this returns `false`, some changes are not written, so the game can tell the 
 
 So don't repeat it until it works: let the player choose to quit anyway.
 
+This does not tell about instances of a [VoxelInstancer](VoxelInstancer.md) that are still loading. If the terrain was edited around them, the stream keeps the ones it has, also those that lost their ground.
+
 ## Methods: 
 
 

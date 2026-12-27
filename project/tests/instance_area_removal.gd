@@ -9,11 +9,12 @@ extends SceneTree
 enum Kind { BODY, NO_BODY, DISTANT_BODY, SCENE }
 enum Operation { SPHERE, EDIT }
 ## What happens after an edit, before the instances around it are loaded
-enum Then { SAVE, UNLOAD, SAVE_AND_UNLOAD }
+enum Then { SAVE, UNLOAD, SAVE_AND_UNLOAD, UNLOAD_AND_GET_OLD_RESULTS }
 
 const ITEM_ID := 1
 ## An item that never has instances
 const EMPTY_ITEM_ID := 2
+const OTHER_ITEM_ID := 3
 const LOD_COUNT := 2
 const DENSITY := 0.03
 const HALF_SIDE := 64
@@ -69,6 +70,8 @@ var _database_path := ""
 var _terrain: VoxelNode
 var _viewer: VoxelViewer
 var _instancer: VoxelInstancer
+## Of all items that are created
+var _offset_along_normal := 0.0
 
 
 func _initialize() -> void:
@@ -104,8 +107,21 @@ func _run() -> void:
 					await _test_edit_while_loading("fixed", mesh_block_size, 0, kind, with_saved_blocks, then)
 					await _test_edit_while_loading("octree", mesh_block_size, 1, kind, with_saved_blocks, then)
 					await _test_edit_while_loading("clipbox", mesh_block_size, 1, kind, with_saved_blocks, then)
+	for kind: Kind in [Kind.BODY, Kind.SCENE]:
+		# Instances are above their mesh block
+		_offset_along_normal = 10.0
+		await _test_edit_while_loading("fixed", 16, 0, kind, false, Then.SAVE)
+		_offset_along_normal = 0.0
 	for mesh_block_size: int in [16, 32]:
+		for kind: Kind in [Kind.BODY, Kind.SCENE]:
+			for then: Then in [Then.SAVE, Then.UNLOAD]:
+				await _test_change_while_other_item_loads("fixed", mesh_block_size, 0, kind, then)
+				await _test_change_while_other_item_loads("octree", mesh_block_size, 1, kind, then)
+				await _test_change_while_other_item_loads("clipbox", mesh_block_size, 1, kind, then)
+	for mesh_block_size: int in [16, 32]:
+		await _test_library_change_while_loading(mesh_block_size)
 		await _test_scenes_without_sdf(mesh_block_size)
+		await _test_blocky_edit_while_loading(mesh_block_size)
 	print("Instance area removal test ", "FAILED" if _failed else "passed")
 	quit(1 if _failed else 0)
 
@@ -201,9 +217,9 @@ func _test(terrain_type: String, mesh_block_size: int, lod_index: int, kind: Kin
 func _test_edit_while_loading(
 	terrain_type: String, mesh_block_size: int, lod_index: int, kind: Kind, with_saved_blocks: bool, then: Then
 ) -> void:
-	if not _begin_case("%s, mesh blocks of %d, LOD %d, %s, edit while %s instances load, %s" % [
-		terrain_type, mesh_block_size, lod_index, Kind.find_key(kind), "saved" if with_saved_blocks else "generated",
-		Then.find_key(then)
+	if not _begin_case("%s, mesh blocks of %d, LOD %d, %s, offset %d, edit while %s instances load, %s" % [
+		terrain_type, mesh_block_size, lod_index, Kind.find_key(kind), _offset_along_normal,
+		"saved" if with_saved_blocks else "generated", Then.find_key(then)
 	]):
 		return
 
@@ -249,10 +265,12 @@ func _test_edit_while_loading(
 	_viewer.position.x = 0.0
 	await _settle()
 	_check(_instancer.debug_get_block_count() > 0 and _get_count() == 0, "instances are still loading")
+	if then == Then.UNLOAD_AND_GET_OLD_RESULTS:
+		_instancer._debug_hold_loading_results(-1)
 	for area in LOADING_AREAS:
 		_dig(area)
 	await _settle()
-	if then != Then.UNLOAD:
+	if then in [Then.SAVE, Then.SAVE_AND_UNLOAD]:
 		var tracker := _terrain.save_modified_blocks()
 		await _settle()
 		_check(tracker.is_complete() and not tracker.has_failed(), "saving completes")
@@ -266,9 +284,104 @@ func _test_edit_while_loading(
 
 	_check_positions(_get_positions(), removed, kept, "after loading")
 	var count := _get_count()
+	if then == Then.UNLOAD_AND_GET_OLD_RESULTS:
+		# Tasks can finish in another order than they started, so the first load can be done after the second one
+		var loaded := _get_positions()
+		_instancer._debug_release_loading_results()
+		await _settle()
+		_check(_get_count() == count, "%d instances instead of %d after old results" % [_get_count(), count])
+		_check_positions(_get_positions(), removed, loaded, "after old results")
 	await _reload_blocks()
 	_check(_get_count() == count, "%d instances instead of %d after loading again" % [_get_count(), count])
 	_check_positions(_get_positions(), removed, kept, "after loading again")
+	await _remove_terrain()
+
+
+## Changes an item in blocks where another item is still loading. Neither the changes nor the saved instances of the other
+## item must get lost, also if the game quits before the other item is there.
+func _test_change_while_other_item_loads(
+	terrain_type: String, mesh_block_size: int, lod_index: int, kind: Kind, then: Then
+) -> void:
+	if not _begin_case("%s, mesh blocks of %d, LOD %d, %s, change while another item loads, %s" % [
+		terrain_type, mesh_block_size, lod_index, Kind.find_key(kind), Then.find_key(then)
+	]):
+		return
+
+	await _create_terrain(terrain_type, mesh_block_size, _create_item(kind, lod_index))
+	await _add_other_item(kind, lod_index)
+	# Some blocks have saved instances of both items, the others have none
+	for area in AREAS:
+		_instancer.remove_instances_in_sphere(Vector3(area.x, _get_positions()[0].y, area.y), RADIUS)
+	await _reload_blocks()
+	var before := _get_positions()
+	_check(_get_count() > 0 and _get_count(OTHER_ITEM_ID) > 0, "both items have instances")
+
+	_viewer.position.x = 100000.0
+	await _settle()
+	_change_stream()
+	_instancer.set_process_internal(false)
+	_viewer.position.x = 0.0
+	await _settle()
+	_instancer._debug_hold_loading_results(OTHER_ITEM_ID)
+	_instancer.set_process_internal(true)
+	await _settle()
+	_check(_get_count() > 0 and _get_count(OTHER_ITEM_ID) == 0, "only the other item is still loading")
+	var removed: Array[Vector3] = []
+	var data_block_size := float(16 << lod_index)
+	for area: Vector2 in AREAS + LOADING_AREAS:
+		for position in _get_positions():
+			if (Vector2(position.x, position.z) / data_block_size).floor() == (area / data_block_size).floor():
+				_instancer.remove_instances_in_sphere(position, TOLERANCE)
+				removed.append(position)
+				break
+	_check(removed.size() > 3, "there are instances to remove")
+	var kept := before.filter(func(p: Vector3) -> bool: return not _has_near(removed, p))
+	_check(kept.size() == before.size() - removed.size(), "%d instances are removed" % removed.size())
+
+	if then == Then.SAVE:
+		var tracker := _terrain.save_modified_blocks()
+		await _settle()
+		_check(tracker.is_complete() and not tracker.has_failed(), "saving completes")
+		# Like quitting: everything that is not saved is lost
+		_change_stream()
+		await _settle()
+	else:
+		await _reload_blocks()
+	_instancer._debug_release_loading_results()
+	await _settle()
+	var count := _get_count() + _get_count(OTHER_ITEM_ID)
+	_check(count == kept.size(), "%d instances instead of %d" % [count, kept.size()])
+	_check_positions(_get_positions(), removed, kept, "after loading")
+	await _remove_terrain()
+
+
+## An item that is removed and added again meanwhile still gets its saved instances
+func _test_library_change_while_loading(mesh_block_size: int) -> void:
+	if not _begin_case("mesh blocks of %d, library changes while instances load" % mesh_block_size):
+		return
+	await _create_terrain("fixed", mesh_block_size, _create_item(Kind.BODY, 0))
+	for area in AREAS:
+		_instancer.remove_instances_in_sphere(Vector3(area.x, _get_positions()[0].y, area.y), RADIUS)
+	await _reload_blocks()
+	var before := _get_positions()
+
+	_viewer.position.x = 100000.0
+	await _settle()
+	_change_stream()
+	_instancer.set_process_internal(false)
+	_viewer.position.x = 0.0
+	await _settle()
+	_check(_instancer.debug_get_block_count() > 0 and _get_count() == 0, "instances are still loading")
+	var item := _instancer.library.get_item(ITEM_ID)
+	_instancer.library.remove_item(ITEM_ID)
+	_instancer.library.add_item(ITEM_ID, item)
+	_instancer.library.remove_item(EMPTY_ITEM_ID)
+	await _add_other_item(Kind.BODY, 0)
+	_instancer.set_process_internal(true)
+	await _settle()
+	_check(_get_count() == before.size(), "%d instances instead of %d" % [_get_count(), before.size()])
+	_check(_get_count(OTHER_ITEM_ID) > 0, "the new item has instances")
+	_check_positions(_get_positions(), [], before, "after loading")
 	await _remove_terrain()
 
 
@@ -300,13 +413,48 @@ func _test_scenes_without_sdf(mesh_block_size: int) -> void:
 	await _remove_terrain()
 
 
+func _test_blocky_edit_while_loading(mesh_block_size: int) -> void:
+	if not _begin_case("blocky, mesh blocks of %d, edit while instances load" % mesh_block_size):
+		return
+	var item := _create_item(Kind.BODY, 0)
+	# The faces of voxels are too small for this density
+	item.generator.emit_mode = VoxelInstanceGenerator.EMIT_FROM_VERTICES
+	item.generator.density = DENSITY / 4.0
+	await _create_terrain("blocky", mesh_block_size, item)
+	var before := _get_positions()
+	_viewer.position.x = 100000.0
+	await _settle()
+	_instancer.set_process_internal(false)
+	_viewer.position.x = 0.0
+	await _settle()
+	_check(_instancer.debug_get_block_count() > 0 and _get_count() == 0, "instances are still loading")
+	var removed: Array[Vector3] = []
+	var kept := before.duplicate()
+	for area in AREAS:
+		var box := AABB(Vector3(area.x - RADIUS, 0, area.y - RADIUS), Vector3(RADIUS * 2, 12, RADIUS * 2))
+		var tool := _terrain.get_voxel_tool()
+		tool.channel = VoxelBuffer.CHANNEL_TYPE
+		tool.value = 0
+		tool.do_box(Vector3i(box.position), Vector3i(box.end))
+		removed.append_array(before.filter(func(p: Vector3) -> bool: return box.grow(-EDIT_MARGIN).has_point(p)))
+		kept = kept.filter(func(p: Vector3) -> bool: return not box.grow(EDIT_MARGIN).has_point(p))
+	_check(removed.size() > 0 and kept.size() > 0, "there are instances to remove and to keep")
+	await _settle()
+	_instancer.set_process_internal(true)
+	await _settle()
+	_check_positions(_get_positions(), removed, kept, "after loading")
+	await _reload_blocks()
+	_check_positions(_get_positions(), removed, kept, "after loading again")
+	await _remove_terrain()
+
+
 func _dig(area: Vector2) -> void:
 	var tool := _terrain.get_voxel_tool()
 	tool.channel = VoxelBuffer.CHANNEL_SDF
 	tool.mode = VoxelTool.MODE_REMOVE
 	tool.do_box(
 		Vector3i(int(area.x) - RADIUS, 0, int(area.y) - RADIUS),
-		Vector3i(int(area.x) + RADIUS, 12, int(area.y) + RADIUS)
+		Vector3i(int(area.x) + RADIUS, 12 + int(_offset_along_normal), int(area.y) + RADIUS)
 	)
 
 
@@ -354,7 +502,16 @@ func _create_item(kind: Kind, lod_index: int) -> VoxelInstanceLibraryItem:
 	item.generator.density = DENSITY
 	# Not on the sides of the terrain
 	item.generator.max_slope_degrees = 45.0
+	item.generator.offset_along_normal = _offset_along_normal
 	return item
+
+
+## Its instances are at other positions than those of the first item
+func _add_other_item(kind: Kind, lod_index: int) -> void:
+	var item := _create_item(kind, lod_index)
+	item.generator.offset_along_normal = 1.0
+	_instancer.library.add_item(OTHER_ITEM_ID, item)
+	await _settle()
 
 
 func _create_terrain(terrain_type: String, mesh_block_size: int, item: VoxelInstanceLibraryItem) -> void:
@@ -476,8 +633,8 @@ func _get_positions() -> Array[Vector3]:
 	return positions
 
 
-func _get_count() -> int:
-	return _instancer.debug_get_instance_counts().get(ITEM_ID, 0)
+func _get_count(item_id := ITEM_ID) -> int:
+	return _instancer.debug_get_instance_counts().get(item_id, 0)
 
 
 func _has_near(positions: Array[Vector3], position: Vector3) -> bool:
