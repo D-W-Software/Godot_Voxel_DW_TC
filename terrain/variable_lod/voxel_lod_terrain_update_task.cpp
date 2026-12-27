@@ -1011,7 +1011,13 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 	StdVector<VoxelData::BlockToSave> *data_blocks_to_save = stream.is_valid() ? &tls_data_blocks_to_save : nullptr;
 
 	profiling_clock.restart();
-	if (settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
+	if (!data.is_streaming_enabled() && !data.is_full_load_completed()) {
+		// Fork patch: don't do anything until things are loaded, because we'll trigger meshing directly when mesh
+		// blocks get created. If we let this happen before, there won't be a way to tell when to trigger meshing per
+		// block, and meshes would miss the blocks that load after them. Viewers must not be processed either: the next
+		// update would find that they didn't move, so it would not create mesh blocks around them.
+
+	} else if (settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
 		forget_dropped_loading_blocks(state, data, _shared_viewers_data, _volume_transform, settings);
 		process_octree_streaming(
 				state,
