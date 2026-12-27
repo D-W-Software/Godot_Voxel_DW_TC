@@ -123,6 +123,8 @@ void VoxelInstancer::discard_unsaved_blocks() {
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
 		lod.modified_blocks.clear();
+		// Blocks unload after this, and must not find edits of the previous stream
+		lod.edited_data_blocks.clear();
 		lod.saved_blocks.clear();
 		// Loading tasks can still be using the previous cache
 		lod.quick_reload_cache = nullptr;
@@ -1536,7 +1538,7 @@ void VoxelInstancer::remove_instances_in_sphere(const Vector3 p_center, const fl
 
 			try_update_item_cache(block.layer_id);
 
-			remove_instances_by_index(
+			_instancer.remove_instances_by_index(
 					block, base_block_size, to_span(instances_to_remove), _mm_removal_action, _pending_actions
 			);
 
@@ -2445,8 +2447,9 @@ void VoxelInstancer::remove_scene_instances_by_index(Block &block, Span<const ui
 		// TODO In the case of scene instances, we could use an overlap check or a signal.
 		// Detach so it won't try to update our instances, we already do it here
 		ERR_CONTINUE(instance.component == nullptr);
-		// Not using detach_as_removed(),
-		// this function is not marking the block as modified. It may be done by the caller.
+		// Not using detach_as_removed(), the caller marks the area as modified. But the scene may have moved there from
+		// another data block, which must be saved without it.
+		_lods[block.lod_index].modified_blocks.insert(instance.component->get_data_block_position());
 		instance.component->detach();
 		instance.root->queue_free();
 
@@ -2896,8 +2899,9 @@ void VoxelInstancer::remove_floating_scene_instances(
 		// TODO In the case of scene instances, we could use an overlap check or a signal.
 		// Detach so it won't try to update our instances, we already do it here
 		ERR_CONTINUE(instance.component == nullptr);
-		// Not using detach_as_removed(),
-		// this function is not marking the block as modified. It may be done by the caller.
+		// Not using detach_as_removed(), the caller marks the area as modified. But the scene may have moved there from
+		// another data block, which must be saved without it.
+		_lods[block.lod_index].modified_blocks.insert(instance.component->get_data_block_position());
 		instance.component->detach();
 		instance.root->queue_free();
 
@@ -3001,7 +3005,7 @@ void VoxelInstancer::remove_floating_instances(const Box3i voxel_box) {
 				return { false };
 			}
 
-			remove_instances_by_index(
+			_instancer.remove_instances_by_index(
 					block, _base_block_size, to_span(instances_to_remove), _mm_removal_action, _pending_actions
 			);
 

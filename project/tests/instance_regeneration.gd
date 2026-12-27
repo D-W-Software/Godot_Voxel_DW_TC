@@ -1,8 +1,8 @@
 extends SceneTree
 ## Test of the instances of VoxelInstancer after their layer is regenerated, and of scenes that move (fork addition, see
 ## FORK.md). Edited blocks must keep their instances, the others must have those of the new settings. Scenes that moved to
-## another part of their block must be saved once. Instances are saved in a VoxelStreamMemory. Exits with 1 if anything is
-## wrong. `-- N` only runs case N.
+## another part of their block must be saved once. Nothing must go to another stream when it changes. Instances are saved
+## in a VoxelStreamMemory. Exits with 1 if anything is wrong. `-- N` only runs case N.
 ##   godot --headless --path project -s res://tests/instance_regeneration.gd
 
 enum Kind { BODY, SCENE }
@@ -78,6 +78,15 @@ func _run() -> void:
 		await _test_moved_scene("octree", 1, remove_in_new_block)
 		await _test_moved_scene("clipbox", 1, remove_in_new_block)
 	await _test_remove_reused_scenes()
+	for by_edit: bool in [false, true]:
+		await _test_remove_moved_scene("fixed", 0, by_edit)
+		await _test_remove_moved_scene("octree", 1, by_edit)
+		await _test_remove_moved_scene("clipbox", 1, by_edit)
+	for edit: Edit in [Edit.LOADED, Edit.SAVED, Edit.UNSAVED]:
+		for move: bool in [false, true]:
+			await _test_change_stream("fixed", 0, edit, move)
+			await _test_change_stream("octree", 1, edit, move)
+			await _test_change_stream("clipbox", 1, edit, move)
 	print("Instance regeneration test ", "FAILED" if _failed else "passed")
 	quit(1 if _failed else 0)
 
@@ -187,6 +196,81 @@ func _test_moved_scene(terrain_type: String, lod_index: int, remove_in_new_block
 			break
 
 	var expected := _get_positions()
+	await _reload_blocks()
+	_check_positions(expected, "after loading")
+	await _remove_terrain()
+
+
+## A scene moves to another data block of its mesh block, then an operation removes it there. Its old block must be saved.
+func _test_remove_moved_scene(terrain_type: String, lod_index: int, by_edit: bool) -> void:
+	if not _begin_case("%s, LOD %d, moved scene is removed %s" % [
+		terrain_type, lod_index, "by an edit" if by_edit else "in a sphere"
+	]):
+		return
+	await _create_terrain(terrain_type, 32, _create_item(Kind.SCENE, lod_index, DENSITY))
+
+	var data_block_size := DATA_BLOCK_SIZE << lod_index
+	var moved := _find_nearest(Vector2(data_block_size, data_block_size) / 2.0)
+	_check(_get_data_block(moved.position, lod_index) == Vector3i(0, 0, 0), "the scene is in the first block")
+	# High above the ground, so that nothing else is removed
+	moved.position += Vector3(data_block_size, 4.0, 0.0)
+	_check(_get_data_block(moved.position, lod_index) == Vector3i(1, 0, 0), "the scene is in the second block")
+
+	var expected := _get_positions()
+	expected.erase(moved.position)
+	if by_edit:
+		var tool := _terrain.get_voxel_tool()
+		tool.channel = VoxelBuffer.CHANNEL_SDF
+		tool.mode = VoxelTool.MODE_REMOVE
+		tool.do_box(Vector3i(moved.position.floor()), Vector3i(moved.position.floor()))
+	else:
+		_instancer.remove_instances_in_sphere(moved.position, 1.0)
+	await _settle()
+	_check_positions(expected, "after removing")
+	await _reload_blocks()
+	_check_positions(expected, "after loading")
+	await _remove_terrain()
+
+
+## The stream changes while blocks are loaded. Nothing of the previous one must get into the new one.
+func _test_change_stream(terrain_type: String, lod_index: int, edit: Edit, move: bool) -> void:
+	if not _begin_case("%s, LOD %d, change of the stream, edits: %s, %s" % [
+		terrain_type, lod_index, Edit.find_key(edit), "moved scenes" if move else "no moved scenes"
+	]):
+		return
+	await _create_terrain(terrain_type, 32, _create_item(Kind.SCENE, lod_index, DENSITY))
+	var other_stream := _terrain.stream
+	for target in TARGETS:
+		_find_nearest(target).free()
+	await _reload_blocks()
+	var expected := _get_positions()
+
+	_terrain.stream = VoxelStreamMemory.new()
+	await _settle()
+	_check(_get_instances().size() == expected.size() + TARGETS.size(), "the new stream has no edits")
+	# Edit the same blocks, but not the same instances
+	for target in TARGETS:
+		for i in 2:
+			_find_nearest(target).free()
+	if edit == Edit.LOADED:
+		await _reload_blocks()
+	elif edit == Edit.SAVED:
+		_terrain.save_modified_blocks()
+		await _settle()
+	if move:
+		var data_block_size := DATA_BLOCK_SIZE << lod_index
+		var moved_count := 0
+		for instance in _get_instances():
+			var block := _get_data_block(instance.position, lod_index)
+			if posmod(block.x, 2) == 0:
+				instance.position.x += data_block_size
+				moved_count += 1
+		_check(moved_count > 0, "there are scenes to move")
+
+	_terrain.stream = other_stream
+	await _settle()
+	_check_positions(expected, "after changing the stream")
+	# From the stream itself
 	await _reload_blocks()
 	_check_positions(expected, "after loading")
 	await _remove_terrain()
