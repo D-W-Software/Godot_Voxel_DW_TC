@@ -227,7 +227,7 @@ struct VoxelLodTerrainUpdateData {
 		StdVector<Vector3i> dropped_mesh_blocks;
 		BinaryMutex dropped_mesh_blocks_mutex;
 
-		// Fork patch: active mesh blocks whose update was cancelled because some of their voxels are too far to stay
+		// Fork patch: active mesh blocks whose update was cancelled because some of the voxels inside them are not
 		// loaded. Only used by octree streaming, in the update task.
 		StdUnorderedSet<Vector3i> cancelled_mesh_updates;
 		// Fork patch: mesh blocks that were meshed while voxels around them were not loaded, so their border can
