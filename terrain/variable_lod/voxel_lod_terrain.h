@@ -326,6 +326,7 @@ private:
 
 	void _set_lod_count(int p_lod_count);
 	void update_voxel_bounds();
+	void restore_saving_blocks();
 	void set_mesh_block_visual_active(VoxelMeshBlockVLT &block, bool active, bool with_fading, unsigned int lod_index);
 
 	void _on_stream_params_changed();

@@ -34,6 +34,8 @@ void test_dropped_mesh_tasks_lod_count_lowered_while_loading_clipbox();
 void test_dropped_mesh_tasks_lod_count_raised_while_loading_octree();
 void test_dropped_mesh_tasks_lod_count_lowered_while_loading_octree();
 void test_dropped_mesh_tasks_lod_count_change_full_load();
+void test_dropped_mesh_tasks_lod_count_change_full_load_while_saving();
+void test_dropped_mesh_tasks_lod_count_change_full_load_failed_save();
 void test_dropped_mesh_tasks_lod_count_and_bounds_order();
 void test_dropped_mesh_tasks_bounds_missing_blocks();
 void test_dropped_mesh_tasks_far_lod_block();

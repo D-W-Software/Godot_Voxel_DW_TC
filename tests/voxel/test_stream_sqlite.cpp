@@ -529,6 +529,29 @@ void test_voxel_stream_sqlite_flush_failure() {
 	test_voxel_stream_sqlite_flush_failure(LOCK_TYPE_READ);
 }
 
+// Loading all blocks must not miss blocks that are not written to the database yet
+void test_voxel_stream_sqlite_load_all_cached_blocks() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	Ref<VoxelStreamSQLite> stream = open_test_stream(test_dir.get_path().path_join("database.sqlite"));
+
+	const Vector3i edited_position(1, 0, 0);
+	const Vector3i new_position(2, 0, 0);
+	save_test_block(**stream, edited_position, 1);
+	ZN_TEST_ASSERT(stream->flush_cache());
+	save_test_block(**stream, edited_position, 2);
+	save_test_block(**stream, new_position, 3);
+
+	VoxelStream::FullLoadingResult result;
+	stream->load_all_blocks(result);
+	ZN_TEST_ASSERT(result.blocks.size() == 2);
+	for (const VoxelStream::FullLoadingResult::Block &block : result.blocks) {
+		ZN_TEST_ASSERT(block.position == edited_position || block.position == new_position);
+		ZN_TEST_ASSERT(block.voxels != nullptr);
+		ZN_TEST_ASSERT(block.voxels->get_voxel(Vector3i(1, 2, 3), 0) == (block.position == edited_position ? 2 : 3));
+	}
+}
+
 void test_voxel_stream_sqlite_flush_block_failure() {
 	test_voxel_stream_sqlite_flush_block_failure("ABORT", true);
 	test_voxel_stream_sqlite_flush_block_failure("ROLLBACK", false);

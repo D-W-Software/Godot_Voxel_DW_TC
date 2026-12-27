@@ -84,6 +84,31 @@ public:
 	std::atomic_uint32_t count = { 0 };
 };
 
+// Supports the cases that matter when all blocks are loaded while some are not saved
+class FullLoadStream : public VoxelStreamMemory {
+public:
+	void save_voxel_block(VoxelQueryData &query_data) override {
+		if (fail_saves) {
+			query_data.result = RESULT_ERROR;
+			return;
+		}
+		VoxelStreamMemory::save_voxel_block(query_data);
+	}
+
+	void load_all_blocks(FullLoadingResult &result) override {
+		if (old_content.is_valid()) {
+			old_content->load_all_blocks(result);
+		} else {
+			VoxelStreamMemory::load_all_blocks(result);
+		}
+	}
+
+	std::atomic_bool fail_saves = { false };
+	// If set, all blocks are loaded from it. This gives the result of a load that runs before pending saves, without
+	// depending on the order in which threads pick tasks.
+	Ref<VoxelStreamMemory> old_content;
+};
+
 // Occupies a thread until it is released
 class BlockerTask : public IThreadedTask {
 public:
@@ -254,6 +279,21 @@ public:
 	void set_full_load_mode_enabled(const bool enabled) {
 		ZN_TEST_ASSERT(_lod_terrain != nullptr);
 		_lod_terrain->set_full_load_mode_enabled(enabled);
+	}
+
+	// Only for `VoxelLodTerrain`. The block must be loaded.
+	void edit_voxel(const Vector3i position, const uint64_t value) {
+		ZN_TEST_ASSERT(_lod_terrain != nullptr);
+		ZN_TEST_ASSERT(_lod_terrain->get_storage().try_set_voxel(value, position, VoxelBuffer::CHANNEL_TYPE));
+		_lod_terrain->post_edit_area(Box3i(position, Vector3i(1, 1, 1)), true);
+	}
+
+	uint64_t get_voxel(const Vector3i position) const {
+		return get_data().get_voxel(position, VoxelBuffer::CHANNEL_TYPE, VoxelSingleValue()).i;
+	}
+
+	void save_modified_blocks() {
+		_terrain->call("save_modified_blocks");
 	}
 
 	Box3i get_bounds_in_blocks() const {
@@ -813,6 +853,75 @@ void test_lod_count_change_while_loading(
 	}
 }
 
+void save_filled_block(VoxelStreamMemory &stream, const Vector3i position, const uint64_t value) {
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	voxels.create(Vector3iUtil::create(BLOCK_SIZE));
+	voxels.fill(value, VoxelBuffer::CHANNEL_TYPE);
+	VoxelStream::VoxelQueryData query{ voxels, position, 0, VoxelStream::RESULT_ERROR };
+	stream.save_voxel_block(query);
+}
+
+// All blocks are loaded again while the stream doesn't have the last version of one of them
+void test_lod_count_change_full_load_unsaved(
+		SceneTree &tree,
+		const TerrainType type,
+		const bool was_saved_before,
+		const bool fail_save
+) {
+	// The script running tests expects an error about this block
+	const Vector3i block_position;
+	const Vector3i edited_voxel = Vector3iUtil::create(BLOCK_SIZE / 2);
+	const Vector3i other_voxel(1, 1, 1);
+
+	Ref<FullLoadStream> stream(memnew(FullLoadStream));
+	Ref<VoxelStreamMemory> old_content(memnew(VoxelStreamMemory));
+	if (was_saved_before) {
+		save_filled_block(**stream, block_position, 1);
+		save_filled_block(**old_content, block_position, 1);
+	}
+
+	const Vector3 viewer_position = get_center(BOUNDS_IN_BLOCKS);
+	DroppedMeshTester tester(tree, type, BOUNDS_IN_BLOCKS, BOUNDS_VIEW_DISTANCE, viewer_position, 1, stream);
+	tester.set_lod_distance(BOUNDS_LOD_DISTANCE);
+	tester.set_full_load_mode_enabled(true);
+	// `wait_until_idle` doesn't know about the task that loads all blocks
+	tester.run_tasks();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.get_voxel(other_voxel) == (was_saved_before ? 1 : 0));
+
+	if (!fail_save) {
+		tester.block_threads();
+	}
+	stream->fail_saves = fail_save;
+	stream->old_content = old_content;
+	tester.edit_voxel(edited_voxel, 2);
+	tester.save_modified_blocks();
+	if (fail_save) {
+		tester.wait_until_idle();
+	}
+
+	tester.set_lod_count(2);
+	tester.process_terrain();
+	tester.run_tasks();
+	tester.wait_until_idle();
+	ZN_TEST_ASSERT(tester.get_voxel(edited_voxel) == 2);
+	ZN_TEST_ASSERT(tester.get_voxel(other_voxel) == (was_saved_before ? 1 : 0));
+	const StdVector<Vector3i> visible_blocks = tester.get_visible_blocks(0);
+	ZN_TEST_ASSERT(visible_blocks.size() == 1 && visible_blocks[0] == block_position);
+
+	// Saving the block again must not bring old voxels back
+	stream->fail_saves = false;
+	tester.edit_voxel(other_voxel, 3);
+	tester.save_modified_blocks();
+	tester.wait_until_idle();
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	VoxelStream::VoxelQueryData query{ voxels, block_position, 0, VoxelStream::RESULT_ERROR };
+	stream->load_voxel_block(query);
+	ZN_TEST_ASSERT(query.result == VoxelStream::RESULT_BLOCK_FOUND);
+	ZN_TEST_ASSERT(voxels.get_voxel(edited_voxel, VoxelBuffer::CHANNEL_TYPE) == 2);
+	ZN_TEST_ASSERT(voxels.get_voxel(other_voxel, VoxelBuffer::CHANNEL_TYPE) == 3);
+}
+
 } // namespace
 
 // All LODs load inside the bounds, wherever they are, and nothing outside
@@ -945,6 +1054,30 @@ void test_dropped_mesh_tasks_lod_count_change_full_load() {
 			const StdVector<Vector3i> visible_blocks = tester.get_visible_blocks(0);
 			ZN_TEST_ASSERT(visible_blocks.size() == 1 && visible_blocks[0] == saved_block);
 		}
+	}
+}
+
+// In full load mode, edits whose save is still in progress are not replaced with the older voxels of the stream
+void test_dropped_mesh_tasks_lod_count_change_full_load_while_saving() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (const TerrainType type : { TERRAIN_OCTREE, TERRAIN_CLIPBOX }) {
+		test_lod_count_change_full_load_unsaved(*tree, type, true, false);
+		test_lod_count_change_full_load_unsaved(*tree, type, false, false);
+	}
+}
+
+// The same with edits that could not be saved
+void test_dropped_mesh_tasks_lod_count_change_full_load_failed_save() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (const TerrainType type : { TERRAIN_OCTREE, TERRAIN_CLIPBOX }) {
+		test_lod_count_change_full_load_unsaved(*tree, type, true, true);
+		test_lod_count_change_full_load_unsaved(*tree, type, false, true);
 	}
 }
 

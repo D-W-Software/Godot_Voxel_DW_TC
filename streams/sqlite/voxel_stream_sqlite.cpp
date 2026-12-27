@@ -434,6 +434,11 @@ void VoxelStreamSQLite::save_instance_blocks(Span<VoxelStream::InstancesQueryDat
 void VoxelStreamSQLite::load_all_blocks(FullLoadingResult &result) {
 	ZN_PROFILE_SCOPE();
 
+	// Fork patch: blocks are read from the database, so it must have those that are only in the cache
+	if (_cache.get_indicative_block_count() > 0) {
+		flush();
+	}
+
 	const ConnectionResult con_res = get_connection();
 
 	switch (con_res.code) {

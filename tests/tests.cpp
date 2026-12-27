@@ -171,6 +171,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_raised_while_loading_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_lowered_while_loading_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_change_full_load);
+	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_change_full_load_while_saving);
+	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_change_full_load_failed_save);
 	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_and_bounds_order);
 	VOXEL_TEST(test_dropped_mesh_tasks_bounds_missing_blocks);
 	VOXEL_TEST(test_dropped_mesh_tasks_far_lod_block);
@@ -371,6 +373,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_sqlite_coordinate_format);
 	VOXEL_TEST(test_voxel_stream_sqlite_transaction_recovery);
 	VOXEL_TEST(test_voxel_stream_sqlite_flush_failure);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_cached_blocks);
 	VOXEL_TEST(test_voxel_stream_sqlite_flush_block_failure);
 	VOXEL_TEST(test_voxel_stream_sqlite_change_path_after_flush_failure);
 	VOXEL_TEST(test_voxel_stream_sqlite_no_database_path);

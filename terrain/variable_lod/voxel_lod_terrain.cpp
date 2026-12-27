@@ -910,8 +910,35 @@ void VoxelLodTerrain::_set_lod_count(int p_lod_count) {
 	// Not entirely required, but changing LOD count at runtime is rarely needed
 	reset_maps();
 
-	// Fork patch: with full load mode, nothing else would load the saved blocks again
-	start_streamer();
+	// Fork patch: with full load mode, nothing else would load the saved blocks again. Same condition as in
+	// `_on_stream_params_changed`.
+	Ref<VoxelStream> stream = get_stream();
+	Ref<VoxelGenerator> generator = get_generator();
+	if ((stream.is_valid() && stream->is_runnable()) || (generator.is_valid() && generator->is_runnable())) {
+		if (is_full_load_mode_enabled()) {
+			restore_saving_blocks();
+		}
+		start_streamer();
+	}
+}
+
+// Fork patch: puts blocks back into the map if the stream might not have their last version, because their save is in
+// progress or failed. Blocks that are loaded don't replace them, so it must be done before loading all blocks, which
+// can run before the saves.
+void VoxelLodTerrain::restore_saving_blocks() {
+	const unsigned int lod_count = get_lod_count();
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		VoxelLodTerrainUpdateData::Lod &lod = _update_data->state.lods[lod_index];
+		MutexLock mlock(lod.unloaded_saving_blocks_mutex);
+		for (auto it = lod.unloaded_saving_blocks.begin(); it != lod.unloaded_saving_blocks.end(); ++it) {
+			// A copy, so the version being saved doesn't get altered by upcoming modifications
+			std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
+			it->second.voxels->copy_to(*voxels, true);
+			VoxelDataBlock block(voxels, lod_index);
+			block.set_edited(true);
+			_data->try_set_block(it->first, block);
+		}
+	}
 }
 
 void VoxelLodTerrain::on_format_changed() {
