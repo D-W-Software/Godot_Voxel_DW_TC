@@ -4,10 +4,13 @@
 #include "../../meshers/blocky/voxel_blocky_model_cube.h"
 #include "../../meshers/blocky/voxel_blocky_model_empty.h"
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
+#include "../../meshers/cubes/voxel_mesher_cubes.h"
 #include "../../storage/voxel_buffer.h"
+#include "../../storage/voxel_data.h"
 #include "../../streams/instance_data.h"
 #include "../../streams/save_block_data_task.h"
 #include "../../streams/voxel_stream_memory.h"
+#include "../../terrain/instancing/instance_ground_finder.h"
 #include "../../terrain/instancing/instancer_quick_reloading_cache.h"
 #include "../../terrain/instancing/load_instance_block_task.h"
 #include "../../terrain/instancing/voxel_instance_generator.h"
@@ -16,6 +19,10 @@
 #include "../../util/math/conv.h"
 #include "../../util/testing/test_macros.h"
 #include <limits>
+
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+#include "../../meshers/transvoxel/voxel_mesher_transvoxel.h"
+#endif
 
 namespace zylann::voxel::tests {
 
@@ -325,6 +332,102 @@ void test_instance_layers_to_keep() {
 	ZN_TEST_ASSERT(data.layers[0].instances.size() == 5);
 	ZN_TEST_ASSERT(data.layers[1].id == 2);
 	ZN_TEST_ASSERT(data.layers[1].instances.size() == 20);
+}
+
+void test_instance_ground_finder() {
+	Ref<VoxelBlockyLibrary> library;
+	library.instantiate();
+	{
+		Ref<VoxelBlockyModelEmpty> air;
+		air.instantiate();
+		library->add_model(air);
+		Ref<VoxelBlockyModelCube> cube;
+		cube.instantiate();
+		library->add_model(cube);
+	}
+	library->bake();
+
+	Ref<VoxelMesherBlocky> mesher_blocky;
+	mesher_blocky.instantiate();
+	Ref<VoxelMesherCubes> mesher_cubes;
+	mesher_cubes.instantiate();
+
+	VoxelData data;
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+	{
+		// SDF is still used where it was before
+		Ref<VoxelMesherTransvoxel> mesher_transvoxel;
+		mesher_transvoxel.instantiate();
+		InstanceGroundFinder finder(data, mesher_transvoxel);
+		ZN_TEST_ASSERT(finder.get_mode() == InstanceGroundFinder::MODE_SDF);
+	}
+#endif
+	{
+		// It is not known what is in the voxels without a library
+		InstanceGroundFinder finder(data, mesher_blocky);
+		ZN_TEST_ASSERT(finder.get_mode() == InstanceGroundFinder::MODE_UNKNOWN);
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(), Vector3(0, 1, 0), Vector3i(), 0, Box3i(-1, -1, -1, 2, 2, 2)));
+	}
+	mesher_blocky->set_library(library);
+
+	data.set_streaming_enabled(true);
+	data.set_bounds(Box3i(-32, -32, -32, 64, 64, 64));
+	const int block_size = data.get_block_size();
+	std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_DEFAULT);
+	voxels->create(Vector3iUtil::create(block_size));
+	const Vector3i solid(4, 5, 6);
+	voxels->set_voxel(1, solid, VoxelBuffer::CHANNEL_TYPE);
+	voxels->set_voxel(1, solid, VoxelBuffer::CHANNEL_COLOR);
+	ZN_TEST_ASSERT(data.try_set_block(Vector3i(), VoxelDataBlock(voxels, 0)));
+
+	const Ref<VoxelMesher> meshers[] = { mesher_blocky, mesher_cubes };
+	for (const Ref<VoxelMesher> &mesher : meshers) {
+		InstanceGroundFinder finder(data, mesher);
+		const Box3i box(Vector3i(), Vector3iUtil::create(block_size));
+		const Vector3 up(0, 1, 0);
+		InstanceGroundFinder::Placement placement;
+		placement.is_offset_known = true;
+		finder.set_placement(placement);
+
+		// On top, slightly inside or above because of rounding, at a side, and below
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 6, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 5.998, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 6.002, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4, 5.5, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(5, 5.5, 6.5), Vector3(1, 0, 0), Vector3i(), 0, box));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 5, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 5, 6.5), -up, Vector3i(), 0, box));
+		// Positions are relative to the origin
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(0.5, 1, 0.5), up, solid, 0, box));
+		// Next to it
+		ZN_TEST_ASSERT(finder.is_floating(Vector3(3.5, 6, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(finder.is_floating(Vector3(4.5, 7, 6.5), up, Vector3i(), 0, box));
+		// The ground is one voxel away from the edited ones, or further
+		ZN_TEST_ASSERT(finder.is_floating(Vector3(3.5, 6, 6.5), up, Vector3i(), 0, Box3i(3, 5, 6, 1, 1, 1)));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(3.5, 6, 6.5), up, Vector3i(), 0, Box3i(3, 1, 6, 1, 1, 1)));
+		// Not loaded
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(-4.5, 6, 6.5), up, Vector3i(), 0, Box3i(-8, 0, 0, 8, 8, 8)));
+
+		// The mesh of LOD 1 has a voxel from (4, 4, 6) to (6, 6, 8), made from the one at (4, 4, 6), which is empty.
+		// The one at LOD 0 is still there.
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 6, 6.5), up, Vector3i(), 1, box));
+		ZN_TEST_ASSERT(finder.is_floating(Vector3(5.5, 6, 7.5), up, Vector3i(), 1, box));
+
+		placement.offset = 0.75f;
+		finder.set_placement(placement);
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 6.75, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(finder.is_floating(Vector3(4.5, 7.5, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(finder.is_floating(Vector3(4.5, 6.75, 6.5), -up, Vector3i(), 0, box));
+		placement.can_be_flipped = true;
+		finder.set_placement(placement);
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 6.75, 6.5), -up, Vector3i(), 0, box));
+
+		// Without knowing how far instances are from the surface
+		finder.set_placement(InstanceGroundFinder::Placement());
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 6, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 6.75, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(finder.is_floating(Vector3(4.5, 7.5, 6.5), up, Vector3i(), 0, box));
+	}
 }
 
 void test_instance_generator_material_filter_issue774() {

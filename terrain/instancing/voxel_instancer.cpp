@@ -24,6 +24,7 @@
 #include "../../util/string/format.h"
 #include "../fixed_lod/voxel_terrain.h"
 #include "../variable_lod/voxel_lod_terrain.h"
+#include "instance_ground_finder.h"
 #include "instancer_quick_reloading_cache.h"
 #include "load_instance_block_task.h"
 #include "voxel_instance_component.h"
@@ -2841,8 +2842,9 @@ void VoxelInstancer::remove_floating_instances(
 	const int base_block_size_po2 = _parent_mesh_block_size_po2;
 
 	// Without SDF, the whole terrain looks like air
-	Ref<VoxelMesher> mesher = _parent->get_mesher();
-	const bool has_sdf = mesher.is_null() || (mesher->get_used_channels_mask() & (1 << VoxelBuffer::CHANNEL_SDF)) != 0;
+	InstanceGroundFinder blocky_ground_finder(_parent->get_storage(), _parent->get_mesher());
+	const bool has_sdf = blocky_ground_finder.get_mode() == InstanceGroundFinder::MODE_SDF;
+	InstanceGroundFinder *ground_finder = has_sdf ? nullptr : &blocky_ground_finder;
 
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
@@ -2890,6 +2892,13 @@ void VoxelInstancer::remove_floating_instances(
 							if (generator.is_valid()) {
 								bidirectional = generator->get_random_vertical_flip();
 							}
+							if (ground_finder != nullptr) {
+								InstanceGroundFinder::Placement placement;
+								placement.is_offset_known = generator.is_valid();
+								placement.offset = generator.is_valid() ? generator->get_offset_along_normal() : 0.f;
+								placement.can_be_flipped = bidirectional;
+								ground_finder->set_placement(placement);
+							}
 						}
 
 						if (render_to_data_factor > 1 && item->is_persistent()) {
@@ -2902,11 +2911,15 @@ void VoxelInstancer::remove_floating_instances(
 						}
 
 						if (block.scene_instances.size() > 0) {
-							if (has_sdf) {
-								remove_floating_scene_instances(
-										block, p_voxel_box, voxel_tool, sd_threshold, sd_offset, bidirectional
-								);
-							}
+							remove_floating_scene_instances(
+									block,
+									p_voxel_box,
+									voxel_tool,
+									ground_finder,
+									sd_threshold,
+									sd_offset,
+									bidirectional
+							);
 
 						} else {
 							if (mm_item == nullptr) {
@@ -2924,6 +2937,7 @@ void VoxelInstancer::remove_floating_instances(
 									parent_transform,
 									p_voxel_box,
 									voxel_tool,
+									ground_finder,
 									block_size_po2,
 									sd_threshold,
 									sd_offset,
@@ -2959,6 +2973,7 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 		const Transform3D &parent_transform,
 		const Box3i p_voxel_box,
 		const VoxelTool &voxel_tool,
+		InstanceGroundFinder *ground_finder,
 		const int block_size_po2,
 		const float sd_threshold,
 		const float sd_offset,
@@ -2990,19 +3005,29 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 		const Transform3D instance_transform = get_multimesh_instance_transform(block, **multimesh, instance_index);
 		const Vector3i voxel_pos(math::floor_to_int(instance_transform.origin) + block_origin_in_voxels);
 
-		if (!p_voxel_box.contains(voxel_pos)) {
-			continue;
-		}
+		if (ground_finder != nullptr) {
+			if (!ground_finder->is_floating(
+						instance_transform.origin,
+						zylann::godot::BasisUtility::get_up(instance_transform.basis),
+						block_origin_in_voxels,
+						block.lod_index,
+						p_voxel_box
+				)) {
+				continue;
+			}
 
-		if (detect_ground(
-					instance_transform.origin,
-					zylann::godot::BasisUtility::get_up(instance_transform.basis),
-					Vector3(block_origin_in_voxels),
-					sd_threshold,
-					sd_offset,
-					bidirectional,
-					voxel_tool
-			)) {
+		} else if (!p_voxel_box.contains(voxel_pos)) {
+			continue;
+
+		} else if (detect_ground(
+						   instance_transform.origin,
+						   zylann::godot::BasisUtility::get_up(instance_transform.basis),
+						   Vector3(block_origin_in_voxels),
+						   sd_threshold,
+						   sd_offset,
+						   bidirectional,
+						   voxel_tool
+				   )) {
 			continue;
 		}
 
@@ -3075,6 +3100,7 @@ void VoxelInstancer::remove_floating_scene_instances(
 		Block &block,
 		const Box3i p_voxel_box,
 		const VoxelTool &voxel_tool,
+		InstanceGroundFinder *ground_finder,
 		const float sd_threshold,
 		const float sd_offset,
 		const bool bidirectional
@@ -3093,19 +3119,29 @@ void VoxelInstancer::remove_floating_scene_instances(
 		// Scenes are already in terrain space
 		const Vector3i voxel_pos(math::floor_to_int(scene_transform.origin));
 
-		if (!p_voxel_box.contains(voxel_pos)) {
-			continue;
-		}
+		if (ground_finder != nullptr) {
+			if (!ground_finder->is_floating(
+						scene_transform.origin,
+						zylann::godot::BasisUtility::get_up(scene_transform.basis),
+						Vector3i(),
+						block.lod_index,
+						p_voxel_box
+				)) {
+				continue;
+			}
 
-		if (detect_ground(
-					scene_transform.origin,
-					zylann::godot::BasisUtility::get_up(scene_transform.basis),
-					Vector3(), // Little hack, scenes are already in terrain space
-					sd_threshold,
-					sd_offset,
-					bidirectional,
-					voxel_tool
-			)) {
+		} else if (!p_voxel_box.contains(voxel_pos)) {
+			continue;
+
+		} else if (detect_ground(
+						   scene_transform.origin,
+						   zylann::godot::BasisUtility::get_up(scene_transform.basis),
+						   Vector3(), // Little hack, scenes are already in terrain space
+						   sd_threshold,
+						   sd_offset,
+						   bidirectional,
+						   voxel_tool
+				   )) {
 			continue;
 		}
 

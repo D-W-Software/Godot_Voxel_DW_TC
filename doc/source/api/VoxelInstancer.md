@@ -8,6 +8,18 @@ Spawns items on top of voxel surfaces.
 
 Add-on to voxel nodes, allowing to spawn static elements on the surface. These elements are rendered with hardware instancing, can have collisions, and also be persistent. It must be child of a voxel node.
 
+When the terrain is edited, instances that lost their ground are removed. What counts as ground depends on the mesher:
+
+- Meshers using SDF, such as [VoxelMesherTransvoxel](VoxelMesherTransvoxel.md): a negative distance near the instance. See [VoxelInstanceLibraryItem.floating_sdf_threshold](VoxelInstanceLibraryItem.md#i_floating_sdf_threshold) and [VoxelInstanceLibraryItem.floating_sdf_offset_along_normal](VoxelInstanceLibraryItem.md#i_floating_sdf_offset_along_normal).
+
+- [VoxelMesherBlocky](VoxelMesherBlocky.md): any voxel touching the surface position of the instance, if its model is not empty. This includes fluids and models without collision. Voxels beside or above that position count too, for instances at sides and below overhangs, except fluids and models that have nothing on the side facing the instance (such as plants). So water above does not hold instances of the floor.
+
+- [VoxelMesherCubes](VoxelMesherCubes.md): any voxel touching the surface position of the instance, if its value is not 0.
+
+- Other meshers: not known, so no instance is removed.
+
+Without SDF, the surface position is found with [VoxelInstanceGenerator.offset_along_normal](VoxelInstanceGenerator.md#i_offset_along_normal). If the item has no generator, the surface can be anywhere up to one voxel below the instance. With [VoxelInstanceLibraryItem.lod_index](VoxelInstanceLibraryItem.md#i_lod_index) above 0, instances are placed on the larger voxels of that LOD, and stay as long as there is ground in these or in the voxels of LOD 0.
+
 ## Properties: 
 
 

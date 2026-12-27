@@ -45,6 +45,7 @@ class VoxelInstanceLibrarySceneItem;
 class VoxelInstanceLibraryMultiMeshItem;
 class VoxelTool;
 class SaveBlockDataTask;
+class InstanceGroundFinder;
 class BufferedTaskScheduler;
 struct InstanceBlockData;
 struct InstancerQuickReloadingCache;
@@ -364,11 +365,13 @@ private:
 	);
 
 #ifdef VOXEL_INSTANCER_USE_SPECIALIZED_FLOATING_INSTANCE_REMOVAL_IMPLEMENTATION
+	// `ground_finder` is null if the terrain has SDF.
 	static void remove_floating_multimesh_instances(
 			Block &block,
 			const Transform3D &parent_transform,
 			const Box3i p_voxel_box,
 			const VoxelTool &voxel_tool,
+			InstanceGroundFinder *ground_finder,
 			const int block_size_po2,
 			const float sd_threshold,
 			const float sd_offset,
@@ -381,6 +384,7 @@ private:
 			Block &block,
 			const Box3i p_voxel_box,
 			const VoxelTool &voxel_tool,
+			InstanceGroundFinder *ground_finder,
 			const float sd_threshold,
 			const float sd_offset,
 			const bool bidirectional
