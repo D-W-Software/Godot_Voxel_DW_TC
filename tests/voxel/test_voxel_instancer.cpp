@@ -6,6 +6,7 @@
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../storage/voxel_buffer.h"
 #include "../../streams/instance_data.h"
+#include "../../streams/voxel_stream_memory.h"
 #include "../../terrain/instancing/voxel_instance_generator.h"
 #include "../../util/godot/classes/array_mesh.h"
 #include "../../util/godot/core/packed_arrays.h"
@@ -197,6 +198,43 @@ void test_instance_data_serialization() {
 			ZN_TEST_ASSERT(rot_dw <= rotation_error);
 		}
 	}
+}
+
+void test_voxel_stream_memory_instances() {
+	Ref<VoxelStreamMemory> stream;
+	stream.instantiate();
+
+	struct L {
+		static VoxelStream::InstancesQueryData load(VoxelStreamMemory &p_stream, const Vector3i position) {
+			VoxelStream::InstancesQueryData q{ nullptr, position, 0, VoxelStream::RESULT_ERROR };
+			p_stream.load_instance_blocks(Span<VoxelStream::InstancesQueryData>(&q, 1));
+			return q;
+		}
+	};
+
+	const Vector3i position(1, 2, 3);
+	{
+		UniquePtr<InstanceBlockData> data = make_unique_instance<InstanceBlockData>();
+		data->position_range = 16;
+		InstanceBlockData::LayerData layer;
+		layer.id = 5;
+		layer.scale_min = 1.f;
+		layer.scale_max = 1.f;
+		layer.instances.push_back(InstanceBlockData::InstanceData());
+		data->layers.push_back(layer);
+		VoxelStream::InstancesQueryData q{ std::move(data), position, 0, VoxelStream::RESULT_BLOCK_FOUND };
+		stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&q, 1));
+	}
+
+	const VoxelStream::InstancesQueryData saved = L::load(**stream, position);
+	ZN_TEST_ASSERT(saved.result == VoxelStream::RESULT_BLOCK_FOUND);
+	ZN_TEST_ASSERT(saved.data != nullptr);
+	ZN_TEST_ASSERT(saved.data->layers.size() == 1);
+	ZN_TEST_ASSERT(saved.data->layers[0].id == 5);
+	ZN_TEST_ASSERT(saved.data->layers[0].instances.size() == 1);
+
+	const VoxelStream::InstancesQueryData not_saved = L::load(**stream, Vector3i());
+	ZN_TEST_ASSERT(not_saved.result == VoxelStream::RESULT_BLOCK_NOT_FOUND);
 }
 
 void test_instance_generator_material_filter_issue774() {

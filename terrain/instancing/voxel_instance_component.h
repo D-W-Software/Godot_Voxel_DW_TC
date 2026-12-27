@@ -62,6 +62,10 @@ public:
 		_data_block_position = data_block_position;
 	}
 
+	Vector3i get_data_block_position() const {
+		return _data_block_position;
+	}
+
 	void set_render_block_index(unsigned int render_block_index) {
 		_render_block_index = render_block_index;
 	}

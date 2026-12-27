@@ -92,6 +92,7 @@ void VoxelInstancer::clear_blocks() {
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
 		lod.modified_blocks.clear();
+		lod.saved_blocks.clear();
 	}
 }
 
@@ -113,6 +114,7 @@ void VoxelInstancer::clear_layers() {
 		Lod &lod = _lods[lod_index];
 		lod.layers.clear();
 		lod.modified_blocks.clear();
+		lod.saved_blocks.clear();
 	}
 	_layers.clear();
 }
@@ -121,6 +123,7 @@ void VoxelInstancer::discard_unsaved_blocks() {
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
 		lod.modified_blocks.clear();
+		lod.saved_blocks.clear();
 		// Loading tasks can still be using the previous cache
 		lod.quick_reload_cache = nullptr;
 	}
@@ -278,7 +281,7 @@ void VoxelInstancer::process_task_results() {
 
 	const Transform3D parent_transform = get_global_transform();
 
-	const int data_block_size_base = (1 << _parent_mesh_block_size_po2);
+	const int data_block_size_base = (1 << _parent_data_block_size_po2);
 	const int mesh_block_size_base = (1 << _parent_mesh_block_size_po2);
 	const int render_to_data_factor = mesh_block_size_base / data_block_size_base;
 
@@ -938,6 +941,9 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 	const VoxelLodTerrain *parent_vlt = Object::cast_to<VoxelLodTerrain>(_parent);
 	const VoxelTerrain *parent_vt = Object::cast_to<VoxelTerrain>(_parent);
 
+	// Blocks created below have no edited instances of this item yet, even if other items were edited there
+	const size_t existing_block_count = _blocks.size();
+
 	if (regenerate_blocks) {
 		// Create blocks
 		StdVector<Vector3i> positions;
@@ -964,14 +970,15 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 		}
 	}
 
-	const int render_to_data_factor = 1 << (_parent_mesh_block_size_po2 - _parent_mesh_block_size_po2);
+	const int render_to_data_factor = 1 << (_parent_mesh_block_size_po2 - _parent_data_block_size_po2);
 	ERR_FAIL_COND(render_to_data_factor <= 0 || render_to_data_factor > 2);
 
 	struct L {
 		// Does not return a bool so it can be used in bit-shifting operations without a compiler warning.
 		// Can be treated like a bool too.
-		static inline uint8_t has_edited_block(const Lod &lod, Vector3i pos) {
-			return lod.edited_data_blocks.find(pos) != lod.edited_data_blocks.end();
+		static inline uint8_t has_edited_block(const Lod &lod, Vector3i pos, bool with_session_edits) {
+			return with_session_edits ? lod.is_edited(pos)
+									  : lod.edited_data_blocks.find(pos) != lod.edited_data_blocks.end();
 		}
 
 		static inline void extract_octant_transforms(
@@ -996,6 +1003,36 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 				}
 			}
 		}
+
+		// Moves scenes of the given octants to the beginning, and inserts their transforms at the beginning of `dst`,
+		// so that the same scenes are used for them.
+		static inline void extract_octant_scenes(
+				Block &render_block,
+				StdVector<Transform3f> &dst,
+				uint8_t octant_mask,
+				int render_block_size,
+				Vector3 render_block_origin
+		) {
+			StdVector<SceneInstance> &instances = render_block.scene_instances;
+			const float h = render_block_size / 2;
+			unsigned int kept_count = 0;
+			for (unsigned int i = 0; i < instances.size(); ++i) {
+				const SceneInstance instance = instances[i];
+				ERR_CONTINUE(instance.root == nullptr || instance.component == nullptr);
+				Transform3D t = instance.root->get_transform();
+				t.origin -= render_block_origin;
+				const uint8_t octant_index = VoxelInstanceGenerator::get_octant_index(to_vec3f(t.origin), h);
+				if ((octant_mask & (1 << octant_index)) == 0) {
+					continue;
+				}
+				instances[i] = instances[kept_count];
+				instances[i].component->set_instance_index(i);
+				instances[kept_count] = instance;
+				instance.component->set_instance_index(kept_count);
+				dst.insert(dst.begin() + kept_count, to_transform3f(t));
+				++kept_count;
+			}
+		}
 	};
 
 	Ref<VoxelGenerator> voxel_generator = _parent->get_generator();
@@ -1008,26 +1045,27 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 		}
 		const int lod_index = block.lod_index;
 		const Lod &lod = _lods[lod_index];
+		const bool is_new_block = block_index >= existing_block_count;
+		const bool with_session_edits = item->is_persistent() && !is_new_block;
+		if (with_session_edits) {
+			mark_moved_scenes_as_modified(lod_index, block.grid_position);
+		}
 
 		// Each bit means "should this octant be generated". If 0, it means it was edited and should not change
 		uint8_t octant_mask = 0xff;
 		if (render_to_data_factor == 1) {
-			if (L::has_edited_block(lod, block.grid_position)) {
+			if (!is_new_block && L::has_edited_block(lod, block.grid_position, with_session_edits)) {
 				// Was edited, no regen on this
 				continue;
 			}
-		} else if (render_to_data_factor == 2) {
+		} else if (render_to_data_factor == 2 && !is_new_block) {
 			// The rendering block corresponds to 8 smaller data blocks
 			uint8_t edited_mask = 0;
 			const Vector3i data_pos0 = block.grid_position * render_to_data_factor;
-			edited_mask |= L::has_edited_block(lod, Vector3i(data_pos0.x, data_pos0.y, data_pos0.z));
-			edited_mask |= (L::has_edited_block(lod, Vector3i(data_pos0.x + 1, data_pos0.y, data_pos0.z)) << 1);
-			edited_mask |= (L::has_edited_block(lod, Vector3i(data_pos0.x, data_pos0.y + 1, data_pos0.z)) << 2);
-			edited_mask |= (L::has_edited_block(lod, Vector3i(data_pos0.x + 1, data_pos0.y + 1, data_pos0.z)) << 3);
-			edited_mask |= (L::has_edited_block(lod, Vector3i(data_pos0.x, data_pos0.y, data_pos0.z + 1)) << 4);
-			edited_mask |= (L::has_edited_block(lod, Vector3i(data_pos0.x + 1, data_pos0.y, data_pos0.z + 1)) << 5);
-			edited_mask |= (L::has_edited_block(lod, Vector3i(data_pos0.x, data_pos0.y + 1, data_pos0.z + 1)) << 6);
-			edited_mask |= (L::has_edited_block(lod, Vector3i(data_pos0.x + 1, data_pos0.y + 1, data_pos0.z + 1)) << 7);
+			for (unsigned int i = 0; i < 8; ++i) {
+				const Vector3i data_pos = data_pos0 + Vector3i(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+				edited_mask |= (L::has_edited_block(lod, data_pos, with_session_edits) << i);
+			}
 			octant_mask = ~edited_mask;
 			if (octant_mask == 0) {
 				// All data blocks were edited, no regen on the whole render block
@@ -1068,7 +1106,9 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 
 		if (render_to_data_factor == 2 && octant_mask != 0xff) {
 			// Complete transforms with edited ones
-			L::extract_octant_transforms(block, transform_cache, ~octant_mask, mesh_block_size);
+			const uint8_t edited_mask = ~octant_mask;
+			L::extract_octant_transforms(block, transform_cache, edited_mask, lod_block_size);
+			L::extract_octant_scenes(block, transform_cache, edited_mask, lod_block_size, get_block_origin(block));
 			// TODO What if these blocks had loaded data which wasn't yet uploaded for render?
 			// We may setup a local transform list as well since it's expensive to get it from VisualServer
 		}
@@ -1364,6 +1404,9 @@ void VoxelInstancer::on_mesh_block_exit(const Vector3i render_grid_position, con
 	ERR_FAIL_COND(render_to_data_factor <= 0 || render_to_data_factor > 2);
 	const Vector3i data_min_pos = render_grid_position * render_to_data_factor;
 	const Vector3i data_max_pos = data_min_pos + Vector3iUtil::create(render_to_data_factor);
+
+	mark_moved_scenes_as_modified(lod_index, render_grid_position);
+
 	Vector3i data_grid_pos;
 	for (data_grid_pos.z = data_min_pos.z; data_grid_pos.z < data_max_pos.z; ++data_grid_pos.z) {
 		for (data_grid_pos.y = data_min_pos.y; data_grid_pos.y < data_max_pos.y; ++data_grid_pos.y) {
@@ -1371,6 +1414,7 @@ void VoxelInstancer::on_mesh_block_exit(const Vector3i render_grid_position, con
 				// If we loaded data there but it was never used, we'll unload it either way.
 				// Note, this data is what we loaded initially, it doesnt contain modifications.
 				lod.edited_data_blocks.erase(data_grid_pos);
+				lod.saved_blocks.erase(data_grid_pos);
 
 				auto modified_block_it = lod.modified_blocks.find(data_grid_pos);
 				if (modified_block_it != lod.modified_blocks.end()) {
@@ -1417,6 +1461,12 @@ void VoxelInstancer::save_all_modified_blocks(
 				   String(VoxelStream::get_class_static()))
 	);
 
+	for (const UniquePtr<Block> &block : _blocks) {
+		if (block->scene_instances.size() > 0) {
+			mark_moved_scenes_as_modified(block->lod_index, block->grid_position);
+		}
+	}
+
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
 		for (auto it = lod.modified_blocks.begin(); it != lod.modified_blocks.end(); ++it) {
@@ -1426,6 +1476,7 @@ void VoxelInstancer::save_all_modified_blocks(
 				tasks.push_io_task(task);
 			}
 		}
+		lod.saved_blocks.insert(lod.modified_blocks.begin(), lod.modified_blocks.end());
 		lod.modified_blocks.clear();
 	}
 }
@@ -1542,6 +1593,45 @@ Vector3i VoxelInstancer::get_data_block_position(const Block &block, const Vecto
 	const int octant_index =
 			VoxelInstanceGenerator::get_octant_index(to_vec3f(instance_position_in_block), half_block_size);
 	return block.grid_position * 2 + Vector3i(octant_index & 1, (octant_index >> 1) & 1, (octant_index >> 2) & 1);
+}
+
+// Scenes can move to another data block of their render block. If one of the two blocks was edited, both must be saved,
+// otherwise the scene would be lost or loaded twice.
+void VoxelInstancer::mark_moved_scenes_as_modified(const unsigned int lod_index, const Vector3i render_grid_position) {
+	if (_parent_mesh_block_size_po2 <= _parent_data_block_size_po2 || _library.is_null()) {
+		return;
+	}
+	Lod &lod = _lods[lod_index];
+	// Each block that gets marked can have other scenes that moved
+	bool marked = true;
+	while (marked) {
+		marked = false;
+		for (const int layer_id : lod.layers) {
+			const VoxelInstanceLibraryItem *item = _library->get_item_const(layer_id);
+			if (item == nullptr || !item->is_persistent()) {
+				continue;
+			}
+			const Layer &layer = get_layer(layer_id);
+			auto block_it = layer.blocks.find(render_grid_position);
+			if (block_it == layer.blocks.end()) {
+				continue;
+			}
+			const Block &block = *_blocks[block_it->second];
+			const Vector3 block_origin = get_block_origin(block);
+			for (const SceneInstance &instance : block.scene_instances) {
+				ERR_CONTINUE(instance.root == nullptr || instance.component == nullptr);
+				const Vector3i prev_pos = instance.component->get_data_block_position();
+				const Vector3i pos =
+						get_data_block_position(block, instance.root->get_transform().origin - block_origin);
+				if (pos != prev_pos && (lod.is_edited(prev_pos) || lod.is_edited(pos))) {
+					lod.modified_blocks.insert(prev_pos);
+					lod.modified_blocks.insert(pos);
+					instance.component->set_data_block_position(pos);
+					marked = true;
+				}
+			}
+		}
+	}
 }
 
 VoxelInstancer::SceneInstance VoxelInstancer::create_scene_instance(
@@ -1828,9 +1918,10 @@ void VoxelInstancer::update_scene_block_from_transforms(
 
 		SceneInstance instance;
 
-		if (instance_index < static_cast<unsigned int>(block.bodies.size())) {
+		if (instance_index < block.scene_instances.size()) {
 			instance = block.scene_instances[instance_index];
 			instance.root->set_transform(body_transform);
+			instance.component->set_data_block_position(get_data_block_position(block, local_transform.origin));
 
 		} else {
 			instance = create_scene_instance(scene_item, instance_index, block_index, body_transform);
