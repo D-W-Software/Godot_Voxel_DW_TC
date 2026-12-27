@@ -57,6 +57,8 @@ public:
 	// Fork patch: when bounds changed, instances load again with the first mesh requested since then, once all voxels
 	// are there. 0 if they don't have to.
 	uint64_t instancer_mesh_request = 0;
+	// Fork patch: no surface was left when instances had to load again. Edits since then are not remembered.
+	bool is_instancer_reload_canceled = false;
 
 	// Fork patch: request of the mesh update that was applied last. Results of older requests are ignored.
 	uint64_t applied_mesh_request = 0;

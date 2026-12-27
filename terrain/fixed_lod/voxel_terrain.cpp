@@ -1454,6 +1454,11 @@ void VoxelTerrain::update_blocks_at_changed_bounds() {
 		return;
 	}
 	ZN_PROFILE_SCOPE();
+	if (_last_bounds_in_voxels.is_empty()) {
+		// First update, nothing was made with other bounds
+		_last_bounds_in_voxels = bounds_in_voxels;
+		return;
+	}
 	const Box3i old_bounds_in_blocks = _last_bounds_in_voxels.downscaled(get_data_block_size());
 	const Box3i new_bounds_in_blocks = bounds_in_voxels.downscaled(get_data_block_size());
 	_last_bounds_in_voxels = bounds_in_voxels;
@@ -1481,8 +1486,11 @@ void VoxelTerrain::update_blocks_at_changed_bounds() {
 #ifdef VOXEL_ENABLE_INSTANCER
 			// If a part was cut off, instances have to go before edits see no ground there. Otherwise they stay until
 			// the new mesh is there.
+			// Without a mesh, there are no instances, unless they are kept since the last change.
+			const Box3i old_box = data_box.padded(-1).clipped(old_bounds_in_blocks);
 			if (_instancer != nullptr && block.mesh_viewers.get() > 0 &&
-				!new_bounds_in_blocks.contains(data_box.padded(-1).clipped(old_bounds_in_blocks))) {
+				(block.has_mesh() || _instancer->is_mesh_block_reloading(block.position, 0)) && !old_box.is_empty() &&
+				!new_bounds_in_blocks.contains(old_box)) {
 				_instancer->on_mesh_block_exit_before_reload(block.position, 0);
 				block.is_instancer_exited = true;
 			}
@@ -3455,6 +3463,15 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 	}
 	// Fork patch: when bounds changed, instances load again, but not with a mesh from before
 	const bool is_mesh_in_bounds = ob.request_number >= block->instancer_mesh_request;
+#ifdef VOXEL_ENABLE_INSTANCER
+	const bool is_mesh_up_to_date = is_last_request && !block->is_in_update_list && !block->is_waiting_for_light;
+	if (_instancer != nullptr && mesh.is_null() && ob.visual_was_required && is_mesh_in_bounds && is_mesh_up_to_date &&
+		_instancer->is_mesh_block_reloading(ob.position, ob.lod) && block->is_instancer_exited) {
+		// No surface is left, and no edit is about to make one. Same as if the ground was removed.
+		_instancer->on_mesh_block_reload_canceled(ob.position, ob.lod);
+		block->is_instancer_reload_canceled = true;
+	}
+#endif
 	if (is_mesh_in_bounds) {
 #ifdef VOXEL_ENABLE_INSTANCER
 		if (_instancer != nullptr && block->instancer_mesh_request != 0 && mesh.is_valid() && block->has_mesh() &&
@@ -3482,6 +3499,11 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 					ob.surfaces.collision_surface.submesh_vertex_end,
 					ob.surfaces.collision_surface.submesh_index_end
 			);
+			if (block->is_instancer_reload_canceled && !is_mesh_up_to_date) {
+				// Ground of this mesh can be gone already
+				_instancer->on_mesh_block_edited_before_enter(ob.position, ob.lod);
+			}
+			block->is_instancer_reload_canceled = false;
 		}
 #endif
 	}

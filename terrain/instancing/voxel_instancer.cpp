@@ -95,6 +95,7 @@ void VoxelInstancer::clear_blocks() {
 		lod.saved_blocks.clear();
 		lod.edits_while_loading.clear();
 		lod.reloading_blocks.clear();
+		lod.removals_while_reloading.clear();
 	}
 }
 
@@ -130,6 +131,7 @@ void VoxelInstancer::discard_unsaved_blocks() {
 		lod.saved_blocks.clear();
 		lod.edits_while_loading.clear();
 		lod.reloading_blocks.clear();
+		lod.removals_while_reloading.clear();
 		// Loading tasks can still be using the previous cache
 		lod.quick_reload_cache = nullptr;
 	}
@@ -1597,6 +1599,37 @@ void VoxelInstancer::on_mesh_block_exit_before_reload(
 	lod.reloading_blocks[render_grid_position] = std::move(kept_layers);
 }
 
+void VoxelInstancer::on_mesh_block_reload_canceled(const Vector3i render_grid_position, const unsigned int lod_index) {
+	if (lod_index >= _lods.size()) {
+		return;
+	}
+	Lod &lod = _lods[lod_index];
+	lod.reloading_blocks.erase(render_grid_position);
+	// Instances of a surface that appears later are other ones
+	lod.removals_while_reloading.erase(render_grid_position);
+}
+
+bool VoxelInstancer::is_mesh_block_reloading(const Vector3i render_grid_position, const unsigned int lod_index) const {
+	if (lod_index >= _lods.size()) {
+		return false;
+	}
+	const Lod &lod = _lods[lod_index];
+	return lod.reloading_blocks.find(render_grid_position) != lod.reloading_blocks.end();
+}
+
+void VoxelInstancer::on_mesh_block_edited_before_enter(
+		const Vector3i render_grid_position,
+		const unsigned int lod_index
+) {
+	if (lod_index >= _lods.size() || _lods[lod_index].layers.size() == 0) {
+		return;
+	}
+	const int block_size = 1 << (_parent_mesh_block_size_po2 + lod_index);
+	_lods[lod_index].edits_while_loading[render_grid_position].push_back(
+			Box3i(render_grid_position * block_size, Vector3iUtil::create(block_size))
+	);
+}
+
 void VoxelInstancer::save_all_modified_blocks(
 		BufferedTaskScheduler &tasks,
 		std::shared_ptr<AsyncDependencyTracker> tracker,
@@ -1654,6 +1687,31 @@ void VoxelInstancer::save_all_modified_blocks(
 }
 
 void VoxelInstancer::remove_instances_in_sphere(const Vector3 p_center, const float p_radius) {
+	const Vector3 rv(p_radius, p_radius, p_radius);
+	const Box3i voxel_box = get_voxel_box(AABB(p_center - rv, 2 * rv));
+
+	// Instances that are only gone until their block is loaded again must not come back
+	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
+		Lod &lod = _lods[lod_index];
+		const Box3i render_blocks_box = voxel_box.downscaled(1 << (_parent_mesh_block_size_po2 + lod_index));
+		for (auto it = lod.reloading_blocks.begin(); it != lod.reloading_blocks.end(); ++it) {
+			if (render_blocks_box.contains(it->first)) {
+				lod.removals_while_reloading[it->first].push_back(RemovedSphere{ p_center, p_radius });
+			}
+		}
+	}
+
+	PendingRemovalActions pending_actions;
+	remove_instances_in_sphere_and_box(p_center, p_radius, voxel_box, pending_actions);
+	pending_actions.run();
+}
+
+void VoxelInstancer::remove_instances_in_sphere_and_box(
+		const Vector3 p_center,
+		const float p_radius,
+		const Box3i p_voxel_box,
+		PendingRemovalActions &pending_actions
+) {
 	ZN_PROFILE_MESSAGE("RemoveInSphere");
 
 	class RemoveInSphere : public IAreaOperation {
@@ -1741,13 +1799,8 @@ void VoxelInstancer::remove_instances_in_sphere(const Vector3 p_center, const fl
 		}
 	};
 
-	PendingRemovalActions pending_actions;
 	RemoveInSphere op(*this, p_center, p_radius, pending_actions);
-
-	const Vector3 rv(p_radius, p_radius, p_radius);
-	do_area_operation(AABB(p_center - rv, 2 * rv), op);
-
-	pending_actions.run();
+	do_area_operation(p_voxel_box, op);
 }
 
 Vector3 VoxelInstancer::get_block_origin(const Block &block) const {
@@ -2819,14 +2872,17 @@ void VoxelInstancer::remove_multimesh_instances_by_index(
 }
 
 void VoxelInstancer::do_area_operation(const AABB p_aabb, IAreaOperation &op) {
+	do_area_operation(get_voxel_box(p_aabb), op);
+}
+
+Box3i VoxelInstancer::get_voxel_box(const AABB &p_aabb) {
 	// Infinite areas cover everything. Their end can be NaN
 	const int lim = Box3i::MAX_CLAMPED_COORDINATE;
-	const Box3i voxel_box = p_aabb.is_finite()
+	return p_aabb.is_finite()
 			? Box3i::from_min_max_clamped(
 					  math::floor_to_int(p_aabb.position), math::ceil_to_int(p_aabb.position + p_aabb.size)
 			  )
 			: Box3i::from_min_max(Vector3iUtil::create(-lim), Vector3iUtil::create(lim));
-	do_area_operation(voxel_box, op);
 }
 
 void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &op) {
@@ -2909,6 +2965,12 @@ void VoxelInstancer::on_area_edited(Box3i p_voxel_box) {
 					return;
 				}
 			}
+			const size_t max_edits = 64;
+			if (edits.size() >= max_edits) {
+				// Less precise, but a block that waits for long does not use more and more memory
+				edits.back().merge_with(p_voxel_box);
+				return;
+			}
 			// Not clipped, because instances can be outside of their block
 			edits.push_back(p_voxel_box);
 		});
@@ -2958,7 +3020,8 @@ void VoxelInstancer::apply_edits_made_while_loading() {
 	PendingRemovalActions pending_actions;
 
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
-		StdUnorderedMap<Vector3i, StdVector<Box3i>> &edits_while_loading = _lods[lod_index].edits_while_loading;
+		Lod &lod = _lods[lod_index];
+		StdUnorderedMap<Vector3i, StdVector<Box3i>> &edits_while_loading = lod.edits_while_loading;
 		for (auto it = edits_while_loading.begin(); it != edits_while_loading.end();) {
 			if (get_render_block_state(lod_index, it->first, false) != RENDER_BLOCK_LOADED) {
 				// Still loading, or unloaded before it was done
@@ -2969,6 +3032,25 @@ void VoxelInstancer::apply_edits_made_while_loading() {
 				remove_floating_instances(box, lod_index, it->first, pending_actions);
 			}
 			it = edits_while_loading.erase(it);
+		}
+
+		StdUnorderedMap<Vector3i, StdVector<RemovedSphere>> &removals = lod.removals_while_reloading;
+		for (auto it = removals.begin(); it != removals.end();) {
+			if (get_render_block_state(lod_index, it->first, false) != RENDER_BLOCK_LOADED) {
+				++it;
+				continue;
+			}
+			const int block_size = 1 << (_parent_mesh_block_size_po2 + lod_index);
+			const Box3i block_box(it->first * block_size, Vector3iUtil::create(block_size));
+			for (const RemovedSphere &sphere : it->second) {
+				const Vector3 rv(sphere.radius, sphere.radius, sphere.radius);
+				const Box3i box = get_voxel_box(AABB(sphere.center - rv, 2 * rv)).clipped(block_box);
+				remove_instances_in_sphere_and_box(sphere.center, sphere.radius, box, pending_actions);
+				// Also if nothing was there, because other instances can be generated when bounds change again
+				box.downscaled(1 << (_parent_data_block_size_po2 + lod_index))
+						.for_each_cell([&lod](const Vector3i bpos) { lod.modified_blocks.insert(bpos); });
+			}
+			it = removals.erase(it);
 		}
 	}
 
@@ -3567,6 +3649,7 @@ void VoxelInstancer::set_mesh_block_size_po2(unsigned int p_mesh_block_size_po2)
 		// Keys are not valid with another size
 		_lods[lod_index].edits_while_loading.clear();
 		_lods[lod_index].reloading_blocks.clear();
+		_lods[lod_index].removals_while_reloading.clear();
 	}
 }
 
@@ -3629,6 +3712,17 @@ void VoxelInstancer::_b_debug_release_loading_results() {
 		_loading_results->results.push_back(std::move(output));
 	}
 	_debug_held_loading_results->results.clear();
+}
+
+Vector2i VoxelInstancer::_b_debug_get_reload_counts() const {
+	Vector2i counts;
+	for (const Lod &lod : _lods) {
+		counts.x += lod.reloading_blocks.size();
+		for (auto it = lod.edits_while_loading.begin(); it != lod.edits_while_loading.end(); ++it) {
+			counts.y += it->second.size();
+		}
+	}
+	return counts;
 }
 
 #endif
@@ -3951,6 +4045,7 @@ void VoxelInstancer::_bind_methods() {
 			D_METHOD("_debug_hold_loading_results", "item_id"), &VoxelInstancer::_b_debug_hold_loading_results
 	);
 	ClassDB::bind_method(D_METHOD("_debug_release_loading_results"), &VoxelInstancer::_b_debug_release_loading_results);
+	ClassDB::bind_method(D_METHOD("_debug_get_reload_counts"), &VoxelInstancer::_b_debug_get_reload_counts);
 #endif
 	ClassDB::bind_method(D_METHOD("debug_dump_as_scene", "fpath"), &VoxelInstancer::debug_dump_as_scene);
 	ClassDB::bind_method(D_METHOD("debug_set_draw_enabled", "enabled"), &VoxelInstancer::debug_set_draw_enabled);

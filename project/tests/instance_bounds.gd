@@ -13,6 +13,10 @@ const LARGE := AABB(Vector3(-64, -32, -64), Vector3(128, 64, 128))
 const SMALL := AABB(Vector3(-48, -32, -64), Vector3(32, 64, 128))
 ## Overlaps with half of the small bounds
 const MOVED := AABB(Vector3(-32, -32, -48), Vector3(64, 64, 80))
+## Does not have the origin
+const AWAY := AABB(Vector3(64, -32, 64), Vector3(128, 96, 128))
+## Above the ground, in the middle of mesh blocks if they have 32 voxels
+const ABOVE := AABB(Vector3(-64, 16, -64), Vector3(128, 48, 128))
 const GROUND_HEIGHT := 8.5
 const RADIUS := 5
 ## Centers of areas where instances are removed. In data blocks that the small bounds keep, but whose mesh blocks can be
@@ -46,6 +50,9 @@ func _run() -> void:
 		for kind: Kind in Kind.values():
 			await _test_same_as_new(mesh_block_size, kind)
 			await _test_change_while_loading(mesh_block_size, kind)
+			await _test_away_from_origin(mesh_block_size, kind)
+			await _test_surface_after_cut(mesh_block_size, kind)
+			await _test_many_edits_while_loading(mesh_block_size, kind)
 			for storage: Storage in Storage.values():
 				await _test_edited(mesh_block_size, kind, storage)
 		await _test_saves(mesh_block_size)
@@ -115,6 +122,122 @@ func _test_change_while_loading(mesh_block_size: int, kind: Kind) -> void:
 	await _remove_terrain()
 
 
+## The first bounds are not a change. Blocks without a surface must not wait for instances, because each edit there would
+## be remembered.
+func _test_away_from_origin(mesh_block_size: int, kind: Kind) -> void:
+	_begin_case("bounds away from the origin", mesh_block_size, kind)
+	await _create_terrain(mesh_block_size, AWAY, _create_item(kind))
+	_check(_get_positions().size() > 20, "there are instances")
+	_check_inside(AWAY, "away from the origin")
+	await _check_edits_in_air(Vector3i(80, 40, 80))
+
+	var larger := AABB(AWAY.position, AWAY.size + Vector3(16, 0, 16))
+	_terrain.bounds = larger
+	await _settle()
+	await _check_edits_in_air(Vector3i(80, 40, 80))
+	var positions := _get_positions()
+	await _remove_terrain()
+	await _create_terrain(mesh_block_size, larger, _create_item(kind))
+	_check_same(positions, _get_positions(), "away from the origin when larger")
+	await _remove_terrain()
+
+
+## The bounds cut the ground off, then an edit makes new ground in what is left of the mesh blocks
+func _test_surface_after_cut(mesh_block_size: int, kind: Kind) -> void:
+	_begin_case("surface after the bounds cut it off", mesh_block_size, kind)
+	await _create_terrain(mesh_block_size, ABOVE, _create_item(kind))
+	_check(_get_positions().is_empty(), "there is no surface")
+	_fill_above()
+	await _settle()
+	var expected := _get_positions()
+	_check(expected.size() > 10, "there are instances on new ground")
+	await _remove_terrain()
+
+	await _create_terrain(mesh_block_size, LARGE, _create_item(kind))
+	# Marks blocks as edited, so their instances are kept if they wait
+	_remove_instances(INSIDE[0])
+	_terrain.bounds = ABOVE
+	await _settle()
+	_check(_get_positions().is_empty(), "no instances are left")
+	await _check_edits_in_air(Vector3i(-28, 24, 4))
+	_fill_above()
+	await _settle()
+	_check_same(_get_positions(), expected, "on new ground")
+	await _remove_terrain()
+
+	if mesh_block_size == DATA_BLOCK_SIZE:
+		# Not cut, so they are like all blocks that never had a surface
+		return
+	# A part of the new ground is removed before its mesh is there
+	for frames in 4:
+		await _create_terrain(mesh_block_size, LARGE, _create_item(kind))
+		_terrain.bounds = ABOVE
+		await _settle()
+		_fill_above()
+		for i in frames:
+			await process_frame
+		var tool := _terrain.get_voxel_tool()
+		tool.channel = VoxelBuffer.CHANNEL_SDF
+		tool.mode = VoxelTool.MODE_REMOVE
+		tool.do_box(Vector3i(-28, 17, 6), Vector3i(-14, 27, 24))
+		await _settle()
+		var in_hole := _get_positions().filter(
+			func(p: Vector3) -> bool: return p.x > -26.0 and p.x < -16.0 and p.z > 8.0 and p.z < 22.0 and p.y > 23.0
+		)
+		_check(in_hole.is_empty(), "%d instances are above removed new ground, %d frames" % [in_hole.size(), frames])
+		_check(not _get_positions().is_empty(), "instances are left on new ground")
+		await _remove_terrain()
+
+
+## The memory of edits is limited, however long blocks wait
+func _test_many_edits_while_loading(mesh_block_size: int, kind: Kind) -> void:
+	_begin_case("many edits while loading", mesh_block_size, kind)
+	await _create_terrain(mesh_block_size, LARGE, _create_item(kind))
+	_instancer.set_process_internal(false)
+	_terrain.bounds = SMALL
+	await _settle()
+	_check(_instancer._debug_get_reload_counts().x > 0, "blocks wait")
+	var tool := _terrain.get_voxel_tool()
+	tool.channel = VoxelBuffer.CHANNEL_SDF
+	tool.mode = VoxelTool.MODE_REMOVE
+	# Rows of a hole in the ground, all in the same mesh block
+	for z in range(1, 13):
+		for x in range(-31, -18):
+			tool.do_box(Vector3i(x, 2, z), Vector3i(x, 12, z))
+	await _settle()
+	var count: int = _instancer._debug_get_reload_counts().y
+	# Some are remembered for the next mesh block too
+	_check(count > 0 and count <= 128, "%d edits are remembered" % count)
+	_instancer.set_process_internal(true)
+	await _settle()
+	var in_hole := _get_positions().filter(
+		func(p: Vector3) -> bool: return p.x > -30.0 and p.x < -20.0 and p.z > 2.0 and p.z < 12.0 and p.y > 7.0
+	)
+	_check(in_hole.is_empty(), "%d instances are above the hole" % in_hole.size())
+	_check(_get_positions().size() > 20, "instances are left")
+	await _remove_terrain()
+
+
+func _fill_above() -> void:
+	var tool := _terrain.get_voxel_tool()
+	tool.channel = VoxelBuffer.CHANNEL_SDF
+	tool.mode = VoxelTool.MODE_ADD
+	tool.do_box(Vector3i(-30, 18, 2), Vector3i(-4, 24, 28))
+
+
+func _check_edits_in_air(from: Vector3i) -> void:
+	_check(_instancer._debug_get_reload_counts().x == 0, "no block waits before edits")
+	var tool := _terrain.get_voxel_tool()
+	tool.channel = VoxelBuffer.CHANNEL_SDF
+	tool.mode = VoxelTool.MODE_REMOVE
+	for i in 10:
+		var pos := from + Vector3i(i, 0, 0)
+		tool.do_box(pos, pos + Vector3i(0, 2, 2))
+	var count: int = _instancer._debug_get_reload_counts().y
+	_check(count == 0, "%d edits in the air are remembered" % count)
+	await _settle()
+
+
 ## Instances that were removed do not come back in blocks that stay loaded, also if they are not saved
 func _test_edited(mesh_block_size: int, kind: Kind, storage: Storage) -> void:
 	_begin_case("edited, %s" % Storage.find_key(storage), mesh_block_size, kind)
@@ -158,6 +281,27 @@ func _test_edited(mesh_block_size: int, kind: Kind, storage: Storage) -> void:
 	_dig(DUG_WHILE_LOADING)
 	await _settle()
 	_check(not _get_positions().any(is_in_hole), "instances above removed ground are gone")
+
+	# The same with removed instances, when blocks wait for their mesh and when they load
+	for is_loading: bool in [false, true]:
+		await _remove_terrain()
+		await _create_terrain(mesh_block_size, LARGE, item, storage)
+		_check(_get_positions().any(is_in_hole), "there are instances to remove")
+		_instancer.set_process_internal(not is_loading)
+		_terrain.bounds = SMALL
+		if is_loading:
+			await _settle()
+			_check(_instancer._debug_get_reload_counts().x > 0, "blocks wait")
+		else:
+			await process_frame
+		_remove_instances(DUG_WHILE_LOADING)
+		_instancer.set_process_internal(true)
+		await _settle()
+		_check(not _get_positions().any(is_in_hole), "removed instances are gone, loading: %s" % is_loading)
+		_check(_get_positions().size() > 20, "other instances are left, loading: %s" % is_loading)
+		_terrain.bounds = LARGE
+		await _settle()
+		_check(not _get_positions().any(is_in_hole), "removed instances stay gone, loading: %s" % is_loading)
 	await _remove_terrain()
 
 
@@ -275,6 +419,10 @@ func _create_terrain(
 	_viewer.view_distance = 256
 	root.add_child(_terrain)
 	root.add_child(_viewer)
+	for i in 5:
+		await process_frame
+		var waiting: int = _instancer._debug_get_reload_counts().x
+		_check(waiting == 0, "%d blocks of a new terrain wait to load again" % waiting)
 	await _settle()
 
 
@@ -297,6 +445,9 @@ func _settle() -> void:
 		var is_idle: bool = stats.thread_pools.general.tasks == 0 and stats.tasks.main_thread == 0
 		settled_frames = settled_frames + 1 if is_idle else 0
 		if settled_frames == SETTLE_FRAMES:
+			if _instancer.is_processing_internal():
+				var waiting: int = _instancer._debug_get_reload_counts().x
+				_check(waiting == 0, "%d blocks still wait to load again" % waiting)
 			return
 	_check(false, "the terrain settles")
 
