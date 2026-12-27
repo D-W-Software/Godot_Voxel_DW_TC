@@ -17,6 +17,9 @@ void test_voxel_lod_terrain_edit_far_block_octree();
 void test_voxel_lod_terrain_edit_far_big_mesh_block_octree();
 void test_voxel_lod_terrain_edit_far_block_beside_split_block_octree();
 void test_voxel_lod_terrain_edit_far_block_while_parent_loads_octree();
+void test_voxel_lod_terrain_edit_beside_unloaded_block_octree();
+void test_voxel_lod_terrain_edit_far_block_beside_unloaded_block_octree();
+void test_voxel_lod_terrain_hide_block_beside_unloaded_block_octree();
 void test_voxel_lod_terrain_parent_shows_saved_edit_octree();
 
 } // namespace zylann::voxel::tests

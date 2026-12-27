@@ -960,6 +960,7 @@ void VoxelLodTerrain::reset_mesh_maps() {
 			lod.dropped_mesh_blocks.clear();
 		}
 		lod.cancelled_mesh_updates.clear();
+		lod.mesh_blocks_missing_neighbors.clear();
 
 		// Clear temporal lists
 		lod.mesh_blocks_to_activate_visuals.clear();

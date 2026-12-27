@@ -182,6 +182,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_lod_terrain_edit_far_big_mesh_block_octree);
 	VOXEL_TEST(test_voxel_lod_terrain_edit_far_block_beside_split_block_octree);
 	VOXEL_TEST(test_voxel_lod_terrain_edit_far_block_while_parent_loads_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_edit_beside_unloaded_block_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_edit_far_block_beside_unloaded_block_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_hide_block_beside_unloaded_block_octree);
 	VOXEL_TEST(test_voxel_lod_terrain_parent_shows_saved_edit_octree);
 	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);
 	VOXEL_TEST(test_voxel_terrain_older_mesh_result_is_ignored);

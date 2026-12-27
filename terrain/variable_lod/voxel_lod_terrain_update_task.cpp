@@ -367,9 +367,10 @@ void send_mesh_requests(
 	const unsigned int lod_count = data.get_lod_count();
 
 	// Fork patch: with clipbox streaming, blocks can be active before their voxels are loaded, so their mesh can be
-	// requested too early. With octree streaming, blocks only become active once their voxels were loaded.
-	const bool check_loaded_voxels = data.is_streaming_enabled() &&
-			settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_CLIPBOX;
+	// requested too early. With octree streaming, blocks only become active once their voxels were loaded, but voxels
+	// around them can be unloaded since.
+	const bool check_loaded_voxels = data.is_streaming_enabled();
+	const bool is_clipbox = settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_CLIPBOX;
 	const Box3i bounds_in_voxels = data.get_bounds();
 
 	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
@@ -402,10 +403,17 @@ void send_mesh_requests(
 
 			if (check_loaded_voxels &&
 				!data.has_all_blocks_in_area_unbound(data_box.clipped(bounds_in_data_blocks), lod_index)) {
-				// The mesh would not show saved voxels. `process_loaded_data_blocks_trigger_meshing` will request it
-				// when the last block of voxels is loaded. If that happened since it ran, it will run again.
-				mesh_block.state = VoxelLodTerrainUpdateData::MESH_NEED_UPDATE;
-				continue;
+				if (is_clipbox) {
+					// The mesh would not show saved voxels. `process_loaded_data_blocks_trigger_meshing` will request
+					// it when the last block of voxels is loaded. If that happened since it ran, it will run again.
+					mesh_block.state = VoxelLodTerrainUpdateData::MESH_NEED_UPDATE;
+					continue;
+				}
+				// The border of the mesh would not show saved voxels. Don't wait for them, so edits are visible even if
+				// they never load. `process_mesh_blocks_missing_neighbors` will request the mesh again.
+				lod.mesh_blocks_missing_neighbors.insert(mesh_to_update.position);
+			} else if (!is_clipbox) {
+				lod.mesh_blocks_missing_neighbors.erase(mesh_to_update.position);
 			}
 
 			// Get block and its neighbors
