@@ -12,6 +12,7 @@
 #include "../../util/math/box3i.h"
 #include "../../util/memory/memory.h"
 #include "instance_library_item_listener.h"
+#include "kept_instance_layer.h"
 #include "up_mode.h"
 
 #ifdef TOOLS_ENABLED
@@ -122,6 +123,15 @@ public:
 			const int32_t index_range_end
 	);
 	void on_mesh_block_exit(const Vector3i render_grid_position, const unsigned int lod_index);
+	// Like `on_mesh_block_exit`, when the block will enter again because the bounds of the terrain changed. Instances
+	// of edited data blocks are kept until then, also if they are not saved.
+	void on_mesh_block_exit_before_reload(const Vector3i render_grid_position, const unsigned int lod_index);
+	// To call when a block will not enter again after `on_mesh_block_exit_before_reload`, as it has no surface anymore
+	void on_mesh_block_reload_canceled(const Vector3i render_grid_position, const unsigned int lod_index);
+	// If true, the block did `on_mesh_block_exit_before_reload` and its instances are not loaded again yet
+	bool is_mesh_block_reloading(const Vector3i render_grid_position, const unsigned int lod_index) const;
+	// To call after `on_mesh_block_enter` if the mesh is out of date, so that instances without ground are removed
+	void on_mesh_block_edited_before_enter(const Vector3i render_grid_position, const unsigned int lod_index);
 	void on_area_edited(Box3i p_voxel_box);
 	void on_body_removed(Vector3i data_block_position, unsigned int render_block_index, unsigned int instance_index);
 	void on_scene_instance_removed(
@@ -195,6 +205,7 @@ private:
 			const uint32_t load_id
 	);
 	void remove_block(const unsigned int block_index, const bool with_fade_out);
+	uint8_t get_octants_in_bounds(const Vector3i render_grid_position) const;
 	void set_world(World3D *world);
 	void clear_blocks();
 	void clear_blocks_in_layer(int layer_id);
@@ -235,6 +246,7 @@ private:
 	};
 
 	void do_area_operation(const AABB p_aabb, IAreaOperation &op);
+	static Box3i get_voxel_box(const AABB &aabb);
 	void do_area_operation(const Box3i p_voxel_box, IAreaOperation &op);
 
 #ifdef TOOLS_ENABLED
@@ -356,6 +368,14 @@ private:
 	) const;
 	void apply_edits_made_while_loading();
 
+	// Only processes render blocks touching the box
+	void remove_instances_in_sphere_and_box(
+			const Vector3 center,
+			const float radius,
+			const Box3i voxel_box,
+			PendingRemovalActions &pending_actions
+	);
+
 	// If `only_lod_index` is -1, all render blocks touching the box are processed. Otherwise, only the given one.
 	void remove_floating_instances(
 			const Box3i voxel_box,
@@ -445,6 +465,9 @@ private:
 	// If the item ID is -1, results of all items are held.
 	void _b_debug_hold_loading_results(const int item_id);
 	void _b_debug_release_loading_results();
+	// Gets how many render blocks wait to load again because of changed bounds, and how many areas are remembered that
+	// were edited while blocks were loading
+	Vector2i _b_debug_get_reload_counts() const;
 #endif
 
 	static void _bind_methods();
@@ -464,6 +487,9 @@ private:
 		// Load that populates or populated the block, 0 if there was none. Results of older loads can still arrive
 		// after it is done, and are out of date.
 		uint32_t load_id = 0;
+		// Data blocks that were inside the bounds of the terrain when the block was created, one bit each. Others have
+		// no instances here, but can have saved ones, so they must not be saved.
+		uint8_t octants_in_bounds = 0xff;
 		// Used for distance-filtered colliders feature
 		bool distance_colliders_active = false;
 		// Position in mesh block coordinate system
@@ -501,6 +527,11 @@ private:
 		float exit_distance_squared;
 	};
 
+	struct RemovedSphere {
+		Vector3 center;
+		float radius;
+	};
+
 	struct Lod : public NonCopyable {
 		// Unordered list of layer IDs using this LOD level.
 		StdVector<int> layers;
@@ -530,6 +561,16 @@ private:
 		// the block unloads before and loads again later.
 		// Keys follow the mesh block coordinate system.
 		StdUnorderedMap<Vector3i, StdVector<Box3i>> edits_while_loading;
+
+		// Render blocks that exited because of changed bounds, until all their instances are loaded again. Has the
+		// instances of their edited data blocks.
+		// Keys follow the mesh block coordinate system.
+		StdUnorderedMap<Vector3i, StdVector<KeptInstanceLayer>> reloading_blocks;
+
+		// Areas where instances were removed while a render block was in `reloading_blocks`. Applied like
+		// `edits_while_loading`.
+		// Keys follow the mesh block coordinate system.
+		StdUnorderedMap<Vector3i, StdVector<RemovedSphere>> removals_while_reloading;
 
 		std::shared_ptr<InstancerQuickReloadingCache> quick_reload_cache;
 

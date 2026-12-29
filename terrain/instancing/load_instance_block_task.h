@@ -7,6 +7,7 @@
 #include "../../util/math/vector3i.h"
 #include "../../util/tasks/threaded_task.h"
 #include "instancer_task_output_queue.h"
+#include "kept_instance_layer.h"
 #include "up_mode.h"
 #include "voxel_instance_library.h"
 #include <cstdint>
@@ -34,7 +35,9 @@ public:
 			const uint8_t data_block_size,
 			const UpMode up_mode,
 			const uint32_t load_id,
-			StdVector<uint16_t> &&pending_layer_ids
+			StdVector<uint16_t> &&pending_layer_ids,
+			const uint8_t octants_in_bounds = 0xff,
+			StdVector<KeptInstanceLayer> &&kept_layers = StdVector<KeptInstanceLayer>()
 	);
 
 	const char *get_debug_name() const override {
@@ -60,6 +63,10 @@ private:
 	uint32_t _load_id;
 	// Layers with a block that waits for this task. Each must get a result, even if there is nothing to load.
 	StdVector<uint16_t> _pending_layer_ids;
+	// Data blocks that can have instances, one bit each. Nothing is loaded or generated in others.
+	uint8_t _octants_in_bounds;
+	// Used instead of what the stream has or the generator would make
+	StdVector<KeptInstanceLayer> _kept_layers;
 };
 
 } // namespace zylann::voxel

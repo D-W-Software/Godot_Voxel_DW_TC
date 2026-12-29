@@ -158,6 +158,10 @@ public:
 
 	void set_bounds(Box3i box);
 	Box3i get_bounds() const;
+	// Fork patch: bounds that loaded blocks are based on. New bounds apply in the next update.
+	Box3i get_applied_bounds() const {
+		return _last_bounds_in_voxels;
+	}
 
 	void restart_stream() override;
 	void remesh_all_blocks() override;
