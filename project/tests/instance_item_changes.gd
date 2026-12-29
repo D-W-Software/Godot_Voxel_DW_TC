@@ -80,6 +80,10 @@ func _run() -> void:
 				for with_memory_stream: bool in [false, true]:
 					for with_scenes: bool in [false, true]:
 						await _test(change, terrain_type, mesh_block_size, with_memory_stream, with_scenes)
+	await _test_change_while_loading("fixed", true)
+	for terrain_type: String in ["octree", "clipbox"]:
+		for with_visuals: bool in [true, false]:
+			await _test_change_while_loading(terrain_type, with_visuals)
 	# Errors of threads can come after the last frame
 	_failed = _failed or _errors.get_count() > 0
 	print("Instance item changes test ", "FAILED" if _failed else "passed")
@@ -124,6 +128,47 @@ func _test(
 	else:
 		await _test_new_item(change, with_scenes)
 
+	await _remove_terrain()
+
+
+## Blocks that are loading start again when the generator changes. They must get the same instances as without that, also
+## if the terrain has no mesh to show, and only collisions.
+func _test_change_while_loading(terrain_type: String, with_visuals: bool) -> void:
+	_case_number += 1
+	var only := OS.get_cmdline_user_args()
+	if not only.is_empty() and only[0] != str(_case_number):
+		return
+	_case = "case %d (generator changes while loading, %s, %s)" % [
+		_case_number, terrain_type, "visuals" if with_visuals else "only collisions"
+	]
+	print(_case)
+	_memory_stream = VoxelStreamMemory.new()
+	_lod_index = 0 if terrain_type == "fixed" else 1
+	var item := _create_item(true, _lod_index)
+	_library = VoxelInstanceLibrary.new()
+	_library.add_item(ITEM_ID, item)
+	await _create_terrain(terrain_type, 16, with_visuals)
+	var expected := _get_positions(ITEM_ID)
+	_check(expected.size() > AREAS.size() * 2, "there are enough instances")
+
+	_viewer.position.x = 100000.0
+	await _settle()
+	_check(_get_positions(ITEM_ID).is_empty(), "blocks unload")
+	# It does not take the results of loading tasks until it processes again
+	_instancer.set_process_internal(false)
+	_viewer.position.x = 0.0
+	await _settle()
+	_check(_get_positions(ITEM_ID).is_empty(), "the item is still loading")
+	item.generator.density = DENSITY * 2.0
+	item.generator.density = DENSITY
+	_instancer.set_process_internal(true)
+	await _settle()
+	_check_same(ITEM_ID, expected, "after the change")
+
+	await _remove_terrain()
+
+
+func _remove_terrain() -> void:
 	if _memory_stream == null:
 		(_terrain.stream as VoxelStreamSQLite).database_path = ""
 	_viewer.queue_free()
@@ -298,7 +343,7 @@ func _create_item(is_scene: bool, lod_index: int) -> VoxelInstanceLibraryItem:
 	return item
 
 
-func _create_terrain(terrain_type: String, mesh_block_size: int) -> void:
+func _create_terrain(terrain_type: String, mesh_block_size: int, with_visuals := true) -> void:
 	var bounds := AABB(Vector3(-HALF_SIDE, -64, -HALF_SIDE), Vector3(HALF_SIDE * 2, 128, HALF_SIDE * 2))
 	if terrain_type == "fixed":
 		var terrain := VoxelTerrain.new()
@@ -331,13 +376,15 @@ func _create_terrain(terrain_type: String, mesh_block_size: int) -> void:
 	else:
 		_terrain.stream = _memory_stream
 	_terrain.mesher = VoxelMesherTransvoxel.new()
-	_terrain.generate_collisions = false
+	_terrain.generate_collisions = not with_visuals
 
 	_instancer = VoxelInstancer.new()
 	_instancer.library = _library
 	_terrain.add_child(_instancer)
 	_viewer = VoxelViewer.new()
 	_viewer.view_distance = 256
+	_viewer.requires_visuals = with_visuals
+	_viewer.requires_collisions = not with_visuals
 	_viewer.position = Vector3(0, GROUND_HEIGHT, 0)
 	root.add_child(_terrain)
 	root.add_child(_viewer)

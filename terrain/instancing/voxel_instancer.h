@@ -493,6 +493,11 @@ private:
 		// Load that populates or populated the block, 0 if there was none. Results of older loads can still arrive
 		// after it is done, and are out of date.
 		uint32_t load_id = 0;
+		// Surface that the load uses, only while loading. If the load has to start again, it is not always possible to
+		// get it from the terrain: there is no mesh if the viewer only needs collisions.
+		Array loading_surface_arrays;
+		int32_t loading_vertex_range_end = -1;
+		int32_t loading_index_range_end = -1;
 		// Data blocks that were inside the bounds of the terrain when the block was created, one bit each. Others have
 		// no instances here, but can have saved ones, so they must not be saved.
 		uint8_t octants_in_bounds = 0xff;

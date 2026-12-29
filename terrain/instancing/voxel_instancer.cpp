@@ -340,6 +340,7 @@ void VoxelInstancer::process_task_results() {
 		}
 		block.load_id = output.load_id;
 		block.loading = false;
+		block.loading_surface_arrays = Array();
 
 		if (output.nothing_to_load) {
 			continue;
@@ -1002,6 +1003,14 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 	// Blocks that must load, because the stream can have instances of this item
 	StdVector<Vector3i> positions;
 
+	struct Surface {
+		Array arrays;
+		int32_t vertex_range_end = -1;
+		int32_t index_range_end = -1;
+	};
+	// Surfaces of blocks that start loading again, in the same order as positions
+	StdVector<Surface> loading_surfaces;
+
 	if (regenerate_blocks) {
 		if (parent_vlt != nullptr) {
 			parent_vlt->get_meshed_block_positions_at_lod(layer.lod_index, positions);
@@ -1016,8 +1025,14 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 	} else {
 		// Blocks that are still loading start again, because their task can have used the previous settings
 		for (auto it = layer.blocks.begin(); it != layer.blocks.end(); ++it) {
-			if (_blocks[it->second]->loading) {
+			const Block &block = *_blocks[it->second];
+			if (block.loading) {
 				positions.push_back(it->first);
+				loading_surfaces.push_back(
+						Surface{ block.loading_surface_arrays,
+								 block.loading_vertex_range_end,
+								 block.loading_index_range_end }
+				);
 			}
 		}
 		for (const Vector3i &pos : positions) {
@@ -1025,14 +1040,19 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 		}
 	}
 
-	for (const Vector3i &pos : positions) {
-		int32_t vertex_range_end = -1;
-		int32_t index_range_end = -1;
-		Array surface_arrays;
-		if (item->get_generator().is_valid()) {
-			surface_arrays = get_surface(pos, layer.lod_index, vertex_range_end, index_range_end);
+	for (unsigned int i = 0; i < positions.size(); ++i) {
+		const Vector3i pos = positions[i];
+		Surface surface;
+		if (i < loading_surfaces.size()) {
+			surface = loading_surfaces[i];
 		}
-		create_render_blocks(pos, layer.lod_index, surface_arrays, vertex_range_end, index_range_end, layer_id);
+		// It can be empty if the item had no generator until now
+		if (surface.arrays.is_empty() && item->get_generator().is_valid()) {
+			surface.arrays = get_surface(pos, layer.lod_index, surface.vertex_range_end, surface.index_range_end);
+		}
+		create_render_blocks(
+				pos, layer.lod_index, surface.arrays, surface.vertex_range_end, surface.index_range_end, layer_id
+		);
 	}
 
 	if (item->get_generator().is_null()) {
@@ -2307,7 +2327,10 @@ void VoxelInstancer::create_render_blocks(
 			continue;
 		}
 
-		create_block(layer, layer_id, render_grid_position, _last_load_id);
+		Block &block = *_blocks[create_block(layer, layer_id, render_grid_position, _last_load_id)];
+		block.loading_surface_arrays = surface_arrays;
+		block.loading_vertex_range_end = vertex_range_end;
+		block.loading_index_range_end = index_range_end;
 		pending_layer_ids.push_back(layer_id);
 	}
 
