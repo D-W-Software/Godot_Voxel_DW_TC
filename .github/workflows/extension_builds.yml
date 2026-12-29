@@ -251,15 +251,9 @@ jobs:
         shell: bash
         run: |
           # Fork addition: meshes, collisions, instances and light at the edge after bounds change (see FORK.md).
-          timeout 600 "$GODOT" --headless --path project -s res://tests/bounds_shrink.gd 2>&1 | tee bounds_shrink.log
-          test ${PIPESTATUS[0]} -eq 0
-          grep -q -- "BOUNDS SHRINK OK" bounds_shrink.log
-          if grep "SCRIPT ERROR" bounds_shrink.log; then exit 1; fi
+          bash .github/scripts/run_scene_test.sh bounds_shrink 600 "BOUNDS SHRINK OK"
           # Fork addition: instances after bounds change are those of a new terrain, and edits stay (see FORK.md).
-          timeout 900 "$GODOT" --headless --path project -s res://tests/instance_bounds.gd 2>&1 | tee instance_bounds.log
-          test ${PIPESTATUS[0]} -eq 0
-          grep -q -- "Instance bounds test passed" instance_bounds.log
-          if grep "SCRIPT ERROR" instance_bounds.log; then exit 1; fi
+          bash .github/scripts/run_scene_test.sh instance_bounds 900 "Instance bounds test passed"
 
       - name: Check VoxelTerrain's block signals
         shell: bash
@@ -297,28 +291,19 @@ jobs:
         shell: bash
         run: |
           # Fork addition: instances removed through their body or scene are saved in the right block (see FORK.md).
-          "$GODOT" --headless --path project -s res://tests/instance_removal_saves.gd 2>&1 | tee instance_removal_saves.log
-          test ${PIPESTATUS[0]} -eq 0
-          grep -q -- "Instance removal saves test passed" instance_removal_saves.log
-          ! grep -E "^(SCRIPT )?ERROR" instance_removal_saves.log
+          bash .github/scripts/run_scene_test.sh --no-errors instance_removal_saves 600 "Instance removal saves test passed"
 
       - name: Check instances after their layer is regenerated
         shell: bash
         run: |
           # Fork addition: edited blocks keep their instances, and scenes that moved are saved once (see FORK.md).
-          "$GODOT" --headless --path project -s res://tests/instance_regeneration.gd 2>&1 | tee instance_regeneration.log
-          test ${PIPESTATUS[0]} -eq 0
-          grep -q -- "Instance regeneration test passed" instance_regeneration.log
-          ! grep -E "^(SCRIPT )?ERROR" instance_regeneration.log
+          bash .github/scripts/run_scene_test.sh --no-errors instance_regeneration 600 "Instance regeneration test passed"
 
       - name: Check instances removed in an area
         shell: bash
         run: |
           # Fork addition: spheres and edits remove the right instances, also without a renderer (see FORK.md).
-          "$GODOT" --headless --path project -s res://tests/instance_area_removal.gd 2>&1 | tee instance_area_removal.log
-          test ${PIPESTATUS[0]} -eq 0
-          grep -q -- "Instance area removal test passed" instance_area_removal.log
-          ! grep -E "^(SCRIPT )?ERROR" instance_area_removal.log
+          bash .github/scripts/run_scene_test.sh --no-errors instance_area_removal 1800 "Instance area removal test passed"
 
       - name: Check raycasts with huge distances
         shell: bash
@@ -337,6 +322,12 @@ jobs:
         run: |
           # Fork addition: failed saves are reported, and instances that are not saved are kept (see FORK.md).
           bash .github/scripts/run_scene_test.sh failed_saves 300 "Failed saves test passed"
+
+      - name: Check the example shaders for blocks
+        shell: bash
+        run: |
+          # Fork addition: the code in doc/source/blocky_shaders.md is that of the demo, which has the right light (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --no-errors block_shaders_demo 300 "Block shaders demo test passed"
 
       - name: Upload test logs
         if: ${{ failure() }}

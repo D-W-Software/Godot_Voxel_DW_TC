@@ -74,7 +74,7 @@ enum **ChannelId**:
 - <span id="i_CHANNEL_COLOR"></span>**CHANNEL_COLOR** = **2** --- Channel used to store color data. Used by [VoxelMesherCubes](VoxelMesherCubes.md).
 - <span id="i_CHANNEL_INDICES"></span>**CHANNEL_INDICES** = **3** --- Channel used to store material indices. Used with smooth voxels.
 - <span id="i_CHANNEL_WEIGHTS"></span>**CHANNEL_WEIGHTS** = **4** --- Channel used to store material weights, when more than one index can be stored per voxel. Used with smooth voxels.
-- <span id="i_CHANNEL_DATA5"></span>**CHANNEL_DATA5** = **5** --- Free channel. Not used by the engine yet.
+- <span id="i_CHANNEL_DATA5"></span>**CHANNEL_DATA5** = **5** --- Channel used to store light, computed by [VoxelTerrain](VoxelTerrain.md) if [VoxelTerrain.light_enabled](VoxelTerrain.md#i_light_enabled) is on, and read by [VoxelMesherBlocky](VoxelMesherBlocky.md) if [VoxelMesherBlocky.light_enabled](VoxelMesherBlocky.md#i_light_enabled) is on. Otherwise it is free to use.
 - <span id="i_CHANNEL_DATA6"></span>**CHANNEL_DATA6** = **6** --- Free channel. Not used by the engine yet.
 - <span id="i_CHANNEL_DATA7"></span>**CHANNEL_DATA7** = **7** --- Free channel. Not used by the engine yet.
 - <span id="i_MAX_CHANNELS"></span>**MAX_CHANNELS** = **8** --- Maximum number of channels a [VoxelBuffer](VoxelBuffer.md) can have.
@@ -318,6 +318,8 @@ Sets arbitrary data on this buffer. Old data is replaced. Note, this is separate
 
 If this [VoxelBuffer](VoxelBuffer.md) is saved, this metadata will also be saved along voxels, so make sure the data supports serialization (i.e you can't put nodes or arbitrary objects in it).
 
+Set it after calling [create](VoxelBuffer.md#i_create), [clear](VoxelBuffer.md#i_clear), [VoxelFormat.configure_buffer](VoxelFormat.md#i_configure_buffer) or [VoxelTool.copy](VoxelTool.md#i_copy) on this buffer, because they clear it.
+
 ### [void](#)<span id="i_set_channel_depth"></span> **set_channel_depth**( [int](https://docs.godotengine.org/en/stable/classes/class_int.html) channel, [Depth](VoxelBuffer.md#enumerations) depth ) 
 
 Changes the bit depth of a given channel. This controls the range of values a channel can hold. See [Depth](VoxelBuffer.md#enumerations) for more information.
@@ -348,4 +350,4 @@ If this [VoxelBuffer](VoxelBuffer.md) is saved, this metadata will also be saved
 
 Updates an existing 3D texture from the SDF channel. See [create_3d_texture_from_sdf_zxy](VoxelBuffer.md#i_create_3d_texture_from_sdf_zxy) for more information. If the channel depth or the format of the texture is not supported, an error is printed and the texture is not changed.
 
-_Generated on Dec 22, 2026_
+_Generated on Dec 29, 2026_

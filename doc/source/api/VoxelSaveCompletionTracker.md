@@ -4,7 +4,9 @@ Inherits: [RefCounted](https://docs.godotengine.org/en/stable/classes/class_refc
 
 Object returned by some asynchronous functions to track progress and completion.
 
-Returned by [VoxelTerrain.save_modified_blocks](VoxelTerrain.md#i_save_modified_blocks). To know if everything is written before quitting, stop editing the terrain, wait for the tracker, then flush the stream:
+## Description: 
+
+Returned by [VoxelNode.save_modified_blocks](VoxelNode.md#i_save_modified_blocks). To know if everything is written before quitting, stop editing the terrain, wait for the tracker, then flush the stream:
 
 ```
 func save_world(terrain: VoxelNode) -> bool:
@@ -18,12 +20,12 @@ func save_world(terrain: VoxelNode) -> bool:
 	var flushed: bool = terrain.stream != null and terrain.stream.try_flush()
 	return flushed and not tracker.has_failed()
 ```
-
 If this returns `false`, some changes are not written, so the game can tell the player instead of quitting. What calling it again can do depends on what failed:
 
 - Data that the stream accepted but could not flush, for example because another program locks the file, stays in the cache of the stream. Calling it again tries to write it again.
 
 - Voxels of a [VoxelTerrain](VoxelTerrain.md) that the stream did not accept are kept in memory. Calling it again tries to save them again, which works once the cause is gone, for example when there is space on the disk again.
+
 - Voxels of a [VoxelLodTerrain](VoxelLodTerrain.md) and instances of a [VoxelInstancer](VoxelInstancer.md) that the stream did not accept are not saved again until they are modified again. Calling it again does not help, and keeps returning `false`.
 
 So don't repeat it until it works: let the player choose to quit anyway.
@@ -54,7 +56,7 @@ Return                                                                  | Signat
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_has_failed"></span> **has_failed**( ) 
 
-Returns `true` if some of the tracked blocks could not be saved, if the stream could not be flushed after saving them, if the terrain has no stream, or if saving was aborted. Check it once [is_complete](#i_is_complete) or [is_aborted](#i_is_aborted) returns `true`.
+Returns `true` if some of the tracked blocks could not be saved, if the stream could not be flushed after saving them, if the terrain has no stream, or if saving was aborted. Check it once [is_complete](VoxelSaveCompletionTracker.md#i_is_complete) or [is_aborted](VoxelSaveCompletionTracker.md#i_is_aborted) returns `true`.
 
 Also returns `true` as long as any other block of the terrain is not saved because its last save failed, for example when it was unloaded earlier. This ends when the block is saved again: [VoxelTerrain](VoxelTerrain.md) does it for voxels each time [VoxelNode.save_modified_blocks](VoxelNode.md#i_save_modified_blocks) is called, while other blocks have to be modified again first. Saves in progress don't count as failures, and neither does output of the generator that could not be saved (see [VoxelStream.save_generator_output](VoxelStream.md#i_save_generator_output)), because it can be generated again. Assigning another stream to the terrain starts over, while trackers created before still tell about the previous stream.
 
@@ -62,10 +64,10 @@ Not all streams can tell that a block was not saved: [VoxelStreamSQLite](VoxelSt
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_is_aborted"></span> **is_aborted**( ) 
 
-Returns `true` if a tracked task was aborted because of an internal error. In this case [is_complete](#i_is_complete) may never return `true`.
+Returns `true` if a tracked task was aborted because of an internal error. In this case [is_complete](VoxelSaveCompletionTracker.md#i_is_complete) may never return `true`.
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_is_complete"></span> **is_complete**( ) 
 
-Returns `true` when all the tracked tasks have run, even if some could not save their block. See [has_failed](#i_has_failed).
+Returns `true` when all the tracked tasks have run, even if some could not save their block. See [has_failed](VoxelSaveCompletionTracker.md#i_has_failed).
 
-_Generated on Aug 20, 2026_
+_Generated on Dec 29, 2026_

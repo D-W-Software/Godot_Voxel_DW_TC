@@ -11,10 +11,11 @@ Important: this engine makes heavy use of threads. Generators will run in one of
 ## Methods: 
 
 
-Return                                                                | Signature                                                                                                                                                                                                                                                             
---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-[void](#)                                                             | [_generate_block](#i__generate_block) ( [VoxelBuffer](VoxelBuffer.md) out_buffer, [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) origin_in_voxels, [int](https://docs.godotengine.org/en/stable/classes/class_int.html) lod ) virtual 
-[int](https://docs.godotengine.org/en/stable/classes/class_int.html)  | [_get_used_channels_mask](#i__get_used_channels_mask) ( ) virtual const                                                                                                                                                                                               
+Return                                                                                          | Signature                                                                                                                                                                                                                                                             
+----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+[void](#)                                                                                       | [_generate_block](#i__generate_block) ( [VoxelBuffer](VoxelBuffer.md) out_buffer, [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) origin_in_voxels, [int](https://docs.godotengine.org/en/stable/classes/class_int.html) lod ) virtual 
+[PackedInt32Array](https://docs.godotengine.org/en/stable/classes/class_packedint32array.html)  | [_get_surface_heights](#i__get_surface_heights) ( [Vector2i](https://docs.godotengine.org/en/stable/classes/class_vector2i.html) origin, [Vector2i](https://docs.godotengine.org/en/stable/classes/class_vector2i.html) size ) virtual                                
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)                            | [_get_used_channels_mask](#i__get_used_channels_mask) ( ) virtual const                                                                                                                                                                                               
 <p></p>
 
 ## Method Descriptions
@@ -27,8 +28,14 @@ Return                                                                | Signatur
 
 `lod`: Level of detail index to use for this block. It can be ignored if you don't use LOD. This may be used as a power of two, telling how big is one voxel. For example, if you use a loop to fill the buffer using noise, you should sample that noise at steps of 2^lod, starting from `origin_in_voxels` (in code you can use `1 << lod` for fast computation, instead of `pow(2, lod)`). You may want to separate variables that iterate the coordinates in `out_buffer` and variables used to generate voxel values in space.
 
+### [PackedInt32Array](https://docs.godotengine.org/en/stable/classes/class_packedint32array.html)<span id="i__get_surface_heights"></span> **_get_surface_heights**( [Vector2i](https://docs.godotengine.org/en/stable/classes/class_vector2i.html) origin, [Vector2i](https://docs.godotengine.org/en/stable/classes/class_vector2i.html) size ) 
+
+Optional hint for lighting (fork addition). Return the Y of the highest solid voxel of each column of the rectangle starting at `origin` (`x` is X, `y` is Z) of size `size`, row by row along Z (index `dx + dz * size.x`), or an empty array for no hint. Where the space above a loaded voxel is not loaded, it then counts as open sky only if the voxel is at or above its column's height, so deep caves are dark even when the ground above them is not loaded. Without this method, all unloaded space above counts as open sky. Called from lighting threads. Lighting ignores it if [VoxelTerrain.light_surface_heights_enabled](VoxelTerrain.md#i_light_surface_heights_enabled) is off.
+
+[param size] can be anything, including a single column.
+
 ### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i__get_used_channels_mask"></span> **_get_used_channels_mask**( ) 
 
 Use this to indicate which channels your generator will use. It returns a bitmask, so for example you may provide information like this: `(1 << channel1) | (1 << channel2)`
 
-_Generated on Aug 20, 2026_
+_Generated on Dec 29, 2026_

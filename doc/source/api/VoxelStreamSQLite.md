@@ -45,7 +45,7 @@ Path to the database file. `res://` and `user://` should work, however `res://` 
 
 Saving a block when no path is set is an error, and the block is not saved.
 
-Before the path changes, blocks waiting in memory are written to the previous database. Those that cannot be written are lost, and an error is printed. Terrains using the stream can still keep blocks that could not be saved, also after they restart. They use them when these blocks load again, and can save them into the new database, as [VoxelTerrain](VoxelTerrain.md) does the next time [VoxelTerrain.save_modified_blocks](VoxelTerrain.md#i_save_modified_blocks) is called. To open another world, assign a new stream to the terrain instead of changing the path.
+Before the path changes, blocks waiting in memory are written to the previous database. Those that cannot be written are lost, and an error is printed. Terrains using the stream can still keep blocks that could not be saved, also after they restart. They use them when these blocks load again, and can save them into the new database, as [VoxelTerrain](VoxelTerrain.md) does the next time [VoxelNode.save_modified_blocks](VoxelNode.md#i_save_modified_blocks) is called. To open another world, assign a new stream to the terrain instead of changing the path.
 
 ### [CoordinateFormat](VoxelStreamSQLite.md#enumerations)<span id="i_preferred_coordinate_format"></span> **preferred_coordinate_format** = COORDINATE_FORMAT_STRING_CSD (2)
 
@@ -63,4 +63,4 @@ Enables caching keys of the database to speed up loading queries in terrains tha
 
 This must be called before any call to `load_voxel_block` (before the terrain starts using it), otherwise it won't work properly. You may use a script to do this.
 
-_Generated on Aug 20, 2026_
+_Generated on Dec 29, 2026_

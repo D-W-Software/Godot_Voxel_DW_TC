@@ -27,6 +27,7 @@ Return                                                                      | Si
 --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------
 [Node3D](https://docs.godotengine.org/en/stable/classes/class_node3d.html)  | [convert_to_nodes](#i_convert_to_nodes) ( [NodeConversionFlags](VoxelNode.md#enumerations) flags ) const 
 [VoxelTool](VoxelTool.md)                                                   | [get_voxel_tool](#i_get_voxel_tool) ( )                                                                  
+[VoxelSaveCompletionTracker](VoxelSaveCompletionTracker.md)                 | [save_modified_blocks](#i_save_modified_blocks) ( )                                                      
 <p></p>
 
 ## Enumerations: 
@@ -70,7 +71,7 @@ Sets the render layers meshes of the terrain will use.
 
 Primary source of persistent voxel data. If left unassigned, the whole volume will use the generator.
 
-Assigning another stream reloads the terrain. Changes that were not saved are lost, both voxels and instances, so call [VoxelTerrain.save_modified_blocks](VoxelTerrain.md#i_save_modified_blocks) first to keep them. This also happens when assigning `null` and then the same stream again.
+Assigning another stream reloads the terrain. Changes that were not saved are lost, both voxels and instances, so call [save_modified_blocks](VoxelNode.md#i_save_modified_blocks) first to keep them. This also happens when assigning `null` and then the same stream again.
 
 ## Method Descriptions
 
@@ -100,4 +101,16 @@ Creates an instance of [VoxelTool](VoxelTool.md) bound to this node, to access v
 
 You can keep it in a member variable to avoid creating one again, as long as the node still exists.
 
-_Generated on Aug 20, 2026_
+### [VoxelSaveCompletionTracker](VoxelSaveCompletionTracker.md)<span id="i_save_modified_blocks"></span> **save_modified_blocks**( ) 
+
+Requests saving of all modified voxels. Saving is asynchronous and will complete some time in the future. If the game quits, the engine will ensure saving tasks get completed before the application shuts down.
+
+Use the returned tracker object to know when saving has completed. However, saves occurring after calling this method won't be tracked by this object.
+
+Note that blocks getting unloaded as the viewer moves around can also trigger saving tasks, independently from this function. Additionally, this will only have an effect if the stream setup on this terrain supports saving.
+
+Instances of a [VoxelInstancer](VoxelInstancer.md) that are still loading are not saved, and the tracker completes without them. The stream keeps the ones it has. Edits of the terrain around them take effect once they are loaded, and are saved the next time.
+
+Saving can fail. [VoxelTerrain](VoxelTerrain.md) keeps voxels that could not be saved in memory, and calling this method again tries to save them again. It does not try by itself. They are lost if the terrain is freed or gets another [stream](VoxelNode.md#i_stream), but not when it reloads with the same one, for example because [generator](VoxelNode.md#i_generator) changes. See [VoxelSaveCompletionTracker](VoxelSaveCompletionTracker.md) for how to check that everything is written before quitting.
+
+_Generated on Dec 29, 2026_

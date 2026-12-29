@@ -46,6 +46,8 @@ Return                                                                          
 [void](#)                                                                       | [do_sphere](#i_do_sphere) ( [Vector3](https://docs.godotengine.org/en/stable/classes/class_vector3.html) center, [float](https://docs.godotengine.org/en/stable/classes/class_float.html) radius )                                                                                                                                                                                                                                                                                                                                                                                                                                                                      
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [get_voxel](#i_get_voxel) ( [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) pos )                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        
 [float](https://docs.godotengine.org/en/stable/classes/class_float.html)        | [get_voxel_f](#i_get_voxel_f) ( [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) pos )                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    
+[Vector2i](https://docs.godotengine.org/en/stable/classes/class_vector2i.html)  | [get_voxel_light](#i_get_voxel_light) ( [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) pos ) const                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      
+[Color](https://docs.godotengine.org/en/stable/classes/class_color.html)        | [get_voxel_light_color](#i_get_voxel_light_color) ( [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) pos ) const                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          
 [Variant](https://docs.godotengine.org/en/stable/classes/class_variant.html)    | [get_voxel_metadata](#i_get_voxel_metadata) ( [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) pos ) const                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                
 [void](#)                                                                       | [grow_sphere](#i_grow_sphere) ( [Vector3](https://docs.godotengine.org/en/stable/classes/class_vector3.html) sphere_center, [float](https://docs.godotengine.org/en/stable/classes/class_float.html) sphere_radius, [float](https://docs.godotengine.org/en/stable/classes/class_float.html) strength )                                                                                                                                                                                                                                                                                                                                                                 
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)          | [is_area_editable](#i_is_area_editable) ( [AABB](https://docs.godotengine.org/en/stable/classes/class_aabb.html) box ) const                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            
@@ -137,6 +139,8 @@ Copies voxels in a box and stores them in the passed buffer. The source format w
 
 `channels_mask` is a bitmask where each bit tells which channels will be copied. Example: `1 << VoxelBuffer.CHANNEL_SDF` to get only SDF data. Use [VoxelBuffer.ALL_CHANNELS_MASK](VoxelBuffer.md#i_ALL_CHANNELS_MASK) if you want them all.
 
+With [VoxelTerrain.colored_light_enabled](VoxelTerrain.md#i_colored_light_enabled), the copied light channel ([VoxelBuffer.CHANNEL_DATA5](VoxelBuffer.md#i_CHANNEL_DATA5)) has 16 bits per voxel. [VoxelStreamRegionFiles](VoxelStreamRegionFiles.md) refuses to save such a buffer among blocks of the default format: leave the channel out of `channels_mask` if you want to save it.
+
 ### [void](#)<span id="i_do_box"></span> **do_box**( [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) begin, [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) end ) 
 
 Operate on a rectangular cuboid section of the terrain.
@@ -179,6 +183,20 @@ When using [VoxelBuffer.CHANNEL_SDF](VoxelBuffer.md#i_CHANNEL_SDF) for smooth vo
 
 Gets data from voxel at `pos` coordinates, interpreting it as a floating-point SDF value. This is recommended to query the [VoxelBuffer.CHANNEL_SDF](VoxelBuffer.md#i_CHANNEL_SDF) channel for smooth voxels.
 
+### [Vector2i](https://docs.godotengine.org/en/stable/classes/class_vector2i.html)<span id="i_get_voxel_light"></span> **get_voxel_light**( [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) pos ) 
+
+Gets the light at a voxel: sky light in `x` and block light in `y`, both from 0 to 15. Light is stored in [VoxelBuffer.CHANNEL_DATA5](VoxelBuffer.md#i_CHANNEL_DATA5) (see [VoxelTerrain.light_enabled](VoxelTerrain.md#i_light_enabled) and [VoxelTerrain.colored_light_enabled](VoxelTerrain.md#i_colored_light_enabled) for its format), whatever [channel](VoxelTool.md#i_channel) is. If the light has a color, block light is the level of its strongest color channel; use [get_voxel_light_color](VoxelTool.md#i_get_voxel_light_color) to get the color.
+
+With [VoxelTerrain](VoxelTerrain.md), this is the light computed when [VoxelTerrain.light_enabled](VoxelTerrain.md#i_light_enabled) is on, the same light the mesher bakes into the mesh. Unloaded voxels return `Vector2i(0, 0)`. Light is computed on voxel threads after blocks load and after edits: until [VoxelTerrain.block_light_changed](VoxelTerrain.md#signals) is emitted for a block, its light may be missing or out of date, and while blocks around it are still loading, later lighting passes can refine it (each emits the signal again).
+
+Implemented by [VoxelToolTerrain](VoxelToolTerrain.md) and [VoxelToolBuffer](VoxelToolBuffer.md).
+
+### [Color](https://docs.godotengine.org/en/stable/classes/class_color.html)<span id="i_get_voxel_light_color"></span> **get_voxel_light_color**( [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) pos ) 
+
+Gets the color of the block light at a voxel, from 0 (dark) to 1 (level 15) in each channel. Sky light is not included. Without [VoxelTerrain.colored_light_enabled](VoxelTerrain.md#i_colored_light_enabled), light has no color and the three channels are equal. Unloaded voxels return black. Light is computed after blocks load and after edits, see [get_voxel_light](VoxelTool.md#i_get_voxel_light).
+
+Implemented by [VoxelToolTerrain](VoxelToolTerrain.md) and [VoxelToolBuffer](VoxelToolBuffer.md).
+
 ### [Variant](https://docs.godotengine.org/en/stable/classes/class_variant.html)<span id="i_get_voxel_metadata"></span> **get_voxel_metadata**( [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) pos ) 
 
 Gets arbitrary data attached to a specific voxel.
@@ -217,6 +235,8 @@ Paste voxels in a box from the given buffer at a specific location.
 
 `channels_mask` is a bitmask where each bit tells which channels will be modified. Example: `1 << VoxelBuffer.CHANNEL_SDF` only write SDF data. Use [VoxelBuffer.ALL_CHANNELS_MASK](VoxelBuffer.md#i_ALL_CHANNELS_MASK) if you want them all.
 
+The light channel ([VoxelBuffer.CHANNEL_DATA5](VoxelBuffer.md#i_CHANNEL_DATA5)) is skipped if the destination is a [VoxelTerrain](VoxelTerrain.md) that computes light (see [VoxelTerrain.light_enabled](VoxelTerrain.md#i_light_enabled) and [VoxelTerrain.colored_light_enabled](VoxelTerrain.md#i_colored_light_enabled)), or if it has 8 bits on one side and 16 on the other, as light without and with color.
+
 ### [void](#)<span id="i_paste_masked"></span> **paste_masked**( [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) dst_pos, [VoxelBuffer](VoxelBuffer.md) src_buffer, [int](https://docs.godotengine.org/en/stable/classes/class_int.html) channels_mask, [int](https://docs.godotengine.org/en/stable/classes/class_int.html) mask_channel, [int](https://docs.godotengine.org/en/stable/classes/class_int.html) mask_value ) 
 
 Paste voxels in a box from the given buffer at a specific location. Voxels having a specific value in a mask channel will not be pasted.
@@ -224,6 +244,8 @@ Paste voxels in a box from the given buffer at a specific location. Voxels havin
 `dst_pos` is the lowest corner of the box, and its size is determined by the size of `src_buffer`.
 
 `channels_mask` is a bitmask where each bit tells which channels will be modified. Example: `1 << VoxelBuffer.CHANNEL_SDF` only write SDF data. Use [VoxelBuffer.ALL_CHANNELS_MASK](VoxelBuffer.md#i_ALL_CHANNELS_MASK) if you want them all.
+
+The light channel ([VoxelBuffer.CHANNEL_DATA5](VoxelBuffer.md#i_CHANNEL_DATA5)) is skipped if the destination is a [VoxelTerrain](VoxelTerrain.md) that computes light (see [VoxelTerrain.light_enabled](VoxelTerrain.md#i_light_enabled) and [VoxelTerrain.colored_light_enabled](VoxelTerrain.md#i_colored_light_enabled)), or if it has 8 bits on one side and 16 on the other, as light without and with color.
 
 `src_mask_channel` channel from the source buffer that will be used to lookup mask values.
 
@@ -236,6 +258,8 @@ Paste voxels in a box from the given buffer at a specific location. Voxels havin
 `dst_pos` is the lowest corner of the box, and its size is determined by the size of `src_buffer`.
 
 `channels_mask` is a bitmask where each bit tells which channels will be modified. Example: `1 << VoxelBuffer.CHANNEL_SDF` only write SDF data. Use [VoxelBuffer.ALL_CHANNELS_MASK](VoxelBuffer.md#i_ALL_CHANNELS_MASK) if you want them all.
+
+The light channel ([VoxelBuffer.CHANNEL_DATA5](VoxelBuffer.md#i_CHANNEL_DATA5)) is skipped if the destination is a [VoxelTerrain](VoxelTerrain.md) that computes light (see [VoxelTerrain.light_enabled](VoxelTerrain.md#i_light_enabled) and [VoxelTerrain.colored_light_enabled](VoxelTerrain.md#i_colored_light_enabled)), or if it has 8 bits on one side and 16 on the other, as light without and with color.
 
 `src_mask_channel` channel from the source buffer that will be used to lookup mask values.
 
@@ -303,4 +327,4 @@ Decodes raw voxel integer data from the WEIGHTS channel into a normalized 4-floa
 
 Encodes a 4-integer vector into 16-bit integer voxel data, for use in the INDICES channel.
 
-_Generated on Aug 20, 2026_
+_Generated on Dec 29, 2026_

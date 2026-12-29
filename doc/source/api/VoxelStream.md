@@ -61,7 +61,7 @@ This should not be called frequently if performance is a concern. May be used if
 
 Note that terrains save asynchronously, so flushing might not always fulfill your goal if saving tasks are still queued and haven't called into [VoxelStream](VoxelStream.md) yet. See [VoxelTerrain.save_modified_blocks](VoxelTerrain.md#i_save_modified_blocks) or [VoxelLodTerrain.save_modified_blocks](VoxelLodTerrain.md#i_save_modified_blocks).
 
-Use [try_flush](#i_try_flush) to know if it worked.
+Use [try_flush](VoxelStream.md#i_try_flush) to know if it worked.
 
 ### [Vector3](https://docs.godotengine.org/en/stable/classes/class_vector3.html)<span id="i_get_block_size"></span> **get_block_size**( ) 
 
@@ -85,10 +85,10 @@ Use [try_flush](#i_try_flush) to know if it worked.
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_try_flush"></span> **try_flush**( ) 
 
-Same as [flush](#i_flush), but returns `false` if some data could not be written, for example because another program locks the file. An error is printed too. Data that was not written stays in the cache, so this can be called again.
+Same as [flush](VoxelStream.md#i_flush), but returns `false` if some data could not be written, for example because another program locks the file. An error is printed too. Data that was not written stays in the cache, so this can be called again.
 
 Returns `true` if there was nothing to write, which is always the case of streams that have no cache. It does not tell if earlier saves failed, see [VoxelSaveCompletionTracker.has_failed](VoxelSaveCompletionTracker.md#i_has_failed).
 
 With [VoxelStreamRegionFiles](VoxelStreamRegionFiles.md), not every error of the filesystem is detected.
 
-_Generated on Aug 20, 2026_
+_Generated on Dec 29, 2026_

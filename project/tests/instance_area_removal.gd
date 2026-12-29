@@ -233,8 +233,10 @@ func _run() -> void:
 		await _test_ground_of_model_in_next_block("blocky", 16, kind)
 		await _test_ground_of_model_in_next_block("blocky", 32, kind)
 		await _test_ground_of_model_in_next_block("blocky clipbox", 16, kind)
+	# Errors of threads can come after the last frame
+	_failed = _failed or _errors.get_count() > 0
 	print("Instance area removal test ", "FAILED" if _failed else "passed")
-	quit(1 if _failed or _errors.get_count() > 0 else 0)
+	quit(1 if _failed else 0)
 
 
 func _check(ok: bool, what: String) -> void:
