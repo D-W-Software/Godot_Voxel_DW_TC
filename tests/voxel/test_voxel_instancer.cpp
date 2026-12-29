@@ -386,9 +386,7 @@ void test_instance_layers_to_keep_with_failed_read() {
 	Ref<FailingStream> stream;
 	stream.instantiate();
 	{
-		VoxelStream::InstancesQueryData query{
-			L::create_data(2, 20), block_pos, 0, VoxelStream::RESULT_BLOCK_FOUND
-		};
+		VoxelStream::InstancesQueryData query{ L::create_data(2, 20), block_pos, 0, VoxelStream::RESULT_BLOCK_FOUND };
 		stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&query, 1));
 	}
 

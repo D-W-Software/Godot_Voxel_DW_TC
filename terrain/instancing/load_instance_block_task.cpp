@@ -146,9 +146,7 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 			for (unsigned int query_index = 0; query_index < query_count; ++query_index) {
 				VoxelStream::InstancesQueryData &query = queries[query_index];
 				if (query.data != nullptr &&
-					!load_instance_layers_to_keep(
-							**_stream, query.position_in_blocks, query.lod_index, *query.data
-					)) {
+					!load_instance_layers_to_keep(**_stream, query.position_in_blocks, query.lod_index, *query.data)) {
 					ZN_PRINT_ERROR(
 							format("Could not read saved instances at block {} lod {}. Some items are missing there.",
 								   query.position_in_blocks,
