@@ -5,9 +5,11 @@
 #include "../../util/containers/container_funcs.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/array_mesh.h"
+#include "../../util/io/log.h"
 #include "../../util/math/box3i.h"
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
+#include "../../util/string/format.h"
 #include "generate_instances_block_task.h"
 #include "instancer_quick_reloading_cache.h"
 
@@ -143,8 +145,15 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 			// Blocks in the cache can lack items that were still loading when they were saved
 			for (unsigned int query_index = 0; query_index < query_count; ++query_index) {
 				VoxelStream::InstancesQueryData &query = queries[query_index];
-				if (query.data != nullptr) {
-					load_instance_layers_to_keep(**_stream, query.position_in_blocks, query.lod_index, *query.data);
+				if (query.data != nullptr &&
+					!load_instance_layers_to_keep(
+							**_stream, query.position_in_blocks, query.lod_index, *query.data
+					)) {
+					ZN_PRINT_ERROR(
+							format("Could not read saved instances at block {} lod {}. Some items are missing there.",
+								   query.position_in_blocks,
+								   static_cast<int>(query.lod_index))
+					);
 				}
 			}
 

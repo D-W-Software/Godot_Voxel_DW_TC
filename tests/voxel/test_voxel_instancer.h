@@ -8,6 +8,7 @@ void test_instance_data_positions_far_from_block();
 void test_instance_data_serialization();
 void test_voxel_stream_memory_instances();
 void test_instance_layers_to_keep();
+void test_instance_layers_to_keep_with_failed_read();
 void test_instance_ground_finder();
 void test_instance_ground_finder_models();
 void test_instance_generator_material_filter_issue774();

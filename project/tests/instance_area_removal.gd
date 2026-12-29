@@ -208,7 +208,7 @@ func _run() -> void:
 	for with_memory_stream: bool in [false, true]:
 		for mesh_block_size: int in [16, 32]:
 			for kind: Kind in [Kind.BODY, Kind.SCENE]:
-				for terrain_type: String in ["fixed", "clipbox", "full load octree"]:
+				for terrain_type: String in ["fixed", "clipbox", "full load octree", "full load clipbox"]:
 					for then: Then in [Then.SAVE, Then.UNLOAD]:
 						await _test_edit_without_mesh_blocks(terrain_type, mesh_block_size, kind, then, with_memory_stream)
 	for mesh_block_size: int in [16, 32]:

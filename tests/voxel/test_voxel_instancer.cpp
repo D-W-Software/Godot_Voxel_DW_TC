@@ -18,6 +18,7 @@
 #include "../../util/godot/classes/array_mesh.h"
 #include "../../util/godot/core/packed_arrays.h"
 #include "../../util/math/conv.h"
+#include "../../util/tasks/async_dependency_tracker.h"
 #include "../../util/testing/test_macros.h"
 #include <iterator>
 #include <limits>
@@ -334,6 +335,122 @@ void test_instance_layers_to_keep() {
 	ZN_TEST_ASSERT(data.layers[0].instances.size() == 5);
 	ZN_TEST_ASSERT(data.layers[1].id == 2);
 	ZN_TEST_ASSERT(data.layers[1].instances.size() == 20);
+}
+
+// If the instances to keep can't be read, saving the block without them would lose them
+void test_instance_layers_to_keep_with_failed_read() {
+	class FailingStream : public VoxelStreamMemory {
+	public:
+		void load_instance_blocks(Span<InstancesQueryData> out_blocks) override {
+			if (fail_loads) {
+				for (InstancesQueryData &query : out_blocks) {
+					query.result = RESULT_ERROR;
+				}
+				return;
+			}
+			VoxelStreamMemory::load_instance_blocks(out_blocks);
+		}
+
+		bool fail_loads = false;
+	};
+
+	const Vector3i block_pos(1, 2, 3);
+	const unsigned int block_size = 16;
+
+	struct L {
+		static UniquePtr<InstanceBlockData> create_data(const uint16_t layer_id, const unsigned int instance_count) {
+			InstanceBlockData::LayerData layer;
+			layer.id = layer_id;
+			layer.scale_min = 1.f;
+			layer.scale_max = 1.f;
+			layer.instances.resize(instance_count);
+			UniquePtr<InstanceBlockData> data = make_unique_instance<InstanceBlockData>();
+			data->position_range = block_size;
+			data->layers.push_back(layer);
+			return data;
+		}
+
+		static unsigned int get_saved_count(VoxelStream &stream, const Vector3i position, const uint16_t layer_id) {
+			VoxelStream::InstancesQueryData query{ nullptr, position, 0, VoxelStream::RESULT_ERROR };
+			stream.load_instance_blocks(Span<VoxelStream::InstancesQueryData>(&query, 1));
+			ZN_TEST_ASSERT_V(query.result == VoxelStream::RESULT_BLOCK_FOUND && query.data != nullptr, 0);
+			for (const InstanceBlockData::LayerData &layer : query.data->layers) {
+				if (layer.id == layer_id) {
+					return layer.instances.size();
+				}
+			}
+			return 0;
+		}
+	};
+
+	Ref<FailingStream> stream;
+	stream.instantiate();
+	{
+		VoxelStream::InstancesQueryData query{
+			L::create_data(2, 20), block_pos, 0, VoxelStream::RESULT_BLOCK_FOUND
+		};
+		stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&query, 1));
+	}
+
+	std::shared_ptr<StreamingDependency> stream_dependency;
+	StreamingDependency::reset(stream_dependency, stream, Ref<VoxelGenerator>());
+	ThreadedTaskContext context(0, TaskPriority());
+
+	// Item 1 changed, item 2 was loading
+	const auto save = [&](const unsigned int instance_count) {
+		UniquePtr<InstanceBlockData> data = L::create_data(1, instance_count);
+		data->layer_ids_to_keep.push_back(2);
+		std::shared_ptr<AsyncDependencyTracker> tracker = make_shared_instance<AsyncDependencyTracker>(1);
+		SaveBlockDataTask task(VolumeID(), block_pos, 0, std::move(data), stream_dependency, tracker, false);
+		task.run(context);
+		ZN_TEST_ASSERT_V(tracker->is_complete(), false);
+		return !tracker->has_failed();
+	};
+
+	stream->fail_loads = true;
+	ZN_TEST_ASSERT(!save(10));
+	{
+		// Loading what was not saved tells that something is missing, and gives the rest
+		std::shared_ptr<InstancerQuickReloadingCache> cache = make_shared_instance<InstancerQuickReloadingCache>();
+		UniquePtr<InstanceBlockData> cached_data = L::create_data(1, 10);
+		cached_data->layer_ids_to_keep.push_back(2);
+		cache->map[block_pos] = { std::move(cached_data), 1 };
+
+		std::shared_ptr<InstancerTaskOutputQueue> output_queue = make_shared_instance<InstancerTaskOutputQueue>();
+		StdVector<uint16_t> pending_layer_ids;
+		pending_layer_ids.push_back(1);
+		pending_layer_ids.push_back(2);
+		LoadInstanceChunkTask task(
+				output_queue,
+				stream,
+				Ref<VoxelGenerator>(),
+				cache,
+				Ref<VoxelInstanceLibrary>(),
+				Array(),
+				-1,
+				-1,
+				block_pos,
+				0,
+				block_size,
+				block_size,
+				UP_MODE_POSITIVE_Y,
+				1,
+				std::move(pending_layer_ids)
+		);
+		task.run(context);
+		ZN_TEST_ASSERT(output_queue->results.size() == 2);
+		for (const InstanceLoadingTaskOutput &output : output_queue->results) {
+			ZN_TEST_ASSERT(output.nothing_to_load == (output.layer_id == 2));
+			ZN_TEST_ASSERT(output.transforms.size() == (output.layer_id == 1 ? 10 : 0));
+		}
+	}
+	stream->fail_loads = false;
+	ZN_TEST_ASSERT(L::get_saved_count(**stream, block_pos, 1) == 0);
+	ZN_TEST_ASSERT(L::get_saved_count(**stream, block_pos, 2) == 20);
+
+	ZN_TEST_ASSERT(save(5));
+	ZN_TEST_ASSERT(L::get_saved_count(**stream, block_pos, 1) == 5);
+	ZN_TEST_ASSERT(L::get_saved_count(**stream, block_pos, 2) == 20);
 }
 
 void test_instance_ground_finder() {

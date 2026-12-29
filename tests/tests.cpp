@@ -506,6 +506,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 #ifdef VOXEL_ENABLE_INSTANCER
 	VOXEL_TEST(test_voxel_stream_memory_instances);
 	VOXEL_TEST(test_instance_layers_to_keep);
+	VOXEL_TEST(test_instance_layers_to_keep_with_failed_read);
 	VOXEL_TEST(test_instance_ground_finder);
 	VOXEL_TEST(test_instance_ground_finder_models);
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);

@@ -55,6 +55,8 @@ expected_errors=(
 	"ERROR: VoxelStreamSQLite: failed to save cached data to the previous database before changing the path"
 	# test_voxel_terrain_failed_flush_is_reported
 	"ERROR: VoxelStreamSQLite: flush did not complete"
+	# test_instance_layers_to_keep_with_failed_read
+	"ERROR: Could not read saved instances at block (1, 2, 3) lod 0"
 	# test_blocky_side_connections_properties
 	"ERROR: connect_uv_offsets must have exactly 4 entries"
 	# test_voxel_buffer_sdf_3d_texture_invalid_arguments
