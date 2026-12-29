@@ -7,6 +7,7 @@
 #include "../../util/profiling.h"
 // #include "../../util/string/format.h" // DEBUG
 #include "blocky_connectivity.h"
+#include "blocky_model_bounds.h"
 #include "voxel_blocky_model.h"
 #include "voxel_mesher_blocky.h"
 #include <atomic>
@@ -817,6 +818,7 @@ void generate_side_culling_matrix(BakedLibrary &baked_data) {
 	generate_connectivity_opacity(baked_data);
 
 	// Fork patch
+	generate_models_bounds(baked_data);
 	static std::atomic_uint32_t s_next_bake_id = { 1 };
 	baked_data.bake_id = s_next_bake_id++;
 

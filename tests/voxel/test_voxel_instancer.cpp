@@ -3,11 +3,15 @@
 #include "../../meshers/blocky/voxel_blocky_library.h"
 #include "../../meshers/blocky/voxel_blocky_model_cube.h"
 #include "../../meshers/blocky/voxel_blocky_model_empty.h"
+#include "../../meshers/blocky/voxel_blocky_model_mesh.h"
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
+#include "../../meshers/cubes/voxel_mesher_cubes.h"
 #include "../../storage/voxel_buffer.h"
+#include "../../storage/voxel_data.h"
 #include "../../streams/instance_data.h"
 #include "../../streams/save_block_data_task.h"
 #include "../../streams/voxel_stream_memory.h"
+#include "../../terrain/instancing/instance_ground_finder.h"
 #include "../../terrain/instancing/instancer_quick_reloading_cache.h"
 #include "../../terrain/instancing/load_instance_block_task.h"
 #include "../../terrain/instancing/voxel_instance_generator.h"
@@ -15,7 +19,12 @@
 #include "../../util/godot/core/packed_arrays.h"
 #include "../../util/math/conv.h"
 #include "../../util/testing/test_macros.h"
+#include <iterator>
 #include <limits>
+
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+#include "../../meshers/transvoxel/voxel_mesher_transvoxel.h"
+#endif
 
 namespace zylann::voxel::tests {
 
@@ -325,6 +334,297 @@ void test_instance_layers_to_keep() {
 	ZN_TEST_ASSERT(data.layers[0].instances.size() == 5);
 	ZN_TEST_ASSERT(data.layers[1].id == 2);
 	ZN_TEST_ASSERT(data.layers[1].instances.size() == 20);
+}
+
+void test_instance_ground_finder() {
+	Ref<VoxelBlockyLibrary> library;
+	library.instantiate();
+	{
+		Ref<VoxelBlockyModelEmpty> air;
+		air.instantiate();
+		library->add_model(air);
+		Ref<VoxelBlockyModelCube> cube;
+		cube.instantiate();
+		library->add_model(cube);
+	}
+	library->bake();
+
+	Ref<VoxelMesherBlocky> mesher_blocky;
+	mesher_blocky.instantiate();
+	Ref<VoxelMesherCubes> mesher_cubes;
+	mesher_cubes.instantiate();
+
+	VoxelData data;
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+	{
+		// SDF is still used where it was before
+		Ref<VoxelMesherTransvoxel> mesher_transvoxel;
+		mesher_transvoxel.instantiate();
+		InstanceGroundFinder finder(data, mesher_transvoxel);
+		ZN_TEST_ASSERT(finder.get_mode() == InstanceGroundFinder::MODE_SDF);
+	}
+#endif
+	{
+		// It is not known what is in the voxels without a library
+		InstanceGroundFinder finder(data, mesher_blocky);
+		ZN_TEST_ASSERT(finder.get_mode() == InstanceGroundFinder::MODE_UNKNOWN);
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(), Vector3(0, 1, 0), Vector3i(), 0, Box3i(-1, -1, -1, 2, 2, 2)));
+	}
+	mesher_blocky->set_library(library);
+
+	data.set_streaming_enabled(true);
+	data.set_bounds(Box3i(-32, -32, -32, 64, 64, 64));
+	const int block_size = data.get_block_size();
+	std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_DEFAULT);
+	voxels->create(Vector3iUtil::create(block_size));
+	const Vector3i solid(4, 5, 6);
+	voxels->set_voxel(1, solid, VoxelBuffer::CHANNEL_TYPE);
+	voxels->set_voxel(1, solid, VoxelBuffer::CHANNEL_COLOR);
+	ZN_TEST_ASSERT(data.try_set_block(Vector3i(), VoxelDataBlock(voxels, 0)));
+
+	const Ref<VoxelMesher> meshers[] = { mesher_blocky, mesher_cubes };
+	for (const Ref<VoxelMesher> &mesher : meshers) {
+		InstanceGroundFinder finder(data, mesher);
+		const Box3i box(Vector3i(), Vector3iUtil::create(block_size));
+		const Vector3 up(0, 1, 0);
+		InstanceGroundFinder::Placement placement;
+		placement.is_offset_known = true;
+		finder.set_placement(placement);
+
+		// On top, slightly inside or above because of rounding, at a side, and below
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 6, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 5.998, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 6.002, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4, 5.5, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(5, 5.5, 6.5), Vector3(1, 0, 0), Vector3i(), 0, box));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 5, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 5, 6.5), -up, Vector3i(), 0, box));
+		// Positions are relative to the origin
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(0.5, 1, 0.5), up, solid, 0, box));
+		// Next to it
+		ZN_TEST_ASSERT(finder.is_floating(Vector3(3.5, 6, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(finder.is_floating(Vector3(4.5, 7, 6.5), up, Vector3i(), 0, box));
+		// The ground is one voxel away from the edited ones, or further
+		ZN_TEST_ASSERT(finder.is_floating(Vector3(3.5, 6, 6.5), up, Vector3i(), 0, Box3i(3, 5, 6, 1, 1, 1)));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(3.5, 6, 6.5), up, Vector3i(), 0, Box3i(3, 1, 6, 1, 1, 1)));
+		// Not loaded
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(-4.5, 6, 6.5), up, Vector3i(), 0, Box3i(-8, 0, 0, 8, 8, 8)));
+
+		// The mesh of LOD 1 has a voxel from (4, 4, 6) to (6, 6, 8), made from the one at (4, 4, 6), which is empty.
+		// The one at LOD 0 is still there.
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 6, 6.5), up, Vector3i(), 1, box));
+		ZN_TEST_ASSERT(finder.is_floating(Vector3(5.5, 6, 7.5), up, Vector3i(), 1, box));
+
+		placement.offset = 0.75f;
+		finder.set_placement(placement);
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 6.75, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(finder.is_floating(Vector3(4.5, 7.5, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(finder.is_floating(Vector3(4.5, 6.75, 6.5), -up, Vector3i(), 0, box));
+		placement.can_be_flipped = true;
+		finder.set_placement(placement);
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 6.75, 6.5), -up, Vector3i(), 0, box));
+
+		// Without knowing how far instances are from the surface
+		finder.set_placement(InstanceGroundFinder::Placement());
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 6, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(!finder.is_floating(Vector3(4.5, 6.75, 6.5), up, Vector3i(), 0, box));
+		ZN_TEST_ASSERT(finder.is_floating(Vector3(4.5, 7.5, 6.5), up, Vector3i(), 0, box));
+	}
+}
+
+namespace {
+
+Ref<VoxelBlockyModelMesh> make_mesh_model(Span<const Vector3> p_positions, Span<const int> p_indices) {
+	PackedVector3Array positions;
+	PackedVector3Array normals;
+	PackedInt32Array indices;
+	for (const Vector3 &position : p_positions) {
+		positions.push_back(position);
+		normals.push_back(Vector3(0, 1, 0));
+	}
+	for (const int index : p_indices) {
+		indices.push_back(index);
+	}
+	Array arrays;
+	arrays.resize(Mesh::ARRAY_MAX);
+	arrays[Mesh::ARRAY_VERTEX] = positions;
+	arrays[Mesh::ARRAY_NORMAL] = normals;
+	arrays[Mesh::ARRAY_INDEX] = indices;
+	Ref<ArrayMesh> mesh;
+	mesh.instantiate();
+	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+	Ref<VoxelBlockyModelMesh> model;
+	model.instantiate();
+	model->set_mesh(mesh);
+	return model;
+}
+
+Ref<VoxelBlockyModelMesh> make_box_model(const Vector3 a, const Vector3 b) {
+	const Vector3 positions[] = {
+		Vector3(a.x, a.y, a.z), Vector3(b.x, a.y, a.z), Vector3(b.x, a.y, b.z), Vector3(a.x, a.y, b.z),
+		Vector3(a.x, b.y, a.z), Vector3(b.x, b.y, a.z), Vector3(b.x, b.y, b.z), Vector3(a.x, b.y, b.z),
+	};
+	const int indices[] = {
+		0, 1, 2, 0, 2, 3, // Bottom
+		4, 5, 6, 4, 6, 7, // Top
+		0, 1, 5, 0, 5, 4, // Negative Z
+		3, 2, 6, 3, 6, 7, // Positive Z
+		0, 3, 7, 0, 7, 4, // Negative X
+		1, 2, 6, 1, 6, 5, // Positive X
+	};
+	return make_mesh_model(
+			Span<const Vector3>(positions, std::size(positions)), Span<const int>(indices, std::size(indices))
+	);
+}
+
+// Two vertical quads along the diagonals of the voxel, which almost touch its sides
+Ref<VoxelBlockyModelMesh> make_plant_model() {
+	const real_t a = 0.005f;
+	const real_t b = 0.995f;
+	const Vector3 positions[] = {
+		Vector3(a, 0, a), Vector3(b, 0, b), Vector3(b, 0.9, b), Vector3(a, 0.9, a),
+		Vector3(a, 0, b), Vector3(b, 0, a), Vector3(b, 0.9, a), Vector3(a, 0.9, b),
+	};
+	const int indices[] = { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7 };
+	return make_mesh_model(
+			Span<const Vector3>(positions, std::size(positions)), Span<const int>(indices, std::size(indices))
+	);
+}
+
+} // namespace
+
+// Models that are larger than their voxel, or slightly smaller
+void test_instance_ground_finder_models() {
+	enum ModelID { AIR, CUBE, HIGH_2, HIGH_3, WIDE, NEGATIVE, INSET_SIDES, INSET_BOTTOM, PLANT };
+
+	Ref<VoxelBlockyLibrary> library;
+	library.instantiate();
+	{
+		Ref<VoxelBlockyModelEmpty> air;
+		air.instantiate();
+		library->add_model(air);
+		Ref<VoxelBlockyModelCube> cube;
+		cube.instantiate();
+		library->add_model(cube);
+	}
+	Ref<VoxelMesherBlocky> mesher;
+	mesher.instantiate();
+	mesher->set_library(library);
+
+	VoxelData data;
+	data.set_streaming_enabled(true);
+	data.set_bounds(Box3i(-32, -32, -32, 64, 64, 64));
+	const Vector3i block_size = Vector3iUtil::create(data.get_block_size());
+	std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_DEFAULT);
+	voxels->create(block_size);
+	ZN_TEST_ASSERT(data.try_set_block(Vector3i(), VoxelDataBlock(voxels, 0)));
+
+	const Vector3i voxel(6, 6, 6);
+	const Vector3 up(0, 1, 0);
+	const Box3i block_box(Vector3i(), block_size);
+	InstanceGroundFinder::Placement placement;
+	placement.is_offset_known = true;
+
+	const auto is_floating = [&](const Vector3 position, const Box3i edited_box) {
+		InstanceGroundFinder finder(data, mesher);
+		finder.set_placement(placement);
+		return finder.is_floating(position, up, voxel, 0, edited_box);
+	};
+
+	// It is not known what is in the voxels before the library is baked
+	ZN_TEST_ASSERT(!is_floating(Vector3(0.5, 1, 0.5), block_box));
+
+	library->add_model(make_box_model(Vector3(0, 0, 0), Vector3(1, 2, 1)));
+	library->add_model(make_box_model(Vector3(0, 0, 0), Vector3(1, 3.5, 1)));
+	library->add_model(make_box_model(Vector3(0, 0, 0), Vector3(3, 1, 1)));
+	library->add_model(make_box_model(Vector3(-2.5, 0, 0), Vector3(1, 1, 1)));
+	library->add_model(make_box_model(Vector3(0.005, 0, 0.005), Vector3(0.995, 1, 0.995)));
+	library->add_model(make_box_model(Vector3(0, 0.005, 0), Vector3(1, 1, 1)));
+	library->add_model(make_plant_model());
+	library->bake();
+
+	struct Case {
+		ModelID model;
+		// Relative to the voxel
+		Vector3 position;
+	};
+	const Case cases[] = {
+		{ HIGH_2, Vector3(0.5, 2, 0.5) },
+		{ HIGH_2, Vector3(0.5, 2.004, 0.5) },
+		{ HIGH_2, Vector3(1, 1.5, 0.5) },
+		{ HIGH_3, Vector3(0.5, 3.5, 0.5) },
+		{ HIGH_3, Vector3(0, 2.7, 0.5) },
+		{ WIDE, Vector3(3, 0.5, 0.5) },
+		{ WIDE, Vector3(2.5, 1, 0.5) },
+		{ WIDE, Vector3(2.5, 0, 0.5) },
+		{ NEGATIVE, Vector3(-2.5, 0.5, 0.5) },
+		{ NEGATIVE, Vector3(-2.2, 1, 0.5) },
+		{ INSET_SIDES, Vector3(0.005, 0.5, 0.5) },
+		{ INSET_SIDES, Vector3(0.5, 0.5, 0.995) },
+		{ INSET_SIDES, Vector3(0.995, 0.5, 0.005) },
+		{ INSET_BOTTOM, Vector3(0.5, 0.005, 0.5) },
+		{ PLANT, Vector3(0.005, 0.5, 0.005) },
+		{ PLANT, Vector3(0.997, 0.5, 0.003) },
+		{ PLANT, Vector3(0.3, 0.004, 0.3) },
+	};
+	for (const Case &c : cases) {
+		voxels->set_voxel(c.model, voxel, VoxelBuffer::CHANNEL_TYPE);
+		const Vector3i air = voxel + math::floor_to_int(c.position) + Vector3i(0, 1, 0);
+
+		// Edits that do not change the model, around it and above
+		ZN_TEST_ASSERT(!is_floating(c.position, block_box));
+		ZN_TEST_ASSERT(!is_floating(c.position, Box3i(air, Vector3i(1, 1, 1))));
+		ZN_TEST_ASSERT(!is_floating(c.position, Box3i(air - Vector3i(0, 1, 0), Vector3i(1, 1, 1))));
+
+		// Only the voxel of the model
+		voxels->set_voxel(AIR, voxel, VoxelBuffer::CHANNEL_TYPE);
+		ZN_TEST_ASSERT(is_floating(c.position, Box3i(voxel, Vector3i(1, 1, 1))));
+		// The edited box ends there
+		ZN_TEST_ASSERT(is_floating(c.position, Box3i(voxel - Vector3i(2, 2, 2), Vector3i(3, 3, 3))));
+		ZN_TEST_ASSERT(is_floating(c.position, Box3i(voxel, Vector3i(3, 3, 3))));
+	}
+
+	// At LOD 1, models are twice as large. Their top can be in the middle of a voxel.
+	{
+		const Vector3i lod_voxel(4, 4, 4);
+		const Box3i edited_box(lod_voxel, Vector3i(1, 1, 1));
+		const Vector3 position(1, 7, 1);
+		const auto is_floating_at_lod1 = [&](const Box3i box) {
+			InstanceGroundFinder finder(data, mesher);
+			finder.set_placement(placement);
+			return finder.is_floating(position, up, lod_voxel, 1, box);
+		};
+		voxels->set_voxel(HIGH_3, lod_voxel, VoxelBuffer::CHANNEL_TYPE);
+		ZN_TEST_ASSERT(!is_floating_at_lod1(block_box));
+		voxels->set_voxel(AIR, lod_voxel, VoxelBuffer::CHANNEL_TYPE);
+		ZN_TEST_ASSERT(is_floating_at_lod1(edited_box));
+	}
+
+	// A plant and an inset model do not hold what was on the voxel below or beside them
+	voxels->set_voxel(PLANT, voxel, VoxelBuffer::CHANNEL_TYPE);
+	ZN_TEST_ASSERT(is_floating(Vector3(0.3, 0, 0.6), block_box));
+	voxels->set_voxel(AIR, voxel, VoxelBuffer::CHANNEL_TYPE);
+
+	// Ground can be in voxels that are not loaded, if a model can reach that far
+	ZN_TEST_ASSERT(!is_floating(Vector3(0.5, -3.5, 0.5), block_box));
+	ZN_TEST_ASSERT(is_floating(Vector3(0.5, -0.5, 0.5), block_box));
+
+	// This model is too large to look for it around each instance. Instances are kept only near a voxel that has it, or
+	// where it could be in voxels that are not loaded.
+	const uint32_t too_large_model = library->add_model(make_box_model(Vector3(0, 0, 0), Vector3(1, 100, 1)));
+	library->bake();
+	const Vector3 position(0.5, 3.5, 0.5);
+	ZN_TEST_ASSERT(!is_floating(position, block_box));
+	data.set_bounds(block_box);
+	ZN_TEST_ASSERT(is_floating(position, block_box));
+	voxels->set_voxel(too_large_model, Vector3i(6, 2, 6), VoxelBuffer::CHANNEL_TYPE);
+	ZN_TEST_ASSERT(!is_floating(position, block_box));
+	voxels->set_voxel(AIR, Vector3i(6, 2, 6), VoxelBuffer::CHANNEL_TYPE);
+	// Smaller models are found as before
+	voxels->set_voxel(HIGH_3, voxel, VoxelBuffer::CHANNEL_TYPE);
+	ZN_TEST_ASSERT(!is_floating(position, block_box));
+	voxels->set_voxel(AIR, voxel, VoxelBuffer::CHANNEL_TYPE);
+	ZN_TEST_ASSERT(is_floating(position, Box3i(voxel, Vector3i(1, 1, 1))));
 }
 
 void test_instance_generator_material_filter_issue774() {

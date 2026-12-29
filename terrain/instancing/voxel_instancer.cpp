@@ -24,6 +24,7 @@
 #include "../../util/string/format.h"
 #include "../fixed_lod/voxel_terrain.h"
 #include "../variable_lod/voxel_lod_terrain.h"
+#include "instance_ground_finder.h"
 #include "instancer_quick_reloading_cache.h"
 #include "load_instance_block_task.h"
 #include "voxel_instance_component.h"
@@ -45,6 +46,19 @@
 namespace zylann::voxel {
 
 namespace {
+// Gets the render blocks of instances that can lose their ground because of an edit
+Box3i get_render_blocks_to_check(
+		const InstanceGroundFinder &ground_finder,
+		const Box3i voxel_box,
+		const unsigned int lod_index,
+		const int lod_block_size
+) {
+	// Instances are in the block of their ground, unless a large model reaches into the next one
+	const Box3i box =
+			ground_finder.has_oversized_models() ? ground_finder.get_affected_box(voxel_box, lod_index) : voxel_box;
+	return box.downscaled(lod_block_size);
+}
+
 StdVector<Transform3f> &get_tls_transform_cache() {
 	static thread_local StdVector<Transform3f> tls_transform_cache;
 	return tls_transform_cache;
@@ -2730,6 +2744,9 @@ void VoxelInstancer::do_area_operation(const Box3i p_voxel_box, IAreaOperation &
 }
 
 void VoxelInstancer::on_area_edited(Box3i p_voxel_box) {
+	ERR_FAIL_COND(_parent == nullptr);
+	InstanceGroundFinder ground_finder(_parent->get_storage(), _parent->get_mesher());
+
 	const int render_block_size = 1 << _parent_mesh_block_size_po2;
 
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
@@ -2739,7 +2756,8 @@ void VoxelInstancer::on_area_edited(Box3i p_voxel_box) {
 		}
 		const int lod_block_size = render_block_size << lod_index;
 
-		p_voxel_box.downscaled(lod_block_size).for_each_cell([&](const Vector3i render_block_pos) {
+		const Box3i blocks_to_check = get_render_blocks_to_check(ground_finder, p_voxel_box, lod_index, lod_block_size);
+		blocks_to_check.for_each_cell([&](const Vector3i render_block_pos) {
 			const RenderBlockState state = get_render_block_state(lod_index, render_block_pos, false);
 			if (state != RENDER_BLOCK_LOADING && state != RENDER_BLOCK_PARTLY_LOADED) {
 				return;
@@ -2756,7 +2774,7 @@ void VoxelInstancer::on_area_edited(Box3i p_voxel_box) {
 	}
 
 	PendingRemovalActions pending_actions;
-	remove_floating_instances(p_voxel_box, -1, Vector3i(), pending_actions);
+	remove_floating_instances(p_voxel_box, -1, Vector3i(), ground_finder, pending_actions);
 	pending_actions.run();
 }
 
@@ -2796,6 +2814,8 @@ void VoxelInstancer::apply_edits_made_while_loading() {
 	if (_parent == nullptr || _library.is_null()) {
 		return;
 	}
+	// Created when it is needed, because this runs every frame. Shared by all edits, so voxels are read once.
+	UniquePtr<InstanceGroundFinder> ground_finder;
 	PendingRemovalActions pending_actions;
 
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
@@ -2806,8 +2826,12 @@ void VoxelInstancer::apply_edits_made_while_loading() {
 				++it;
 				continue;
 			}
+			if (ground_finder == nullptr) {
+				ground_finder =
+						make_unique_instance<InstanceGroundFinder>(_parent->get_storage(), _parent->get_mesher());
+			}
 			for (const Box3i &box : it->second) {
-				remove_floating_instances(box, lod_index, it->first, pending_actions);
+				remove_floating_instances(box, lod_index, it->first, *ground_finder, pending_actions);
 			}
 			it = edits_while_loading.erase(it);
 		}
@@ -2822,6 +2846,7 @@ void VoxelInstancer::remove_floating_instances(
 		const Box3i p_voxel_box,
 		const int only_lod_index,
 		const Vector3i only_render_block,
+		InstanceGroundFinder &blocky_ground_finder,
 		PendingRemovalActions &pending_actions
 ) {
 	ZN_PROFILE_SCOPE();
@@ -2841,8 +2866,8 @@ void VoxelInstancer::remove_floating_instances(
 	const int base_block_size_po2 = _parent_mesh_block_size_po2;
 
 	// Without SDF, the whole terrain looks like air
-	Ref<VoxelMesher> mesher = _parent->get_mesher();
-	const bool has_sdf = mesher.is_null() || (mesher->get_used_channels_mask() & (1 << VoxelBuffer::CHANNEL_SDF)) != 0;
+	const bool has_sdf = blocky_ground_finder.get_mode() == InstanceGroundFinder::MODE_SDF;
+	InstanceGroundFinder *ground_finder = has_sdf ? nullptr : &blocky_ground_finder;
 
 	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
 		Lod &lod = _lods[lod_index];
@@ -2851,8 +2876,11 @@ void VoxelInstancer::remove_floating_instances(
 			continue;
 		}
 
-		const Box3i render_blocks_box = only_lod_index != -1 ? Box3i(only_render_block, Vector3i(1, 1, 1))
-															 : p_voxel_box.downscaled(render_block_size << lod_index);
+		const int lod_block_size = render_block_size << lod_index;
+		const Box3i edited_blocks_box = p_voxel_box.downscaled(lod_block_size);
+		const Box3i render_blocks_box = only_lod_index != -1
+				? Box3i(only_render_block, Vector3i(1, 1, 1))
+				: get_render_blocks_to_check(blocky_ground_finder, p_voxel_box, lod_index, lod_block_size);
 
 		// Remove floating instances
 		for (const int layer_id : lod.layers) {
@@ -2890,23 +2918,41 @@ void VoxelInstancer::remove_floating_instances(
 							if (generator.is_valid()) {
 								bidirectional = generator->get_random_vertical_flip();
 							}
+							if (ground_finder != nullptr) {
+								InstanceGroundFinder::Placement placement;
+								placement.is_offset_known = generator.is_valid();
+								placement.offset = generator.is_valid() ? generator->get_offset_along_normal() : 0.f;
+								placement.can_be_flipped = bidirectional;
+								ground_finder->set_placement(placement);
+							}
 						}
 
-						if (render_to_data_factor > 1 && item->is_persistent()) {
+						const Box3i data_blocks_of_block(
+								block_pos * render_to_data_factor, Vector3iUtil::create(render_to_data_factor)
+						);
+						const auto mark_modified = [&lod](Vector3i data_block_pos) { //
+							lod.modified_blocks.insert(data_block_pos);
+						};
+						const bool is_edited = edited_blocks_box.contains(block_pos);
+
+						if (render_to_data_factor > 1 && item->is_persistent() && is_edited) {
 							// Save the whole block, also the parts that the area does not touch. Its mesh changed, so
 							// if instances were generated again on it, they would be different everywhere.
-							Box3i(block_pos * render_to_data_factor, Vector3iUtil::create(render_to_data_factor))
-									.for_each_cell([&lod](Vector3i data_block_pos) { //
-										lod.modified_blocks.insert(data_block_pos);
-									});
+							data_blocks_of_block.for_each_cell(mark_modified);
 						}
 
+						bool has_removed_instances = false;
+
 						if (block.scene_instances.size() > 0) {
-							if (has_sdf) {
-								remove_floating_scene_instances(
-										block, p_voxel_box, voxel_tool, sd_threshold, sd_offset, bidirectional
-								);
-							}
+							has_removed_instances = remove_floating_scene_instances(
+									block,
+									p_voxel_box,
+									voxel_tool,
+									ground_finder,
+									sd_threshold,
+									sd_offset,
+									bidirectional
+							);
 
 						} else {
 							if (mm_item == nullptr) {
@@ -2919,11 +2965,12 @@ void VoxelInstancer::remove_floating_instances(
 
 							MMRemovalAction action = get_mm_removal_action(this, mm_item);
 
-							remove_floating_multimesh_instances(
+							has_removed_instances = remove_floating_multimesh_instances(
 									block,
 									parent_transform,
 									p_voxel_box,
 									voxel_tool,
+									ground_finder,
 									block_size_po2,
 									sd_threshold,
 									sd_offset,
@@ -2931,6 +2978,10 @@ void VoxelInstancer::remove_floating_instances(
 									action,
 									pending_actions
 							);
+						}
+
+						if (has_removed_instances && !is_edited) {
+							data_blocks_of_block.for_each_cell(mark_modified);
 						}
 					}
 				}
@@ -2954,11 +3005,12 @@ void VoxelInstancer::remove_floating_instances(
 	}
 }
 
-void VoxelInstancer::remove_floating_multimesh_instances(
+bool VoxelInstancer::remove_floating_multimesh_instances(
 		Block &block,
 		const Transform3D &parent_transform,
 		const Box3i p_voxel_box,
 		const VoxelTool &voxel_tool,
+		InstanceGroundFinder *ground_finder,
 		const int block_size_po2,
 		const float sd_threshold,
 		const float sd_offset,
@@ -2968,11 +3020,11 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 ) {
 	if (!block.multimesh_instance.is_valid()) {
 		// Empty block
-		return;
+		return false;
 	}
 
 	Ref<MultiMesh> multimesh = block.multimesh_instance.get_multimesh();
-	ERR_FAIL_COND(multimesh.is_null());
+	ERR_FAIL_COND_V(multimesh.is_null(), false);
 
 	const int initial_instance_count = zylann::godot::get_visible_instance_count(**multimesh);
 	int instance_count = initial_instance_count;
@@ -2990,19 +3042,29 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 		const Transform3D instance_transform = get_multimesh_instance_transform(block, **multimesh, instance_index);
 		const Vector3i voxel_pos(math::floor_to_int(instance_transform.origin) + block_origin_in_voxels);
 
-		if (!p_voxel_box.contains(voxel_pos)) {
-			continue;
-		}
+		if (ground_finder != nullptr) {
+			if (!ground_finder->is_floating(
+						instance_transform.origin,
+						zylann::godot::BasisUtility::get_up(instance_transform.basis),
+						block_origin_in_voxels,
+						block.lod_index,
+						p_voxel_box
+				)) {
+				continue;
+			}
 
-		if (detect_ground(
-					instance_transform.origin,
-					zylann::godot::BasisUtility::get_up(instance_transform.basis),
-					Vector3(block_origin_in_voxels),
-					sd_threshold,
-					sd_offset,
-					bidirectional,
-					voxel_tool
-			)) {
+		} else if (!p_voxel_box.contains(voxel_pos)) {
+			continue;
+
+		} else if (detect_ground(
+						   instance_transform.origin,
+						   zylann::godot::BasisUtility::get_up(instance_transform.basis),
+						   Vector3(block_origin_in_voxels),
+						   sd_threshold,
+						   sd_offset,
+						   bidirectional,
+						   voxel_tool
+				   )) {
 			continue;
 		}
 
@@ -3069,12 +3131,14 @@ void VoxelInstancer::remove_floating_multimesh_instances(
 		// print_line(
 		// 		String("Hiding instances from {0} to {1}. P: {2}, lod: {3}, total: {4}").format(args));
 	}
+	return instance_count < initial_instance_count;
 }
 
-void VoxelInstancer::remove_floating_scene_instances(
+bool VoxelInstancer::remove_floating_scene_instances(
 		Block &block,
 		const Box3i p_voxel_box,
 		const VoxelTool &voxel_tool,
+		InstanceGroundFinder *ground_finder,
 		const float sd_threshold,
 		const float sd_offset,
 		const bool bidirectional
@@ -3093,19 +3157,29 @@ void VoxelInstancer::remove_floating_scene_instances(
 		// Scenes are already in terrain space
 		const Vector3i voxel_pos(math::floor_to_int(scene_transform.origin));
 
-		if (!p_voxel_box.contains(voxel_pos)) {
-			continue;
-		}
+		if (ground_finder != nullptr) {
+			if (!ground_finder->is_floating(
+						scene_transform.origin,
+						zylann::godot::BasisUtility::get_up(scene_transform.basis),
+						Vector3i(),
+						block.lod_index,
+						p_voxel_box
+				)) {
+				continue;
+			}
 
-		if (detect_ground(
-					scene_transform.origin,
-					zylann::godot::BasisUtility::get_up(scene_transform.basis),
-					Vector3(), // Little hack, scenes are already in terrain space
-					sd_threshold,
-					sd_offset,
-					bidirectional,
-					voxel_tool
-			)) {
+		} else if (!p_voxel_box.contains(voxel_pos)) {
+			continue;
+
+		} else if (detect_ground(
+						   scene_transform.origin,
+						   zylann::godot::BasisUtility::get_up(scene_transform.basis),
+						   Vector3(), // Little hack, scenes are already in terrain space
+						   sd_threshold,
+						   sd_offset,
+						   bidirectional,
+						   voxel_tool
+				   )) {
 			continue;
 		}
 
@@ -3139,6 +3213,7 @@ void VoxelInstancer::remove_floating_scene_instances(
 			block.scene_instances.resize(instance_count);
 		}
 	}
+	return instance_count < initial_instance_count;
 }
 
 #else // VOXEL_INSTANCER_USE_SPECIALIZED_FLOATING_INSTANCE_REMOVAL_IMPLEMENTATION
@@ -3147,6 +3222,7 @@ void VoxelInstancer::remove_floating_instances(
 		const Box3i voxel_box,
 		const int only_lod_index,
 		const Vector3i only_render_block,
+		InstanceGroundFinder &blocky_ground_finder,
 		PendingRemovalActions &pending_actions
 ) {
 	ZN_PROFILE_SCOPE();
