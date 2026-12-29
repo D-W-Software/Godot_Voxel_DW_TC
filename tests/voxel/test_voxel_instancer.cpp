@@ -213,6 +213,44 @@ void test_instance_data_serialization() {
 	}
 }
 
+// Blocks are loaded and saved again each time something in them changes, which must not move instances step by step
+void test_instance_data_saved_many_times() {
+	InstanceBlockData src_data;
+	src_data.position_range = 16.f;
+	{
+		InstanceBlockData::LayerData layer;
+		layer.id = 1;
+		layer.scale_min = 0.5f;
+		layer.scale_max = 2.f;
+		for (unsigned int i = 0; i < 100; ++i) {
+			const Basis basis = Basis(Vector3(1, i % 7, i % 3).normalized(), 0.06 * i).scaled(Vector3(1, 1, 1));
+			InstanceBlockData::InstanceData instance;
+			instance.transform = Transform3f(to_basis3f(basis * (0.6 + 0.013 * i)), Vector3f(0.15f * i, 8.f, 1.f));
+			layer.instances.push_back(instance);
+		}
+		src_data.layers.push_back(layer);
+	}
+
+	InstanceBlockData data;
+	src_data.copy_to(data);
+	for (unsigned int i = 0; i < 100; ++i) {
+		StdVector<uint8_t> serialized_data;
+		ZN_TEST_ASSERT(serialize_instance_block_data(data, serialized_data));
+		ZN_TEST_ASSERT(deserialize_instance_block_data(data, to_span_const(serialized_data)));
+	}
+
+	ZN_TEST_ASSERT(data.layers.size() == 1);
+	ZN_TEST_ASSERT(data.layers[0].instances.size() == src_data.layers[0].instances.size());
+	for (unsigned int i = 0; i < data.layers[0].instances.size(); ++i) {
+		const Transform3f &src = src_data.layers[0].instances[i].transform;
+		const Transform3f &dst = data.layers[0].instances[i].transform;
+		ZN_TEST_ASSERT(math::distance(src.origin, dst.origin) < 0.05f);
+		// Rotation and scale
+		ZN_TEST_ASSERT(math::distance(src.basis.xform(Vector3f(1, 0, 0)), dst.basis.xform(Vector3f(1, 0, 0))) < 0.05f);
+		ZN_TEST_ASSERT(math::distance(src.basis.xform(Vector3f(0, 1, 0)), dst.basis.xform(Vector3f(0, 1, 0))) < 0.05f);
+	}
+}
+
 void test_voxel_stream_memory_instances() {
 	Ref<VoxelStreamMemory> stream;
 	stream.instantiate();
@@ -276,15 +314,18 @@ void test_instance_layers_to_keep() {
 		query.data->position_range = block_size;
 		L::add_layer(*query.data, 1, 10);
 		L::add_layer(*query.data, 2, 20);
+		L::add_layer(*query.data, 4, 30);
+		L::add_layer(*query.data, 5, 40);
 		stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&query, 1));
 	}
 
-	// Item 1 changed, item 2 was loading, item 3 was loading and has nothing saved
+	// Item 1 changed, item 2 was loading, item 3 was loading and has nothing saved, item 4 is not in the library, item
+	// 5 is not persistent anymore
 	InstanceBlockData data;
 	data.position_range = block_size;
 	L::add_layer(data, 1, 5);
-	data.layer_ids_to_keep.push_back(2);
-	data.layer_ids_to_keep.push_back(3);
+	data.keep_other_layers = true;
+	data.layer_ids_to_drop.push_back(5);
 
 	{
 		std::shared_ptr<InstancerQuickReloadingCache> cache = make_shared_instance<InstancerQuickReloadingCache>();
@@ -317,6 +358,7 @@ void test_instance_layers_to_keep() {
 		ThreadedTaskContext context(0, TaskPriority());
 		task.run(context);
 
+		// None for item 4, which was not requested
 		ZN_TEST_ASSERT(output_queue->results.size() == 3);
 		for (const InstanceLoadingTaskOutput &output : output_queue->results) {
 			ZN_TEST_ASSERT(output.nothing_to_load == (output.layer_id == 3));
@@ -329,12 +371,15 @@ void test_instance_layers_to_keep() {
 	}
 
 	ZN_TEST_ASSERT(load_instance_layers_to_keep(**stream, block_pos, 0, data));
-	ZN_TEST_ASSERT(data.layer_ids_to_keep.size() == 0);
-	ZN_TEST_ASSERT(data.layers.size() == 2);
+	ZN_TEST_ASSERT(!data.keep_other_layers);
+	ZN_TEST_ASSERT(data.layer_ids_to_drop.size() == 0);
+	ZN_TEST_ASSERT(data.layers.size() == 3);
 	ZN_TEST_ASSERT(data.layers[0].id == 1);
 	ZN_TEST_ASSERT(data.layers[0].instances.size() == 5);
 	ZN_TEST_ASSERT(data.layers[1].id == 2);
 	ZN_TEST_ASSERT(data.layers[1].instances.size() == 20);
+	ZN_TEST_ASSERT(data.layers[2].id == 4);
+	ZN_TEST_ASSERT(data.layers[2].instances.size() == 30);
 }
 
 // If the instances to keep can't be read, saving the block without them would lose them
@@ -397,7 +442,7 @@ void test_instance_layers_to_keep_with_failed_read() {
 	// Item 1 changed, item 2 was loading
 	const auto save = [&](const unsigned int instance_count) {
 		UniquePtr<InstanceBlockData> data = L::create_data(1, instance_count);
-		data->layer_ids_to_keep.push_back(2);
+		data->keep_other_layers = true;
 		std::shared_ptr<AsyncDependencyTracker> tracker = make_shared_instance<AsyncDependencyTracker>(1);
 		SaveBlockDataTask task(VolumeID(), block_pos, 0, std::move(data), stream_dependency, tracker, false);
 		task.run(context);
@@ -411,7 +456,7 @@ void test_instance_layers_to_keep_with_failed_read() {
 		// Loading what was not saved tells that something is missing, and gives the rest
 		std::shared_ptr<InstancerQuickReloadingCache> cache = make_shared_instance<InstancerQuickReloadingCache>();
 		UniquePtr<InstanceBlockData> cached_data = L::create_data(1, 10);
-		cached_data->layer_ids_to_keep.push_back(2);
+		cached_data->keep_other_layers = true;
 		cache->map[block_pos] = { std::move(cached_data), 1 };
 
 		std::shared_ptr<InstancerTaskOutputQueue> output_queue = make_shared_instance<InstancerTaskOutputQueue>();

@@ -6,6 +6,7 @@ namespace zylann::voxel::tests {
 void test_instance_data_positions_outside_of_block();
 void test_instance_data_positions_far_from_block();
 void test_instance_data_serialization();
+void test_instance_data_saved_many_times();
 void test_voxel_stream_memory_instances();
 void test_instance_layers_to_keep();
 void test_instance_layers_to_keep_with_failed_read();

@@ -55,6 +55,8 @@ If enabled, and if the terrain has a [VoxelStream](VoxelStream.md) supporting in
 
 Editing the terrain only changes instances that are loaded. Saved instances stay in the stream as they are where voxels are loaded but the instances are not, for example if no viewer there requires meshes. So they can be over removed ground when they load.
 
+Saved instances are kept for each LOD while the item is not in the library or has another [lod_index](VoxelInstanceLibraryItem.md#i_lod_index), also when the same chunks are saved again. They load when the item is added again with the same ID or gets that LOD back, which takes a moment if chunks are already there. Changing the LOD of an item saves its modified chunks first. Removing an item does not: call [VoxelNode.save_modified_blocks](VoxelNode.md#i_save_modified_blocks) before, otherwise its unsaved changes are lost. An item that is added with the ID of a removed one gets the saved instances of that one.
+
 Note: saving relies on identifying the item in save files with the same number given in the [VoxelInstanceLibrary](VoxelInstanceLibrary.md). Removing the item or changing its ID can lead saves to load the item incorrectly.
 
 See also [https://voxel-tools.readthedocs.io/en/latest/instancing/#persistence](https://voxel-tools.readthedocs.io/en/latest/instancing/#persistence)

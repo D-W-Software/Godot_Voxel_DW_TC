@@ -213,7 +213,7 @@ func _run() -> void:
 						await _test_edit_without_mesh_blocks(terrain_type, mesh_block_size, kind, then, with_memory_stream)
 	for mesh_block_size: int in [16, 32]:
 		await _test_library_change_while_loading(mesh_block_size)
-		await _test_item_without_blocks(mesh_block_size)
+		await _test_item_without_generator(mesh_block_size)
 		await _test_scenes_without_sdf(mesh_block_size)
 		await _test_blocky_edit_while_loading(mesh_block_size)
 	for terrain_type: String in ["blocky", "cubes", "blocky octree", "blocky clipbox"]:
@@ -570,9 +570,9 @@ func _test_library_change_while_loading(mesh_block_size: int) -> void:
 	await _remove_terrain()
 
 
-## An item without generator that is added later gets no instances until blocks load again. Its saved ones must stay.
-func _test_item_without_blocks(mesh_block_size: int) -> void:
-	if not _begin_case("mesh blocks of %d, change where another item is not loaded" % mesh_block_size):
+## An item without generator that is added later gets its saved instances, and edits of another item must not lose them
+func _test_item_without_generator(mesh_block_size: int) -> void:
+	if not _begin_case("mesh blocks of %d, change where another item only has saved instances" % mesh_block_size):
 		return
 	await _create_terrain("fixed", mesh_block_size, _create_item(Kind.BODY, 0))
 	await _add_other_item(Kind.BODY, 0)
@@ -592,7 +592,8 @@ func _test_item_without_blocks(mesh_block_size: int) -> void:
 	other_item.generator = null
 	_instancer.library.add_item(OTHER_ITEM_ID, other_item)
 	await _settle()
-	_check(_get_count() > 0 and _get_count(OTHER_ITEM_ID) == 0, "the other item has no instances")
+	var other_count := _get_count(OTHER_ITEM_ID)
+	_check(_get_count() > 0 and other_count > 0, "the other item has its saved instances")
 	var removed: Array[Vector3] = []
 	var kept: Array[Vector3] = []
 	for area in saved_areas:
@@ -603,7 +604,7 @@ func _test_item_without_blocks(mesh_block_size: int) -> void:
 		removed.append(position)
 		kept.append_array(before.filter(is_in_block).filter(func(p: Vector3) -> bool: return p != position))
 	await _reload_blocks()
-	_check(_get_count(OTHER_ITEM_ID) > 0, "the other item has its saved instances")
+	_check(_get_count(OTHER_ITEM_ID) == other_count, "the other item still has its saved instances")
 	_check_positions(_get_positions(), removed, kept, "after loading")
 	await _remove_terrain()
 

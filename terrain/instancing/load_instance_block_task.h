@@ -61,7 +61,8 @@ private:
 	uint8_t _data_block_size;
 	UpMode _up_mode;
 	uint32_t _load_id;
-	// Layers with a block that waits for this task. Each must get a result, even if there is nothing to load.
+	// Layers with a block that waits for this task. Each must get a result, even if there is nothing to load. Others
+	// must not, they can have a block that was edited since it was loaded.
 	StdVector<uint16_t> _pending_layer_ids;
 	// Data blocks that can have instances, one bit each. Nothing is loaded or generated in others.
 	uint8_t _octants_in_bounds;

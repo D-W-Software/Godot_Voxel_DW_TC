@@ -45,7 +45,7 @@ SaveBlockDataTask::SaveBlockDataTask(
 #ifdef VOXEL_ENABLE_INSTANCER
 
 bool load_instance_layers_to_keep(VoxelStream &stream, Vector3i block_pos, uint8_t lod, InstanceBlockData &data) {
-	if (data.layer_ids_to_keep.size() == 0) {
+	if (!data.keep_other_layers) {
 		return true;
 	}
 	VoxelStream::InstancesQueryData query{ nullptr, block_pos, lod, VoxelStream::RESULT_BLOCK_NOT_FOUND };
@@ -55,12 +55,13 @@ bool load_instance_layers_to_keep(VoxelStream &stream, Vector3i block_pos, uint8
 	}
 	if (query.result == VoxelStream::RESULT_BLOCK_FOUND && query.data != nullptr) {
 		for (InstanceBlockData::LayerData &layer : query.data->layers) {
-			if (contains(to_span_const(data.layer_ids_to_keep), layer.id)) {
+			if (!data.has_layer(layer.id) && !contains(to_span_const(data.layer_ids_to_drop), layer.id)) {
 				data.layers.push_back(std::move(layer));
 			}
 		}
 	}
-	data.layer_ids_to_keep.clear();
+	data.keep_other_layers = false;
+	data.layer_ids_to_drop.clear();
 	return true;
 }
 

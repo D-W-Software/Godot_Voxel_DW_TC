@@ -51,9 +51,19 @@ struct InstanceBlockData {
 
 	float position_range;
 	StdVector<LayerData> layers;
-	// Layers that are not in `layers` because they were not known when saving. The ones in the stream must be kept.
-	// Not serialized.
-	StdVector<uint16_t> layer_ids_to_keep;
+	// If true, `layers` only has what is known when saving. The stream can have other layers, which must be kept,
+	// except those in `layer_ids_to_drop`. Not serialized.
+	bool keep_other_layers = false;
+	StdVector<uint16_t> layer_ids_to_drop;
+
+	bool has_layer(const uint16_t layer_id) const {
+		for (const LayerData &layer : layers) {
+			if (layer.id == layer_id) {
+				return true;
+			}
+		}
+		return false;
+	}
 
 	void copy_to(InstanceBlockData &dst) const {
 		// It's all POD so it should work for now

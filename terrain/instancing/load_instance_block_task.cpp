@@ -73,7 +73,13 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 
 	StdVector<Layer> layers;
 
+	// Results are only needed for these
+	const StdVector<uint16_t> requested_layer_ids = _pending_layer_ids;
+
 	for (KeptInstanceLayer &kept_layer : _kept_layers) {
+		if (!contains(to_span_const(requested_layer_ids), kept_layer.layer_id)) {
+			continue;
+		}
 		Layer layer;
 		layer.id = kept_layer.layer_id;
 		layer.edited_mask = _instance_block_size == _data_block_size ? 0xff : kept_layer.octant_mask;
@@ -142,7 +148,7 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 
 			_stream->load_instance_blocks(to_span(stream_queries, stream_queries_count));
 
-			// Blocks in the cache can lack items that were still loading when they were saved
+			// Blocks in the cache can lack items that were not loaded when they were saved
 			for (unsigned int query_index = 0; query_index < query_count; ++query_index) {
 				VoxelStream::InstancesQueryData &query = queries[query_index];
 				if (query.data != nullptr &&
@@ -193,6 +199,9 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 
 				for (const InstanceBlockData::LayerData &loaded_layer_data : query.data->layers) {
 					const int layer_id = loaded_layer_data.id;
+					if (!contains(to_span_const(requested_layer_ids), loaded_layer_data.id)) {
+						continue;
+					}
 					size_t layer_index;
 
 					// Not using a hashmap here, this array is usually small
@@ -255,7 +264,8 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 			BufferedTaskScheduler &task_scheduler = BufferedTaskScheduler::get_for_current_thread();
 
 			for (const VoxelInstanceLibrary::PackedItem &item : items) {
-				if (item.generator.is_valid()) {
+				if (item.generator.is_valid() &&
+					contains(to_span_const(requested_layer_ids), static_cast<uint16_t>(item.id))) {
 					size_t layer_index;
 					// Not using a hashmap here, this array is usually small
 					const int layer_id = item.id;

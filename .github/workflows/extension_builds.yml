@@ -299,6 +299,12 @@ jobs:
           # Fork addition: edited blocks keep their instances, and scenes that moved are saved once (see FORK.md).
           bash .github/scripts/run_scene_test.sh --no-errors instance_regeneration 600 "Instance regeneration test passed"
 
+      - name: Check saved instances of items that change
+        shell: bash
+        run: |
+          # Fork addition: items added to a library or moved to another LOD keep their saved instances (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --no-errors instance_item_changes 900 "Instance item changes test passed"
+
       - name: Check instances removed in an area
         shell: bash
         run: |

@@ -189,6 +189,7 @@ protected:
 
 private:
 	struct Layer;
+	struct Lod;
 
 	void process();
 	void process_task_results();
@@ -198,6 +199,7 @@ private:
 
 	void add_layer(int layer_id, int lod_index);
 	void remove_layer(int layer_id);
+	static void clear_kept_layer(Lod &lod, const int layer_id);
 	unsigned int create_block(
 			Layer &layer,
 			const uint16_t layer_id,
@@ -223,15 +225,19 @@ private:
 	Layer &get_layer(int id);
 	const Layer &get_layer_const(int id) const;
 
+	// Creates blocks of the layer where there is a mesh, or updates the existing ones
 	void regenerate_layer(uint16_t layer_id, bool regenerate_blocks);
+	void save_modified_blocks_of_layer(const int layer_id);
 	void update_layer_meshes(int layer_id);
 	void update_layer_scenes(int layer_id);
+	// If `only_layer_id` is -1, blocks of all layers at this LOD are created
 	void create_render_blocks(
 			const Vector3i grid_position,
 			const int lod_index,
 			Array surface_arrays,
 			const int32_t vertex_range_end,
-			const int32_t index_range_end
+			const int32_t index_range_end,
+			const int only_layer_id = -1
 	);
 
 	struct Block;

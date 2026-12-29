@@ -22,7 +22,8 @@ const float InstanceBlockData::SIMPLE_11B_V1_SCALE_RANGE_MINIMUM = 0.01f;
 // TODO Unify with functions from VoxelBuffer?
 
 inline uint8_t norm_to_u8(float x) {
-	return math::clamp(static_cast<int>(128.f * x + 128.f), 0, 0xff);
+	// Inverse of `u8_to_norm`. Otherwise instances would rotate a bit more every time their block is loaded and saved.
+	return math::clamp(static_cast<int>(127.f * x + 127.5f), 0, 0xff);
 }
 
 inline float u8_to_norm(uint8_t v) {
@@ -122,7 +123,8 @@ bool serialize_instance_block_data(const InstanceBlockData &src, StdVector<uint8
 			w.store_16(position_to_u16(instance.transform.origin.z, pos_norm_scale));
 
 			const float scale = instance.transform.basis.get_scale_abs().y;
-			w.store_8(static_cast<uint8_t>(scale_norm_scale * (scale - scale_min) * 0xff));
+			// Rounded, so that the scale stays the same when the block is loaded and saved again
+			w.store_8(math::clamp(static_cast<int>(scale_norm_scale * (scale - scale_min) * 0xff + 0.5f), 0, 0xff));
 
 			const Quaternionf q = instance.transform.basis.get_rotation_quaternion();
 			const CompressedQuaternion4b cq = CompressedQuaternion4b::from_quaternion(q);

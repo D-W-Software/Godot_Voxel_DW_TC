@@ -981,22 +981,28 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 
 	Ref<VoxelInstanceLibraryItem> item = _library->get_item(layer_id);
 	ERR_FAIL_COND(item.is_null());
-	if (item->get_generator().is_null()) {
-		return;
-	}
-
-	const Transform3D parent_transform = get_global_transform();
 
 	const VoxelLodTerrain *parent_vlt = Object::cast_to<VoxelLodTerrain>(_parent);
 	const VoxelTerrain *parent_vt = Object::cast_to<VoxelTerrain>(_parent);
 
-	// Blocks created below have no edited instances of this item yet, even if other items were edited there
-	const size_t existing_block_count = _blocks.size();
+	const auto get_surface = [parent_vlt, parent_vt](
+									 const Vector3i position,
+									 const unsigned int lod_index,
+									 int32_t &vertex_range_end,
+									 int32_t &index_range_end
+							 ) {
+		if (parent_vlt != nullptr) {
+			return parent_vlt->get_mesh_block_surface(position, lod_index, vertex_range_end, index_range_end);
+		} else if (parent_vt != nullptr) {
+			return parent_vt->get_mesh_block_surface(position);
+		}
+		return Array();
+	};
+
+	// Blocks that must load, because the stream can have instances of this item
+	StdVector<Vector3i> positions;
 
 	if (regenerate_blocks) {
-		// Create blocks
-		StdVector<Vector3i> positions;
-
 		if (parent_vlt != nullptr) {
 			parent_vlt->get_meshed_block_positions_at_lod(layer.lod_index, positions);
 
@@ -1007,17 +1013,33 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 			}
 		}
 
-		for (unsigned int i = 0; i < positions.size(); ++i) {
-			const Vector3i pos = positions[i];
-
-			auto it = layer.blocks.find(pos);
-			if (it != layer.blocks.end()) {
-				continue;
+	} else {
+		// Blocks that are still loading start again, because their task can have used the previous settings
+		for (auto it = layer.blocks.begin(); it != layer.blocks.end(); ++it) {
+			if (_blocks[it->second]->loading) {
+				positions.push_back(it->first);
 			}
-
-			create_block(layer, layer_id, pos, 0);
+		}
+		for (const Vector3i &pos : positions) {
+			remove_block(layer.blocks.find(pos)->second, false);
 		}
 	}
+
+	for (const Vector3i &pos : positions) {
+		int32_t vertex_range_end = -1;
+		int32_t index_range_end = -1;
+		Array surface_arrays;
+		if (item->get_generator().is_valid()) {
+			surface_arrays = get_surface(pos, layer.lod_index, vertex_range_end, index_range_end);
+		}
+		create_render_blocks(pos, layer.lod_index, surface_arrays, vertex_range_end, index_range_end, layer_id);
+	}
+
+	if (item->get_generator().is_null()) {
+		return;
+	}
+
+	const Transform3D parent_transform = get_global_transform();
 
 	const int render_to_data_factor = 1 << (_parent_mesh_block_size_po2 - _parent_data_block_size_po2);
 	ERR_FAIL_COND(render_to_data_factor <= 0 || render_to_data_factor > 2);
@@ -1089,13 +1111,12 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 	// Update existing blocks
 	for (size_t block_index = 0; block_index < _blocks.size(); ++block_index) {
 		Block &block = *_blocks[block_index];
-		if (block.layer_id != layer_id) {
+		if (block.layer_id != layer_id || block.loading) {
 			continue;
 		}
 		const int lod_index = block.lod_index;
 		const Lod &lod = _lods[lod_index];
-		const bool is_new_block = block_index >= existing_block_count;
-		const bool with_session_edits = item->is_persistent() && !is_new_block;
+		const bool with_session_edits = item->is_persistent();
 		if (with_session_edits) {
 			mark_moved_scenes_as_modified(lod_index, block.grid_position);
 		}
@@ -1103,11 +1124,11 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 		// Each bit means "should this octant be generated". If 0, it means it was edited and should not change
 		uint8_t octant_mask = 0xff;
 		if (render_to_data_factor == 1) {
-			if (!is_new_block && L::has_edited_block(lod, block.grid_position, with_session_edits)) {
+			if (L::has_edited_block(lod, block.grid_position, with_session_edits)) {
 				// Was edited, no regen on this
 				continue;
 			}
-		} else if (render_to_data_factor == 2 && !is_new_block) {
+		} else if (render_to_data_factor == 2) {
 			// The rendering block corresponds to 8 smaller data blocks
 			uint8_t edited_mask = 0;
 			const Vector3i data_pos0 = block.grid_position * render_to_data_factor;
@@ -1126,16 +1147,9 @@ void VoxelInstancer::regenerate_layer(uint16_t layer_id, bool regenerate_blocks)
 		StdVector<Transform3f> &transform_cache = get_tls_transform_cache();
 		transform_cache.clear();
 
-		Array surface_arrays;
 		int32_t vertex_range_end = -1;
 		int32_t index_range_end = -1;
-		if (parent_vlt != nullptr) {
-			surface_arrays = parent_vlt->get_mesh_block_surface(
-					block.grid_position, lod_index, vertex_range_end, index_range_end
-			);
-		} else if (parent_vt != nullptr) {
-			surface_arrays = parent_vt->get_mesh_block_surface(block.grid_position);
-		}
+		const Array surface_arrays = get_surface(block.grid_position, lod_index, vertex_range_end, index_range_end);
 
 		const int mesh_block_size = 1 << _parent_mesh_block_size_po2;
 		const int lod_block_size = mesh_block_size << lod_index;
@@ -1286,12 +1300,15 @@ void VoxelInstancer::on_library_item_changed(int item_id, IInstanceLibraryItemLi
 			Ref<VoxelInstanceLibraryItem> item = _library->get_item(item_id);
 			ERR_FAIL_COND(item.is_null());
 
+			save_modified_blocks_of_layer(item_id);
 			clear_blocks_in_layer(item_id);
 
 			Layer &layer = get_layer(item_id);
 
 			Lod &prev_lod = _lods[layer.lod_index];
 			unordered_remove_value(prev_lod.layers, item_id);
+			// They are saved, and the item can be edited before it comes back
+			clear_kept_layer(prev_lod, item_id);
 
 			layer.lod_index = item->get_lod_index();
 
@@ -1310,6 +1327,43 @@ void VoxelInstancer::on_library_item_changed(int item_id, IInstanceLibraryItemLi
 	}
 
 	update_configuration_warnings();
+}
+
+// To call before blocks of a layer are removed while those of other layers stay, otherwise its edits would be lost
+void VoxelInstancer::save_modified_blocks_of_layer(const int layer_id) {
+	if (_parent == nullptr || _parent->get_stream().is_null()) {
+		return;
+	}
+	const VoxelInstanceLibraryItem *item = _library->get_item_const(layer_id);
+	ZN_ASSERT_RETURN(item != nullptr);
+	if (!item->is_persistent()) {
+		return;
+	}
+
+	const Layer &layer = get_layer(layer_id);
+	const Lod &lod = _lods[layer.lod_index];
+	const int render_to_data_factor = 1 << (_parent_mesh_block_size_po2 - _parent_data_block_size_po2);
+	BufferedTaskScheduler &scheduler = BufferedTaskScheduler::get_for_current_thread();
+
+	for (auto it = layer.blocks.begin(); it != layer.blocks.end(); ++it) {
+		if (_blocks[it->second]->loading) {
+			continue;
+		}
+		mark_moved_scenes_as_modified(layer.lod_index, it->first);
+		// They stay modified, because items that are still loading there are not saved yet
+		Box3i(it->first * render_to_data_factor, Vector3iUtil::create(render_to_data_factor))
+				.for_each_cell([this, &lod, &layer, &scheduler](const Vector3i data_grid_pos) {
+					if (lod.modified_blocks.find(data_grid_pos) == lod.modified_blocks.end()) {
+						return;
+					}
+					SaveBlockDataTask *task = save_block(data_grid_pos, layer.lod_index, nullptr, false, true);
+					if (task != nullptr) {
+						scheduler.push_io_task(task);
+					}
+				});
+	}
+
+	scheduler.flush();
 }
 
 void VoxelInstancer::add_layer(int layer_id, int lod_index) {
@@ -1348,7 +1402,12 @@ void VoxelInstancer::remove_layer(int layer_id) {
 	}
 
 	clear_blocks_in_layer(layer_id);
+	clear_kept_layer(lod, layer_id);
 
+	_layers.erase(layer_id);
+}
+
+void VoxelInstancer::clear_kept_layer(Lod &lod, const int layer_id) {
 	for (auto it = lod.reloading_blocks.begin(); it != lod.reloading_blocks.end(); ++it) {
 		StdVector<KeptInstanceLayer> &kept_layers = it->second;
 		for (size_t i = 0; i < kept_layers.size(); ++i) {
@@ -1359,8 +1418,6 @@ void VoxelInstancer::remove_layer(int layer_id) {
 			}
 		}
 	}
-
-	_layers.erase(layer_id);
 }
 
 void VoxelInstancer::destroy_multimesh_block_colliders(Block &block) {
@@ -2214,7 +2271,8 @@ void VoxelInstancer::create_render_blocks(
 		const int lod_index,
 		Array surface_arrays,
 		const int32_t vertex_range_end,
-		const int32_t index_range_end
+		const int32_t index_range_end,
+		const int only_layer_id
 ) {
 	ZN_PROFILE_SCOPE();
 	ZN_ASSERT_RETURN(_library.is_valid());
@@ -2237,6 +2295,10 @@ void VoxelInstancer::create_render_blocks(
 	// Create empty blocks in pending state
 	for (auto layer_it = lod.layers.begin(); layer_it != lod.layers.end(); ++layer_it) {
 		const int layer_id = *layer_it;
+
+		if (only_layer_id != -1 && layer_id != only_layer_id) {
+			continue;
+		}
 
 		Layer &layer = get_layer(layer_id);
 
@@ -2309,35 +2371,13 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 	const int octant_index =
 			VoxelInstanceGenerator::get_octant_index(data_grid_pos.x & 1, data_grid_pos.y & 1, data_grid_pos.z & 1);
 
-	// Saved instances of items that are not there or still loading must be kept. If the last save is not finished or
-	// failed, these are in the cache, otherwise in the stream.
-	const auto keep_saved_layer = [&lod, &block_data, data_grid_pos](const uint16_t layer_id) {
-		if (lod.quick_reload_cache != nullptr) {
-			MutexLock mlock(lod.quick_reload_cache->mutex);
-			const auto chunk_it = lod.quick_reload_cache->map.find(data_grid_pos);
-			if (chunk_it != lod.quick_reload_cache->map.end() && chunk_it->second.data != nullptr) {
-				const InstanceBlockData &cached_data = *chunk_it->second.data;
-				for (const InstanceBlockData::LayerData &cached_layer : cached_data.layers) {
-					if (cached_layer.id == layer_id) {
-						block_data->layers.push_back(cached_layer);
-						return;
-					}
-				}
-				if (!contains(to_span_const(cached_data.layer_ids_to_keep), layer_id)) {
-					// It was not saved
-					return;
-				}
-			}
-		}
-		block_data->layer_ids_to_keep.push_back(layer_id);
-	};
-
 	for (auto it = lod.layers.begin(); it != lod.layers.end(); ++it) {
 		const int layer_id = *it;
 
 		const VoxelInstanceLibraryItem *item = _library->get_item_const(layer_id);
 		CRASH_COND(item == nullptr);
 		if (!item->is_persistent()) {
+			block_data->layer_ids_to_drop.push_back(layer_id);
 			continue;
 		}
 
@@ -2347,7 +2387,7 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 
 		const auto render_block_it = layer.blocks.find(render_block_pos);
 		if (render_block_it == layer.blocks.end()) {
-			keep_saved_layer(layer_id);
+			// Its saved instances are kept, see below
 			continue;
 		}
 
@@ -2363,7 +2403,7 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 		}
 
 		if (render_block.loading) {
-			keep_saved_layer(layer_id);
+			// Its saved instances are kept, see below
 			continue;
 		}
 
@@ -2465,6 +2505,28 @@ SaveBlockDataTask *VoxelInstancer::save_block(
 			const Vector3f rel = to_vec3f(data_block_size * (data_grid_pos - render_block_pos * render_to_data_factor));
 			for (InstanceBlockData::InstanceData &d : layer_data.instances) {
 				d.transform.origin -= rel;
+			}
+		}
+	}
+
+	// Saved instances of all other items must be kept. These items can be loading, at another LOD now, or not in the
+	// library. If the last save is not finished or failed, these instances are in the cache, otherwise in the stream.
+	block_data->keep_other_layers = true;
+	if (lod.quick_reload_cache != nullptr) {
+		MutexLock mlock(lod.quick_reload_cache->mutex);
+		const auto chunk_it = lod.quick_reload_cache->map.find(data_grid_pos);
+		if (chunk_it != lod.quick_reload_cache->map.end() && chunk_it->second.data != nullptr) {
+			const InstanceBlockData &cached_data = *chunk_it->second.data;
+			for (const InstanceBlockData::LayerData &cached_layer : cached_data.layers) {
+				if (!block_data->has_layer(cached_layer.id) &&
+					!contains(to_span_const(block_data->layer_ids_to_drop), cached_layer.id)) {
+					block_data->layers.push_back(cached_layer);
+				}
+			}
+			for (const uint16_t layer_id : cached_data.layer_ids_to_drop) {
+				if (!contains(to_span_const(block_data->layer_ids_to_drop), layer_id)) {
+					block_data->layer_ids_to_drop.push_back(layer_id);
+				}
 			}
 		}
 	}
