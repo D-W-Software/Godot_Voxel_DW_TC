@@ -358,6 +358,14 @@ func _check_searches() -> void:
 	points.clear()
 	_check(result.get_points().size() == 12, "a script changed the result")
 
+	# With an even width, it stands between voxels
+	_agent.width = 2.0
+	_check_path(_find(Vector3(-5.2, 0, 3.1), Vector3(-2.9, 0, 2.8)), VoxelPathResult.STATUS_FOUND,
+		Vector3(-5, 0, 3), Vector3(-3, 0, 3), "2 voxels wide")
+	_check_path(_find(Vector3(-5, 0, 3), Vector3(3, 0, 3)), VoxelPathResult.STATUS_PARTIAL,
+		Vector3(-5, 0, 3), Vector3(-1, 0, 3), "2 voxels wide, and the gap is too narrow")
+	_agent.width = 0.6
+
 	# Limits
 	_agent.max_visited_cells = 10
 	_check_path(_find(from, to), VoxelPathResult.STATUS_LIMIT, from, Vector3(3.5, 0, 0.5), "visited cells")

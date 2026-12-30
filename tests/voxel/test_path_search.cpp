@@ -1036,16 +1036,15 @@ void test_path_search_random_worlds() {
 			if (error != nullptr) {
 				add_error(error, result);
 			}
-			// The rest is slower, so it is not done each time
-			if (i % 2 == 1) {
-				continue;
-			}
 			error = walker.walk(result);
 			if (error != nullptr) {
 				add_error(error, result);
 			}
 
-			// In parts
+			// In parts. Once for each world, because it takes longer.
+			if (i != world_index % TARGET_COUNT) {
+				continue;
+			}
 			for (const int part_size : { 1, 100 }) {
 				if (!(s.find(world, from, to, part_size) == result)) {
 					add_error("different result in parts", result);
