@@ -1470,6 +1470,14 @@ void test_path_steps_examples() {
 	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, 1, 0)).holds == PathCell::HOLD_GROUND);
 	e.agent.width = 0.74f;
 	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, 0, 0)).holds == PathCell::HOLD_GROUND);
+	// It must carry before the end of a step, not only exactly there
+	e.agent.max_step_up = 1;
+	e.agent.width = 3156.f / UNIT;
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, 1, 0)).holds == PathCell::HOLD_GROUND);
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+	e.agent.width = 3158.f / UNIT;
+	ZN_TEST_ASSERT(e.has_step(origin, 1, 0));
+	e.agent.width = 0.74f;
 	// Small boxes in the middle
 	e.set(Vector3i(1, 0, 0), POST);
 	e.agent.max_step_up = 0.75f;
@@ -1519,6 +1527,18 @@ void test_path_steps_examples() {
 	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
 	e.agent.can_pass_closed = false;
 	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+
+	// A closed voxel stops an agent that is not above it yet, even if it gets there before the end of the step
+	e.reset();
+	e.agent.width = 2;
+	e.agent.max_step_up = 1;
+	e.set(Vector3i(2, 0, 0), CUBE);
+	e.set(Vector3i(2, 0, 1), CLOSED);
+	ZN_TEST_ASSERT(is_step(e.get_step(origin, 1, 0), Vector3i(1, 1, 0), 0, PathStep::ACTION_STEP_UP, 2000));
+	e.set(Vector3i(2, 0, 0), STAIRS_PX);
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+	e.set(Vector3i(2, 0, 1), AIR);
+	ZN_TEST_ASSERT(e.has_step(origin, 1, 0));
 
 	// Two boxes of different heights are met at once on a diagonal. A box could slide off a thin wall there.
 	e.reset();
