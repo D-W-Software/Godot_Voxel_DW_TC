@@ -369,6 +369,34 @@ random timing more often, `--seed=N` changes the random numbers. CI runs it:
 "<godot.exe>" --headless --path project -s res://tests/path_search.gd   # prints "Path search test passed", exit code 0
 ```
 
+### Path requests benchmark
+
+`project/tests/path_search_bench.gd` uses the generator of the terrain benchmark, without rendering. It measures 50
+requests in one frame on an idle terrain at 60 frames per second (paths stay in about 48 x 24 x 48 voxels), how long
+loading everything within 320 voxels takes with and without 50 requests per second, in turn, and how long freeing the
+last terrain takes with a full queue. It checks no times. Run it with a release build, as described in "Blocky meshing
+benchmark". `--threads=N` sets the number of voxel threads, `--rounds=N` how often each is measured, and
+`--only=idle,load,free` picks some.
+
+```sh
+timeout 300 "<godot.exe>" --headless --path project -s res://tests/path_search_bench.gd
+```
+
+Windows, MSVC, Ryzen 7 5800X (16 hardware threads, 8 voxel threads, so 4 for searches), Godot 4.7.2, 5 runs
+(2026-12-30). Medians of each run, from the lowest to the highest, with the lowest and highest single value in
+parentheses. Two other programs were running, one of which used one hardware thread.
+
+| Measured | Time in ms |
+|---|---|
+| 50 requests, targets on the ground: main thread in the slowest frame | 0.084-0.088 (0.070-0.193) |
+| Until all are answered, with 8 signals per frame | 117 (100-117) |
+| 50 requests, everything visited: main thread in the slowest frame | 0.073-0.081 (0.066-0.115) |
+| Until all are answered | 117 (117) |
+| Loading without requests | 1820-1844 (1785-1902) |
+| Loading with 50 requests per second | 1819-1839 (1807-1871) |
+| Freeing the last terrain, empty queue | 2.9-3.6 (2.6-30.8) |
+| Freeing the last terrain, 1000 requests in the queue | 5.4-6.2 (5.0-6.6) |
+
 ### LOD reset after an edit test
 
 `project/tests/lod_reset_after_edit.gd` edits a `VoxelLodTerrain` and, in the same frame, sets a property that drops its
@@ -794,4 +822,5 @@ One line per patch: what, why, and whether it should go upstream.
 - `terrain/pathfinding/`, `common.py`, `register_types.cpp`, `config.py`, `misc/fuzzer_config.txt`, `doc/classes/VoxelPathTable.xml`, `tests/voxel/test_path_table.*`, `project/tests/path_table.gd`: `VoxelPathTable` is a resource that tells for each voxel ID what it means for agents that search a path: kind, cost, group and cost nearby. What is not set follows from the collision boxes and fluids of the models. `PathVoxelsCache` turns it and the baked library into a `PathVoxels`, which never changes, is shared between threads, and only has whole numbers. It is built again after the library was baked or the table changed. `VoxelPathfinder` uses it. Upstream: maybe.
 - `terrain/pathfinding/path_voxel_reader.*`, `terrain/pathfinding/path_steps.*`, `storage/voxel_data.*` (`get_voxels_in_box`), `common.py`, `tests/voxel/test_path_steps.*`: C++ code that tells where an agent of any size can stand, and which steps lead from there. `PathVoxelReader` copies the blocks of a terrain when they are first needed, with one short lock for each. For blocks that come from the generator, `get_voxels_in_box` has an optional buffer to generate them as a whole. `PathSteps` has the rules for standing, walking, climbing, swimming and costs, described at the top of `path_steps.cpp`. It only calculates with whole numbers, so results are the same everywhere. The tests compare it with a slow reference in random worlds, and move a box along each step with `VoxelBoxMover`. If the box mover changes, these tests tell if the steps can still be walked. `PathSearch` uses it. It is not exposed to scripts. Upstream: maybe.
 - `terrain/pathfinding/path_search.*`, `terrain/pathfinding/voxel_pathfinder.*`, `terrain/pathfinding/voxel_path_agent.*`, `terrain/pathfinding/voxel_path_result.*`, `terrain/pathfinding/path_cost_conversion.h`, `terrain/pathfinding/path_steps.*`, `common.py`, `register_types.cpp`, `config.py`, `misc/fuzzer_config.txt`, `doc/classes/`, `tests/voxel/test_path_search.*`, `project/tests/pathfinder.gd`: `VoxelPathfinder.find_path` gives the cheapest path between two points of a `VoxelTerrain` for a `VoxelPathAgent` of any size, or the path to the nearest place it can reach, as a `VoxelPathResult`. `PathSearch` is an A* search without nodes, described at the top of `path_search.cpp`. It only calculates with whole numbers, can run in parts, has limits for visited cells, distances and blocks, and keeps its buffers for the next search unless they are larger than 8 MB. Results tell which voxels they depend on. The tests compare it with a search that visits everything, in random worlds. Refusing group 0 also refuses voxels without settings, air included. Models with a mesh are open until they get collision boxes or a kind. Upstream: maybe.
+- `terrain/pathfinding/path_search_queue.*`, `terrain/pathfinding/voxel_pathfinder.*`, `constants/voxel_string_names.*`, `common.py`, `doc/classes/VoxelPathfinder.xml`, `tests/voxel/test_path_search_queue.*`, `project/tests/path_search.gd`, `project/tests/path_search_bench.gd`: `VoxelPathfinder.request_path` searches in the threads of `VoxelEngine`, with priorities, and the signal `path_completed` gives the results on the main thread, a few per frame. Each pathfinder has its own `PathSearchQueue`, which it shares with its tasks. They take the most important request, or the oldest one every eighth time, and let other tasks run after each 1000 cells. Requests of a terrain that is freed or gets another stream or generator end with `STATUS_CANCELLED`, and freeing it does not wait for them. The runner of the threads is not changed. Upstream: maybe.
 - `meshers/blocky/blocky_baked_library.h`, `tests/voxel/test_blocky_baked_library.*`: baking a `VoxelBlockyLibrary` again gives the same models as baking a new one. Before, a model could keep what the one with the same ID had: a removed model still got random ticks and stopped `VoxelBoxMover`, a model that replaced a fluid was still a fluid, one that replaced a cube still had full sides, which hid what is behind it with occlusion culling, and cut sides could have the shape of older neighbors. Lists of vertices and boxes keep their memory. Bug fix: send upstream.
