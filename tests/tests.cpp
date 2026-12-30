@@ -15,6 +15,7 @@
 #include "util/test_threaded_task_runner.h"
 
 #include "voxel/test_block_serializer.h"
+#include "voxel/test_blocky_baked_library.h"
 #include "voxel/test_blocky_connected_textures.h"
 #include "voxel/test_blocky_connectivity.h"
 #include "voxel/test_blocky_face_sorter.h"
@@ -382,6 +383,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_flat_map);
 	VOXEL_TEST(test_expression_parser);
 	VOXEL_TEST(test_voxel_mesher_cubes);
+	VOXEL_TEST(test_blocky_library_bake_again);
 	VOXEL_TEST(test_blocky_connectivity_pair_bits);
 	VOXEL_TEST(test_blocky_connectivity);
 	VOXEL_TEST(test_blocky_connectivity_tall_buffer);

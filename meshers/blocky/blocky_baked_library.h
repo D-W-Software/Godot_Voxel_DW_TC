@@ -73,6 +73,8 @@ struct BakedModel {
 			uvs.clear();
 			indices.clear();
 			tangents.clear();
+			material_id = 0;
+			collision_enabled = true;
 		}
 	};
 
@@ -113,6 +115,14 @@ struct BakedModel {
 				for (SideSurface &side_surface : side_surfaces) {
 					side_surface.clear();
 				}
+			}
+			surface_count = 0;
+			empty_sides_mask = 0;
+			full_sides_mask = 0;
+			fill(side_pattern_indices, 0u);
+			for (StdUnorderedMap<uint32_t, FixedArray<SideSurface, MAX_SURFACES>> &surfaces_by_shape :
+				 cutout_side_surfaces) {
+				surfaces_by_shape.clear();
 			}
 		}
 	};
@@ -161,12 +171,23 @@ struct BakedModel {
 	// Only meaningful for connectable sides.
 	FixedArray<SideUVDirections, Cube::SIDE_COUNT> side_uv_directions;
 
+	// Fork patch: resets everything, because models must not get anything from the one baked before with the same ID.
+	// Lists of vertices and boxes keep their memory.
 	inline void clear() {
 		model.clear();
+		color = Color();
+		transparency_index = 0;
+		culls_neighbors = false;
+		contributes_to_ao = false;
 		empty = true;
-		// Fork patch: not all models set these, and they must not get those of the model baked before with the same ID.
+		is_random_tickable = false;
+		is_transparent = false;
+		cutout_sides_enabled = false;
 		fluid_index = NULL_FLUID_INDEX;
+		fluid_level = 0;
+		lod_skirts = false;
 		box_collision_mask = 0;
+		tags_mask = 0;
 		box_collision_aabbs.clear();
 		light_emission = 0;
 		light_opacity = 0;
