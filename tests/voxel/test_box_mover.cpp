@@ -2540,6 +2540,476 @@ void test_box_mover_reports_loaded_area() {
 
 namespace {
 
+struct BoxBatchInput {
+	PackedVector3Array positions;
+	PackedVector3Array motions;
+	// Two per box
+	PackedVector3Array boxes;
+
+	void add(const Vector3 pos, const Vector3 motion, const AABB aabb) {
+		positions.push_back(pos);
+		motions.push_back(motion);
+		boxes.push_back(aabb.position);
+		boxes.push_back(aabb.size);
+	}
+
+	int64_t size() const {
+		return positions.size();
+	}
+};
+
+// How many boxes had each flag
+struct BatchStats {
+	unsigned int flag_counts[32] = {};
+	unsigned int box_count = 0;
+
+	unsigned int get(const VoxelBoxMoveBatch::Flags flag) const {
+		unsigned int i = 0;
+		while ((1 << i) != static_cast<int>(flag)) {
+			++i;
+		}
+		return flag_counts[i];
+	}
+};
+
+void check_batch_size(const VoxelBoxMoveBatch &batch, const int64_t box_count) {
+	const VoxelBoxMoveBatch::Arrays &arrays = batch.arrays;
+	ZN_TEST_ASSERT(arrays.motions.size() == box_count);
+	ZN_TEST_ASSERT(arrays.flags.size() == box_count);
+	ZN_TEST_ASSERT(arrays.climbed_heights.size() == box_count);
+	ZN_TEST_ASSERT(arrays.ground_voxels.size() == box_count * 3);
+	ZN_TEST_ASSERT(arrays.ground_positions.size() == box_count);
+}
+
+// Every value must be exactly that of `move_box` for each box alone. If `same_box` is true, all boxes have the size of
+// the first one. `mover` must have done the call that filled the batch.
+void check_batch(
+		VoxelBoxMover &mover,
+		const VoxelBoxMoveBatch &batch,
+		const BoxBatchInput &input,
+		const bool same_box,
+		const VoxelData &data,
+		const Transform3D &to_world,
+		const VoxelMesher &mesher,
+		BatchStats *stats = nullptr
+) {
+	check_batch_size(batch, input.size());
+	const VoxelBoxMoveBatch::Arrays &arrays = batch.arrays;
+
+	const bool batch_stepped_up = mover.has_stepped_up();
+	bool any_stepped_up = false;
+
+	for (int64_t i = 0; i < input.size(); ++i) {
+		const int64_t box_index = same_box ? 0 : i;
+		const AABB aabb(input.boxes[box_index * 2], input.boxes[box_index * 2 + 1]);
+		const BoxMoveInfo info = mover.move_box(input.positions[i], input.motions[i], aabb, data, to_world, mesher);
+		any_stepped_up = any_stepped_up || info.stepped_up;
+
+		const int32_t flags = arrays.flags[i];
+		const auto has_flag = [flags](const VoxelBoxMoveBatch::Flags flag) { //
+			return (flags & flag) != 0;
+		};
+		ZN_TEST_ASSERT(is_same(arrays.motions[i], info.motion));
+		ZN_TEST_ASSERT(has_flag(VoxelBoxMoveBatch::FLAG_ON_GROUND) == info.on_ground);
+		ZN_TEST_ASSERT(has_flag(VoxelBoxMoveBatch::FLAG_CLIMBED) == info.stepped_up);
+		ZN_TEST_ASSERT(has_flag(VoxelBoxMoveBatch::FLAG_AREA_LOADED) == info.area_loaded);
+		const bool on_ceiling = (info.blocked_sides & VoxelBoxMoveResult::SIDE_POSITIVE_Y) != 0;
+		ZN_TEST_ASSERT(has_flag(VoxelBoxMoveBatch::FLAG_ON_CEILING) == on_ceiling);
+		// The sides are the lowest 6 bits, and there are no flags other than these
+		ZN_TEST_ASSERT((flags & 63) == info.blocked_sides);
+		ZN_TEST_ASSERT(flags >= 0 && flags < 1024);
+		ZN_TEST_ASSERT(arrays.climbed_heights[i] == static_cast<float>(info.climbed_height));
+		const Vector3i ground_voxel(
+				arrays.ground_voxels[i * 3], arrays.ground_voxels[i * 3 + 1], arrays.ground_voxels[i * 3 + 2]
+		);
+		ZN_TEST_ASSERT(ground_voxel == info.ground_voxel);
+		ZN_TEST_ASSERT(is_same(arrays.ground_positions[i], info.ground_position));
+
+		if (stats != nullptr) {
+			++stats->box_count;
+			for (unsigned int bit = 0; bit < 32; ++bit) {
+				stats->flag_counts[bit] += (static_cast<uint32_t>(flags) >> bit) & 1;
+			}
+		}
+	}
+	ZN_TEST_ASSERT(batch_stepped_up == any_stepped_up);
+}
+
+// Flat ground with a wall and a step, in the space of the terrain
+void make_batch_test_world(VoxelData &data) {
+	make_model_world(data, Box3i(-1, -1, -1, 2, 2, 2), [](const Vector3i pos) {
+		const bool solid = pos.y < 0 || (pos.x == 5 && pos.y < 4) || (pos.x == -5 && pos.y == 0);
+		return static_cast<uint32_t>(solid ? MODEL_CUBE : MODEL_AIR);
+	});
+}
+
+// Boxes that are in the air, on the ground, at a wall or at a step
+BoxBatchInput make_batch_input(const unsigned int count, const unsigned int first = 0) {
+	const Vector3 positions[] = {
+		Vector3(0, 8, 0), Vector3(1, 0.901, 2), Vector3(4.6, 0.901, 0), Vector3(-3.6, 0.901, 1)
+	};
+	const Vector3 motions[] = {
+		Vector3(0.1, -0.2, 0), Vector3(0, -0.2, 0.1), Vector3(0.3, -0.2, 0), Vector3(-0.3, -0.2, 0)
+	};
+	BoxBatchInput input;
+	for (unsigned int i = first; i < first + count; ++i) {
+		const Vector3 size(0.6f - 0.001f * (i % 100), 1.8, 0.6);
+		input.add(positions[i % 4] + Vector3(0, 0, 0.01f * (i % 200)), motions[i % 4], make_centered_aabb(size));
+	}
+	return input;
+}
+
+struct BatchPointers {
+	const Vector3 *motions;
+	const int32_t *flags;
+	const float *climbed_heights;
+	const int32_t *ground_voxels;
+	const Vector3 *ground_positions;
+
+	explicit BatchPointers(const VoxelBoxMoveBatch &batch) :
+			motions(batch.arrays.motions.ptr()),
+			flags(batch.arrays.flags.ptr()),
+			climbed_heights(batch.arrays.climbed_heights.ptr()),
+			ground_voxels(batch.arrays.ground_voxels.ptr()),
+			ground_positions(batch.arrays.ground_positions.ptr()) {}
+
+	bool operator==(const BatchPointers &other) const {
+		return motions == other.motions && flags == other.flags && climbed_heights == other.climbed_heights &&
+				ground_voxels == other.ground_voxels && ground_positions == other.ground_positions;
+	}
+};
+
+} // namespace
+
+void test_box_mover_batch_same_results() {
+	const Box3i bounds = Box3i::from_min_max(Vector3i(-40, -20, -38), Vector3i(41, 25, 40));
+	static constexpr unsigned int BOX_COUNT = 200;
+
+	Ref<VoxelMesherCubes> mesher_cubes;
+	mesher_cubes.instantiate();
+	const Ref<VoxelMesher> meshers[] = { make_blocky_mesher(false), mesher_cubes };
+
+	const Basis turned(Vector3(0, 1, 0), math::PI<real_t> * 0.5);
+	const Transform3D transforms[] = {
+		Transform3D(),
+		Transform3D(Basis(), Vector3(10.25, -20.3, 30.7)),
+		Transform3D(turned.scaled(Vector3(2, 2, 2)), Vector3(-3.3, 4.1, 5.7)),
+	};
+
+	const real_t infinity = std::numeric_limits<real_t>::infinity();
+	const real_t nan_value = std::numeric_limits<real_t>::quiet_NaN();
+	const Vector3 bad_vectors[] = {
+		Vector3(nan_value, 1, 1), Vector3(1, -infinity, 1), Vector3(1, 1, 1.0e30), Vector3(3.0e9, 1, 1)
+	};
+
+	RandomPCG rng;
+	rng.seed(131183);
+
+	VoxelData data;
+	data.set_bounds(bounds);
+	add_random_world(data, rng);
+
+	Ref<VoxelBoxMoveBatch> batch;
+	batch.instantiate();
+	Ref<VoxelBoxMoveBatch> other_batch;
+	other_batch.instantiate();
+	BatchStats stats;
+
+	for (const Ref<VoxelMesher> &mesher : meshers) {
+		for (const Transform3D &to_world : transforms) {
+			for (const bool climbing : { false, true }) {
+				for (const bool falling_option : { false, true }) {
+					Ref<VoxelBoxMover> mover;
+					mover.instantiate();
+					mover->set_step_climbing_enabled(climbing);
+					mover->set_falling_step_climbing_enabled(falling_option);
+					mover->set_max_step_height(1.0);
+
+					// The first boxes are random, the last ones can't be moved
+					BoxBatchInput input;
+					for (unsigned int i = 0; i < BOX_COUNT; ++i) {
+						const Vector3 pos(80 * rng.randf() - 40, 8 * rng.randf() - 1, 80 * rng.randf() - 40);
+						Vector3 motion =
+								(Vector3(rng.randf(), rng.randf(), rng.randf()) - Vector3(0.5, 0.7, 0.5)) * 1.5;
+						const Vector3 size(0.2f + rng.randf() * 2, 0.2f + rng.randf() * 2, 0.2f + rng.randf() * 2);
+						// Not always around the position
+						const Vector3 offset = Vector3(rng.randf(), rng.randf(), rng.randf()) * -size;
+						const AABB aabb = Transform3D(to_world.basis, Vector3()).xform(AABB(offset, size));
+						Vector3 pos_world = to_world.xform(pos);
+						if (i % 2 == 0) {
+							// Walks on the ground
+							const Vector3 fall = to_world.basis.xform(Vector3(0, -5, 0));
+							pos_world += mover->get_motion(pos_world, fall, aabb, data, to_world, **mesher);
+							motion.y = -0.1;
+						}
+						input.add(pos_world, to_world.basis.xform(motion), aabb);
+					}
+					mover->move_boxes(input.positions, input.motions, input.boxes, data, to_world, **mesher, **batch);
+					check_batch(**mover, **batch, input, false, data, to_world, **mesher, &stats);
+
+					// One size for all
+					BoxBatchInput repeated = input;
+					PackedVector3Array one_box;
+					one_box.push_back(input.boxes[0]);
+					one_box.push_back(input.boxes[1]);
+					for (int64_t i = 0; i < repeated.boxes.size(); ++i) {
+						repeated.boxes.set(i, one_box[i % 2]);
+					}
+					mover->move_boxes(input.positions, input.motions, one_box, data, to_world, **mesher, **batch);
+					check_batch(**mover, **batch, input, true, data, to_world, **mesher);
+					mover->move_boxes(
+							repeated.positions,
+							repeated.motions,
+							repeated.boxes,
+							data,
+							to_world,
+							**mesher,
+							**other_batch
+					);
+					ZN_TEST_ASSERT(batch->arrays.motions == other_batch->arrays.motions);
+					ZN_TEST_ASSERT(batch->arrays.flags == other_batch->arrays.flags);
+					ZN_TEST_ASSERT(batch->arrays.climbed_heights == other_batch->arrays.climbed_heights);
+					ZN_TEST_ASSERT(batch->arrays.ground_voxels == other_batch->arrays.ground_voxels);
+					ZN_TEST_ASSERT(batch->arrays.ground_positions == other_batch->arrays.ground_positions);
+
+					// Boxes with bad numbers don't matter to the others
+					for (const Vector3 bad : bad_vectors) {
+						const int64_t i = rng.rand(BOX_COUNT / 2) * 2;
+						input.positions.set(i, bad);
+						input.motions.set(i + 1, bad);
+						input.boxes.set(rng.rand(BOX_COUNT * 2), bad);
+					}
+					mover->move_boxes(input.positions, input.motions, input.boxes, data, to_world, **mesher, **batch);
+					check_batch(**mover, **batch, input, false, data, to_world, **mesher);
+				}
+			}
+		}
+	}
+
+	// Make sure the test covers everything
+	for (unsigned int bit = 0; bit < 10; ++bit) {
+		const unsigned int count = stats.flag_counts[bit];
+		ZN_TEST_ASSERT(count > 20 && count < stats.box_count - 20);
+	}
+}
+
+void test_box_mover_batch_box_count() {
+	VoxelData data;
+	make_batch_test_world(data);
+	const Ref<VoxelMesherBlocky> mesher = make_blocky_mesher(false);
+	Ref<VoxelBoxMover> mover;
+	mover.instantiate();
+	mover->set_step_climbing_enabled(true);
+	mover->set_max_step_height(1.0);
+	Ref<VoxelBoxMoveBatch> batch;
+	batch.instantiate();
+	check_batch_size(**batch, 0);
+
+	const auto move = [&](const BoxBatchInput &input) {
+		mover->move_boxes(input.positions, input.motions, input.boxes, data, Transform3D(), **mesher, **batch);
+	};
+
+	unsigned int first = 0;
+	BatchStats stats;
+	for (const unsigned int count : { 0, 1, 5, 200, 3, 4, 0, 0, 7, 1, 2 }) {
+		// Other boxes each time, so nothing of the last call can be right by chance
+		const BoxBatchInput input = make_batch_input(count, first);
+		first += count + 1;
+		move(input);
+		check_batch(**mover, **batch, input, false, data, Transform3D(), **mesher, &stats);
+	}
+	ZN_TEST_ASSERT(stats.get(VoxelBoxMoveBatch::FLAG_ON_GROUND) > 50);
+	ZN_TEST_ASSERT(stats.get(VoxelBoxMoveBatch::FLAG_CLIMBED) > 50);
+	ZN_TEST_ASSERT(stats.get(VoxelBoxMoveBatch::FLAG_BLOCKED_POSITIVE_X) > 50);
+
+	const BoxBatchInput input = make_batch_input(4);
+	const BoxBatchInput no_input;
+
+	// No boxes, but a size for all of them
+	move(input);
+	mover->move_boxes(
+			no_input.positions, no_input.motions, make_batch_input(1).boxes, data, Transform3D(), **mesher, **batch
+	);
+	check_batch_size(**batch, 0);
+	ZN_TEST_ASSERT(!mover->has_stepped_up());
+
+	// Arrays that don't fit together
+	const auto check_error = [&](const BoxBatchInput &bad_input) {
+		// Works after each error
+		move(input);
+		check_batch(**mover, **batch, input, false, data, Transform3D(), **mesher);
+		move(input);
+		ZN_TEST_ASSERT(mover->has_stepped_up());
+
+		move(bad_input);
+		check_batch_size(**batch, 0);
+		ZN_TEST_ASSERT(!mover->has_stepped_up());
+	};
+	for (const unsigned int count : { 0, 1, 3, 5, 8 }) {
+		BoxBatchInput bad_input = input;
+		bad_input.motions = make_batch_input(count).motions;
+		check_error(bad_input);
+		bad_input = input;
+		bad_input.positions = make_batch_input(count).positions;
+		check_error(bad_input);
+	}
+	for (const unsigned int count : { 0, 1, 3, 4, 6, 7, 9, 10, 16 }) {
+		BoxBatchInput bad_input = input;
+		bad_input.boxes.resize(count);
+		check_error(bad_input);
+	}
+	{
+		// No boxes, but sizes for some
+		BoxBatchInput bad_input;
+		bad_input.boxes = input.boxes;
+		check_error(bad_input);
+		bad_input.boxes.resize(1);
+		check_error(bad_input);
+	}
+	move(input);
+	check_batch(**mover, **batch, input, false, data, Transform3D(), **mesher);
+}
+
+void test_box_mover_batch_keeps_arrays() {
+	VoxelData data;
+	make_batch_test_world(data);
+	const Ref<VoxelMesherBlocky> mesher = make_blocky_mesher(false);
+	Ref<VoxelBoxMover> mover;
+	mover.instantiate();
+	mover->set_step_climbing_enabled(true);
+	mover->set_max_step_height(1.0);
+	Ref<VoxelBoxMoveBatch> batch;
+	batch.instantiate();
+
+	const auto move = [&](const BoxBatchInput &input) {
+		mover->move_boxes(input.positions, input.motions, input.boxes, data, Transform3D(), **mesher, **batch);
+	};
+
+	const BoxBatchInput input1 = make_batch_input(200);
+	const BoxBatchInput input2 = make_batch_input(200, 1);
+
+	// Nothing is allocated
+	move(input1);
+	const BatchPointers pointers(**batch);
+	const size_t capacity = VoxelBoxMover::testing_get_buffers_capacity();
+	for (unsigned int i = 0; i < 100; ++i) {
+		move(i % 2 == 0 ? input2 : input1);
+		ZN_TEST_ASSERT(BatchPointers(**batch) == pointers);
+		ZN_TEST_ASSERT(VoxelBoxMover::testing_get_buffers_capacity() == capacity);
+	}
+	check_batch(**mover, **batch, input1, false, data, Transform3D(), **mesher);
+
+	// Arrays that something else holds don't change
+	{
+		const VoxelBoxMoveBatch::Arrays held = batch->arrays;
+		VoxelBoxMoveBatch::Arrays expected = held;
+		// Makes copies
+		expected.motions.ptrw();
+		expected.flags.ptrw();
+		expected.climbed_heights.ptrw();
+		expected.ground_voxels.ptrw();
+		expected.ground_positions.ptrw();
+
+		move(input2);
+		check_batch(**mover, **batch, input2, false, data, Transform3D(), **mesher);
+		const BatchPointers new_pointers(**batch);
+		ZN_TEST_ASSERT(new_pointers.motions != held.motions.ptr());
+		ZN_TEST_ASSERT(new_pointers.flags != held.flags.ptr());
+		ZN_TEST_ASSERT(new_pointers.climbed_heights != held.climbed_heights.ptr());
+		ZN_TEST_ASSERT(new_pointers.ground_voxels != held.ground_voxels.ptr());
+		ZN_TEST_ASSERT(new_pointers.ground_positions != held.ground_positions.ptr());
+		ZN_TEST_ASSERT(held.motions == expected.motions);
+		ZN_TEST_ASSERT(held.flags == expected.flags);
+		ZN_TEST_ASSERT(held.climbed_heights == expected.climbed_heights);
+		ZN_TEST_ASSERT(held.ground_voxels == expected.ground_voxels);
+		ZN_TEST_ASSERT(held.ground_positions == expected.ground_positions);
+
+		// It only copies once
+		move(input1);
+		ZN_TEST_ASSERT(BatchPointers(**batch) == new_pointers);
+	}
+
+	// Results of the batch can be the input of the next call
+	const VoxelBoxMoveBatch::Arrays results = batch->arrays;
+	const BoxBatchInput input3 = { input1.positions, batch->arrays.motions, input1.boxes };
+	mover->move_boxes(input1.positions, batch->arrays.motions, input1.boxes, data, Transform3D(), **mesher, **batch);
+	check_batch(**mover, **batch, input3, false, data, Transform3D(), **mesher);
+	ZN_TEST_ASSERT(results.motions == input3.motions);
+	const BoxBatchInput input4 = { batch->arrays.ground_positions, batch->arrays.motions, input1.boxes };
+	mover->move_boxes(
+			batch->arrays.ground_positions, batch->arrays.motions, input1.boxes, data, Transform3D(), **mesher, **batch
+	);
+	check_batch(**mover, **batch, input4, false, data, Transform3D(), **mesher);
+}
+
+void test_box_mover_batch_nested_in_generator() {
+	// A generator that runs while boxes are moved can use the same mover and batch
+	struct Context {
+		VoxelData nested_data;
+		Ref<VoxelMesherBlocky> mesher;
+		Ref<VoxelBoxMover> mover;
+		Ref<VoxelBoxMoveBatch> batch;
+		BoxBatchInput nested_input;
+		VoxelBoxMoveBatch::Arrays held;
+
+		static void run(void *userdata) {
+			Context &ctx = *static_cast<Context *>(userdata);
+			// There are no incomplete results
+			check_batch_size(**ctx.batch, 0);
+			ctx.mover->move_boxes(
+					ctx.nested_input.positions,
+					ctx.nested_input.motions,
+					ctx.nested_input.boxes,
+					ctx.nested_data,
+					Transform3D(),
+					**ctx.mesher,
+					**ctx.batch
+			);
+			ctx.check_nested();
+			ctx.held = ctx.batch->arrays;
+		}
+
+		void check_nested() {
+			check_batch(**mover, **batch, nested_input, false, nested_data, Transform3D(), **mesher);
+		}
+	};
+
+	Context context;
+	make_batch_test_world(context.nested_data);
+	context.mesher = make_blocky_mesher(false);
+	context.mover.instantiate();
+	context.batch.instantiate();
+	context.nested_input = make_batch_input(5);
+
+	VoxelData data;
+	data.set_bounds(Box3i(-32, -32, -32, 64, 64, 64));
+	data.set_streaming_enabled(false);
+	data.set_full_load_completed(true);
+	Ref<PositionGenerator> generator(memnew(PositionGenerator));
+	generator->userdata = &context;
+	data.set_generator(generator);
+
+	const BoxBatchInput input = make_batch_input(20);
+	const auto move = [&]() {
+		context.mover->move_boxes(
+				input.positions, input.motions, input.boxes, data, Transform3D(), **context.mesher, **context.batch
+		);
+	};
+	move();
+	generator->on_first_use = Context::run;
+	move();
+	ZN_TEST_ASSERT(generator->on_first_use == nullptr);
+	check_batch(**context.mover, **context.batch, input, false, data, Transform3D(), **context.mesher);
+
+	// What the nested call got did not change
+	ZN_TEST_ASSERT(context.held.motions.size() == 5);
+	context.batch->arrays = context.held;
+	context.mover->move_box(Vector3(), Vector3(), AABB(), context.nested_data, Transform3D(), **context.mesher);
+	context.check_nested();
+}
+
+namespace {
+
 // Counts how many moves are done per millisecond. Returns the median of several runs.
 template <typename F>
 double measure_moves_per_ms(const StdVector<Vector3> &positions, F move) {

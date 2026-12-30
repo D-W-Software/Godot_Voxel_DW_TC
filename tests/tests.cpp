@@ -522,6 +522,10 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_box_mover_reports_ground);
 	VOXEL_TEST(test_box_mover_reports_sides);
 	VOXEL_TEST(test_box_mover_reports_loaded_area);
+	VOXEL_TEST(test_box_mover_batch_same_results);
+	VOXEL_TEST(test_box_mover_batch_box_count);
+	VOXEL_TEST(test_box_mover_batch_keeps_arrays);
+	VOXEL_TEST(test_box_mover_batch_nested_in_generator);
 	VOXEL_TEST(test_box_mover_bench);
 #ifdef VOXEL_ENABLE_MESH_SDF
 	VOXEL_TEST(test_stamp_sdf_huge);

@@ -1281,7 +1281,7 @@ void VoxelBoxMover::_b_move_boxes(
 ) {
 	// If the boxes can't be moved, nothing of the last call must be left
 	_has_stepped_up = false;
-	ERR_FAIL_COND(p_batch.is_null());
+	ERR_FAIL_COND_MSG(p_batch.is_null(), "Can't move boxes without a batch for the results");
 
 	const VoxelNode *terrain = Object::cast_to<VoxelNode>(p_terrain_node);
 	// The mesher is required to know how collisions should be processed

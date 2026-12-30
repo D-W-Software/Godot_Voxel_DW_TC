@@ -24,6 +24,10 @@ void test_box_mover_far_from_origin();
 void test_box_mover_reports_ground();
 void test_box_mover_reports_sides();
 void test_box_mover_reports_loaded_area();
+void test_box_mover_batch_same_results();
+void test_box_mover_batch_box_count();
+void test_box_mover_batch_keeps_arrays();
+void test_box_mover_batch_nested_in_generator();
 void test_box_mover_bench();
 
 } // namespace zylann::voxel::tests

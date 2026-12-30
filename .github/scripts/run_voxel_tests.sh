@@ -93,6 +93,9 @@ expected_errors=(
 	"ERROR: Could not save block (0, 0, 0)"
 	# test_voxel_terrain_save_without_voxels_fails
 	"ERROR: Voxels to save shouldn't be null"
+	# test_box_mover_batch_box_count
+	"ERROR: Can't move boxes: there are "
+	"ERROR: Can't move boxes: expected 2 vectors for all boxes or 2 for each of the "
 )
 
 if [ "$status" -ne 0 ]; then
