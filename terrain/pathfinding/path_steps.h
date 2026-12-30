@@ -77,6 +77,9 @@ struct PathStep {
 	Action action = ACTION_WALK;
 	// The body touches a closed voxel on the way or at the end. One it only touches where it starts doesn't count.
 	bool passes_closed = false;
+	// Lowest and highest layer of voxels the step depends on, relative to `cell.position` of the cell it starts from
+	int16_t min_layer = 0;
+	int16_t max_layer = 0;
 	uint32_t cost = 0;
 };
 
@@ -104,6 +107,22 @@ public:
 		return _column_count;
 	}
 
+	// Limits of the agent, in units of `PathVoxels::VOXEL_SIZE`
+
+	inline int32_t get_max_step_up() const {
+		return _max_step_up;
+	}
+	inline int32_t get_max_drop() const {
+		return _max_drop;
+	}
+	// Space between the agent and the sides of the voxels it covers
+	inline int32_t get_side_gap() const {
+		return _side_gap;
+	}
+
+	// Bytes of memory that are kept for the next search
+	size_t get_capacity() const;
+
 	// Gets how the agent can be in a voxel. `holds` is 0 if it can't.
 	PathCell get_cell(const Vector3i position);
 
@@ -111,8 +130,22 @@ public:
 	// one in each direction. Returns how many there are.
 	unsigned int get_steps(const PathCell &cell, FixedArray<PathStep, MAX_STEPS> &out_steps);
 
+	// Contains all voxels that can change what `get_cell` returns
+	Box3i get_cell_box(const Vector3i position) const;
+
 	// Contains all voxels that can change what `get_steps` returns
 	Box3i get_steps_box(const PathCell &cell) const;
+
+	// Contains all voxels that can change one of the steps from a cell, or make it impossible
+	Box3i get_step_box(const PathCell &cell, const PathStep &step) const;
+
+	// Gets the length of the shortest way without obstacles, in thousandths of units of `PathVoxels::VOXEL_SIZE`.
+	// Distances are in voxels sideways, and in units along Y.
+	static uint64_t get_length(const uint32_t distance_x, const uint32_t distance_z, const uint64_t height_difference);
+
+	// Gets a cost that is never higher than that of any steps of the current agent with that length together. If one
+	// step is taken, what it returns never decreases by more than the cost of the step.
+	uint64_t get_lowest_cost(const uint64_t length) const;
 
 #ifdef VOXEL_TESTS
 	// If false, the general rules are used everywhere
@@ -122,7 +155,6 @@ public:
 	unsigned int testing_get_quick_step_count() const {
 		return _quick_step_count;
 	}
-	size_t testing_get_capacity() const;
 #endif
 
 private:
@@ -206,10 +238,14 @@ private:
 		int32_t height = 0;
 		uint8_t holds = 0;
 		bool passes_closed = false;
+		// Of the feet on the way, if it was walked
+		int32_t min_height = 0;
+		int32_t max_height = 0;
 	};
 
 	void set_agent(const PathAgent &agent);
 	VoxelInfo get_info(const PathVoxels::Voxel &voxel) const;
+	uint64_t find_lowest_factor() const;
 
 	void load_window(const Vector3i position, const int min_layer, const int max_layer, const int border);
 
@@ -282,6 +318,8 @@ private:
 	PathVoxelReader *_reader = nullptr;
 	// By the indices of `PathVoxelReader`
 	StdVector<VoxelInfo> _infos;
+	// No step has a lower factor for its length, in millionths
+	uint64_t _lowest_factor = 0;
 
 	// Voxels around the cell of the current call. In ZXY order.
 	StdVector<uint32_t> _window;

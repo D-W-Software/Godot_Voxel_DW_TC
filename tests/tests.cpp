@@ -30,6 +30,7 @@
 #include "voxel/test_huge_areas.h"
 #include "voxel/test_mesh_block_visibility.h"
 #include "voxel/test_octree.h"
+#include "voxel/test_path_search.h"
 #include "voxel/test_path_steps.h"
 #include "voxel/test_path_table.h"
 #include "voxel/test_raycast.h"
@@ -534,6 +535,16 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_path_voxel_reader);
 	VOXEL_TEST(test_path_voxel_reader_generator_edits);
 	VOXEL_TEST(test_path_voxel_reader_keeps_buffers);
+	VOXEL_TEST(test_path_search_examples);
+	VOXEL_TEST(test_path_search_order);
+	VOXEL_TEST(test_path_search_start_and_target);
+	VOXEL_TEST(test_path_search_limits);
+	VOXEL_TEST(test_path_search_cancel);
+	VOXEL_TEST(test_path_search_keeps_buffers);
+	VOXEL_TEST(test_path_search_far_away);
+	VOXEL_TEST(test_path_search_random_worlds);
+	VOXEL_TEST(test_path_search_boxes);
+	VOXEL_TEST(test_path_search_bench);
 	VOXEL_TEST(test_path_steps_examples);
 	VOXEL_TEST(test_path_steps_hold);
 	VOXEL_TEST(test_path_steps_costs);

@@ -1839,7 +1839,7 @@ void test_path_steps_keeps_buffers() {
 			steps.get_steps(steps.get_cell(pos), results);
 		});
 		reader.finish();
-		const size_t new_capacity = steps.testing_get_capacity() + reader.get_capacity();
+		const size_t new_capacity = steps.get_capacity() + reader.get_capacity();
 		ZN_TEST_ASSERT(i == 0 || new_capacity == capacity);
 		capacity = new_capacity;
 	}

@@ -55,6 +55,14 @@ constexpr uint64_t INFO_COST_ONE = static_cast<uint64_t>(PathVoxels::COST_ONE) *
 // Highest factor for the length of a step, in millionths. It is 10000, and keeps numbers small enough.
 constexpr uint64_t MAX_COST_FACTOR = 10000 * INFO_COST_ONE;
 
+// Factor for the length of a step, in millionths
+inline uint64_t get_factor(const uint64_t ground_cost, const uint64_t body_cost) {
+	// Both are at most 1e10. The product only has to be exact if it is not limited.
+	return ground_cost > MAX_COST_FACTOR * INFO_COST_ONE / body_cost
+			? MAX_COST_FACTOR
+			: math::min((ground_cost * body_cost + INFO_COST_ONE - 1) / INFO_COST_ONE, MAX_COST_FACTOR);
+}
+
 inline int32_t to_units(const float length) {
 	return static_cast<int32_t>(std::floor(static_cast<double>(length) * VOXEL_SIZE + 0.5));
 }
@@ -166,6 +174,33 @@ PathSteps::VoxelInfo PathSteps::get_info(const PathVoxels::Voxel &voxel) const {
 	return info;
 }
 
+// Combines the lowest values `get_cost` can meet. They don't have to occur in the same step, or at all.
+uint64_t PathSteps::find_lowest_factor() const {
+	uint64_t ground_cost = std::numeric_limits<uint64_t>::max();
+	// If the body only touches open or solid voxels
+	uint64_t body_cost = INFO_COST_ONE;
+	for (const VoxelInfo &info : _infos) {
+		if ((info.flags & FLAG_UNTOUCHABLE) != 0) {
+			continue;
+		}
+		if ((info.flags & FLAG_GROUND) != 0) {
+			ground_cost = math::min(ground_cost, info.cost);
+		}
+		if ((info.flags & FLAG_CLIMBABLE) != 0) {
+			// Either at the feet, or below them
+			ground_cost = math::min(ground_cost, math::min(info.cost, INFO_COST_ONE));
+		}
+		if ((info.flags & FLAG_LIQUID) != 0) {
+			ground_cost = math::min(ground_cost, INFO_COST_ONE);
+		}
+		// Closed voxels count even if they can't be passed, because they can be beside diagonal steps
+		if (info.kind != PathVoxels::KIND_SOLID && info.kind != PathVoxels::KIND_OPEN) {
+			body_cost = math::min(body_cost, info.cost);
+		}
+	}
+	return get_factor(math::min(ground_cost, MAX_COST_FACTOR), body_cost);
+}
+
 void PathSteps::start(const PathAgent &agent, std::shared_ptr<const PathVoxels> path_voxels, PathVoxelReader &reader) {
 	ZN_PROFILE_SCOPE();
 	ZN_ASSERT_RETURN(path_voxels != nullptr);
@@ -184,6 +219,7 @@ void PathSteps::start(const PathAgent &agent, std::shared_ptr<const PathVoxels> 
 		_infos.push_back(get_info(voxel));
 	}
 	_infos.push_back(get_info(_path_voxels->other_voxels));
+	_lowest_factor = find_lowest_factor();
 
 	// Not loaded. Nobody can pass it.
 	VoxelInfo missing;
@@ -193,12 +229,11 @@ void PathSteps::start(const PathAgent &agent, std::shared_ptr<const PathVoxels> 
 	_infos.push_back(missing);
 }
 
-#ifdef VOXEL_TESTS
-size_t PathSteps::testing_get_capacity() const {
-	return _infos.capacity() + _window.capacity() + _window_flags.capacity() + _obstacles.capacity() +
-			_times.capacity();
+size_t PathSteps::get_capacity() const {
+	return _infos.capacity() * sizeof(VoxelInfo) + _window.capacity() * sizeof(uint32_t) +
+			_window_flags.capacity() * sizeof(uint8_t) + _obstacles.capacity() * sizeof(Obstacle) +
+			_times.capacity() * sizeof(int32_t);
 }
-#endif
 
 // Layers are relative to `position` and included. `border` is how many columns to load around those of the agent.
 void PathSteps::load_window(const Vector3i position, const int min_layer, const int max_layer, const int border) {
@@ -800,6 +835,9 @@ bool PathSteps::walk(const int32_t start, const Direction direction, Target &out
 		return false;
 	}
 
+	out_target.min_height = result.min_height;
+	out_target.max_height = result.max_height;
+
 	const int layer = floor_to_layer(result.height);
 	if (_agent.can_climb || _agent.can_swim) {
 		// Something could hold the agent before it gets down
@@ -1010,17 +1048,8 @@ uint32_t PathSteps::get_cost(const int32_t start, const Direction direction, con
 		body_cost = INFO_COST_ONE;
 	}
 
-	// Both are at most 1e10. The product only has to be exact if it is not limited.
-	const uint64_t factor = ground_cost > MAX_COST_FACTOR * INFO_COST_ONE / body_cost
-			? MAX_COST_FACTOR
-			: math::min((ground_cost * body_cost + INFO_COST_ONE - 1) / INFO_COST_ONE, MAX_COST_FACTOR);
-
-	uint64_t length = static_cast<uint64_t>(std::abs(height - start)) * 1000;
-	if (direction.x != 0 && direction.z != 0) {
-		length += static_cast<uint64_t>(DIAGONAL_LENGTH) * VOXEL_SIZE;
-	} else if (direction.x != 0 || direction.z != 0) {
-		length += static_cast<uint64_t>(1000) * VOXEL_SIZE;
-	}
+	const uint64_t factor = get_factor(ground_cost, body_cost);
+	const uint64_t length = get_length(std::abs(direction.x), std::abs(direction.z), std::abs(height - start));
 	static constexpr uint64_t DIVISOR = static_cast<uint64_t>(VOXEL_SIZE) * INFO_COST_ONE;
 	const uint32_t cost = static_cast<uint32_t>((length * factor + DIVISOR - 1) / DIVISOR);
 
@@ -1040,6 +1069,37 @@ PathCell PathSteps::get_cell(const Vector3i position) {
 		cell.holds = target.holds;
 	}
 	return cell;
+}
+
+Box3i PathSteps::get_cell_box(const Vector3i position) const {
+	return Box3i(position + Vector3i(0, -1, 0), Vector3i(_column_count, ceil_to_layers(_height) + 2, _column_count));
+}
+
+Box3i PathSteps::get_step_box(const PathCell &cell, const PathStep &step) const {
+	const Vector3i begin = math::min(cell.position, step.cell.position);
+	const Vector3i end = math::max(cell.position, step.cell.position);
+	const int border = _path_voxels != nullptr && _path_voxels->has_nearby_costs ? 1 : 0;
+	return Box3i::from_min_max(
+			Vector3i(begin.x - border, cell.position.y + step.min_layer, begin.z - border),
+			Vector3i(
+					end.x + _column_count + border, cell.position.y + step.max_layer + 1, end.z + _column_count + border
+			)
+	);
+}
+
+uint64_t PathSteps::get_length(const uint32_t distance_x, const uint32_t distance_z, const uint64_t height_difference) {
+	const uint64_t longer = math::max(distance_x, distance_z);
+	const uint64_t shorter = math::min(distance_x, distance_z);
+	return (longer * 1000 + shorter * (DIAGONAL_LENGTH - 1000)) * VOXEL_SIZE + height_difference * 1000;
+}
+
+uint64_t PathSteps::get_lowest_cost(uint64_t length) const {
+	// More than 4 million voxels. Lower than 2^64 when multiplied with either part of the factor.
+	static constexpr uint64_t MAX_LENGTH = static_cast<uint64_t>(1) << 44;
+	length = math::min(length, MAX_LENGTH);
+	const uint64_t whole_part = _lowest_factor / INFO_COST_ONE;
+	const uint64_t rest = _lowest_factor % INFO_COST_ONE;
+	return (length * whole_part + length * rest / INFO_COST_ONE) / VOXEL_SIZE;
 }
 
 Box3i PathSteps::get_steps_box(const PathCell &cell) const {
@@ -1064,7 +1124,7 @@ unsigned int PathSteps::get_steps(const PathCell &cell, FixedArray<PathStep, MAX
 	const int32_t start = -min_layer * VOXEL_SIZE + cell.height;
 
 	unsigned int count = 0;
-	const auto add_step = [this, &out_steps, &count, &cell, start](
+	const auto add_step = [this, &out_steps, &count, &cell, start, min_layer, max_layer](
 								  const Direction direction, const Target &target, const bool is_walking
 						  ) {
 		PathStep &step = out_steps[count];
@@ -1074,7 +1134,12 @@ unsigned int PathSteps::get_steps(const PathCell &cell, FixedArray<PathStep, MAX
 		step.cell.height = static_cast<uint16_t>(target.height - layer * VOXEL_SIZE);
 		step.cell.holds = target.holds;
 		step.passes_closed = target.passes_closed;
+		// Relative to the voxel of the cell. If it doesn't walk, any other voxel could have made it do that.
+		step.min_layer = static_cast<int16_t>(min_layer);
+		step.max_layer = static_cast<int16_t>(max_layer);
 		if (is_walking) {
+			step.min_layer = static_cast<int16_t>(min_layer + floor_to_layer(target.min_height) - 1);
+			step.max_layer = static_cast<int16_t>(min_layer + floor_to_layer(target.max_height + _height - 1));
 			if (target.height > start) {
 				step.action = PathStep::ACTION_STEP_UP;
 			} else if (start - target.height > _max_step_up) {
