@@ -552,6 +552,25 @@ The small box needs about 27 ns more per move on the ground. This is not from cl
 from calculating relative to the voxel of the box, also far from the origin. The large box gains more from looking up the
 model of air only once.
 
+Moving all boxes with one call was measured later with the flight benchmark, 6 runs each, alternating, in ms. Two other
+programs were open. The time of the moves includes the script:
+
+| | Before the box movement work | `get_motion` in a loop | `move_boxes` |
+|---|---|---|---|
+| All 200 moves in a frame, average | 0.266 (0.256-0.276) | 0.197 (0.194-0.201) | 0.159 (0.156-0.160) |
+| All 200 moves in a frame, longest | 0.597 (0.555-9.804) | 0.491 (0.435-0.716) | 0.386 (0.331-0.579) |
+| Frame, average | 0.319 (0.308-0.326) | 0.246 (0.240-0.249) | 0.205 (0.203-0.210) |
+| 99.9% of frames are shorter than | 1.45 (1.39-1.51) | 1.22 (1.19-1.27) | 1.10 (1.07-1.13) |
+| Longest frame | 3.47 (3.13-10.26) | 2.93 (2.81-3.15) | 2.97 (2.75-3.18) |
+| Moves in the longest frame | 0.47 (0.44-9.80) | 0.34 (0.31-0.39) | 0.25 (0.24-0.27) |
+
+`move_boxes` takes 19% less time than the loop, because the script makes one call instead of 200. The longest frame is not
+shorter with it: the terrain's own process causes most of it. In one run of the oldest build, a frame had 9.8 ms of moves;
+the cause is not known.
+
+A single `get_motion` became 1.5 to 2.6% slower when `move_boxes` was added (6 runs of each build, alternating), and 7% for
+the 3 x 3 x 3 box in the air (1668 to 1556 moves per millisecond). That is 8 to 43 ns per move.
+
 ### Light texture benchmark
 
 `project/tests/light_texture_bench.gd` compares ways to upload voxel light around the camera to a texture, with
