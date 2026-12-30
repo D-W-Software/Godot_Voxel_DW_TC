@@ -2476,22 +2476,28 @@ void test_box_mover_reports_loaded_area() {
 			ZN_TEST_ASSERT(is_loaded(data, Vector3(40, 8, 8), Vector3(0.1, -0.1, 0.1)));
 			ZN_TEST_ASSERT(is_loaded(data, Vector3(8, -100, 8), Vector3(0, -10, 0)));
 			ZN_TEST_ASSERT(!is_loaded(data, Vector3(40, 8, 8), Vector3(-10, 0, 0)));
+			// Voxels are read in several parts, and only the first one touches a block that is not loaded
+			ZN_TEST_ASSERT(!is_loaded(data, Vector3(8, 8, -60), Vector3(0, 0, 68)));
 
-			// Far too large to search. Most of it was not looked at.
+			// Far too large to search. That is only fine if all of it is outside of the bounds.
 			for (const real_t v : { inf, -inf, nan, real_t(1e12) }) {
 				for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
 					Vector3 vec(0.1, 0.2, 0.3);
 					vec[axis] = v;
 					const AABB aabb = make_centered_aabb(size);
 					const Transform3D &to_world = terrain.to_world;
-					for (const BoxMoveInfo &far_info :
-						 { mover->move_box(vec, Vector3(0, -1, 0), aabb, data, to_world, **terrain.mesher),
-						   mover->move_box(Vector3(), vec, aabb, data, to_world, **terrain.mesher),
-						   mover->move_box(Vector3(), vec, AABB(vec, size), data, to_world, **terrain.mesher),
-						   mover->move_box(
-								   Vector3(), Vector3(), AABB(Vector3(), vec), data, to_world, **terrain.mesher
-						   ) }) {
-						ZN_TEST_ASSERT(!far_info.area_loaded && !far_info.on_ground);
+					const BoxMoveInfo far_infos[] = {
+						// Entirely far away
+						mover->move_box(vec, Vector3(0, -1, 0), aabb, data, to_world, **terrain.mesher),
+						mover->move_box(Vector3(), vec, AABB(vec, size), data, to_world, **terrain.mesher),
+						// From the terrain to far away
+						mover->move_box(Vector3(), vec, aabb, data, to_world, **terrain.mesher),
+						mover->move_box(Vector3(), Vector3(), AABB(Vector3(), vec), data, to_world, **terrain.mesher),
+					};
+					for (unsigned int i = 0; i < 4; ++i) {
+						const BoxMoveInfo &far_info = far_infos[i];
+						ZN_TEST_ASSERT(far_info.area_loaded == (Math::is_finite(v) && i < 2));
+						ZN_TEST_ASSERT(!far_info.on_ground);
 						ZN_TEST_ASSERT(far_info.blocked_sides == 0 && far_info.climbed_height == 0);
 						ZN_TEST_ASSERT(far_info.ground_position == Vector3() && far_info.ground_voxel == Vector3i());
 					}

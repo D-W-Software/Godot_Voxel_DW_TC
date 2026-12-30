@@ -97,7 +97,7 @@ Tells if all voxels searched for the move are loaded (in full detail, if the ter
 
 The search covers the box, its motion and a small distance around them, and also the maximum step height above them if climbing steps is enabled. Outside of the bounds of the terrain there is nothing to load, so that counts as loaded.
 
-It is also `false` if nothing could be searched, because the position or the motion is not finite or does not fit in 32-bit voxel coordinates, or because the mesher of the terrain is not supported.
+It is also `false` if nothing could be searched, because the position or the motion is not finite, because the motion begins or ends in the terrain but is too long for 32-bit voxel coordinates, or because the mesher of the terrain is not supported.
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_is_on_ceiling"></span> **is_on_ceiling**( ) 
 

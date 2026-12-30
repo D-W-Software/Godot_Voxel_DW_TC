@@ -844,8 +844,22 @@ inline int ceil_to_int32(const double x) {
 	return i < x && i != std::numeric_limits<int>::max() ? i + 1 : i;
 }
 
+// Works with any numbers, unlike boxes of integers. Returns false if one of them is not finite.
+bool is_outside_of_bounds(const Vector3d min_pos, const Vector3d max_pos, const VoxelData &voxels) {
+	const BoxBounds3i bounds(voxels.get_bounds());
+	bool outside = false;
+	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+		if (!Math::is_finite(min_pos[axis]) || !Math::is_finite(max_pos[axis])) {
+			return false;
+		}
+		outside = outside || min_pos[axis] >= bounds.max_pos[axis] || max_pos[axis] <= bounds.min_pos[axis];
+	}
+	return outside;
+}
+
 // `query_box` and the resulting boxes are relative to `origin`. Voxels of the boxes are not.
-// Returns true if all voxels of the area are loaded, and false if they are not, or if they can't be searched.
+// Returns true if all voxels of the area are loaded, and false if they are not, or if they can't be searched. Outside
+// of the bounds, there is nothing to load.
 bool collect_boxes(
 		const VoxelData &voxels,
 		const VoxelMesher &mesher,
@@ -864,7 +878,7 @@ bool collect_boxes(
 	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
 		if (!math::fits_in_int32(minf[axis]) || !math::fits_in_int32(maxf[axis])) {
 			// Too far away or infinite. Searching every voxel up to the limits of integers would take forever.
-			return false;
+			return is_outside_of_bounds(minf, maxf, voxels);
 		}
 		box.min_pos[axis] = floor_to_int32(minf[axis]);
 		box.max_pos[axis] = ceil_to_int32(maxf[axis]);
