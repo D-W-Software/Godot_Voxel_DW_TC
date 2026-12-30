@@ -313,6 +313,12 @@ bool try_climb_step(
 	}
 
 	const real_t horizontal_length = get_xz(motion).length();
+	// In a tilted terrain, rounding gives vertical motions a tiny horizontal part. A box that only stands or falls next
+	// to a step must not climb it. The other limit is for motions too small to calculate a direction from.
+	if (horizontal_length <= math::max<real_t>(Math::abs(motion.y) * 0.000001, 1.0e-15)) {
+		return false;
+	}
+
 	// An axis with less than this part of the motion does not count, so brushing along a wall doesn't climb it
 	const real_t min_axis_motion = 0.05 * horizontal_length;
 	const bool climb_x = slided.blocked[Vector3::AXIS_X] && Math::abs(motion.x) >= min_axis_motion;
@@ -419,8 +425,7 @@ bool try_climb_step(
 		lifted_motion[extension_axis] += motion[extension_axis] > 0 ? extension : -extension;
 		lifted_motion = slide(lifted_box, lifted_motion, obstacles, margin, colliding_boxes).motion;
 
-		const real_t progress = get_xz(lifted_motion).dot(direction);
-		if (progress <= best_progress + MIN_CLIMB_PROGRESS) {
+		if (get_xz(lifted_motion).dot(direction) <= best_progress + MIN_CLIMB_PROGRESS) {
 			continue;
 		}
 
@@ -436,8 +441,17 @@ bool try_climb_step(
 			lifted_motion.y = math::min<real_t>(lifted_motion.y, 0);
 		}
 
+		// It can come down right beside something it went over
+		const AABB lowered_box(box.position + Vector3(0, lifted_motion.y, 0), box.size);
+		const Vector3 horizontal_motion =
+				keep_margin(lowered_box, Vector3(lifted_motion.x, 0, lifted_motion.z), obstacles, margin);
+		const real_t progress = get_xz(horizontal_motion).dot(direction);
+		if (progress <= best_progress + MIN_CLIMB_PROGRESS) {
+			continue;
+		}
+
 		best_progress = progress;
-		out_motion = lifted_motion;
+		out_motion = Vector3(horizontal_motion.x, lifted_motion.y, horizontal_motion.z);
 		found = true;
 	}
 

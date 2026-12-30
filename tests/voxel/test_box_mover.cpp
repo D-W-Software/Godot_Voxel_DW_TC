@@ -1065,7 +1065,7 @@ void test_box_mover_steps_at_any_speed() {
 	const Course courses[] = {
 		{ Vector3i(1, 0, 0), 0.0, Transform3D() },
 		{ Vector3i(0, 0, -1), 0.6, Transform3D() },
-		{ Vector3i(-1, 0, 0), 0.0, Transform3D(Basis(Vector3(0, 1, 0), Math_PI * 0.5), Vector3(-3, 4, 5)) },
+		{ Vector3i(-1, 0, 0), 0.0, Transform3D(Basis(Vector3(0, 1, 0), math::PI<real_t> * 0.5), Vector3(-3, 4, 5)) },
 	};
 
 	for (const int step_height : { 10, 25, 50 }) {
@@ -1269,11 +1269,87 @@ void test_box_mover_step_directions() {
 	ZN_TEST_ASSERT(is_same(walker.get_motion(Vector3()), Vector3()));
 	ZN_TEST_ASSERT(!walker.mover->has_stepped_up());
 
+	// Too small to have a direction
+	for (const Vector3 motion :
+		 { Vector3(1.0e-25, 0, 0), Vector3(1.0e-25, 0, 1.0e-25), Vector3(1.0e-25, -1.0e-25, 0) }) {
+		ZN_TEST_ASSERT(walker.get_motion(motion).length() < 0.00001);
+		ZN_TEST_ASSERT(!walker.mover->has_stepped_up());
+	}
+
+	// In a tilted terrain, rounding gives a motion straight down a tiny horizontal part. That is not walking.
+	StepWalker tilted_walker(data, **mesher);
+	RandomPCG rng;
+	rng.seed(131183);
+	for (unsigned int i = 0; i < 1000; ++i) {
+		const Vector3 axis = Vector3(rng.randf() - 0.5, rng.randf() - 0.5, rng.randf() - 0.5).normalized();
+		tilted_walker.to_world = Transform3D(Basis(axis, rng.randf() * 2.0 * math::PI<double>), Vector3());
+		// Box of the same size on all sides, so it is about the same in the terrain
+		tilted_walker.aabb = make_centered_aabb(Vector3(0.1, 0.1, 0.1));
+		const Vector3 half_size = tilted_walker.to_world.affine_inverse().xform(tilted_walker.aabb).size * 0.5;
+		const Vector3 local_pos(-half_size.x - MARGIN, half_size.y + MARGIN, 0.2);
+		for (const bool falling_option : { false, true }) {
+			tilted_walker.mover->set_falling_step_climbing_enabled(falling_option);
+			tilted_walker.pos = tilted_walker.to_world.xform(local_pos + Vector3(0, falling_option ? 0.6 : 0.0, 0));
+			const Vector3 result = tilted_walker.get_motion(tilted_walker.to_world.basis.xform(Vector3(0, -0.3, 0)));
+			ZN_TEST_ASSERT(!tilted_walker.mover->has_stepped_up());
+			const Vector3 local_result = tilted_walker.to_world.basis.inverse().xform(result);
+			ZN_TEST_ASSERT(local_result.distance_to(Vector3(0, falling_option ? -0.3 : 0.0, 0)) < 0.0001);
+		}
+	}
+
 	// A box that starts inside of something can still leave, and go up if it is in the ground
 	walker.pos = Vector3(-3, 0.7, 0.2);
 	for (const Vector3 motion : { Vector3(0.1, 0, 0), Vector3(0, 0.1, 0.1), Vector3(-0.1, -0.1, 0) }) {
 		ZN_TEST_ASSERT(walker.get_motion(motion).distance_to(motion) < 0.0001);
 		ZN_TEST_ASSERT(!walker.mover->has_stepped_up());
+	}
+}
+
+void test_box_mover_keeps_margin_after_steps() {
+	// Goes over something narrow and comes down right behind it, or beside it
+	Ref<VoxelBlockyLibrary> library;
+	library.instantiate();
+	add_box_model(**library, {}, 1);
+	add_box_model(**library, { AABB(Vector3(0, 0, 0), Vector3(1, 1, 1)) }, 1);
+	add_box_model(**library, { AABB(Vector3(0, 0, 0), Vector3(0.125, 0.25, 1)) }, 1);
+	add_box_model(**library, { AABB(Vector3(0, 0, 0), Vector3(1, 0.25, 0.5)) }, 1);
+	library->bake();
+	Ref<VoxelMesherBlocky> mesher;
+	mesher.instantiate();
+	mesher->set_library(library);
+
+	const double half_width = 0.3;
+	const Vector3 aabb_size(half_width * 2.0, 1.8, half_width * 2.0);
+	const Vector3 start(-half_width - 0.1, 0.9 + MARGIN, 0.2);
+
+	for (const bool beside : { false, true }) {
+		VoxelData data;
+		make_step_world(data, Box3i(-1, -1, -1, 2, 2, 2), [beside](const Vector3i pos) {
+			if (pos.y < 0) {
+				return 1;
+			}
+			return pos.y == 0 && pos.x == 0 && (!beside || pos.z == 0) ? (beside ? 3 : 2) : 0;
+		});
+		// Distance to what it went over. Less than nothing means the box still stands on it.
+		for (const double gap : { -0.01, 0.000002, 0.0001, 0.0005, 0.0009, 0.0011, 0.01 }) {
+			StepWalker walker(data, **mesher);
+			walker.aabb = make_centered_aabb(aabb_size);
+			walker.pos = start;
+			const Vector3 end = beside ? Vector3(0.3, start.y, 0.5 + half_width + gap)
+									   : Vector3(0.125 + half_width + gap, start.y, start.z);
+			const Vector3 result = walker.get_motion(Vector3(end.x - start.x, -0.01, end.z - start.z));
+			ZN_TEST_ASSERT(walker.mover->has_stepped_up());
+			const Vector3 result_end = start + result;
+			if (gap < 0) {
+				ZN_TEST_ASSERT(Math::abs(result.y - 0.25) < 0.00001);
+				ZN_TEST_ASSERT(Vector2(result_end.x - end.x, result_end.z - end.z).length() < 0.00001);
+			} else {
+				ZN_TEST_ASSERT(Math::abs(result.y) < 0.00001);
+				const double result_gap =
+						(beside ? result_end.z - 0.5 : result_end.x - 0.125) - static_cast<double>(half_width);
+				ZN_TEST_ASSERT(Math::abs(result_gap - math::max(gap, MARGIN)) < 0.00001);
+			}
+		}
 	}
 }
 
@@ -1400,7 +1476,8 @@ void test_random_worlds(const bool falling_option) {
 				}
 				if (rng.rand(30) == 0 || velocity == Vector3()) {
 					const double speed = STEP_SPEEDS[rng.rand(5)];
-					const double angle = rng.rand(3) == 0 ? rng.rand(4) * Math_PI * 0.5 : rng.randf() * Math_TAU;
+					const double angle = rng.rand(3) == 0 ? rng.rand(4) * math::PI<double> * 0.5
+														  : rng.randf() * 2.0 * math::PI<double>;
 					velocity = Vector3(Math::cos(angle) * speed, 0, Math::sin(angle) * speed);
 				}
 				if (rng.rand(60) == 0) {
@@ -1470,7 +1547,7 @@ void test_random_worlds(const bool falling_option) {
 	ZN_TEST_ASSERT(climb_count > 300);
 	ZN_TEST_ASSERT(compared_blocked_count > 5000);
 	ZN_TEST_ASSERT(compared_falling_count > 5000);
-	ZN_TEST_ASSERT((falling_climb_count > 20) == falling_option);
+	ZN_TEST_ASSERT(falling_option ? falling_climb_count > 10 : falling_climb_count == 0);
 }
 
 } // namespace

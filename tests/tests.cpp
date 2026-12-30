@@ -513,6 +513,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_box_mover_too_high_steps);
 	VOXEL_TEST(test_box_mover_steps_under_overhangs);
 	VOXEL_TEST(test_box_mover_step_directions);
+	VOXEL_TEST(test_box_mover_keeps_margin_after_steps);
 	VOXEL_TEST(test_box_mover_does_not_enter_walls);
 	VOXEL_TEST(test_box_mover_random_worlds);
 	VOXEL_TEST(test_box_mover_random_worlds_falling_option);
