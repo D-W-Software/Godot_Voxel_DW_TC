@@ -30,7 +30,9 @@
 //   straight down.
 // `VoxelBoxMover` may do either of both, or something between, depending on speed and gravity.
 // Diagonal steps also need free space at both corners, because the box mover moves along one axis after the other. If
-// it is stopped while falling, it slides away from the diagonal, so nothing may be in the way after a fall.
+// it is stopped while falling, it slides away from the diagonal, so nothing may be in the way after a fall. If it meets
+// boxes of different heights at once, it can slide beside the higher one until its next motion, and only climbs that
+// one then. So what carries it must be long enough for that.
 //
 // From something that holds the agent, or to it if it can't walk there: sideways at the same height, then down. If
 // that is not free, up onto ground that is at most one voxel higher.
@@ -45,6 +47,8 @@ constexpr int32_t VOXEL_SIZE = PathVoxels::VOXEL_SIZE;
 constexpr int32_t MIN_GROUND_OVERLAP = 42;
 // The head has to be in the way of a box by that much to climb it. Same for a box that is 0.02 lower than the agent.
 constexpr int32_t MIN_CLIMB_OVERLAP = 2 * MIN_GROUND_OVERLAP;
+// A bit more than 0.1 voxels: how far a box can slide with one motion, if none is longer than that
+constexpr int32_t MAX_SLIDE = 410;
 
 // Costs in `VoxelInfo` are in millionths
 constexpr uint64_t INFO_COST_ONE = static_cast<uint64_t>(PathVoxels::COST_ONE) * PathVoxels::COST_ONE;
@@ -119,7 +123,7 @@ void PathSteps::set_agent(const PathAgent &agent) {
 	_max_rise = math::max(_max_step_up, VOXEL_SIZE);
 	_column_count = ceil_to_layers(_width);
 	_side_gap = (_column_count * VOXEL_SIZE - _width) / 2;
-	_can_be_quick = _side_gap + MIN_GROUND_OVERLAP <= VOXEL_SIZE - _side_gap - MIN_GROUND_OVERLAP;
+	_can_be_quick = _side_gap + MAX_SLIDE <= VOXEL_SIZE - _side_gap - MIN_GROUND_OVERLAP;
 }
 
 PathSteps::VoxelInfo PathSteps::get_info(const PathVoxels::Voxel &voxel) const {
@@ -579,6 +583,25 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 					height = obstacle.top;
 					is_climbing = true;
 				}
+			}
+		}
+
+		if (is_diagonal && height > ground) {
+			bool meets_lower_box = false;
+			bool keeps_ground = false;
+			for (const Obstacle &obstacle : _obstacles) {
+				if ((obstacle.flags & FLAG_GROUND) == 0) {
+					continue;
+				}
+				meets_lower_box = meets_lower_box ||
+						(obstacle.enter_time == begin && obstacle.top > ground && obstacle.top < height &&
+						 obstacle.bottom < ground + _height && is_in_the_way(obstacle));
+				keeps_ground = keeps_ground ||
+						(obstacle.top == ground && obstacle.ground_enter_time <= begin &&
+						 obstacle.ground_leave_time >= begin + MAX_SLIDE);
+			}
+			if (meets_lower_box && !keeps_ground) {
+				return false;
 			}
 		}
 

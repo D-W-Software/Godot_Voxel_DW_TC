@@ -262,6 +262,7 @@ namespace {
 // In units of `PathVoxels`. The reference has its own definitions, it shares nothing with the tested code.
 constexpr int UNIT = 4096;
 constexpr int GROUND_OVERLAP = 42;
+constexpr int SLIDE = 410;
 // Shapes of models are multiples of that
 constexpr int SHAPE_GRID = UNIT / 16;
 
@@ -681,7 +682,7 @@ public:
 		bool passes_closed = false;
 
 		// Returns false if it can't be there
-		const auto check = [&]() {
+		const auto check = [&](const int check_time) {
 			// Fall
 			const int64_t previous_ground = ground;
 			ground = std::numeric_limits<int64_t>::min();
@@ -722,6 +723,23 @@ public:
 				}
 			}
 			const bool is_diagonal = direction.x != 0 && direction.z != 0;
+			// If it bumps into a low and a high box at once, it may first slide a bit along one axis
+			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
+				if (is_diagonal && is_solid(i) && way_boxes[i].carries && previous_contacts[i] == 0 &&
+					way_boxes[i].max[1] > ground && way_boxes[i].max[1] < feet &&
+					way_boxes[i].min[1] < ground + height) {
+					bool is_carried_later = false;
+					for (const Box &box : way_boxes) {
+						is_carried_later = is_carried_later ||
+								(box.carries && box.max[1] == ground &&
+								 get_contact(get_body_at(check_time), box) == 2 &&
+								 get_contact(get_body_at(check_time + 2 * (SLIDE - 1)), box) == 2);
+					}
+					if (!is_carried_later) {
+						return false;
+					}
+				}
+			}
 			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
 				if (is_diagonal && highest > ground && is_solid(i) &&
 					(previous_contacts[i] == 0 || ground < previous_ground) && way_boxes[i].max[1] > ground &&
@@ -777,7 +795,7 @@ public:
 					update_contacts(time, contacts);
 				}
 				// Nothing happens if it touches the same boxes as before
-				if (time > 0 && (time == 1 || contacts != previous_contacts) && !check()) {
+				if (time > 0 && (time == 1 || contacts != previous_contacts) && !check(time)) {
 					return false;
 				}
 				for (unsigned int i = 0; i < way_boxes.size(); ++i) {
@@ -1490,6 +1508,20 @@ void test_path_steps_examples() {
 	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
 	e.agent.can_pass_closed = false;
 	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+
+	// Two boxes of different heights are met at once on a diagonal. A box could slide off a thin wall there.
+	e.reset();
+	e.agent.width = 0.48f;
+	e.agent.height = 1.3f;
+	e.agent.max_step_up = 1;
+	e.set(Vector3i(1, 0, 0), SHELF);
+	e.set(Vector3i(1, 0, 1), CUBE);
+	ZN_TEST_ASSERT(e.has_step(origin, 1, 1));
+	e.set(Vector3i(0, -1, 0), WALL_X);
+	e.set(Vector3i(0, -1, 1), AIR);
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 1));
+	e.set(Vector3i(1, 0, 0), AIR);
+	ZN_TEST_ASSERT(e.has_step(origin, 1, 1));
 }
 
 void test_path_steps_hold() {

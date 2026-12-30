@@ -81,7 +81,8 @@ struct PathStep {
 };
 
 // Tells where an agent can stand, and which steps lead from there. Each step over ground can be walked with a
-// `VoxelBoxMover` that has a box 0.02 smaller than the agent and climbs steps of the same height.
+// `VoxelBoxMover` that has a box 0.02 smaller than the agent and climbs steps of the same height, with motions of at
+// most 0.1.
 //
 // Everything is calculated with whole numbers, so results are the same on every platform. The rules are described in
 // the source file.
@@ -274,7 +275,7 @@ private:
 	// Between the agent and the sides of the voxels it covers
 	int32_t _side_gap = 0;
 	int _column_count = 1;
-	// If the front always gets onto the next column before the back leaves one
+	// If the front always gets onto the next column long enough before the back leaves one
 	bool _can_be_quick = false;
 
 	std::shared_ptr<const PathVoxels> _path_voxels;
