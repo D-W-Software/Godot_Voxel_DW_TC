@@ -501,8 +501,8 @@ private:
 		// generation completes, we can check if the block is still present. Such a block must not be saved, because it
 		// looks as if it had no instances.
 		bool loading = false;
-		// If true, the block is still loading, but no task does it, because the stream could not read it. It loads again
-		// later, see `Lod::failed_loads`.
+		// If true, the block is still loading, but no task does it, because the stream could not read it. It loads
+		// again later, see `Lod::failed_loads`.
 		bool load_failed = false;
 		// Load that populates or populated the block, 0 if there was none. Results of older loads can still arrive
 		// after it is done, and are out of date.

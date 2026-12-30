@@ -72,13 +72,9 @@ struct InstanceBlockData {
 };
 
 bool serialize_instance_block_data(const InstanceBlockData &src, StdVector<uint8_t> &dst);
-// If it returns false, `out_is_damaged` tells if the data is certainly damaged. If not, it can come from a newer version
-// that has another format.
-bool deserialize_instance_block_data(
-		InstanceBlockData &dst,
-		Span<const uint8_t> src,
-		bool *out_is_damaged = nullptr
-);
+// If it returns false, `out_is_damaged` tells if the data is certainly damaged. If not, it can come from a newer
+// version that has another format.
+bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t> src, bool *out_is_damaged = nullptr);
 
 } // namespace zylann::voxel
 

@@ -64,6 +64,8 @@ expected_errors=(
 	'ERROR: Assertion failed: "decompress_lz4(f, src, dst)" is false.'
 	'ERROR: Assertion failed: "comp >= 0 && comp < COMPRESSION_COUNT" is false.'
 	"ERROR: LZ4 decompression error "
+	"ERROR: Expected 2416832525, found "
+	"ERROR: Expected 91 bytes, obtained "
 	"ERROR: Failed to decompress instance block"
 	# test_instance_loading_with_failed_read
 	"ERROR: Saved instances at block (1, 0, 0) lod 0 are damaged, they can't be loaded."

@@ -187,9 +187,9 @@ needs Godot 4.5 or newer (`Logger`). `-- N` only runs case N. The CI test job ru
 `project/tests/instance_read_errors.gd` makes reading or writing saved instances of a `VoxelInstancer` fail for some
 time, for all items or only one, removes instances meanwhile, and checks that the saved instances and the edits are both
 there once the stream works again, and after loading what was saved. It also damages the instances in a database and
-checks that these blocks can be saved again. It runs with `VoxelTerrain` and both streaming systems of
-`VoxelLodTerrain`, and mesh blocks of 16 and 32 voxels. It needs Godot 4.5 or newer (`Logger`). It prints errors about
-the database on purpose. `-- N` only runs case N. The CI test job runs it:
+checks that these blocks can be saved again, and changes the stream while it can not be read. It runs with
+`VoxelTerrain` and both streaming systems of `VoxelLodTerrain`, and mesh blocks of 16 and 32 voxels. It needs Godot 4.5
+or newer (`Logger`). It prints errors about the database on purpose. `-- N` only runs case N. The CI test job runs it:
 
 ```sh
 "<godot.exe>" --headless --path project -s res://tests/instance_read_errors.gd   # prints "Instance read errors test passed", exit code 0

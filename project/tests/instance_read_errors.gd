@@ -17,6 +17,8 @@ enum Kind {
 	SAVE,
 	## The same, and the blocks unload before saving works again
 	SAVE_AND_UNLOAD,
+	## No instance can be read when the terrain gets another stream, and when it is freed
+	CHANGE_STREAM,
 }
 
 const ITEM_ID := 1
@@ -150,6 +152,8 @@ func _test(kind: Kind, terrain_type: String, mesh_block_size: int) -> void:
 			await _test_damaged(lod_index)
 		Kind.SAVE, Kind.SAVE_AND_UNLOAD:
 			await _test_save(expected, lod_index, kind == Kind.SAVE_AND_UNLOAD)
+		Kind.CHANGE_STREAM:
+			await _test_change_stream(expected, lod_index)
 
 	(_terrain.stream as VoxelStreamSQLite).database_path = ""
 	_viewer.queue_free()
@@ -243,6 +247,39 @@ func _test_save(expected: Dictionary, lod_index: int, with_unload: bool) -> void
 	_check(await _save(), "what could not be saved is saved the next time")
 	await _reload_blocks()
 	_check_all_same(expected, "after loading what was saved")
+
+
+func _test_change_stream(expected: Dictionary, lod_index: int) -> void:
+	_instancer.library = null
+	_break_stream()
+	_instancer.library = _library
+	await _settle()
+	_check_unread_messages()
+	for id: int in expected:
+		_remove_one_per_area(id, expected[id].duplicate(), lod_index)
+
+	# Nothing is saved there, and edits made with the first stream must not have an effect
+	var other_path := _directory.get_current_dir().path_join("other.sqlite")
+	DirAccess.remove_absolute(other_path)
+	var other_stream := VoxelStreamSQLite.new()
+	other_stream.database_path = other_path
+	_terrain.stream = other_stream
+	await _settle()
+	for id: int in expected:
+		_check(_get_positions(id).size() == expected[id].size() + AREAS.size(), "item %d is generated" % id)
+	_check(await _save(), "saving to another stream works")
+	other_stream.database_path = ""
+
+	# The edits are lost, but nothing else
+	_open_stream()
+	await _settle()
+	_check_all_same(expected, "with the first stream again")
+
+	_instancer.library = null
+	_break_stream()
+	_instancer.library = _library
+	await _settle()
+	_check_unread_messages()
 
 
 ## Neither reading nor writing works after this, like when another program locks the database. Its folder is missing.

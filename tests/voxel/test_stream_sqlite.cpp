@@ -790,8 +790,8 @@ void test_voxel_stream_sqlite_instances_after_flush_failure() {
 	ZN_TEST_ASSERT(load_test_instance_count(**stream2, position2) == 2);
 }
 
-// Instances that can't be decoded are reported as damaged, unless they could come from a newer version. Such a block can
-// be saved again.
+// Instances that can't be decoded are reported as damaged, unless they could come from a newer version. Such a block
+// can be saved again.
 void test_voxel_stream_sqlite_damaged_instances() {
 	zylann::testing::TestDirectory test_dir;
 	ZN_TEST_ASSERT(test_dir.is_valid());
