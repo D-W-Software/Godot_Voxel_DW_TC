@@ -3,6 +3,7 @@
 
 #include "../../util/godot/classes/ref_counted.h"
 #include "../../util/godot/macros.h"
+#include "voxel_box_move_result.h"
 #include <cstddef>
 
 ZN_GODOT_FORWARD_DECLARE(class Node);
@@ -17,6 +18,16 @@ class VoxelBoxMover : public RefCounted {
 	GDCLASS(VoxelBoxMover, RefCounted)
 public:
 	Vector3 get_motion(
+			const Vector3 pos_world,
+			const Vector3 motion_world,
+			const AABB aabb_world,
+			const VoxelData &terrain_data,
+			const Transform3D &terrain_transform,
+			const VoxelMesher &mesher
+	);
+
+	// Same as `get_motion`, but also tells what the box touched
+	BoxMoveInfo move_box(
 			const Vector3 pos_world,
 			const Vector3 motion_world,
 			const AABB aabb_world,
@@ -54,11 +65,36 @@ public:
 #endif
 
 private:
+	// If `with_details` is false, only `motion` and `stepped_up` are calculated
+	BoxMoveInfo calculate_move(
+			const Vector3 pos_world,
+			const Vector3 motion_world,
+			const AABB aabb_world,
+			const VoxelData &terrain_data,
+			const Transform3D &terrain_transform,
+			const VoxelMesher &mesher,
+			const bool with_details
+	) const;
+
 #if defined(ZN_GODOT)
 	Vector3 _b_get_motion(Vector3 p_pos, Vector3 p_motion, AABB p_aabb, Node *p_terrain_node);
+	Vector3 _b_move_box(
+			Vector3 p_pos,
+			Vector3 p_motion,
+			AABB p_aabb,
+			Node *p_terrain_node,
+			Ref<VoxelBoxMoveResult> p_result
+	);
 #elif defined(ZN_GODOT_EXTENSION)
 	// TODO GDX: it seems binding a method taking a `Node*` fails to compile. It is supposed to be working.
 	Vector3 _b_get_motion(Vector3 p_pos, Vector3 p_motion, AABB p_aabb, Object *p_terrain_node);
+	Vector3 _b_move_box(
+			Vector3 p_pos,
+			Vector3 p_motion,
+			AABB p_aabb,
+			Object *p_terrain_node,
+			Ref<VoxelBoxMoveResult> p_result
+	);
 #endif
 
 	bool _b_intersects(AABB p_aabb, Object *p_terrain_node) const;

@@ -23,6 +23,8 @@ namespace {
 struct Buffers {
 	StdVector<uint32_t> voxels;
 	StdVector<AABB> potential_boxes;
+	// Voxel of each potential box. Only filled if asked for.
+	StdVector<Vector3i> potential_box_voxels;
 	StdVector<AABB> colliding_boxes;
 };
 
@@ -37,11 +39,13 @@ class ScopedBuffers {
 public:
 	ScopedBuffers() : buffers(std::move(get_tls_buffers())) {
 		buffers.potential_boxes.clear();
+		buffers.potential_box_voxels.clear();
 		buffers.colliding_boxes.clear();
 	}
 
 	~ScopedBuffers() {
 		free_if_large(buffers.potential_boxes);
+		free_if_large(buffers.potential_box_voxels);
 		free_if_large(buffers.colliding_boxes);
 		get_tls_buffers() = std::move(buffers);
 	}
@@ -55,9 +59,10 @@ private:
 	// Only extreme moves need that many. Their memory is not kept.
 	static constexpr size_t MAX_KEPT_BOXES = 65536;
 
-	static void free_if_large(StdVector<AABB> &boxes) {
-		if (boxes.capacity() > MAX_KEPT_BOXES) {
-			boxes = StdVector<AABB>();
+	template <typename T>
+	static void free_if_large(StdVector<T> &items) {
+		if (items.capacity() > MAX_KEPT_BOXES) {
+			items = StdVector<T>();
 		}
 	}
 };
@@ -331,7 +336,8 @@ bool try_climb_step(
 		const real_t max_step_height,
 		const bool falling_enabled,
 		StdVector<AABB> &colliding_boxes,
-		Vector3 &out_motion
+		Vector3 &out_motion,
+		real_t &out_climbed_height
 ) {
 	if (!slided.blocked[Vector3::AXIS_X] && !slided.blocked[Vector3::AXIS_Z]) {
 		return false;
@@ -477,9 +483,109 @@ bool try_climb_step(
 
 		best_progress = progress;
 		out_motion = Vector3(horizontal_motion.x, lifted_motion.y, horizontal_motion.z);
+		out_climbed_height = math::max<real_t>(start_y + lifted_motion.y - base_y, 0);
 		found = true;
 	}
 
+	return found;
+}
+
+// Part of the margin that is ignored when comparing positions, because of rounding
+constexpr real_t ROUNDING_TOLERANCE = 0.01;
+
+// Gets the sides on which a motion was shortened, as flags of `VoxelBoxMoveResult::Side`
+uint8_t get_blocked_sides(const Vector3 asked_motion, const Vector3 motion) {
+	// In a rotated terrain, rounding gives motions a tiny part along the other axes. It says nothing about where the
+	// box was meant to go.
+	const real_t min_motion = 0.000001 * asked_motion.length();
+	unsigned int sides = 0;
+	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+		const real_t asked = asked_motion[axis];
+		if (asked < -min_motion && motion[axis] > asked) {
+			sides |= 1u << (2 * axis);
+		} else if (asked > min_motion && motion[axis] < asked) {
+			sides |= 2u << (2 * axis);
+		}
+	}
+	return static_cast<uint8_t>(sides);
+}
+
+// Tells if the box moved up on its own, so what is below doesn't carry it even if it is still close.
+// Does not include going back up to the margin when the motion goes down.
+bool is_rising(const Vector3 asked_motion, const Vector3 motion, const Vector3 margin) {
+	// The first limit is for rotated terrains, where rounding can give horizontal motions a tiny vertical part
+	if (!(asked_motion.y > 0.000001 * get_xz(asked_motion).length())) {
+		return false;
+	}
+	// Under a ceiling that is right above, the box does not really move
+	return motion.y >= asked_motion.y || motion.y > margin.y * ROUNDING_TOLERANCE;
+}
+
+struct Ground {
+	unsigned int box_index;
+	Vector3 position;
+};
+
+// Finds the collision box that carries a box: up to two margins below it, and nearest to the middle of its bottom.
+// If several are at the same distance, takes the one of the voxel with the smallest Z, then X, then Y.
+bool find_ground(
+		const AABB &box,
+		Span<const AABB> obstacles,
+		Span<const Vector3i> obstacle_voxels,
+		const Vector3 margin,
+		Ground &out_ground
+) {
+	const Vector3 middle(box.position.x + box.size.x * 0.5, box.position.y, box.position.z + box.size.z * 0.5);
+	const real_t min_gap = -margin.y * ROUNDING_TOLERANCE;
+	const real_t max_gap = margin.y * (2 + ROUNDING_TOLERANCE);
+
+	const auto is_carrying = [&box, min_gap, max_gap](const AABB &obstacle) {
+		const real_t gap = box.position.y - (obstacle.position.y + obstacle.size.y);
+		return gap >= min_gap && gap <= max_gap && overlaps_on_axis(box, obstacle, Vector3::AXIS_X) &&
+				overlaps_on_axis(box, obstacle, Vector3::AXIS_Z);
+	};
+	const auto get_nearest_position = [&middle](const AABB &obstacle) {
+		return Vector3(
+				math::clamp(middle.x, obstacle.position.x, obstacle.position.x + obstacle.size.x),
+				obstacle.position.y + obstacle.size.y,
+				math::clamp(middle.z, obstacle.position.z, obstacle.position.z + obstacle.size.z)
+		);
+	};
+
+	real_t min_distance = std::numeric_limits<real_t>::max();
+	for (const AABB &obstacle : obstacles) {
+		if (is_carrying(obstacle)) {
+			min_distance = math::min(min_distance, get_xz(get_nearest_position(obstacle) - middle).length());
+		}
+	}
+	if (min_distance == std::numeric_limits<real_t>::max()) {
+		return false;
+	}
+
+	// Rounding must not decide between boxes at the same distance
+	const real_t max_distance = min_distance + math::max(margin.x, margin.z) * ROUNDING_TOLERANCE;
+	bool found = false;
+	for (unsigned int i = 0; i < obstacles.size(); ++i) {
+		const AABB &obstacle = obstacles[i];
+		if (!is_carrying(obstacle)) {
+			continue;
+		}
+		const Vector3 position = get_nearest_position(obstacle);
+		if (get_xz(position - middle).length() > max_distance) {
+			continue;
+		}
+		if (found) {
+			const Vector3i a = obstacle_voxels[i];
+			const Vector3i b = obstacle_voxels[out_ground.box_index];
+			const bool is_first = a.z != b.z ? a.z < b.z : (a.x != b.x ? a.x < b.x : a.y < b.y);
+			if (!is_first) {
+				continue;
+			}
+		}
+		out_ground.box_index = i;
+		out_ground.position = position;
+		found = true;
+	}
 	return found;
 }
 
@@ -500,9 +606,9 @@ int get_limited_end(const int pos, const int end, const uint64_t max_size) {
 
 // Reads all voxels of the box, then calls `action(pos, value)` for each of them, in ZYX order: results of `get_motion`
 // can depend on the order of boxes, because of the margin.
-// `buffer` must have room for them.
+// `buffer` must have room for them. Returns false if some voxels within the bounds are not loaded.
 template <typename F>
-void for_each_voxel_in_batch(
+bool for_each_voxel_in_batch(
 		const VoxelData &voxels,
 		const BoxBounds3i box,
 		const unsigned int channel,
@@ -515,13 +621,17 @@ void for_each_voxel_in_batch(
 
 	// Usually there is only one part
 	size_t part_begin = 0;
+	bool all_loaded = true;
 	for (int y0 = box.min_pos.y; y0 < box.max_pos.y;) {
 		const int y1 = get_read_end(y0, box.max_pos.y, block_size);
 		for (int x0 = box.min_pos.x; x0 < box.max_pos.x;) {
 			const int x1 = get_read_end(x0, box.max_pos.x, block_size);
 			const Box3i part(x0, y0, box.min_pos.z, x1 - x0, y1 - y0, size.z);
 			const size_t part_volume = Vector3iUtil::get_volume_u64(part.size);
-			voxels.get_voxels_in_box(part, channel, 0, buffer.sub(part_begin, part_volume));
+			if (!voxels.get_voxels_in_box(part, channel, 0, buffer.sub(part_begin, part_volume))) {
+				// Without streaming, this also happens outside of the bounds, where there is nothing to load
+				all_loaded = all_loaded && part.clipped(voxels.get_bounds()).is_empty();
+			}
 			part_begin += part_volume;
 			x0 = x1;
 		}
@@ -559,12 +669,13 @@ void for_each_voxel_in_batch(
 	if (action_lock != nullptr) {
 		action_lock->read_unlock();
 	}
+	return all_loaded;
 }
 
 // Same as above for a box of any size, reading as much as possible at once. Boxes that fit in `MAX_BATCH_VOLUME` and
 // don't touch more blocks than can be read at once are read under a single lock.
 template <typename F>
-void for_each_voxel(
+bool for_each_voxel(
 		const VoxelData &voxels,
 		const BoxBounds3i box,
 		const unsigned int channel,
@@ -573,7 +684,7 @@ void for_each_voxel(
 		F action
 ) {
 	if (box.is_empty()) {
-		return;
+		return true;
 	}
 
 	static constexpr uint64_t MAX_BATCH_VOLUME = 64 * 64 * 64;
@@ -592,6 +703,7 @@ void for_each_voxel(
 
 	const int block_size = voxels.get_block_size();
 
+	bool all_loaded = true;
 	BoxBounds3i batch;
 	for (int z = box.min_pos.z; z < box.max_pos.z; z = batch.max_pos.z) {
 		batch.min_pos.z = z;
@@ -609,10 +721,14 @@ void for_each_voxel(
 				if (buffer.size() < volume) {
 					buffer.resize(volume);
 				}
-				for_each_voxel_in_batch(voxels, batch, channel, to_span(buffer).sub(0, volume), action_lock, action);
+				const bool batch_loaded = for_each_voxel_in_batch(
+						voxels, batch, channel, to_span(buffer).sub(0, volume), action_lock, action
+				);
+				all_loaded = all_loaded && batch_loaded;
 			}
 		}
 	}
+	return all_loaded;
 }
 
 BoxBounds3i clip_to_bounds(BoxBounds3i box, const VoxelData &voxels) {
@@ -622,16 +738,17 @@ BoxBounds3i clip_to_bounds(BoxBounds3i box, const VoxelData &voxels) {
 	return box;
 }
 
-void collect_boxes_blocky(
+bool collect_boxes_blocky(
 		const VoxelData &voxels,
 		const VoxelMesherBlocky &mesher,
 		BoxBounds3i box,
 		const Vector3i origin,
 		const uint32_t collision_mask,
+		const bool with_box_voxels,
 		Buffers &buffers
 ) {
 	Ref<VoxelBlockyLibraryBase> library_ref = mesher.get_library();
-	ERR_FAIL_COND_MSG(library_ref.is_null(), "VoxelMesherBlocky has no library assigned");
+	ERR_FAIL_COND_V_MSG(library_ref.is_null(), false, "VoxelMesherBlocky has no library assigned");
 
 	const blocky::BakedLibrary &baked_data = library_ref->get_baked_data();
 	const RWLock &baked_data_lock = library_ref->get_baked_data_rw_lock();
@@ -649,17 +766,18 @@ void collect_boxes_blocky(
 	}
 
 	StdVector<AABB> &potential_boxes = buffers.potential_boxes;
+	StdVector<Vector3i> *box_voxels = with_box_voxels ? &buffers.potential_box_voxels : nullptr;
 
 	// Most voxels are air, so remember that it has no boxes instead of looking at its model each time
 	uint32_t id_without_boxes = std::numeric_limits<uint32_t>::max();
 
-	for_each_voxel(
+	return for_each_voxel(
 			voxels,
 			box,
 			VoxelBuffer::CHANNEL_TYPE,
 			buffers.voxels,
 			&baked_data_lock,
-			[&baked_data, &potential_boxes, &id_without_boxes, origin, collision_mask](
+			[&baked_data, &potential_boxes, box_voxels, &id_without_boxes, origin, collision_mask](
 					const Vector3i pos, const uint32_t type_id
 			) {
 				if (type_id == id_without_boxes) {
@@ -679,24 +797,37 @@ void collect_boxes_blocky(
 					AABB world_box = aabb;
 					world_box.position += pos - origin;
 					potential_boxes.push_back(world_box);
+					if (box_voxels != nullptr) {
+						box_voxels->push_back(pos);
+					}
 				}
 			}
 	);
 }
 
-void collect_boxes_cubes(const VoxelData &voxels, const BoxBounds3i box, const Vector3i origin, Buffers &buffers) {
+bool collect_boxes_cubes(
+		const VoxelData &voxels,
+		const BoxBounds3i box,
+		const Vector3i origin,
+		const bool with_box_voxels,
+		Buffers &buffers
+) {
 	StdVector<AABB> &potential_boxes = buffers.potential_boxes;
+	StdVector<Vector3i> *box_voxels = with_box_voxels ? &buffers.potential_box_voxels : nullptr;
 
-	for_each_voxel(
+	return for_each_voxel(
 			voxels,
 			// Voxels outside of the bounds have the value 0, which is air
 			clip_to_bounds(box, voxels),
 			VoxelBuffer::CHANNEL_COLOR,
 			buffers.voxels,
 			nullptr,
-			[&potential_boxes, origin](const Vector3i pos, const uint32_t color_data) {
+			[&potential_boxes, box_voxels, origin](const Vector3i pos, const uint32_t color_data) {
 				if (color_data != 0) {
 					potential_boxes.push_back(AABB(pos - origin, Vector3(1, 1, 1)));
+					if (box_voxels != nullptr) {
+						box_voxels->push_back(pos);
+					}
 				}
 			}
 	);
@@ -713,13 +844,15 @@ inline int ceil_to_int32(const double x) {
 	return i < x && i != std::numeric_limits<int>::max() ? i + 1 : i;
 }
 
-// `query_box` and the resulting boxes are relative to `origin`
-void collect_boxes(
+// `query_box` and the resulting boxes are relative to `origin`. Voxels of the boxes are not.
+// Returns true if all voxels of the area are loaded, and false if they are not, or if they can't be searched.
+bool collect_boxes(
 		const VoxelData &voxels,
 		const VoxelMesher &mesher,
 		const AABB query_box,
 		const Vector3i origin,
 		const uint32_t collision_nask,
+		const bool with_box_voxels,
 		Buffers &buffers
 ) {
 	ZN_PROFILE_SCOPE();
@@ -731,7 +864,7 @@ void collect_boxes(
 	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
 		if (!math::fits_in_int32(minf[axis]) || !math::fits_in_int32(maxf[axis])) {
 			// Too far away or infinite. Searching every voxel up to the limits of integers would take forever.
-			return;
+			return false;
 		}
 		box.min_pos[axis] = floor_to_int32(minf[axis]);
 		box.max_pos[axis] = ceil_to_int32(maxf[axis]);
@@ -739,15 +872,14 @@ void collect_boxes(
 
 	const VoxelMesherBlocky *mesher_blocky = Object::cast_to<VoxelMesherBlocky>(&mesher);
 	if (mesher_blocky != nullptr) {
-		collect_boxes_blocky(voxels, *mesher_blocky, box, origin, collision_nask, buffers);
-		return;
+		return collect_boxes_blocky(voxels, *mesher_blocky, box, origin, collision_nask, with_box_voxels, buffers);
 	}
 
 	const VoxelMesherCubes *mesher_cubes = Object::cast_to<VoxelMesherCubes>(&mesher);
 	if (mesher_cubes != nullptr) {
-		collect_boxes_cubes(voxels, box, origin, buffers);
-		return;
+		return collect_boxes_cubes(voxels, box, origin, with_box_voxels, buffers);
 	}
+	return false;
 }
 
 // Transforms a position to the space of the terrain, and splits it into a voxel and a position relative to it.
@@ -774,6 +906,17 @@ Vector3 to_local_relative(
 	return relative;
 }
 
+// Opposite of `to_local_relative`
+Vector3 to_world_position(const Vector3 relative, const Vector3i origin, const Transform3D &to_world) {
+	const Vector3d local = to_vector3d(origin) + to_vector3d(relative);
+	Vector3 pos_world;
+	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+		pos_world[axis] =
+				static_cast<double>(to_world.origin[axis]) + math::dot(to_vector3d(to_world.basis.rows[axis]), local);
+	}
+	return pos_world;
+}
+
 } // namespace
 
 Vector3 VoxelBoxMover::get_motion(
@@ -784,6 +927,35 @@ Vector3 VoxelBoxMover::get_motion(
 		const Transform3D &terrain_transform,
 		const VoxelMesher &mesher
 ) {
+	const BoxMoveInfo info =
+			calculate_move(pos_world, motion_world, aabb_world, terrain_data, terrain_transform, mesher, false);
+	_has_stepped_up = info.stepped_up;
+	return info.motion;
+}
+
+BoxMoveInfo VoxelBoxMover::move_box(
+		const Vector3 pos_world,
+		const Vector3 motion_world,
+		const AABB aabb_world,
+		const VoxelData &terrain_data,
+		const Transform3D &terrain_transform,
+		const VoxelMesher &mesher
+) {
+	const BoxMoveInfo info =
+			calculate_move(pos_world, motion_world, aabb_world, terrain_data, terrain_transform, mesher, true);
+	_has_stepped_up = info.stepped_up;
+	return info;
+}
+
+BoxMoveInfo VoxelBoxMover::calculate_move(
+		const Vector3 pos_world,
+		const Vector3 motion_world,
+		const AABB aabb_world,
+		const VoxelData &terrain_data,
+		const Transform3D &terrain_transform,
+		const VoxelMesher &mesher,
+		const bool with_details
+) const {
 	ZN_PROFILE_SCOPE();
 
 	// Transform to local in case the volume is transformed
@@ -813,6 +985,10 @@ Vector3 VoxelBoxMover::get_motion(
 		expanded_box.size.y += max_step_height;
 	} else {
 		expanded_box = grow(expanded_box, margin * 2);
+		// The box can end up to a margin lower than its motion says, to go away from something above. What is two
+		// margins below it there can be ground. Sliding ignores what is so far away.
+		expanded_box.position.y -= margin.y * 2;
+		expanded_box.size.y += margin.y * 2;
 	}
 
 	ScopedBuffers scoped_buffers;
@@ -821,12 +997,15 @@ Vector3 VoxelBoxMover::get_motion(
 
 	// Collect potential collisions with the terrain (broad phase)
 	// TODO If motion is really big, we may want something more optimal or reject it
-	collect_boxes(terrain_data, mesher, expanded_box, origin, _collision_mask, buffers);
+	BoxMoveInfo info;
+	info.area_loaded =
+			collect_boxes(terrain_data, mesher, expanded_box, origin, _collision_mask, with_details, buffers);
 
 	const SlideResult slided = slide(box, input_motion, to_span(potential_boxes), margin, buffers.colliding_boxes);
 	Vector3 final_motion = slided.motion;
+	real_t climbed_height = 0;
 
-	_has_stepped_up = can_climb &&
+	info.stepped_up = can_climb &&
 			try_climb_step(box,
 						   input_motion,
 						   slided,
@@ -835,19 +1014,41 @@ Vector3 VoxelBoxMover::get_motion(
 						   max_step_height,
 						   _falling_step_climbing_enabled,
 						   buffers.colliding_boxes,
-						   final_motion);
+						   final_motion,
+						   climbed_height);
 
 	// Switch back to world
-	const Vector3 world_slided_motion = to_world.basis.xform(final_motion);
+	info.motion = to_world.basis.xform(final_motion);
 
-	return world_slided_motion;
+	if (!with_details) {
+		return info;
+	}
+
+	info.climbed_height = climbed_height * to_world.basis.get_column(Vector3::AXIS_Y).length();
+	info.blocked_sides = get_blocked_sides(input_motion, final_motion);
+
+	Ground ground;
+	if (!is_rising(input_motion, final_motion, margin) &&
+		find_ground(
+				AABB(box.position + final_motion, box.size),
+				to_span(potential_boxes),
+				to_span(buffers.potential_box_voxels),
+				margin,
+				ground
+		)) {
+		info.on_ground = true;
+		info.ground_voxel = buffers.potential_box_voxels[ground.box_index];
+		info.ground_position = to_world_position(ground.position, origin, to_world);
+	}
+	return info;
 }
 
 #ifdef VOXEL_TESTS
 
 size_t VoxelBoxMover::testing_get_buffers_capacity() {
 	const Buffers &buffers = get_tls_buffers();
-	return buffers.voxels.capacity() + buffers.potential_boxes.capacity() + buffers.colliding_boxes.capacity();
+	return buffers.voxels.capacity() + buffers.potential_boxes.capacity() + buffers.potential_box_voxels.capacity() +
+			buffers.colliding_boxes.capacity();
 }
 
 #endif
@@ -900,7 +1101,7 @@ bool VoxelBoxMover::intersects(
 	StdVector<AABB> &potential_boxes = buffers.potential_boxes;
 
 	// Collect potential collisions with the terrain (broad phase)
-	collect_boxes(terrain_data, mesher, aabb, Vector3i(), _collision_mask, buffers);
+	collect_boxes(terrain_data, mesher, aabb, Vector3i(), _collision_mask, false, buffers);
 
 	return zylann::voxel::intersects(to_span(potential_boxes), aabb);
 }
@@ -921,6 +1122,40 @@ Vector3 VoxelBoxMover::_b_get_motion(Vector3 pos, Vector3 motion, AABB aabb, Obj
 	return get_motion(pos, motion, aabb, terrain->get_storage(), terrain->get_global_transform(), **mesher);
 }
 
+#if defined(ZN_GODOT)
+Vector3 VoxelBoxMover::_b_move_box(
+		Vector3 pos,
+		Vector3 motion,
+		AABB aabb,
+		Node *terrain_node,
+		Ref<VoxelBoxMoveResult> result
+) {
+#elif defined(ZN_GODOT_EXTENSION)
+Vector3 VoxelBoxMover::_b_move_box(
+		Vector3 pos,
+		Vector3 motion,
+		AABB aabb,
+		Object *terrain_node,
+		Ref<VoxelBoxMoveResult> result
+) {
+#endif
+	// If the box can't be moved, nothing of the last call must be left
+	_has_stepped_up = false;
+	ERR_FAIL_COND_V(result.is_null(), Vector3());
+	result->info = BoxMoveInfo();
+
+	ERR_FAIL_COND_V(terrain_node == nullptr, Vector3());
+	VoxelNode *terrain = Object::cast_to<VoxelNode>(terrain_node);
+	ERR_FAIL_COND_V(terrain == nullptr, Vector3());
+
+	// The mesher is required to know how collisions should be processed
+	Ref<VoxelMesher> mesher = terrain->get_mesher();
+	ERR_FAIL_COND_V(mesher.is_null(), Vector3());
+
+	result->info = move_box(pos, motion, aabb, terrain->get_storage(), terrain->get_global_transform(), **mesher);
+	return result->info.motion;
+}
+
 bool VoxelBoxMover::_b_intersects(AABB p_aabb, Object *p_terrain_node) const {
 	ERR_FAIL_COND_V(p_terrain_node == nullptr, false);
 	VoxelNode *terrain = Object::cast_to<VoxelNode>(p_terrain_node);
@@ -935,6 +1170,9 @@ bool VoxelBoxMover::_b_intersects(AABB p_aabb, Object *p_terrain_node) const {
 
 void VoxelBoxMover::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_motion", "pos", "motion", "aabb", "terrain"), &VoxelBoxMover::_b_get_motion);
+	ClassDB::bind_method(
+			D_METHOD("move_box", "pos", "motion", "aabb", "terrain", "result"), &VoxelBoxMover::_b_move_box
+	);
 	ClassDB::bind_method(D_METHOD("intersects", "aabb", "terrain"), &VoxelBoxMover::_b_intersects);
 
 	ClassDB::bind_method(D_METHOD("set_collision_mask", "mask"), &VoxelBoxMover::set_collision_mask);

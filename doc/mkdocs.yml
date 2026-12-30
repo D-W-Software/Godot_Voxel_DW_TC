@@ -53,6 +53,7 @@ nav:
     - api/VoxelBlockyModelMesh.md
     - api/VoxelBlockyType.md
     - api/VoxelBlockyTypeLibrary.md
+    - api/VoxelBoxMoveResult.md
     - api/VoxelBoxMover.md
     - api/VoxelBuffer.md
     - api/VoxelColorPalette.md
