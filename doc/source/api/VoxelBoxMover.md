@@ -4,7 +4,11 @@ Inherits: [RefCounted](https://docs.godotengine.org/en/stable/classes/class_refc
 
 ## Description: 
 
-Utility class allowing to reproduce simple move-and-slide logic using only voxel AABBs, similar to Minecraft physics. This class may only be used with blocky voxels.
+Utility class allowing to reproduce simple move-and-slide logic using only voxel AABBs, similar to Minecraft physics. This class may only be used with terrains having a [VoxelMesherBlocky](VoxelMesherBlocky.md) or a [VoxelMesherCubes](VoxelMesherCubes.md). With [VoxelMesherBlocky](VoxelMesherBlocky.md), boxes are those of [VoxelBlockyModel.collision_aabbs](VoxelBlockyModel.md#i_collision_aabbs). With [VoxelMesherCubes](VoxelMesherCubes.md), every voxel with a color other than 0 is a cube.
+
+Voxels that are not loaded, or outside of the bounds of the terrain, have the value 0. This is usually air, so boxes go through them. If the voxels are loaded in a lower level of detail, that is used instead. To prevent characters from falling through ground that is still loading, check if the area is loaded first, for example with [VoxelTool.is_area_editable](VoxelTool.md#i_is_area_editable).
+
+Only voxels touched by the moving box are searched. If the collision boxes of a model reach out of their voxel, the part outside of it can be missed.
 
 Store an instance of it within a member variable of your script, and use it within [Node._process](https://docs.godotengine.org/en/stable/classes/class_node.html#class-node-method-process) or [Node._physics_process](https://docs.godotengine.org/en/stable/classes/class_node.html#class-node-method-physics-process) (it works wherever you like).
 
@@ -78,4 +82,4 @@ Sets the maximum height that can be climbed like "stairs".
 
 When enabled, [get_motion](VoxelBoxMover.md#i_get_motion) will attempt to climb up small steps. This allows to implement Minecraft-like stairs.
 
-_Generated on Aug 20, 2026_
+_Generated on Dec 30, 2026_
