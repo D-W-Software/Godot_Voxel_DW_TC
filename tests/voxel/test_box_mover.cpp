@@ -1775,12 +1775,17 @@ void test_box_mover_far_from_origin() {
 			StepWalker walker(data, **mesher);
 			const double half_width = 0.25 + 0.2 * rng.randf();
 			walker.aabb = make_centered_aabb(Vector3(half_width * 2.0, 1.8, half_width * 2.0));
-			walker.pos = round_to_32_bits(Vector3(wall_x - 0.7 - 0.2 * rng.randf(), 0.9 + MARGIN, 0.2));
+			if (i % 2 == 0) {
+				// In a moved terrain, voxels are not at positions that can be represented
+				walker.to_world.origin.x = rng.randf();
+			}
+			const double wall_position = wall_x + static_cast<double>(walker.to_world.origin.x);
+			walker.pos = round_to_32_bits(Vector3(wall_position - 0.7 - 0.2 * rng.randf(), 0.9 + MARGIN, 0.2));
 			for (unsigned int j = 0; j < 8; ++j) {
 				walker.walk(Vector3(5, 0, 0), 1.0 / 60.0);
 				ZN_TEST_ASSERT(walker.get_depth_inside() == 0.0);
 			}
-			ZN_TEST_ASSERT(Math::abs(walker.pos.x + half_width - wall_x) < MARGIN + 0.0000002 * wall_x);
+			ZN_TEST_ASSERT(Math::abs(walker.pos.x + half_width - wall_position) < MARGIN + 0.0000002 * wall_x);
 		}
 	}
 }
