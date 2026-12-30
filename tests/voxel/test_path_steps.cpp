@@ -481,7 +481,8 @@ public:
 			height(static_cast<int>(std::lround(p_agent.height * UNIT))),
 			max_step_up(static_cast<int>(std::lround(p_agent.max_step_up * UNIT))),
 			max_drop(static_cast<int>(std::lround(p_agent.max_drop * UNIT))),
-			columns(static_cast<int>(std::ceil(p_agent.width))) {}
+			// Of the rounded width, or a tiny bit more than a whole number would need one more
+			columns((width + UNIT - 1) / UNIT) {}
 
 	bool is_refused(const int id) const {
 		return id != TestWorld::MISSING &&
@@ -737,6 +738,16 @@ public:
 					}
 					if (!is_carried_later) {
 						return false;
+					}
+					// Closed voxels would not stop it
+					for (unsigned int j = 0; j < way_boxes.size(); ++j) {
+						const Box &box = way_boxes[j];
+						const bool is_touched_later =
+								contacts[j] == 0 && get_contact(get_body_at(check_time + 2 * SLIDE), box) != 0;
+						if (box.solid && !box.carries && box.max[1] > ground && box.min[1] < feet + height &&
+							(is_touched_later || is_solid(j))) {
+							return false;
+						}
 					}
 				}
 			}
@@ -1522,6 +1533,28 @@ void test_path_steps_examples() {
 	ZN_TEST_ASSERT(!e.has_step(origin, 1, 1));
 	e.set(Vector3i(1, 0, 0), AIR);
 	ZN_TEST_ASSERT(e.has_step(origin, 1, 1));
+
+	// The same with slabs, and an agent that is only a bit wider than one voxel, so it leaves them early
+	e.reset();
+	e.agent.width = 1.05f;
+	e.agent.max_step_up = 1;
+	e.set(Vector3i(2, 0, 0), BOTTOM_HALF);
+	e.set(Vector3i(2, 0, 2), CUBE);
+	ZN_TEST_ASSERT(e.has_step(origin, 1, 1));
+	e.set(Vector3i(1, -1, 0), AIR);
+	e.set(Vector3i(0, -1, 1), AIR);
+	e.set(Vector3i(1, -1, 1), AIR);
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 1));
+
+	// It could also slide into a closed voxel, which is only as high as what it climbs in the end
+	e.reset();
+	e.agent.width = 2;
+	e.agent.max_step_up = 1;
+	e.set(Vector3i(2, 0, 2), CUBE);
+	e.set(Vector3i(2, 0, 1), CLOSED);
+	ZN_TEST_ASSERT(e.has_step(origin, 1, 1));
+	e.set(Vector3i(2, 0, 0), BOTTOM_HALF);
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 1));
 }
 
 void test_path_steps_hold() {
