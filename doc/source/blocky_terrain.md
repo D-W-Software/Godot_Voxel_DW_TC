@@ -343,19 +343,60 @@ The `VoxelBoxMover` class provides a Minecraft-like collision system, which can 
 The code below shows how to use it, but see the [blocky demo](https://github.com/Zylann/voxelgame/tree/master/project/blocky_terrain) for the full code.
 
 ```gdscript
-var box_mover = VoxelBoxMover.new()
-var character_box  = AABB(Vector3(-0.4, -0.9, -0.4), Vector3(0.8, 1.8, 0.8))
-var terrain = get_node("VoxelTerrain")
+extends Node3D
 
-func _physics_process(delta):
-	# ... Input commands that set velocity go here ...
+const SPEED := 5.0
+const JUMP_SPEED := 8.0
+const GRAVITY := 20.0
+# Relative to the position of the character
+const CHARACTER_BOX := AABB(Vector3(-0.4, -0.9, -0.4), Vector3(0.8, 1.8, 0.8))
 
-    # Apply terrain collision
-	var motion : Vector3 = velocity * delta
-	motion = box_mover.get_motion(get_translation(), motion, character_box, terrain)
-	global_translate(motion)
-	velocity = motion / delta
+@export var terrain: VoxelTerrain
+
+var velocity := Vector3.ZERO
+var on_floor := false
+var box_mover := VoxelBoxMover.new()
+
+
+func _ready() -> void:
+	# Walk up steps, such as half blocks
+	box_mover.set_step_climbing_enabled(true)
+	box_mover.set_max_step_height(0.5)
+
+
+func _physics_process(delta: float) -> void:
+	# Voxels that are not loaded don't stop the character, so wait for them
+	var area := AABB(global_position + CHARACTER_BOX.position, CHARACTER_BOX.size).grow(1.0)
+	if not terrain.get_voxel_tool().is_area_editable(area):
+		return
+
+	var input := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+	velocity.x = input.x * SPEED
+	velocity.z = input.y * SPEED
+	velocity.y -= GRAVITY * delta
+	if on_floor and Input.is_action_pressed("ui_accept"):
+		velocity.y = JUMP_SPEED
+
+	# Apply terrain collision
+	var motion := velocity * delta
+	var allowed_motion := box_mover.get_motion(global_position, motion, CHARACTER_BOX, terrain)
+	global_position += allowed_motion
+
+	# Stop falling on the floor, and stop rising at the ceiling
+	on_floor = motion.y < 0.0 and allowed_motion.y > motion.y
+	if on_floor or allowed_motion.y < motion.y:
+		velocity.y = 0.0
 ```
+
+The example expects a terrain without rotation, scale or offset.
+
+Things to know about climbing steps:
+
+- Always include gravity in the motion, also on the floor. Characters only climb when they walk: either the motion has no vertical part, or it goes down and there is floor right below. Without gravity, they would also climb in the air.
+- Don't calculate the vertical velocity from the result. Climbing a step moves the character up at once, which would become a jump. `has_stepped_up()` tells if the last call climbed.
+- There is one climb per call. If the character moves further than the depth of a step in one call, it stops at the next step. Split such motions into several calls.
+- The maximum height is in voxels, so it scales with the terrain.
+- `set_falling_step_climbing_enabled(true)` lets falling characters step onto an edge they would just miss. They never get higher than where they were before the call.
 
 This technique mainly works if you use `VoxelMesherBlocky`, because it gets information about which block is collidable from the `VoxelBlockyLibrary` used with it. It might have some limited support in other meshers though.
 

@@ -351,6 +351,12 @@ jobs:
           # Fork addition: failed saves are reported, and instances that are not saved are kept (see FORK.md).
           bash .github/scripts/run_scene_test.sh failed_saves 300 "Failed saves test passed"
 
+      - name: Check the example of the box mover
+        shell: bash
+        run: |
+          # Fork addition: the code of doc/source/blocky_terrain.md that moves a character works (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --no-errors box_mover_example 300 "Box mover example test passed"
+
       - name: Check the example shaders for blocks
         shell: bash
         run: |
