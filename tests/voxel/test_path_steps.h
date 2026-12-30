@@ -6,6 +6,14 @@ namespace zylann::voxel::tests {
 void test_path_voxel_reader();
 void test_path_voxel_reader_generator_edits();
 void test_path_voxel_reader_keeps_buffers();
+void test_path_steps_examples();
+void test_path_steps_hold();
+void test_path_steps_costs();
+void test_path_steps_narrow_gaps();
+void test_path_steps_far_away();
+void test_path_steps_keeps_buffers();
+void test_path_steps_box();
+void test_path_steps_invalid_agents();
 void test_path_steps_random_worlds();
 
 } // namespace zylann::voxel::tests

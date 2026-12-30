@@ -23,7 +23,8 @@
 // Walking: the body moves straight to the target. Its path is split where it begins or ends to touch a box, or to be
 // carried by it. In each part, it is checked for both extremes:
 // - It has fallen down onto the highest box that carries it. From there, it must be able to climb everything that is in
-//   the way, by at most S. A box it has left no longer counts. Closed voxels can't be climbed.
+//   the way, by at most S. A box it has left no longer counts. Closed voxels can't be climbed, and boxes that begin
+//   above its head must be above it after climbing, too.
 // - It has not fallen yet. If something is in the way there, it can only wait until it has fallen. This is allowed for
 //   heights it could climb, but lower drops need free space sideways at the upper height, and then straight down.
 // `VoxelBoxMover` may do either of both, or something between, depending on speed and gravity.
@@ -41,6 +42,8 @@ constexpr int32_t VOXEL_SIZE = PathVoxels::VOXEL_SIZE;
 
 // A bit more than 0.01 voxels, so that rounding of the agent and of boxes to whole units doesn't matter
 constexpr int32_t MIN_GROUND_OVERLAP = 42;
+// The head has to be in the way of a box by that much to climb it. Same for a box that is 0.02 lower than the agent.
+constexpr int32_t MIN_CLIMB_OVERLAP = 2 * MIN_GROUND_OVERLAP;
 
 // Costs in `VoxelInfo` are in millionths
 constexpr uint64_t INFO_COST_ONE = static_cast<uint64_t>(PathVoxels::COST_ONE) * PathVoxels::COST_ONE;
@@ -560,7 +563,7 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 			is_climbing = false;
 			for (const Obstacle &obstacle : _obstacles) {
 				if ((obstacle.flags & FLAG_GROUND) != 0 && obstacle.top > height &&
-					obstacle.bottom < height + _height && is_in_the_way(obstacle)) {
+					obstacle.bottom < ground + _height - MIN_CLIMB_OVERLAP && is_in_the_way(obstacle)) {
 					if (obstacle.top > ground + _max_step_up || obstacle.top > start + _max_rise) {
 						return false;
 					}
@@ -575,8 +578,7 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 		}
 
 		for (const Obstacle &obstacle : _obstacles) {
-			if ((obstacle.flags & FLAG_GROUND) == 0 && obstacle.top > height && obstacle.bottom < height + _height &&
-				is_in_the_way(obstacle)) {
+			if (obstacle.top > height && obstacle.bottom < height + _height && is_in_the_way(obstacle)) {
 				return false;
 			}
 		}
@@ -688,7 +690,7 @@ bool PathSteps::walk_quickly(const int32_t start, const Direction direction, Wal
 					if (info.top == 0 || top <= height) {
 						continue;
 					}
-					if (top > start + _max_step_up) {
+					if (top > start + _max_step_up || layer * VOXEL_SIZE >= start + _height - MIN_CLIMB_OVERLAP) {
 						return false;
 					}
 					if ((info.flags & FLAG_GROUND) == 0) {

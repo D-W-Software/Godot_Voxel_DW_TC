@@ -534,6 +534,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_path_voxel_reader);
 	VOXEL_TEST(test_path_voxel_reader_generator_edits);
 	VOXEL_TEST(test_path_voxel_reader_keeps_buffers);
+	VOXEL_TEST(test_path_steps_examples);
+	VOXEL_TEST(test_path_steps_hold);
+	VOXEL_TEST(test_path_steps_costs);
+	VOXEL_TEST(test_path_steps_narrow_gaps);
+	VOXEL_TEST(test_path_steps_far_away);
+	VOXEL_TEST(test_path_steps_keeps_buffers);
+	VOXEL_TEST(test_path_steps_box);
+	VOXEL_TEST(test_path_steps_invalid_agents);
 	VOXEL_TEST(test_path_steps_random_worlds);
 	VOXEL_TEST(test_path_table_auto_kind);
 	VOXEL_TEST(test_path_table_chosen_kinds);

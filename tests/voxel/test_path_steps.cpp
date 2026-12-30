@@ -9,6 +9,7 @@
 #include "../../terrain/pathfinding/path_voxel_reader.h"
 #include "../../terrain/pathfinding/path_voxels_cache.h"
 #include "../../terrain/pathfinding/voxel_path_table.h"
+#include "../../util/containers/std_unordered_set.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/core/random_pcg.h"
 #include "../../util/io/log.h"
@@ -374,7 +375,7 @@ struct TestLibrary {
 	}
 };
 
-// Voxels around the origin. Everything in loaded blocks that is not set is air.
+// Voxels around the origin, or around `offset` in the terrain. Everything in loaded blocks that is not set is air.
 struct TestWorld {
 	static constexpr int MISSING = -1;
 
@@ -382,10 +383,13 @@ struct TestWorld {
 	VoxelData data;
 	// What is searched
 	const Box3i box = Box3i(Vector3i(-7, -5, -7), Vector3i(14, 10, 14));
+	// Multiple of the size of blocks
+	const Vector3i offset;
 	StdVector<int> ids;
 
-	TestWorld(const TestLibrary &p_library) : library(p_library) {
-		data.set_bounds(Box3i(-32, -32, -32, 64, 64, 64));
+	TestWorld(const TestLibrary &p_library, const Vector3i p_offset = Vector3i()) :
+			library(p_library), offset(p_offset) {
+		data.set_bounds(Box3i(offset - Vector3iUtil::create(32), Vector3iUtil::create(64)));
 		data.set_streaming_enabled(true);
 		ids.resize(Vector3iUtil::get_volume_u64(box.size), AIR);
 	}
@@ -397,11 +401,11 @@ struct TestWorld {
 	// Creates the blocks, except one that stays missing
 	void load(const Vector3i missing_block, const VoxelBuffer::Depth depth) {
 		data.get_bounds().downscaled(BLOCK_SIZE).for_each_cell([&](const Vector3i bpos) {
-			if (bpos == missing_block) {
+			if (bpos - data.voxel_to_block(offset) == missing_block) {
 				return;
 			}
 			std::shared_ptr<VoxelBuffer> voxels = make_block(depth, VoxelBuffer::CHANNEL_TYPE);
-			const Vector3i origin = bpos * BLOCK_SIZE;
+			const Vector3i origin = bpos * BLOCK_SIZE - offset;
 			Box3i(origin, Vector3iUtil::create(BLOCK_SIZE)).clipped(box).for_each_cell([&](const Vector3i pos) {
 				voxels->set_voxel(
 						ids[Vector3iUtil::get_zxy_index(pos - box.position, box.size)],
@@ -412,7 +416,7 @@ struct TestWorld {
 			ZN_TEST_ASSERT(data.try_set_block(bpos, VoxelDataBlock(voxels, 0)));
 		});
 		box.for_each_cell([&](const Vector3i pos) {
-			if (data.voxel_to_block(pos) == missing_block || !data.get_bounds().contains(pos)) {
+			if (data.voxel_to_block(pos) == missing_block || !data.get_bounds().contains(pos + offset)) {
 				set_id(pos, MISSING);
 			}
 		});
@@ -422,7 +426,9 @@ struct TestWorld {
 		if (box.contains(pos)) {
 			return ids[Vector3iUtil::get_zxy_index(pos - box.position, box.size)];
 		}
-		return data.get_bounds().contains(pos) && data.has_block(data.voxel_to_block(pos), 0) ? AIR : MISSING;
+		return data.get_bounds().contains(pos + offset) && data.has_block(data.voxel_to_block(pos + offset), 0)
+				? AIR
+				: MISSING;
 	}
 };
 
@@ -683,7 +689,7 @@ public:
 			feet = ground;
 			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
 				if (is_solid(i) && way_boxes[i].carries && way_boxes[i].max[1] > feet &&
-					way_boxes[i].min[1] < feet + height) {
+					way_boxes[i].min[1] < ground + height - 2 * GROUND_OVERLAP) {
 					if (way_boxes[i].max[1] > ground + max_step_up ||
 						way_boxes[i].max[1] > start + math::max(max_step_up, UNIT)) {
 						return false;
@@ -693,7 +699,8 @@ public:
 					i = -1;
 				}
 			}
-			// Closed voxels can't be climbed. On a diagonal, being stopped after a fall leads away from it.
+			// Closed voxels can't be climbed, and what is above the head can't either. On a diagonal, being stopped
+			// after a fall leads away from it.
 			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
 				if (is_solid(i) && way_boxes[i].max[1] > feet && way_boxes[i].min[1] < feet + height) {
 					return false;
@@ -945,11 +952,12 @@ public:
 							fits_on_way(cell, direction, upper, upper + height);
 					const int64_t lower = math::min(start, feet);
 					for (const Box &box : boxes) {
-						// Nothing that can't be touched may be at the corners, up to the feet
+						// Nothing that can't be touched may be at the corners, up to the feet. No deep liquid either.
 						for (const Vector3i corner :
 							 { cell, column, cell + Vector3i(direction.x, 0, 0), cell + Vector3i(0, 0, direction.z) }) {
 							is_valid = is_valid &&
-									(get_contact(get_body(corner), box) == 0 || !(box.untouchable || box.refused) ||
+									(get_contact(get_body(corner), box) == 0 ||
+									 !(box.untouchable || box.refused || box.liquid) ||
 									 may_touch(box, lower, upper + 1));
 						}
 					}
@@ -1045,6 +1053,8 @@ public:
 		mover.instantiate();
 		mover->set_step_climbing_enabled(true);
 		mover->set_max_step_height(reference.agent.max_step_up);
+		floating_mover.instantiate();
+		floating_mover->set_step_climbing_enabled(false);
 		const float width = reference.agent.width - 0.02f;
 		box = AABB(Vector3(-width / 2, 0, -width / 2), Vector3(width, reference.agent.height - 0.02f, width));
 	}
@@ -1119,10 +1129,64 @@ public:
 		return position.distance_to(target) <= MAX_DISTANCE ? nullptr : "does not arrive";
 	}
 
+	// Climbs or swims: first up and then sideways, or first sideways and then down. Nothing may be in the way.
+	const char *climb(const Vector3 start, const Vector3 target, Vector3 &out_position) {
+		const real_t upper = math::max(start.y, target.y);
+		FixedArray<Vector3, 4> points;
+		points[0] = Vector3(start.x, upper, start.z);
+		points[1] = Vector3(target.x, upper, target.z);
+		// Diagonals are free in all of the area, so it doesn't matter how it is crossed
+		switch (rng.rand(3)) {
+			case 0:
+				points[1].x = start.x;
+				break;
+			case 1:
+				points[1].z = start.z;
+				break;
+			default:
+				break;
+		}
+		points[2] = Vector3(target.x, upper, target.z);
+		points[3] = target;
+
+		static constexpr real_t MAX_MOTION = 0.1;
+		const Vector3 above_ground(0, 0.001, 0);
+		Vector3 position = start + above_ground;
+		for (const Vector3 point : points) {
+			while (true) {
+				const Vector3 to_point = point + above_ground - position;
+				const real_t distance = to_point.length();
+				if (distance < 0.0001) {
+					break;
+				}
+				const Vector3 motion = to_point * (math::min(MAX_MOTION, distance) / distance);
+				const BoxMoveInfo info = floating_mover->move_box(
+						position, motion, box, world.data, Transform3D(), **world.library.mesher
+				);
+				++move_count;
+				position += info.motion;
+				out_position = position;
+				if (touches_wrong_voxel(position)) {
+					return "touches a wrong voxel";
+				}
+				if (floating_mover->intersects(
+							AABB(box.position + position, box.size), world.data, Transform3D(), **world.library.mesher
+					)) {
+					return "is in a box";
+				}
+				if (info.motion.distance_to(motion) > 0.005) {
+					return "is blocked";
+				}
+			}
+		}
+		return position.distance_to(target) <= 0.05 ? nullptr : "does not arrive";
+	}
+
 	const TestWorld &world;
 	const Reference &reference;
 	RandomPCG rng;
 	Ref<VoxelBoxMover> mover;
+	Ref<VoxelBoxMover> floating_mover;
 	AABB box;
 	unsigned int move_count = 0;
 };
@@ -1170,7 +1234,589 @@ void fill_world(TestWorld &world, RandomPCG &rng, const WorldStyle style) {
 	}
 }
 
+// Floor of cubes. The feet of agents on it are at height 0.
+void fill_floor(TestWorld &world) {
+	world.box.for_each_cell([&world](const Vector3i pos) { //
+		world.set_id(pos, pos.y == -1 ? CUBE : AIR);
+	});
+}
+
+// Steps in a small world, with values that were calculated by hand
+struct StepExample {
+	const TestLibrary library;
+	TestWorld world;
+	PathAgent agent;
+	PathVoxelReader reader;
+	PathSteps steps;
+
+	StepExample() : world(library) {
+		fill_floor(world);
+		world.load(Vector3i(100, 0, 0), VoxelBuffer::DEPTH_8_BIT);
+	}
+
+	void reset() {
+		world.box.for_each_cell([this](const Vector3i pos) { set(pos, pos.y == -1 ? CUBE : AIR); });
+		agent = PathAgent();
+	}
+
+	void set(const Vector3i pos, const int id) {
+		if (world.get_id(pos) != id) {
+			world.set_id(pos, id);
+			ZN_TEST_ASSERT(world.data.try_set_voxel(id, pos, VoxelBuffer::CHANNEL_TYPE));
+		}
+	}
+
+	void start() {
+		reader.start(world.data, library.path_voxels);
+		steps.start(agent, library.path_voxels, reader);
+	}
+
+	PathCell get_cell(const Vector3i pos) {
+		start();
+		return steps.get_cell(pos);
+	}
+
+	// Gets the step that ends in a column. Holds are 0 if there is none. There must not be more than one.
+	PathStep get_step(const Vector3i from, const int x, const int z) {
+		const PathCell cell = get_cell(from);
+		ZN_TEST_ASSERT(cell.holds != 0);
+		FixedArray<PathStep, PathSteps::MAX_STEPS> results;
+		const unsigned int count = steps.get_steps(cell, results);
+		PathStep found;
+		for (unsigned int i = 0; i < count; ++i) {
+			if (results[i].cell.position.x == x && results[i].cell.position.z == z) {
+				ZN_TEST_ASSERT(found.cell.holds == 0);
+				found = results[i];
+			}
+		}
+		return found;
+	}
+
+	bool has_step(const Vector3i from, const int x, const int z) {
+		return get_step(from, x, z).cell.holds != 0;
+	}
+};
+
+bool is_step(
+		const PathStep &step,
+		const Vector3i position,
+		const float height,
+		const PathStep::Action action,
+		const uint32_t cost
+) {
+	const bool equal = step.cell.holds != 0 && step.cell.position == position &&
+			step.cell.height == static_cast<int>(height * UNIT) && step.action == action && step.cost == cost;
+	if (!equal) {
+		print_line(
+				format("Step to {} h {} holds {} action {} cost {}",
+					   step.cell.position,
+					   step.cell.height,
+					   step.cell.holds,
+					   static_cast<int>(step.action),
+					   step.cost)
+		);
+	}
+	return equal;
+}
+
 } // namespace
+
+void test_path_steps_examples() {
+	StepExample e;
+	const Vector3i origin;
+
+	// Flat ground
+	for (int z = -1; z <= 1; ++z) {
+		for (int x = -1; x <= 1; ++x) {
+			if (x != 0 || z != 0) {
+				const uint32_t cost = x != 0 && z != 0 ? 1414 : 1000;
+				ZN_TEST_ASSERT(is_step(e.get_step(origin, x, z), Vector3i(x, 0, z), 0, PathStep::ACTION_WALK, cost));
+			}
+		}
+	}
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(0, 1, 0)).holds == 0);
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(0, -1, 0)).holds == 0);
+
+	// Half a block is low enough, but not as corner of a diagonal step
+	e.set(Vector3i(1, 0, 0), BOTTOM_HALF);
+	ZN_TEST_ASSERT(is_step(e.get_step(origin, 1, 0), Vector3i(1, 0, 0), 0.5, PathStep::ACTION_STEP_UP, 1500));
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 1));
+	ZN_TEST_ASSERT(e.has_step(origin, -1, 1));
+	ZN_TEST_ASSERT(is_step(e.get_step(Vector3i(1, 0, 0), 0, 0), Vector3i(), 0, PathStep::ACTION_WALK, 1500));
+	ZN_TEST_ASSERT(is_step(e.get_step(Vector3i(1, 0, 0), 0, 1), Vector3i(0, 0, 1), 0, PathStep::ACTION_WALK, 1914));
+	e.agent.max_step_up = 0.49f;
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+
+	// A full one is too high
+	e.reset();
+	e.set(Vector3i(1, 0, 0), CUBE);
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+	e.agent.max_step_up = 1;
+	ZN_TEST_ASSERT(is_step(e.get_step(origin, 1, 0), Vector3i(1, 1, 0), 0, PathStep::ACTION_STEP_UP, 2000));
+	// No space above
+	e.set(Vector3i(1, 2, 0), TOP_HALF);
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+	e.agent.height = 1.5f;
+	ZN_TEST_ASSERT(e.has_step(origin, 1, 0));
+	// Neither above the start
+	e.set(Vector3i(0, 2, 0), CUBE);
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+
+	// Stairs can be walked from the front, not from the other sides
+	e.reset();
+	e.set(Vector3i(1, 0, 0), STAIRS_PX);
+	ZN_TEST_ASSERT(is_step(e.get_step(origin, 1, 0), Vector3i(1, 1, 0), 0, PathStep::ACTION_STEP_UP, 2000));
+	ZN_TEST_ASSERT(!e.has_step(Vector3i(1, 0, 1), 1, 0));
+	ZN_TEST_ASSERT(!e.has_step(Vector3i(1, 0, -1), 1, 0));
+	ZN_TEST_ASSERT(!e.has_step(Vector3i(2, 0, 0), 1, 0));
+	ZN_TEST_ASSERT(is_step(e.get_step(Vector3i(1, 1, 0), 2, 0), Vector3i(2, 0, 0), 0, PathStep::ACTION_DROP, 2000));
+	ZN_TEST_ASSERT(e.has_step(Vector3i(1, 1, 0), 0, 0));
+
+	// Drops
+	e.reset();
+	e.set(Vector3i(1, -1, 0), AIR);
+	e.set(Vector3i(1, -4, 0), CUBE);
+	ZN_TEST_ASSERT(is_step(e.get_step(origin, 1, 0), Vector3i(1, -3, 0), 0, PathStep::ACTION_DROP, 4000));
+	e.agent.max_drop = 2.9f;
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+	// Diagonal drops are not deeper than what it can climb
+	e.agent.max_drop = 3;
+	e.set(Vector3i(1, -1, 1), AIR);
+	e.set(Vector3i(1, -2, 1), CUBE);
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 1));
+	ZN_TEST_ASSERT(is_step(e.get_step(Vector3i(0, 0, 1), 1, 1), Vector3i(1, -1, 1), 0, PathStep::ACTION_DROP, 2000));
+
+	// Something that is only touched by less than 0.01 is in the way, but doesn't carry
+	e.reset();
+	e.set(Vector3i(1, 0, 0), WALL_Z);
+	e.agent.width = 0.76f;
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, 0, 0)).holds == 0);
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, 1, 0)).holds == 0);
+	e.agent.width = 0.8f;
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, 1, 0)).holds == PathCell::HOLD_GROUND);
+	e.agent.width = 0.74f;
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, 0, 0)).holds == PathCell::HOLD_GROUND);
+	// Small boxes in the middle
+	e.set(Vector3i(1, 0, 0), POST);
+	e.agent.max_step_up = 0.75f;
+	ZN_TEST_ASSERT(is_step(e.get_step(origin, 1, 0), Vector3i(1, 0, 0), 0.75, PathStep::ACTION_STEP_UP, 1750));
+
+	// A gap is not crossed, even if the box mover could be fast enough
+	e.reset();
+	e.agent.width = 1.4f;
+	e.world.box.for_each_cell([&e](const Vector3i pos) {
+		if (pos.y == -1 && pos.x == 1) {
+			e.set(pos, AIR);
+		}
+	});
+	// Columns -1 and 0, then 0 and 1, then 1 and 2
+	ZN_TEST_ASSERT(e.has_step(Vector3i(-1, 0, 0), 0, 0));
+	ZN_TEST_ASSERT(e.has_step(Vector3i(0, 0, 0), 1, 0));
+	e.agent.width = 0.9f;
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, 0, 0)).holds == 0);
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+
+	// Forbidden, refused and closed voxels
+	e.reset();
+	for (const int y : { -1, 0, 1 }) {
+		for (const int id : { FORBIDDEN, FORBIDDEN_CUBE, REFUSED_CUBE, REFUSED_PLANT }) {
+			e.set(Vector3i(1, y, 0), id);
+			e.agent.refused_groups = 1 << REFUSED_GROUP;
+			ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+			ZN_TEST_ASSERT(!e.has_step(origin, 1, 1));
+			ZN_TEST_ASSERT(e.has_step(origin, 0, 1));
+			e.agent.refused_groups = 0;
+			const bool is_walkable = (id == REFUSED_CUBE && y < 0) || (id == REFUSED_PLANT && y >= 0);
+			ZN_TEST_ASSERT(e.has_step(origin, 1, 0) == is_walkable);
+		}
+		e.set(Vector3i(1, y, 0), y < 0 ? CUBE : AIR);
+	}
+	e.set(Vector3i(1, 1, 0), CLOSED);
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+	e.agent.can_pass_closed = true;
+	const PathStep closed_step = e.get_step(origin, 1, 0);
+	ZN_TEST_ASSERT(is_step(closed_step, Vector3i(1, 0, 0), 0, PathStep::ACTION_WALK, 1000));
+	ZN_TEST_ASSERT(closed_step.passes_closed);
+	ZN_TEST_ASSERT(e.get_step(origin, 1, 1).passes_closed);
+	ZN_TEST_ASSERT(!e.get_step(origin, -1, 0).passes_closed);
+	// Leaving it
+	ZN_TEST_ASSERT(!e.get_step(Vector3i(1, 0, 0), 2, 0).passes_closed);
+	// It never carries, and can't be climbed
+	e.set(Vector3i(1, -1, 0), CLOSED);
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+	e.agent.can_pass_closed = false;
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+}
+
+void test_path_steps_hold() {
+	StepExample e;
+	const Vector3i origin;
+
+	// A ladder up to a platform
+	for (int y = 0; y < 3; ++y) {
+		e.set(Vector3i(1, y, 0), LADDER);
+		e.set(Vector3i(2, y, 0), CUBE);
+	}
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, 1, 0)).holds == 0);
+	e.agent.can_climb = true;
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, 0, 0)).holds == (PathCell::HOLD_GROUND | PathCell::HOLD_CLIMB));
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, 1, 0)).holds == PathCell::HOLD_CLIMB);
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, 3, 0)).holds == PathCell::HOLD_CLIMB);
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, 4, 0)).holds == 0);
+	ZN_TEST_ASSERT(is_step(e.get_step(Vector3i(1, 0, 0), 1, 0), Vector3i(1, 1, 0), 0, PathStep::ACTION_CLIMB, 2500));
+	ZN_TEST_ASSERT(is_step(e.get_step(Vector3i(1, 2, 0), 2, 0), Vector3i(2, 3, 0), 0, PathStep::ACTION_CLIMB, 2000));
+	ZN_TEST_ASSERT(!e.has_step(Vector3i(1, 1, 0), 2, 0));
+	// Back onto the ladder. It holds the agent at the same height.
+	ZN_TEST_ASSERT(is_step(e.get_step(Vector3i(2, 3, 0), 1, 0), Vector3i(1, 3, 0), 0, PathStep::ACTION_CLIMB, 2500));
+	// Up and down
+	FixedArray<PathStep, PathSteps::MAX_STEPS> results;
+	unsigned int count = e.steps.get_steps(e.get_cell(Vector3i(1, 2, 0)), results);
+	ZN_TEST_ASSERT(count >= 2);
+	ZN_TEST_ASSERT(is_step(results[count - 2], Vector3i(1, 3, 0), 0, PathStep::ACTION_CLIMB, 2500));
+	ZN_TEST_ASSERT(is_step(results[count - 1], Vector3i(1, 1, 0), 0, PathStep::ACTION_CLIMB, 2500));
+	// Nothing to climb higher
+	count = e.steps.get_steps(e.get_cell(Vector3i(1, 3, 0)), results);
+	ZN_TEST_ASSERT(count >= 1 && results[count - 1].cell.position == Vector3i(1, 2, 0));
+	ZN_TEST_ASSERT(count < 2 || results[count - 2].cell.position != Vector3i(1, 4, 0));
+
+	// Water, 3 deep, with ground around it
+	e.reset();
+	for (int y = -4; y < 0; ++y) {
+		for (int z = -2; z <= 2; ++z) {
+			for (int x = -2; x <= 3; ++x) {
+				e.set(Vector3i(x, y, z), x > 0 && x < 3 && y > -4 && z > -2 && z < 2 ? WATER : CUBE);
+			}
+		}
+	}
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+	e.agent.can_swim = true;
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, -1, 0)).holds == PathCell::HOLD_SWIM);
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, -2, 0)).holds == 0);
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, -3, 0)).holds == 0);
+	ZN_TEST_ASSERT(e.get_cell(Vector3i(1, 0, 0)).holds == 0);
+	ZN_TEST_ASSERT(is_step(e.get_step(origin, 1, 0), Vector3i(1, -1, 0), 0, PathStep::ACTION_SWIM, 3400));
+	ZN_TEST_ASSERT(is_step(e.get_step(Vector3i(1, -1, 0), 2, 0), Vector3i(2, -1, 0), 0, PathStep::ACTION_SWIM, 1700));
+	ZN_TEST_ASSERT(is_step(e.get_step(Vector3i(1, -1, 0), 0, 0), Vector3i(), 0, PathStep::ACTION_SWIM, 2000));
+	// Half a block more is too high
+	e.set(origin, BOTTOM_HALF);
+	ZN_TEST_ASSERT(!e.has_step(Vector3i(1, -1, 0), 0, 0));
+	// Water at the feet is all it can stand in
+	e.reset();
+	e.agent.can_swim = true;
+	e.set(Vector3i(1, 0, 0), WATER);
+	ZN_TEST_ASSERT(is_step(e.get_step(origin, 1, 0), Vector3i(1, 0, 0), 0, PathStep::ACTION_WALK, 1700));
+	e.set(Vector3i(1, 1, 0), WATER);
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+}
+
+void test_path_steps_costs() {
+	StepExample e;
+	const Vector3i origin;
+	const Vector3i side(1, 0, 0);
+
+	const auto get_side_cost = [&e, origin]() { return e.get_step(origin, 1, 0).cost; };
+
+	// Ground: 1.0625 x 0.5, rounded up
+	e.set(side, CARPET);
+	ZN_TEST_ASSERT(get_side_cost() == 532);
+	// Body: 0.3 counts as 1 for open voxels, but 12.345 x 0.3 is more
+	e.set(side, BUSH);
+	ZN_TEST_ASSERT(get_side_cost() == 1000);
+	e.agent.group_costs[EXPENSIVE_GROUP] = 12345;
+	ZN_TEST_ASSERT(get_side_cost() == 3704);
+	// Also at the corners of a diagonal step: 1.414 x 3.7035
+	ZN_TEST_ASSERT(e.get_step(origin, 1, 1).cost == 5237);
+	// Both at once: the cubes of the ground are in group 0, like the air
+	e.agent.group_costs[0] = 2000;
+	ZN_TEST_ASSERT(get_side_cost() == 7407);
+	e.set(side, AIR);
+	ZN_TEST_ASSERT(get_side_cost() == 4000);
+
+	// Nearby costs, one voxel away from the agent after the step
+	for (const float width : { 0.6f, 2.f }) {
+		const int far_x = width < 1 ? 3 : 4;
+		for (const Vector3i pos : { Vector3i(far_x - 1, 0, 0),
+									Vector3i(far_x - 1, -1, 1),
+									Vector3i(1, 1, width < 1 ? 1 : 2),
+									Vector3i(1, 2, -1),
+									Vector3i(1, -2, 0),
+									Vector3i(far_x, 0, 0),
+									Vector3i(1, 0, -2) }) {
+			e.reset();
+			e.agent.width = width;
+			ZN_TEST_ASSERT(get_side_cost() == 1000);
+			e.set(pos, FORBIDDEN);
+			// 1.8 high, so the head is in the voxel with y = 1. The last two are too far away.
+			const bool is_near = pos.x < far_x && pos.z > -2 && pos.y < 2 && pos.y > -2;
+			ZN_TEST_ASSERT(get_side_cost() == (is_near ? 8250 : 1000));
+		}
+	}
+
+	// Limited, but never lower than what a path search expects
+	e.reset();
+	fill(e.agent.group_costs, std::numeric_limits<uint32_t>::max());
+	ZN_TEST_ASSERT(get_side_cost() == 10000000);
+	fill(e.agent.group_costs, 0u);
+	ZN_TEST_ASSERT(get_side_cost() == 100);
+}
+
+void test_path_steps_narrow_gaps() {
+	struct Gap {
+		int width;
+		int height;
+		// Makes it half a voxel lower
+		bool has_half_block;
+		bool is_diagonal;
+		bool is_passable;
+	};
+	const TestLibrary library;
+	for (const Gap gap : { Gap{ 1, 5, false, false, false },
+						   Gap{ 1, 3, false, false, false },
+						   Gap{ 7, 2, false, false, false },
+						   Gap{ 2, 2, false, false, false },
+						   Gap{ 7, 3, true, false, false },
+						   Gap{ 2, 3, false, false, true },
+						   Gap{ 3, 4, true, false, true },
+						   Gap{ 1, 5, false, true, false },
+						   Gap{ 1, 3, false, true, false },
+						   Gap{ 7, 2, false, true, false },
+						   Gap{ 7, 3, true, true, false },
+						   Gap{ 2, 3, false, true, true } }) {
+		TestWorld world(library);
+		fill_floor(world);
+		world.box.for_each_cell([&](const Vector3i pos) {
+			const bool in_wall = gap.is_diagonal ? pos.x + pos.z == 0 || pos.x + pos.z == 1 : pos.x == 0;
+			if (!in_wall || pos.y < 0) {
+				return;
+			}
+			const bool in_gap = pos.z >= -3 && pos.z < -3 + gap.width && pos.y < gap.height;
+			if (!in_gap) {
+				world.set_id(pos, CUBE);
+			} else if (gap.has_half_block && pos.y == 0) {
+				world.set_id(pos, BOTTOM_HALF);
+			}
+		});
+		world.load(Vector3i(100, 0, 0), VoxelBuffer::DEPTH_16_BIT);
+
+		PathAgent agent;
+		agent.width = 2;
+		agent.height = 3;
+		PathVoxelReader reader;
+		reader.start(world.data, library.path_voxels);
+		PathSteps steps;
+		steps.start(agent, library.path_voxels, reader);
+
+		// Go everywhere
+		StdVector<PathCell> cells;
+		StdUnorderedSet<Vector3i> found;
+		cells.push_back(steps.get_cell(Vector3i(-4, 0, -4)));
+		found.insert(cells[0].position);
+		ZN_TEST_ASSERT(cells[0].holds == PathCell::HOLD_GROUND);
+		bool passed = false;
+		for (unsigned int i = 0; i < cells.size(); ++i) {
+			const PathCell cell = cells[i];
+			passed = passed || (gap.is_diagonal ? cell.position.x + cell.position.z > 1 : cell.position.x > 0);
+
+			FixedArray<PathStep, PathSteps::MAX_STEPS> results;
+			const unsigned int count = steps.get_steps(cell, results);
+			for (unsigned int j = 0; j < count; ++j) {
+				const Vector3i target = results[j].cell.position;
+				// Both ends and everything between them must be free, 2 or 3 voxels wide and 3 high
+				const Vector3i min_pos(math::min(cell.position.x, target.x), 0, math::min(cell.position.z, target.z));
+				const Vector3i max_pos(
+						math::max(cell.position.x, target.x) + 2, 3, math::max(cell.position.z, target.z) + 2
+				);
+				Box3i::from_min_max(min_pos, max_pos).for_each_cell([&world](const Vector3i pos) { //
+					ZN_TEST_ASSERT(world.get_id(pos) != CUBE);
+				});
+				if (found.insert(target).second) {
+					cells.push_back(results[j].cell);
+				}
+			}
+		}
+		ZN_TEST_ASSERT(cells.size() > 20);
+		ZN_TEST_ASSERT(passed == gap.is_passable);
+	}
+}
+
+void test_path_steps_far_away() {
+	const TestLibrary library;
+	PathAgent agent;
+	agent.width = 1.4f;
+	agent.can_climb = true;
+	agent.can_swim = true;
+	for (const Vector3i offset : { Vector3i(1 << 24, -(1 << 24), 1 << 20),
+								   Vector3i(-(1 << 28), 1 << 28, (1 << 28) + 16),
+								   Vector3i((1 << 29) - 48, (1 << 29) - 48, -(1 << 29) + 48) }) {
+		RandomPCG rng;
+		rng.seed(offset.x);
+		TestWorld world(library);
+		fill_world(world, rng, WORLD_DENSE);
+		TestWorld far_world(library, offset);
+		far_world.ids = world.ids;
+		world.load(Vector3i(-1, 0, 0), VoxelBuffer::DEPTH_16_BIT);
+		far_world.load(Vector3i(-1, 0, 0), VoxelBuffer::DEPTH_16_BIT);
+
+		PathVoxelReader reader;
+		PathVoxelReader far_reader;
+		reader.start(world.data, library.path_voxels);
+		far_reader.start(far_world.data, library.path_voxels);
+		PathSteps steps;
+		PathSteps far_steps;
+		steps.start(agent, library.path_voxels, reader);
+		far_steps.start(agent, library.path_voxels, far_reader);
+
+		unsigned int step_count = 0;
+		world.box.for_each_cell([&](const Vector3i pos) {
+			const PathCell cell = steps.get_cell(pos);
+			const PathCell far_cell = far_steps.get_cell(pos + offset);
+			ZN_TEST_ASSERT(far_cell.position == pos + offset);
+			ZN_TEST_ASSERT(cell.height == far_cell.height && cell.holds == far_cell.holds);
+			FixedArray<PathStep, PathSteps::MAX_STEPS> a;
+			FixedArray<PathStep, PathSteps::MAX_STEPS> b;
+			const unsigned int count = steps.get_steps(cell, a);
+			ZN_TEST_ASSERT(far_steps.get_steps(far_cell, b) == count);
+			step_count += count;
+			for (unsigned int i = 0; i < count; ++i) {
+				ZN_TEST_ASSERT(b[i].cell.position == a[i].cell.position + offset);
+				ZN_TEST_ASSERT(b[i].cell.height == a[i].cell.height && b[i].cell.holds == a[i].cell.holds);
+				ZN_TEST_ASSERT(b[i].cost == a[i].cost && b[i].action == a[i].action);
+			}
+		});
+		ZN_TEST_ASSERT(step_count > 200);
+	}
+}
+
+void test_path_steps_keeps_buffers() {
+	const TestLibrary library;
+	RandomPCG rng;
+	rng.seed(1);
+	TestWorld world(library);
+	fill_world(world, rng, WORLD_DENSE);
+	world.load(Vector3i(100, 0, 0), VoxelBuffer::DEPTH_8_BIT);
+
+	PathVoxelReader reader;
+	PathSteps steps;
+	size_t capacity = 0;
+	for (unsigned int i = 0; i < 4; ++i) {
+		PathAgent agent;
+		// The larger one comes first
+		agent.width = i % 2 == 0 ? 3.f : 1.f;
+		agent.height = i % 2 == 0 ? 3.f : 1.f;
+		reader.start(world.data, library.path_voxels);
+		steps.start(agent, library.path_voxels, reader);
+		world.box.for_each_cell([&steps](const Vector3i pos) {
+			FixedArray<PathStep, PathSteps::MAX_STEPS> results;
+			steps.get_steps(steps.get_cell(pos), results);
+		});
+		reader.finish();
+		const size_t new_capacity = steps.testing_get_capacity() + reader.get_capacity();
+		ZN_TEST_ASSERT(i == 0 || new_capacity == capacity);
+		capacity = new_capacity;
+	}
+	ZN_TEST_ASSERT(capacity > 0);
+}
+
+// Changes voxels outside of the box that is said to contain everything that matters
+void test_path_steps_box() {
+	StepExample e;
+	RandomPCG rng;
+	rng.seed(5);
+	const Box3i box = e.world.box;
+	unsigned int step_count = 0;
+	for (unsigned int i = 0; i < 40; ++i) {
+		e.agent.width = 0.5f + 0.5f * rng.rand(4);
+		e.agent.height = 0.7f + 0.6f * rng.rand(3);
+		e.agent.max_step_up = 0.5f * rng.rand(3);
+		e.agent.max_drop = 0.7f * rng.rand(4);
+		e.agent.can_climb = rng.rand(2) == 0;
+		e.agent.can_swim = rng.rand(2) == 0;
+
+		const auto change_voxels = [&](const Box3i kept_box) {
+			box.for_each_cell([&](const Vector3i pos) {
+				if (!kept_box.contains(pos)) {
+					const int floor_id = rng.rand(5) == 0 ? AIR : BOTTOM_HALF;
+					e.set(pos, pos.y == -1 ? floor_id : (rng.rand(12) == 0 ? rng.rand(TEST_VOXEL_COUNT) : AIR));
+				}
+			});
+		};
+		change_voxels(Box3i());
+
+		// Find a place to stand
+		PathCell cell;
+		for (unsigned int j = 0; j < 100 && cell.holds == 0; ++j) {
+			cell = e.get_cell(Vector3i(static_cast<int>(rng.rand(5)) - 2, static_cast<int>(rng.rand(3)) - 1, 0));
+		}
+		FixedArray<PathStep, PathSteps::MAX_STEPS> a;
+		const unsigned int count = e.steps.get_steps(cell, a);
+		step_count += count;
+		const Box3i steps_box = e.steps.get_steps_box(cell);
+		ZN_TEST_ASSERT(steps_box.contains(cell.position));
+
+		for (unsigned int j = 0; j < 3; ++j) {
+			change_voxels(steps_box);
+			e.start();
+			FixedArray<PathStep, PathSteps::MAX_STEPS> b;
+			ZN_TEST_ASSERT(e.steps.get_steps(cell, b) == count);
+			for (unsigned int k = 0; k < count; ++k) {
+				ZN_TEST_ASSERT(a[k].cell.position == b[k].cell.position && a[k].cell.height == b[k].cell.height);
+				ZN_TEST_ASSERT(a[k].cell.holds == b[k].cell.holds && a[k].cost == b[k].cost);
+			}
+		}
+	}
+	ZN_TEST_ASSERT(step_count > 60);
+}
+
+void test_path_steps_invalid_agents() {
+	StepExample e;
+	e.set(Vector3i(1, 0, 0), CUBE);
+	e.set(Vector3i(-1, -1, 0), AIR);
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	const float inf = std::numeric_limits<float>::infinity();
+
+	struct Values {
+		float width;
+		float height;
+		float max_step_up;
+		float max_drop;
+	};
+	const Values lowest{ 0.1f, 0.1f, 0, 0 };
+	const Values highest{ 8, 16, 8, 64 };
+
+	const auto get_steps = [&e](const Values values, FixedArray<PathStep, PathSteps::MAX_STEPS> &out_steps) {
+		e.agent.width = values.width;
+		e.agent.height = values.height;
+		e.agent.max_step_up = values.max_step_up;
+		e.agent.max_drop = values.max_drop;
+		const PathCell cell = e.get_cell(Vector3i(0, 0, 0));
+		return cell.holds == 0 ? 0 : e.steps.get_steps(cell, out_steps);
+	};
+
+	for (const bool use_highest : { false, true }) {
+		const Values limit = use_highest ? highest : lowest;
+		FixedArray<PathStep, PathSteps::MAX_STEPS> expected_steps;
+		const unsigned int expected_count = get_steps(limit, expected_steps);
+		const int expected_columns = use_highest ? 8 : 1;
+		ZN_TEST_ASSERT(e.steps.get_column_count() == expected_columns);
+		for (const float value : { nan, -inf, -1.f, -1e30f, inf, 1e30f, 1000.f }) {
+			if ((value > 0) != use_highest) {
+				continue;
+			}
+			FixedArray<PathStep, PathSteps::MAX_STEPS> results;
+			ZN_TEST_ASSERT(get_steps(Values{ value, value, value, value }, results) == expected_count);
+			ZN_TEST_ASSERT(e.steps.get_column_count() == expected_columns);
+			for (unsigned int i = 0; i < expected_count; ++i) {
+				ZN_TEST_ASSERT(results[i].cell.position == expected_steps[i].cell.position);
+				ZN_TEST_ASSERT(results[i].cost == expected_steps[i].cost);
+			}
+		}
+	}
+
+	// Without `start`
+	PathSteps steps;
+	FixedArray<PathStep, PathSteps::MAX_STEPS> results;
+	ZN_TEST_ASSERT(steps.get_steps(PathCell(), results) == 0);
+}
 
 void test_path_steps_random_worlds() {
 	const TestLibrary library;
@@ -1187,6 +1833,7 @@ void test_path_steps_random_worlds() {
 	unsigned int cell_count = 0;
 	unsigned int error_count = 0;
 	unsigned int walk_count = 0;
+	unsigned int climb_count = 0;
 	unsigned int walk_error_count = 0;
 	unsigned int move_count = 0;
 	unsigned int world_index = 0;
@@ -1254,14 +1901,13 @@ void test_path_steps_random_worlds() {
 					++cell_count;
 					const StdVector<ReferenceStep> expected_steps = reference.get_steps(pos, holds, feet);
 					for (const ReferenceStep &step : expected_steps) {
-						if (step.action >= PathStep::ACTION_CLIMB) {
-							continue;
-						}
-						++walk_count;
+						const bool is_climbing = step.action >= PathStep::ACTION_CLIMB;
+						++(is_climbing ? climb_count : walk_count);
 						const Vector3 start = walker.get_position(pos, relative_feet);
 						const Vector3 target = walker.get_position(step.position, step.height);
 						Vector3 position;
-						const char *error = walker.walk(start, target, position);
+						const char *error = is_climbing ? walker.climb(start, target, position)
+														: walker.walk(start, target, position);
 						if (error != nullptr) {
 							++walk_error_count;
 							if (walk_error_count < 10) {
@@ -1347,7 +1993,13 @@ void test_path_steps_random_worlds() {
 				   action_counts[3],
 				   action_counts[4])
 	);
-	print_line(format("Walked {} steps with {} moves, {} failed", walk_count, move_count, walk_error_count));
+	print_line(
+			format("Walked {} steps, climbed {} with {} moves, {} failed",
+				   walk_count,
+				   climb_count,
+				   move_count,
+				   walk_error_count)
+	);
 	ZN_TEST_ASSERT(error_count == 0);
 	ZN_TEST_ASSERT(walk_error_count == 0);
 	// The worlds must have all of it
