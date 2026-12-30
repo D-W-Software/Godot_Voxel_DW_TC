@@ -6,7 +6,6 @@
 #include "../../util/containers/span.h"
 #include "../../util/containers/std_vector.h"
 #include <cstdint>
-#include <limits>
 #include <memory>
 
 namespace zylann::voxel {
@@ -70,9 +69,6 @@ struct PathVoxels {
 		uint32_t nearby_cost = 0;
 	};
 
-	// In `lowest_costs`, means that no voxel has that kind and group
-	static constexpr uint32_t NO_COST = std::numeric_limits<uint32_t>::max();
-
 	// Where to read voxel IDs
 	VoxelBuffer::ChannelId channel = VoxelBuffer::CHANNEL_TYPE;
 
@@ -82,8 +78,6 @@ struct PathVoxels {
 	Voxel other_voxels;
 	StdVector<Box> boxes;
 
-	// Lowest `Voxel::cost` by kind and group, including `other_voxels`
-	FixedArray<FixedArray<uint32_t, GROUP_COUNT>, KIND_COUNT> lowest_costs;
 	// If false, there is no need to search for voxels nearby
 	bool has_nearby_costs = false;
 

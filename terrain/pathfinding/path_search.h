@@ -26,6 +26,11 @@ struct PathSearchSettings {
 	int max_distance = 32;
 	// Same along Y
 	int max_vertical_distance = 16;
+
+	inline bool operator==(const PathSearchSettings &other) const {
+		return agent == other.agent && max_visited_cells == other.max_visited_cells &&
+				max_distance == other.max_distance && max_vertical_distance == other.max_vertical_distance;
+	}
 };
 
 struct PathResult {
@@ -61,7 +66,8 @@ struct PathResult {
 	Box3i path_box;
 };
 
-// Finds the cheapest way for an agent, with A*. If the target can't be reached, finds the way to the place nearest to it.
+// Finds the cheapest way for an agent, with A*. If the target can't be reached, finds the way to the place nearest to
+// it.
 //
 // The same voxels, settings and positions give the same result on every platform, no matter in how many parts the
 // search runs. How it works is described in the source file.
@@ -109,9 +115,6 @@ public:
 	}
 	// `holds` is 0 if there is none
 	PathCell testing_get_target_cell() const;
-	void testing_set_estimate_enabled(const bool enabled) {
-		_estimate_enabled = enabled;
-	}
 #endif
 
 private:
@@ -193,7 +196,6 @@ private:
 
 #ifdef VOXEL_TESTS
 	unsigned int _late_improvement_count = 0;
-	bool _estimate_enabled = true;
 #endif
 };
 

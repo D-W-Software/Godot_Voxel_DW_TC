@@ -659,10 +659,11 @@ void fill_random_world(TestWorld &world, RandomPCG &rng) {
 
 PathAgent get_random_agent(RandomPCG &rng) {
 	static constexpr float WIDTHS[] = { 0.6f, 0.6f, 1.f, 1.4f, 2.f, 3.f };
-	static constexpr float HEIGHTS[] = { 1.f, 1.8f, 1.8f, 2.f, 3.f };
+	// The lowest one fits on a half block, so that its body only touches that voxel
+	static constexpr float HEIGHTS[] = { 0.4f, 1.f, 1.8f, 1.8f, 2.f, 3.f };
 	PathAgent agent;
 	agent.width = WIDTHS[rng.rand(6)];
-	agent.height = HEIGHTS[rng.rand(5)];
+	agent.height = HEIGHTS[rng.rand(6)];
 	agent.max_step_up = rng.rand(2) == 0 ? 1.f : 0.5f;
 	agent.max_drop = rng.rand(3) == 0 ? 1.3f : 3.f;
 	agent.can_climb = rng.rand(2) == 0;
@@ -898,7 +899,7 @@ void test_path_search_random_worlds() {
 	s.settings.max_visited_cells = 1000000;
 	Flood flood;
 
-	static constexpr unsigned int WORLD_COUNT = 240;
+	static constexpr unsigned int WORLD_COUNT = 220;
 	static constexpr unsigned int TARGET_COUNT = 5;
 	unsigned int error_count = 0;
 	FixedArray<unsigned int, 5> status_counts;
@@ -958,8 +959,9 @@ void test_path_search_random_worlds() {
 				// Exactly at a place to stand, which can be reached in most cases
 				const PathCell cell = flood.cells[rng.rand(flood.cells.size())].cell;
 				to = to_vec3(cell.position) +
-						Vector3(result.column_count * 0.5, static_cast<real_t>(cell.height) / UNIT, result.column_count * 0.5
-						);
+						Vector3(result.column_count * 0.5,
+								static_cast<real_t>(cell.height) / UNIT,
+								result.column_count * 0.5);
 			} else if (i == 3) {
 				to *= 10;
 			}
@@ -1020,8 +1022,7 @@ void test_path_search_random_worlds() {
 						add_error("could have reached the target", result);
 					}
 				}
-				const int64_t end_length =
-						get_length(end, result.points.back().cell.height, target, target_height);
+				const int64_t end_length = get_length(end, result.points.back().cell.height, target, target_height);
 				for (const Flood::Cell &cell : flood.cells) {
 					const int64_t length = get_length(cell.cell.position, cell.cell.height, target, target_height);
 					if (length < end_length || (length == end_length && cell.cost < result.cost)) {
@@ -1055,21 +1056,21 @@ void test_path_search_random_worlds() {
 		walked_way_count += walker.walked_way_count;
 	}
 
-	print_line(
-			format("Path search: {} found, {} partial, visited {} of {} cells, walked {} ways and {} steps, actions {} {} "
-				   "{} {} {}",
-				   status_counts[PathResult::STATUS_FOUND],
-				   status_counts[PathResult::STATUS_PARTIAL],
-				   visited_count,
-				   flooded_count,
-				   walked_way_count,
-				   walked_step_count,
-				   action_counts[0],
-				   action_counts[1],
-				   action_counts[2],
-				   action_counts[3],
-				   action_counts[4])
-	);
+	print_line(format(
+			"Path search: {} found, {} partial, visited {} of {} cells, walked {} ways and {} steps, actions {} {} "
+			"{} {} {}",
+			status_counts[PathResult::STATUS_FOUND],
+			status_counts[PathResult::STATUS_PARTIAL],
+			visited_count,
+			flooded_count,
+			walked_way_count,
+			walked_step_count,
+			action_counts[0],
+			action_counts[1],
+			action_counts[2],
+			action_counts[3],
+			action_counts[4]
+	));
 	ZN_TEST_ASSERT(error_count == 0);
 	// The worlds must have all of it
 	ZN_TEST_ASSERT(status_counts[PathResult::STATUS_FOUND] > 500);

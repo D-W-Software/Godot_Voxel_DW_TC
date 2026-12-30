@@ -61,7 +61,10 @@ VoxelModifier
 VoxelModifierMesh
 VoxelModifierSphere
 VoxelNode
+VoxelPathAgent
+VoxelPathResult
 VoxelPathTable
+VoxelPathfinder
 VoxelRaycastResult
 VoxelSaveCompletionTracker
 VoxelStream

@@ -3,7 +3,7 @@
 #include "../../util/math/funcs.h"
 #include "../../util/memory/memory.h"
 #include "../../util/string/format.h"
-#include <cmath>
+#include "path_cost_conversion.h"
 #include <utility>
 
 namespace zylann::voxel {
@@ -33,28 +33,6 @@ bool is_valid_id(const int64_t id) {
 		return false;
 	}
 	return true;
-}
-
-// Rounds a cost to thousandths. Returns false if it is not a number between the limits.
-bool convert_cost(const double cost, const uint32_t min_cost, const uint32_t max_cost, uint32_t &out_cost) {
-	const double rounded_cost = std::floor(cost * PathVoxels::COST_ONE + 0.5);
-	// Not true with NaN
-	const bool is_valid = rounded_cost >= min_cost && rounded_cost <= max_cost;
-	if (!is_valid) {
-		ZN_PRINT_ERROR(
-				format("Cost {} is not between {} and {}",
-					   cost,
-					   static_cast<double>(min_cost) / PathVoxels::COST_ONE,
-					   static_cast<double>(max_cost) / PathVoxels::COST_ONE)
-		);
-		return false;
-	}
-	out_cost = static_cast<uint32_t>(rounded_cost);
-	return true;
-}
-
-inline double cost_to_double(const uint32_t cost) {
-	return static_cast<double>(cost) / PathVoxels::COST_ONE;
 }
 
 inline bool is_in_range(const int32_t value, const uint32_t min_value, const uint32_t max_value) {
@@ -146,7 +124,7 @@ VoxelPathTable::Kind VoxelPathTable::get_voxel_kind(const int64_t id) const {
 
 void VoxelPathTable::set_voxel_cost(const int64_t id, const double cost) {
 	uint32_t converted_cost;
-	if (!is_valid_id(id) || !convert_cost(cost, MIN_COST, MAX_COST, converted_cost)) {
+	if (!is_valid_id(id) || !convert_path_cost(cost, MIN_COST, MAX_COST, converted_cost)) {
 		return;
 	}
 	PathTableSettings::Voxel voxel = get_voxel(id);
@@ -155,15 +133,11 @@ void VoxelPathTable::set_voxel_cost(const int64_t id, const double cost) {
 }
 
 double VoxelPathTable::get_voxel_cost(const int64_t id) const {
-	return is_valid_id(id) ? cost_to_double(get_voxel(id).cost) : 1.0;
+	return is_valid_id(id) ? path_cost_to_double(get_voxel(id).cost) : 1.0;
 }
 
 void VoxelPathTable::set_voxel_group(const int64_t id, const int64_t group) {
-	if (!is_valid_id(id)) {
-		return;
-	}
-	if (group < 0 || group >= PathVoxels::GROUP_COUNT) {
-		ZN_PRINT_ERROR(format("Voxel group {} is not between 0 and {}", group, PathVoxels::GROUP_COUNT - 1));
+	if (!is_valid_id(id) || !is_valid_path_group(group)) {
 		return;
 	}
 	PathTableSettings::Voxel voxel = get_voxel(id);
@@ -177,7 +151,7 @@ int VoxelPathTable::get_voxel_group(const int64_t id) const {
 
 void VoxelPathTable::set_voxel_nearby_cost(const int64_t id, const double cost) {
 	uint32_t converted_cost;
-	if (!is_valid_id(id) || !convert_cost(cost, 0, MAX_COST, converted_cost)) {
+	if (!is_valid_id(id) || !convert_path_cost(cost, 0, MAX_COST, converted_cost)) {
 		return;
 	}
 	PathTableSettings::Voxel voxel = get_voxel(id);
@@ -186,7 +160,7 @@ void VoxelPathTable::set_voxel_nearby_cost(const int64_t id, const double cost) 
 }
 
 double VoxelPathTable::get_voxel_nearby_cost(const int64_t id) const {
-	return is_valid_id(id) ? cost_to_double(get_voxel(id).nearby_cost) : 0.0;
+	return is_valid_id(id) ? path_cost_to_double(get_voxel(id).nearby_cost) : 0.0;
 }
 
 void VoxelPathTable::set_collision_mask(const uint32_t mask) {

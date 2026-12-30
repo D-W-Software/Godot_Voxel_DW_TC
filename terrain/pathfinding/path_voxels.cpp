@@ -5,6 +5,7 @@
 #include "../../util/memory/memory.h"
 #include "../../util/profiling.h"
 #include <cmath>
+#include <limits>
 
 namespace zylann::voxel {
 
@@ -100,20 +101,10 @@ void add_boxes(PathVoxels &path_voxels, PathVoxels::Voxel &voxel, const StdVecto
 }
 
 void update_summary(PathVoxels &path_voxels) {
-	for (FixedArray<uint32_t, PathVoxels::GROUP_COUNT> &costs : path_voxels.lowest_costs) {
-		fill(costs, PathVoxels::NO_COST);
-	}
-	path_voxels.has_nearby_costs = false;
-
-	const auto add_voxel = [&path_voxels](const PathVoxels::Voxel &voxel) {
-		uint32_t &lowest_cost = path_voxels.lowest_costs[voxel.kind][voxel.group];
-		lowest_cost = math::min(lowest_cost, voxel.cost);
-		path_voxels.has_nearby_costs = path_voxels.has_nearby_costs || voxel.nearby_cost > 0;
-	};
+	path_voxels.has_nearby_costs = path_voxels.other_voxels.nearby_cost > 0;
 	for (const PathVoxels::Voxel &voxel : path_voxels.voxels) {
-		add_voxel(voxel);
+		path_voxels.has_nearby_costs = path_voxels.has_nearby_costs || voxel.nearby_cost > 0;
 	}
-	add_voxel(path_voxels.other_voxels);
 }
 
 } // namespace

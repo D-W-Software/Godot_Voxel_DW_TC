@@ -149,11 +149,6 @@ bool is_same(const PathVoxels &a, const PathVoxels &b) {
 			return false;
 		}
 	}
-	for (unsigned int kind = 0; kind < PathVoxels::KIND_COUNT; ++kind) {
-		if (!(a.lowest_costs[kind] == b.lowest_costs[kind])) {
-			return false;
-		}
-	}
 	return true;
 }
 
@@ -443,18 +438,6 @@ void test_path_table_costs_and_groups() {
 	const Ref<VoxelMesherBlocky> mesher = make_common_mesher();
 	Ref<VoxelPathTable> table = make_table();
 
-	const auto count_lowest_costs = [](const PathVoxels &voxels) {
-		unsigned int count = 0;
-		for (const FixedArray<uint32_t, PathVoxels::GROUP_COUNT> &costs : voxels.lowest_costs) {
-			for (const uint32_t cost : costs) {
-				if (cost != PathVoxels::NO_COST) {
-					++count;
-				}
-			}
-		}
-		return count;
-	};
-
 	PathVoxelsPtr voxels = build(mesher, table);
 	for (int id = 0; id <= ID_WITHOUT_MODEL; ++id) {
 		ZN_TEST_ASSERT(table->get_voxel_cost(id) == 1.0);
@@ -464,10 +447,6 @@ void test_path_table_costs_and_groups() {
 		ZN_TEST_ASSERT(voxel.cost == 1000 && voxel.group == 0 && voxel.nearby_cost == 0);
 	}
 	ZN_TEST_ASSERT(!voxels->has_nearby_costs);
-	ZN_TEST_ASSERT(count_lowest_costs(*voxels) == 3);
-	ZN_TEST_ASSERT(voxels->lowest_costs[PathVoxels::KIND_OPEN][0] == 1000);
-	ZN_TEST_ASSERT(voxels->lowest_costs[PathVoxels::KIND_SOLID][0] == 1000);
-	ZN_TEST_ASSERT(voxels->lowest_costs[PathVoxels::KIND_LIQUID][0] == 1000);
 
 	// Costs are rounded to thousandths
 	struct Cost {
@@ -492,7 +471,6 @@ void test_path_table_costs_and_groups() {
 		ZN_TEST_ASSERT(voxels->get_voxel(ID_STAIRS).nearby_cost == cost.converted);
 		ZN_TEST_ASSERT(voxels->get_voxel(ID_STAIRS).cost == 1000);
 		ZN_TEST_ASSERT(voxels->has_nearby_costs);
-		ZN_TEST_ASSERT(voxels->lowest_costs[PathVoxels::KIND_SOLID][0] == math::min(cost.converted, 1000u));
 	}
 	table->set_voxel_nearby_cost(ID_STAIRS, 0.0);
 	ZN_TEST_ASSERT(!build(mesher, table)->has_nearby_costs);
@@ -521,12 +499,6 @@ void test_path_table_costs_and_groups() {
 	ZN_TEST_ASSERT(is_empty(*voxels, 65534, PathVoxels::KIND_OPEN));
 	ZN_TEST_ASSERT(is_empty(*voxels, 65536, PathVoxels::KIND_OPEN));
 	ZN_TEST_ASSERT(voxels->has_nearby_costs);
-	ZN_TEST_ASSERT(count_lowest_costs(*voxels) == 5);
-	ZN_TEST_ASSERT(voxels->lowest_costs[PathVoxels::KIND_OPEN][0] == 1000);
-	ZN_TEST_ASSERT(voxels->lowest_costs[PathVoxels::KIND_SOLID][0] == 1000);
-	ZN_TEST_ASSERT(voxels->lowest_costs[PathVoxels::KIND_SOLID][31] == 400);
-	ZN_TEST_ASSERT(voxels->lowest_costs[PathVoxels::KIND_LIQUID][31] == 5000);
-	ZN_TEST_ASSERT(voxels->lowest_costs[PathVoxels::KIND_CLOSED][7] == 200);
 
 	table->set_collision_mask(1);
 	table->clear();
@@ -817,9 +789,6 @@ void test_path_voxels_cache_meshers() {
 			ZN_TEST_ASSERT(voxel.cost == 1000 && voxel.nearby_cost == 0 && voxel.group == 0);
 		}
 		ZN_TEST_ASSERT(!voxels.has_nearby_costs);
-		ZN_TEST_ASSERT(voxels.lowest_costs[PathVoxels::KIND_OPEN][0] == 1000);
-		ZN_TEST_ASSERT(voxels.lowest_costs[PathVoxels::KIND_SOLID][0] == 1000);
-		ZN_TEST_ASSERT(voxels.lowest_costs[PathVoxels::KIND_SOLID][5] == PathVoxels::NO_COST);
 	};
 
 	PathVoxelsCache cache;

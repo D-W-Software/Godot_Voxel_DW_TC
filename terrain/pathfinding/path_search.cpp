@@ -11,11 +11,11 @@
 //
 // The estimate is the length of the way without obstacles, times the lowest factor a step of this agent can have (see
 // `PathSteps::get_lowest_cost`), rounded down. Steps are at least as long as the distance they cover, and their costs
-// are rounded up. So the estimate never decreases by more than the cost of a step. It follows that it is never too high,
-// and that the cheapest way to a cell is known when the cell is visited, so it is never visited again.
+// are rounded up. So the estimate never decreases by more than the cost of a step. It follows that it is never too
+// high, and that the cheapest way to a cell is known when the cell is visited, so it is never visited again.
 //
-// If estimates are equal, the cell nearer to the target comes first, then the one that was found first. If two ways to a
-// cell cost the same, the first one is kept. Everything is in whole numbers, so that is the same everywhere.
+// If estimates are equal, the cell nearer to the target comes first, then the one that was found first. If two ways to
+// a cell cost the same, the first one is kept. Everything is in whole numbers, so that is the same everywhere.
 
 namespace zylann::voxel {
 
@@ -23,8 +23,8 @@ namespace {
 
 constexpr int32_t VOXEL_SIZE = PathVoxels::VOXEL_SIZE;
 
-// How far from the start and the target to search for a place to stand, even if the agent can't climb or drop. Positions
-// of characters are rarely exact.
+// How far from the start and the target to search for a place to stand, even if the agent can't climb or drop.
+// Positions of characters are rarely exact.
 constexpr int32_t MIN_STAND_DISTANCE = VOXEL_SIZE / 10;
 
 // Farther than any terrain, and still far from the limits of integers
@@ -266,12 +266,7 @@ uint32_t &PathSearch::get_cell_index(const Vector3i position) {
 
 void PathSearch::add_to_queue(const uint32_t cell_index) {
 	const Cell &cell = _cells[cell_index];
-	uint64_t estimate = _steps.get_lowest_cost(cell.target_length);
-#ifdef VOXEL_TESTS
-	if (!_estimate_enabled) {
-		estimate = 0;
-	}
-#endif
+	const uint64_t estimate = _steps.get_lowest_cost(cell.target_length);
 	_queue.push_back(QueueEntry{ cell.cost + estimate, cell.target_length, cell_index });
 	std::push_heap(_queue.begin(), _queue.end(), is_later);
 }
