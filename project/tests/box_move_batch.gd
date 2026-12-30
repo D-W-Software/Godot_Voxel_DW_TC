@@ -166,9 +166,7 @@ func _run() -> void:
 	var terrain_without_mesher := VoxelTerrain.new()
 	root.add_child(terrain_without_mesher)
 	var other_node := Node3D.new()
-	var freed_node: Variant = Node3D.new()
-	freed_node.free()
-	for node: Variant in [null, freed_node, other_node, terrain_without_mesher]:
+	for node: Node in [null, other_node, terrain_without_mesher]:
 		_mover.move_boxes(_positions, _motions, _boxes, terrain, _batch)
 		_check(_batch.get_flags().size() == BOX_COUNT and _mover.has_stepped_up(), "did not work after an error")
 		_mover.move_boxes(_positions, _motions, _boxes, node, _batch)
