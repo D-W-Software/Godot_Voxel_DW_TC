@@ -477,8 +477,8 @@ With groups, 12 runs, next to the same cubes without a group:
 ### Box mover benchmark
 
 `test_box_mover_bench` (`tests/voxel/test_box_mover.cpp`) counts how many moves of `VoxelBoxMover` are done per
-millisecond, with the code in use and with a copy of the code from before voxels were read under one lock
-(`tests/voxel/old_box_mover.*`). The terrain is loaded and nothing else uses it. It prints the median of 15 runs of 20 ms
+millisecond, with the code in use (`get_motion`, then `move_box` as "with report") and with a copy of the code from before
+voxels were read under one lock (`tests/voxel/old_box_mover.*`). The terrain is loaded and nothing else uses it. It prints the median of 15 runs of 20 ms
 for a box of 0.6 x 1.8 x 0.6 and one of 3 x 3 x 3, walking, walking without anything in the way sideways, and in the air,
 and checks no times. Run it with a release
 build, as described in "Blocky meshing benchmark", with `--include=test_box_mover_bench`.
@@ -501,6 +501,16 @@ about one hardware thread during all runs. Unit benchmark, 5 runs, in moves per 
 | 0.6 x 1.8 x 0.6, in the air | 1573 (1542-1583) | 2140 (2111-2156) | x1.4 |
 | 3 x 3 x 3, walking | 185 (180-186) | 1251 (1249-1258) | x6.8 |
 | 3 x 3 x 3, in the air | 243 (238-245) | 1638 (1635-1651) | x6.7 |
+
+What `move_box` costs compared with `get_motion`, measured later, 6 runs. Reporting what the box touched takes 14 to 49 ns
+per move. `get_motion` is as fast as before `move_box` was added:
+
+| Box | `get_motion` | `move_box` | Cost |
+|---|---|---|---|
+| 0.6 x 1.8 x 0.6, walking | 1758 (1715-1766) | 1660 (1635-1666) | 6% |
+| 0.6 x 1.8 x 0.6, in the air | 2118 (2077-2140) | 2056 (1980-2060) | 3% |
+| 3 x 3 x 3, walking | 1286 (1268-1298) | 1210 (1191-1220) | 6% |
+| 3 x 3 x 3, in the air | 1688 (1667-1707) | 1648 (1616-1664) | 2% |
 
 Flight benchmark, 6 runs with each build, alternating, in ms. The time of the moves includes the script that calls them:
 

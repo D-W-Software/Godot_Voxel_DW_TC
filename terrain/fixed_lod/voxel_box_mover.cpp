@@ -771,35 +771,39 @@ bool collect_boxes_blocky(
 	// Most voxels are air, so remember that it has no boxes instead of looking at its model each time
 	uint32_t id_without_boxes = std::numeric_limits<uint32_t>::max();
 
+	const auto add_boxes = [&baked_data, &potential_boxes, box_voxels, &id_without_boxes, origin, collision_mask](
+								   const Vector3i pos, const uint32_t type_id
+						   ) {
+		if (!baked_data.has_model(type_id)) {
+			return;
+		}
+		const blocky::BakedModel &model = baked_data.models[type_id];
+
+		if ((model.box_collision_mask & collision_mask) == 0 || model.box_collision_aabbs.size() == 0) {
+			id_without_boxes = type_id;
+			return;
+		}
+
+		for (const AABB &aabb : model.box_collision_aabbs) {
+			AABB world_box = aabb;
+			world_box.position += pos - origin;
+			potential_boxes.push_back(world_box);
+			if (box_voxels != nullptr) {
+				box_voxels->push_back(pos);
+			}
+		}
+	};
+
+	// This runs for each voxel, so it captures as little as possible. It is faster than doing everything in one lambda.
 	return for_each_voxel(
 			voxels,
 			box,
 			VoxelBuffer::CHANNEL_TYPE,
 			buffers.voxels,
 			&baked_data_lock,
-			[&baked_data, &potential_boxes, box_voxels, &id_without_boxes, origin, collision_mask](
-					const Vector3i pos, const uint32_t type_id
-			) {
-				if (type_id == id_without_boxes) {
-					return;
-				}
-				if (!baked_data.has_model(type_id)) {
-					return;
-				}
-				const blocky::BakedModel &model = baked_data.models[type_id];
-
-				if ((model.box_collision_mask & collision_mask) == 0 || model.box_collision_aabbs.size() == 0) {
-					id_without_boxes = type_id;
-					return;
-				}
-
-				for (const AABB &aabb : model.box_collision_aabbs) {
-					AABB world_box = aabb;
-					world_box.position += pos - origin;
-					potential_boxes.push_back(world_box);
-					if (box_voxels != nullptr) {
-						box_voxels->push_back(pos);
-					}
+			[&add_boxes, &id_without_boxes](const Vector3i pos, const uint32_t type_id) {
+				if (type_id != id_without_boxes) {
+					add_boxes(pos, type_id);
 				}
 			}
 	);
