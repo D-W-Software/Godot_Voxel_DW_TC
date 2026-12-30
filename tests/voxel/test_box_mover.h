@@ -15,7 +15,7 @@ void test_box_mover_steps_at_any_speed();
 void test_box_mover_too_high_steps();
 void test_box_mover_steps_under_overhangs();
 void test_box_mover_step_directions();
-void test_box_mover_keeps_margin_after_steps();
+void test_box_mover_keeps_margin();
 void test_box_mover_does_not_enter_walls();
 void test_box_mover_random_worlds();
 void test_box_mover_random_worlds_falling_option();

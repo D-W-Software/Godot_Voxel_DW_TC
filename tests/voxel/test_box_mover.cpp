@@ -1305,7 +1305,7 @@ void test_box_mover_step_directions() {
 	}
 }
 
-void test_box_mover_keeps_margin_after_steps() {
+void test_box_mover_keeps_margin() {
 	// Goes over something narrow and comes down right behind it, or beside it
 	Ref<VoxelBlockyLibrary> library;
 	library.instantiate();
@@ -1350,6 +1350,28 @@ void test_box_mover_keeps_margin_after_steps() {
 				ZN_TEST_ASSERT(Math::abs(result_gap - math::max(gap, MARGIN)) < 0.00001);
 			}
 		}
+	}
+
+	// Axes are moved one after the other, so something can get beside the box, or below it, only after moving along the
+	// axis on which the margin is needed
+	VoxelData corner_data;
+	make_step_world(corner_data, Box3i(-1, -1, -1, 2, 2, 2), [](const Vector3i pos) {
+		return pos.x >= 0 && pos.z >= 0 && pos.y < 1 ? 1 : 0;
+	});
+	for (const double gap : { 0.000002, 0.0001, 0.0005, 0.0009, 0.0011, 0.01 }) {
+		const double expected_gap = math::max(gap, MARGIN);
+		StepWalker walker(corner_data, **mesher);
+		walker.aabb = make_centered_aabb(aabb_size);
+
+		// Passes beside the corner
+		walker.pos = Vector3(-half_width - 0.2, 1.5, -half_width - 0.2);
+		Vector3 result = walker.get_motion(Vector3(0.2 - gap, 0, 0.4));
+		ZN_TEST_ASSERT(result.distance_to(Vector3(0.2 - expected_gap, 0, 0.4)) < 0.00001);
+
+		// Passes over it
+		walker.pos = Vector3(-half_width - 0.2, 1.0 + 0.9 + 0.1, 0.5);
+		result = walker.get_motion(Vector3(0.4, gap - 0.1, 0));
+		ZN_TEST_ASSERT(result.distance_to(Vector3(0.4, expected_gap - 0.1, 0)) < 0.00001);
 	}
 }
 
@@ -1739,6 +1761,27 @@ void test_box_mover_far_from_origin() {
 		ZN_TEST_ASSERT(climb_count == 1);
 		ZN_TEST_ASSERT(Math::abs(walker.pos.x - origin.x - 4.7) < tolerance);
 		ZN_TEST_ASSERT(Math::abs(walker.pos.y - origin.y - 1.4) < tolerance);
+	}
+
+	// Rounding depends on the size and the start, so try many against a wall
+	RandomPCG rng;
+	rng.seed(131183);
+	for (const int wall_x : { 12000, 16000, 20000, 100000 }) {
+		VoxelData data;
+		make_step_world(data, Box3i(math::floordiv(wall_x, BLOCK_SIZE) - 1, -1, -1, 2, 2, 2), [&](const Vector3i pos) {
+			return get_column_value(pos.x >= wall_x ? 200 : 0, pos.y);
+		});
+		for (unsigned int i = 0; i < 1000; ++i) {
+			StepWalker walker(data, **mesher);
+			const double half_width = 0.25 + 0.2 * rng.randf();
+			walker.aabb = make_centered_aabb(Vector3(half_width * 2.0, 1.8, half_width * 2.0));
+			walker.pos = round_to_32_bits(Vector3(wall_x - 0.7 - 0.2 * rng.randf(), 0.9 + MARGIN, 0.2));
+			for (unsigned int j = 0; j < 8; ++j) {
+				walker.walk(Vector3(5, 0, 0), 1.0 / 60.0);
+				ZN_TEST_ASSERT(walker.get_depth_inside() == 0.0);
+			}
+			ZN_TEST_ASSERT(Math::abs(walker.pos.x + half_width - wall_x) < MARGIN + 0.0000002 * wall_x);
+		}
 	}
 }
 
