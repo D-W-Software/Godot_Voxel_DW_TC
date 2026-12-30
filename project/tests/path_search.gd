@@ -343,6 +343,7 @@ func _test_low_priorities(terrain: VoxelTerrain) -> void:
 	var last := requester.ids.find(low_ids[-1])
 	check(last <= (20 + 5 + 1) * OLDEST_FIRST_PERIOD, "low priorities had to wait for %d others" % last)
 	check(last > OLDEST_FIRST_PERIOD, "low priorities did not have to wait")
+	requester.handler = Callable()
 	pathfinder.free()
 
 
@@ -395,13 +396,11 @@ func _test_cancelling(terrain: VoxelTerrain) -> void:
 	requester.pathfinder.free()
 
 
-## Handlers can do everything
+## Handlers can do everything, except to free the pathfinder at once, which Godot does not allow in signals
 func _test_handlers(terrain: VoxelTerrain, other_terrain: VoxelTerrain) -> void:
-	var holder := Node.new()
-	root.add_child(holder)
 	var from := Vector3(0.5, 3, 0.5)
 	for limit: int in [0, 8]:
-		for action: String in ["request", "cancel", "cancel all", "terrain", "leave", "queue_free", "free parent"]:
+		for action: String in ["request", "cancel", "cancel all", "terrain", "leave", "queue_free"]:
 			var pathfinder := _create_pathfinder(terrain)
 			pathfinder.max_results_per_frame = limit
 			var requester := Requester.new(self, pathfinder)
@@ -433,11 +432,6 @@ func _test_handlers(terrain: VoxelTerrain, other_terrain: VoxelTerrain) -> void:
 						# It may still send signals until the end of the frame
 						requester.pending.clear()
 						pathfinder.path_completed.disconnect(requester._on_path_completed)
-					"free parent":
-						requester.pending.clear()
-						holder.free()
-			if action == "free parent":
-				pathfinder.reparent(holder)
 			# Several have finished when the first signal is sent
 			pathfinder.process_mode = Node.PROCESS_MODE_DISABLED
 			for i in 15:
@@ -454,12 +448,10 @@ func _test_handlers(terrain: VoxelTerrain, other_terrain: VoxelTerrain) -> void:
 					func(result: VoxelPathResult) -> bool: return result.get_status() == CANCELLED).size()
 				check(cancelled_count == 14, "%d requests were cancelled by a new terrain" % cancelled_count)
 			if is_instance_valid(pathfinder):
-				check(action not in ["queue_free", "free parent"], "the pathfinder was not freed")
+				check(action != "queue_free", "the pathfinder was not freed")
 				pathfinder.free()
-			if action == "free parent":
-				holder = Node.new()
-				root.add_child(holder)
-	holder.free()
+			# It holds the requester
+			requester.handler = Callable()
 
 
 ## Changes everything a search uses while it runs. All requests get their signal, unless the pathfinder is gone.
@@ -592,6 +584,7 @@ func _test_streaming(viewer: VoxelViewer) -> void:
 	check(requester.pending.size() == 3, "there were not enough searches")
 	state.stopped = true
 	await _wait(requester.is_done, "the last searches")
+	requester.handler = Callable()
 	requester.pathfinder.free()
 	terrain.free()
 
