@@ -507,6 +507,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box_generator_edits);
 	VOXEL_TEST(test_box_mover_same_results);
 	VOXEL_TEST(test_box_mover_huge_areas);
+	VOXEL_TEST(test_box_mover_keeps_buffers);
 	VOXEL_TEST(test_box_mover_nested_in_generator);
 	VOXEL_TEST(test_box_mover_bench);
 #ifdef VOXEL_ENABLE_MESH_SDF

@@ -9,6 +9,7 @@ void test_voxel_data_get_voxels_in_box_unloading();
 void test_voxel_data_get_voxels_in_box_generator_edits();
 void test_box_mover_same_results();
 void test_box_mover_huge_areas();
+void test_box_mover_keeps_buffers();
 void test_box_mover_nested_in_generator();
 void test_box_mover_bench();
 

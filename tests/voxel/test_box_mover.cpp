@@ -22,6 +22,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <thread>
 
 namespace zylann::voxel::tests {
 
@@ -233,9 +234,17 @@ void test_voxel_data_get_voxels_in_box_consistency() {
 	thread.start(
 			[](void *userdata) {
 				WriterContext &ctx = *static_cast<WriterContext *>(userdata);
+				SpatialLock3D &spatial_lock = ctx.data.get_spatial_lock(0);
+				const BoxBounds3i locked_box(ctx.blocks_box);
 				for (unsigned int i = 0; i < 400; ++i) {
 					const uint32_t value = 1 + (i % 2);
-					SpatialLock3D::Write swlock(ctx.data.get_spatial_lock(0), BoxBounds3i(ctx.blocks_box));
+					// Wait until a read holds the lock, then write as soon as possible, without sleeping. If reads
+					// released the lock before their end, the write would get in between.
+					while (spatial_lock.get_locked_boxes_count() == 0) {
+						std::this_thread::yield();
+					}
+					while (!spatial_lock.try_lock_write(locked_box)) {
+					}
 					ctx.blocks_box.for_each_cell([&ctx, value, i](const Vector3i bpos) {
 						std::shared_ptr<VoxelBuffer> voxels = ctx.data.try_get_block_voxels(bpos);
 						voxels->fill(value, VoxelBuffer::CHANNEL_TYPE);
@@ -244,6 +253,7 @@ void test_voxel_data_get_voxels_in_box_consistency() {
 							voxels->decompress_channel(VoxelBuffer::CHANNEL_TYPE);
 						}
 					});
+					spatial_lock.unlock_write(locked_box);
 				}
 				ctx.done = true;
 			},
@@ -724,10 +734,62 @@ void test_box_mover_huge_areas() {
 	}
 }
 
+void test_box_mover_keeps_buffers() {
+	// Runs in a new thread, where buffers are empty at first
+	struct Context {
+		VoxelData data;
+		Ref<VoxelMesherBlocky> mesher;
+
+		static void run(void *userdata) {
+			const Context &ctx = *static_cast<Context *>(userdata);
+			const AABB aabb = make_centered_aabb(Vector3(0.6, 1.8, 0.6));
+			const Vector3 motion(0.1, -0.5, 0.1);
+			Ref<VoxelBoxMover> mover;
+			mover.instantiate();
+
+			const auto move = [&](const Vector3 pos) {
+				return mover->get_motion(pos, motion, aabb, ctx.data, Transform3D(), **ctx.mesher);
+			};
+
+			ZN_TEST_ASSERT(VoxelBoxMover::testing_get_buffers_capacity() == 0);
+
+			// In the air, only voxels need memory
+			ZN_TEST_ASSERT(is_same(move(Vector3(8.5, 8.0, 8.5)), motion));
+			const size_t voxels_capacity = VoxelBoxMover::testing_get_buffers_capacity();
+			ZN_TEST_ASSERT(voxels_capacity > 0);
+
+			// On the ground, boxes need memory too. It must be kept for the next calls.
+			ZN_TEST_ASSERT(!is_same(move(Vector3(8.5, 1.0, 8.5)), motion));
+			const size_t capacity = VoxelBoxMover::testing_get_buffers_capacity();
+			ZN_TEST_ASSERT(capacity > voxels_capacity);
+
+			ZN_TEST_ASSERT(is_same(move(Vector3(8.5, 8.0, 8.5)), motion));
+			ZN_TEST_ASSERT(!is_same(move(Vector3(8.5, 1.0, 8.5)), motion));
+			ZN_TEST_ASSERT(VoxelBoxMover::testing_get_buffers_capacity() == capacity);
+		}
+	};
+
+	Context context;
+	context.mesher = make_blocky_mesher(false);
+	context.data.set_bounds(Box3i(0, -16, 0, 16, 32, 16));
+	for (const int y : { -1, 0 }) {
+		std::shared_ptr<VoxelBuffer> voxels = make_block_voxels();
+		voxels->fill(y < 0 ? MODEL_CUBE : MODEL_AIR, VoxelBuffer::CHANNEL_TYPE);
+		ZN_TEST_ASSERT(context.data.try_set_block(Vector3i(0, y, 0), VoxelDataBlock(voxels, 0)));
+	}
+
+	Thread thread;
+	thread.start(Context::run, &context);
+	thread.wait_to_finish();
+}
+
 void test_box_mover_nested_in_generator() {
 	// A generator that runs while a box is moved can move a box too, even though both use buffers of the same thread
 	struct Context {
 		VoxelData data;
+		// Another terrain, solid where the first one is not. If the nested call left its boxes in the buffers of the
+		// first call, they would be in the way.
+		VoxelData solid_data;
 		Ref<VoxelMesherBlocky> mesher;
 		AABB aabb;
 
@@ -736,7 +798,12 @@ void test_box_mover_nested_in_generator() {
 			Ref<VoxelBoxMover> mover;
 			mover.instantiate();
 			const Vector3 motion = mover->get_motion(
-					Vector3(8, 8, 8), Vector3(30, 20, -10), context.aabb, context.data, Transform3D(), **context.mesher
+					Vector3(0.5, 3.5, 0.5),
+					Vector3(5, -12, 5),
+					context.aabb,
+					context.solid_data,
+					Transform3D(),
+					**context.mesher
 			);
 			ZN_TEST_ASSERT(motion.is_finite());
 		}
@@ -749,6 +816,13 @@ void test_box_mover_nested_in_generator() {
 	context.data.set_streaming_enabled(false);
 	context.data.set_full_load_completed(true);
 
+	context.solid_data.set_bounds(Box3i(-16, -16, -16, 32, 32, 32));
+	context.solid_data.get_bounds().downscaled(BLOCK_SIZE).for_each_cell([&context](const Vector3i bpos) {
+		std::shared_ptr<VoxelBuffer> voxels = make_block_voxels();
+		voxels->fill(MODEL_CUBE, VoxelBuffer::CHANNEL_TYPE);
+		ZN_TEST_ASSERT(context.solid_data.try_set_block(bpos, VoxelDataBlock(voxels, 0)));
+	});
+
 	Ref<PositionGenerator> generator(memnew(PositionGenerator));
 	generator->userdata = &context;
 	context.data.set_generator(generator);
@@ -759,6 +833,8 @@ void test_box_mover_nested_in_generator() {
 	OldBoxMover old_mover;
 	const Vector3 expected =
 			old_mover.get_motion(pos, motion, context.aabb, context.data, Transform3D(), **context.mesher);
+	// Something can still move, so boxes of the nested call would make a difference
+	ZN_TEST_ASSERT(expected.length() > 0.1);
 
 	generator->on_first_use = Context::move_box;
 	Ref<VoxelBoxMover> mover;
