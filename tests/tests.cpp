@@ -31,6 +31,7 @@
 #include "voxel/test_raycast.h"
 #include "voxel/test_region_file.h"
 #include "voxel/test_storage_funcs.h"
+#include "voxel/test_voxel_a_star_grid_3d.h"
 #include "voxel/test_voxel_blocky_model_cube.h"
 #include "voxel/test_voxel_buffer.h"
 #include "voxel/test_voxel_data_map.h"
@@ -352,6 +353,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_instance_data_of_newer_version);
 	VOXEL_TEST(test_transform_3d_array_zxy);
 	VOXEL_TEST(test_transform_3d_array_zxy_all_bases);
+	VOXEL_TEST(test_voxel_a_star_grid_3d_reads_chunks_once);
 	VOXEL_TEST(test_octree_update);
 	VOXEL_TEST(test_octree_find_in_box);
 	VOXEL_TEST(test_get_curve_monotonic_sections);

@@ -8,6 +8,7 @@
 		It is tuned for agents 2 voxels tall and 1 voxel wide, which must stand on solid voxels and can jump 1 voxel high.
 		No navmesh is required, it uses voxels directly with no baking. However, search radius is limited by an area (50 voxels and above starts to be relatively expensive).
 		At the moment, this pathfinder only considers voxels with ID 0 to be air, and the rest is considered solid.
+		Where the terrain is not loaded, voxels come from its generator, without edits that are saved in the stream. If the terrain has no generator, they count as air.
 		Note: "positions" in this class are expected to be in voxels. If your terrain is offset or if voxels are smaller or bigger than world units, you may have to convert coordinates.
 	</description>
 	<tutorials>
@@ -26,7 +27,7 @@
 			<description>
 				Calculates a path starting from a voxel position to a target voxel position. 
 				Those positions should be air voxels just above ground with enough room for agents to fit in. 
-				The returned path will be a series of contiguous voxel positions to walk through in order to get to the destination. 
+				The returned path will be a series of contiguous voxel positions to walk through in order to get to the destination. It does not contain the destination itself.
 				If no path is found, or if either start or destination position is outside of the search area, an empty array will be returned.
 				You may also use [method set_region] to specify the search area.
 			</description>

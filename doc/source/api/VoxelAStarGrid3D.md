@@ -17,6 +17,8 @@ No navmesh is required, it uses voxels directly with no baking. However, search 
 
 At the moment, this pathfinder only considers voxels with ID 0 to be air, and the rest is considered solid.
 
+Where the terrain is not loaded, voxels come from its generator, without edits that are saved in the stream. If the terrain has no generator, they count as air.
+
 Note: "positions" in this class are expected to be in voxels. If your terrain is offset or if voxels are smaller or bigger than world units, you may have to convert coordinates.
 
 ## Methods: 
@@ -51,7 +53,7 @@ Calculates a path starting from a voxel position to a target voxel position.
 
 Those positions should be air voxels just above ground with enough room for agents to fit in. 
 
-The returned path will be a series of contiguous voxel positions to walk through in order to get to the destination. 
+The returned path will be a series of contiguous voxel positions to walk through in order to get to the destination. It does not contain the destination itself.
 
 If no path is found, or if either start or destination position is outside of the search area, an empty array will be returned.
 
@@ -81,4 +83,4 @@ The larger the region, the more expensive the search can get. Keep in mind voxel
 
 Sets the terrain that will be used to do searches in.
 
-_Generated on Aug 20, 2026_
+_Generated on Dec 30, 2026_
