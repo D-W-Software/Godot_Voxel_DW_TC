@@ -323,6 +323,25 @@ is the same after loading. It prints errors on purpose. CI runs it. To run it:
 "<godot.exe>" --headless --path project -s res://tests/path_table.gd   # prints "Path table test passed", exit code 0
 ```
 
+### Path search benchmark
+
+`test_path_search_bench` (`tests/voxel/test_path_search.cpp`) searches between the corners of a world of 48 x 24 x 48
+voxels with hills made of full and half blocks, and walls with gaps. The agent is 1 or 2 wide and 1.8 high, climbs 1 and
+drops 3. It cannot climb ladders or swim. "Without a way" has the target in the air, so everything that can be reached is
+visited. It prints the median time of a search, including the copy of the blocks, and checks no times. Run it with a
+release build, as described in "Blocky meshing benchmark", with `--include=test_path_search_bench`.
+
+Windows, MSVC, Ryzen 7 5800X, Godot 4.7.2, 9 runs of each build, alternating (2026-12-30). "Before" is the first version
+of the search, with the same results. Median of the runs, with the lowest and highest run in parentheses. Two other
+programs used one hardware thread each, so the benchmark ran on a core of its own.
+
+| Agent, target | Cells visited | Before, us per search | After, us per search | After, ns per cell |
+|---|---|---|---|---|
+| 1 wide, with a way | 1007 | 1083 (1068-1093) | 804 (800-812) | 798 |
+| 1 wide, without a way | 1969 | 2028 (2010-2461) | 1517 (1504-1624) | 770 |
+| 2 wide, with a way | 1127 | 2044 (2026-2510) | 1384 (1367-1417) | 1227 |
+| 2 wide, without a way | 1830 | 3212 (3181-3637) | 2197 (2171-2209) | 1200 |
+
 ### Pathfinder test
 
 `project/tests/pathfinder.gd` uses `VoxelPathfinder` from a script: settings of agents with limits, saving and damaged
