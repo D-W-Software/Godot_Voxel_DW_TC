@@ -23,11 +23,12 @@
 // Walking: the body moves straight to the target. Its path is split where it begins or ends to touch a box, or to be
 // carried by it. In each part, it is checked for both extremes:
 // - It has fallen down onto the highest box that carries it. From there, it must be able to climb everything that is in
-//   the way, by at most S. A box it has left no longer counts.
+//   the way, by at most S. A box it has left no longer counts. Closed voxels can't be climbed.
 // - It has not fallen yet. If something is in the way there, it can only wait until it has fallen. This is allowed for
 //   heights it could climb, but lower drops need free space sideways at the upper height, and then straight down.
 // `VoxelBoxMover` may do either of both, or something between, depending on speed and gravity.
-// Diagonal steps also need free space at both corners, because the box mover moves along one axis after the other.
+// Diagonal steps also need free space at both corners, because the box mover moves along one axis after the other. If
+// it is stopped while falling, it slides away from the diagonal, so nothing may be in the way after a fall.
 //
 // From something that holds the agent, or to it if it can't walk there: sideways at the same height, then down. If
 // that is not free, up onto ground that is at most one voxel higher.
@@ -498,6 +499,7 @@ void PathSteps::find_obstacles(const Direction direction) {
 
 // See the rules at the top of this file. Does not check if the target is a place to stand.
 bool PathSteps::walk_generally(const int32_t start, const Direction direction, Walk &out_walk) {
+	const bool is_diagonal = direction.x != 0 && direction.z != 0;
 	find_obstacles(direction);
 
 	_times.clear();
@@ -557,13 +559,25 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 		while (is_climbing) {
 			is_climbing = false;
 			for (const Obstacle &obstacle : _obstacles) {
-				if (obstacle.top > height && obstacle.bottom < height + _height && is_in_the_way(obstacle)) {
+				if ((obstacle.flags & FLAG_GROUND) != 0 && obstacle.top > height &&
+					obstacle.bottom < height + _height && is_in_the_way(obstacle)) {
 					if (obstacle.top > ground + _max_step_up || obstacle.top > start + _max_rise) {
+						return false;
+					}
+					// If it was met before, the agent is on it already
+					if (is_diagonal && ground < previous_max_height && obstacle.enter_time == begin) {
 						return false;
 					}
 					height = obstacle.top;
 					is_climbing = true;
 				}
+			}
+		}
+
+		for (const Obstacle &obstacle : _obstacles) {
+			if ((obstacle.flags & FLAG_GROUND) == 0 && obstacle.top > height && obstacle.bottom < height + _height &&
+				is_in_the_way(obstacle)) {
+				return false;
 			}
 		}
 
@@ -575,14 +589,14 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 				if (obstacle.top <= height || obstacle.bottom >= max_height + _height || !is_in_the_way(obstacle)) {
 					continue;
 				}
-				if (obstacle.top <= max_height) {
-					// It could land there
+				if (obstacle.top <= max_height || (obstacle.flags & FLAG_GROUND) == 0) {
+					// It could land there, or can't rely on being stopped
 					return false;
 				}
 				is_blocked = true;
 			}
 			if (is_blocked) {
-				if (max_height - height > _max_step_up) {
+				if (is_diagonal || max_height - height > _max_step_up) {
 					return false;
 				}
 				max_height = height;
@@ -610,7 +624,7 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 		return false;
 	}
 
-	if (direction.x != 0 && direction.z != 0) {
+	if (is_diagonal) {
 		const int32_t upper = math::max(start, height);
 		const int32_t lower = math::min(start, height);
 		if (upper - min_height > _max_step_up || max_height > upper) {
@@ -661,6 +675,7 @@ bool PathSteps::walk_quickly(const int32_t start, const Direction direction, Wal
 	// Climb. Everything is touched before something of the ground at the start is left.
 	int32_t height = start;
 	int32_t checked_height = -1;
+	int32_t highest_closed = -1;
 	while (checked_height != height) {
 		// If it got higher, columns that were checked before need free space above, too
 		checked_height = height;
@@ -676,10 +691,18 @@ bool PathSteps::walk_quickly(const int32_t start, const Direction direction, Wal
 					if (top > start + _max_step_up) {
 						return false;
 					}
+					if ((info.flags & FLAG_GROUND) == 0) {
+						highest_closed = math::max(highest_closed, top);
+						continue;
+					}
 					height = top;
 				}
 			}
 		}
+	}
+
+	if (highest_closed > height) {
+		return false;
 	}
 
 	// Fall

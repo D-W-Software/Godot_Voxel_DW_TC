@@ -4,6 +4,7 @@
 #include "../../meshers/blocky/voxel_blocky_model_empty.h"
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../storage/voxel_data.h"
+#include "../../terrain/fixed_lod/voxel_box_mover.h"
 #include "../../terrain/pathfinding/path_steps.h"
 #include "../../terrain/pathfinding/path_voxel_reader.h"
 #include "../../terrain/pathfinding/path_voxels_cache.h"
@@ -644,6 +645,7 @@ public:
 		StdVector<int> contacts;
 		StdVector<int> next_contacts;
 		contacts.resize(way_boxes.size(), 0);
+		StdVector<int> previous_contacts = contacts;
 		next_contacts.resize(way_boxes.size(), 0);
 		// Boxes that carried it, or would have if it had come from further back
 		StdVector<bool> carried_before;
@@ -680,7 +682,8 @@ public:
 			// Climb, one box after the other
 			feet = ground;
 			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
-				if (is_solid(i) && way_boxes[i].max[1] > feet && way_boxes[i].min[1] < feet + height) {
+				if (is_solid(i) && way_boxes[i].carries && way_boxes[i].max[1] > feet &&
+					way_boxes[i].min[1] < feet + height) {
 					if (way_boxes[i].max[1] > ground + max_step_up ||
 						way_boxes[i].max[1] > start + math::max(max_step_up, UNIT)) {
 						return false;
@@ -690,6 +693,20 @@ public:
 					i = -1;
 				}
 			}
+			// Closed voxels can't be climbed. On a diagonal, being stopped after a fall leads away from it.
+			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
+				if (is_solid(i) && way_boxes[i].max[1] > feet && way_boxes[i].min[1] < feet + height) {
+					return false;
+				}
+			}
+			const bool is_diagonal = direction.x != 0 && direction.z != 0;
+			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
+				if (is_diagonal && highest > ground && is_solid(i) && previous_contacts[i] == 0 &&
+					way_boxes[i].max[1] > ground && way_boxes[i].min[1] < feet + height) {
+					return false;
+				}
+			}
+			previous_contacts = contacts;
 			const int64_t body_top = math::max(highest, feet) + height;
 			highest = math::max(highest, feet);
 			highest_ever = math::max(highest_ever, highest);
@@ -697,7 +714,7 @@ public:
 			bool is_stopped = false;
 			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
 				if (is_solid(i) && way_boxes[i].max[1] > feet && way_boxes[i].min[1] < highest + height) {
-					if (way_boxes[i].max[1] <= highest) {
+					if (way_boxes[i].max[1] <= highest || !way_boxes[i].carries || is_diagonal) {
 						return false;
 					}
 					is_stopped = true;
@@ -1018,6 +1035,96 @@ public:
 	StdVector<Box> boxes;
 };
 
+// Moves boxes with `VoxelBoxMover`, like a project would along steps
+class Walker {
+public:
+	Walker(const TestWorld &p_world, const Reference &p_reference) : world(p_world), reference(p_reference) {
+		rng.seed(31415);
+		mover.instantiate();
+		mover->set_step_climbing_enabled(true);
+		mover->set_max_step_height(reference.agent.max_step_up);
+		const float width = reference.agent.width - 0.02f;
+		box = AABB(Vector3(-width / 2, 0, -width / 2), Vector3(width, reference.agent.height - 0.02f, width));
+	}
+
+	Vector3 get_position(const Vector3i cell, const int height) const {
+		const real_t half_size = 0.5 * reference.columns;
+		return Vector3(cell.x + half_size, cell.y + static_cast<real_t>(height) / UNIT, cell.z + half_size);
+	}
+
+	// If the agent must not touch something the box touches
+	bool touches_wrong_voxel(const Vector3 position) const {
+		const AABB moved_box(box.position + position, box.size);
+		const Vector3 end = moved_box.position + moved_box.size;
+		const Vector3i begin_voxel(
+				Math::floor(moved_box.position.x), Math::floor(moved_box.position.y), Math::floor(moved_box.position.z)
+		);
+		const Vector3i end_voxel(Math::ceil(end.x), Math::ceil(end.y), Math::ceil(end.z));
+		bool wrong = false;
+		Box3i::from_min_max(begin_voxel, end_voxel).for_each_cell([&](const Vector3i pos) {
+			const int id = world.get_id(pos);
+			wrong = wrong || id == TestWorld::MISSING || reference.is_refused(id) ||
+					(reference.get_voxel(id).kind == VoxelPathTable::KIND_CLOSED && !reference.agent.can_pass_closed) ||
+					(reference.is_liquid(id) && !reference.agent.can_swim);
+		});
+		return wrong;
+	}
+
+	// Goes straight to a place, while gravity pulls down. Returns what went wrong, or null.
+	const char *walk(const Vector3 start, const Vector3 target, Vector3 &out_position) {
+		static constexpr real_t MAX_MOTION = 0.1;
+		static constexpr real_t MAX_DISTANCE = 0.05;
+		// Horizontal part of each motion
+		const real_t speed = 0.02f + 0.075f * rng.randf();
+		const real_t max_fall = Math::sqrt(MAX_MOTION * MAX_MOTION - speed * speed) * 0.999;
+		// Constant, or getting faster
+		const real_t acceleration = rng.rand(3) == 0 ? max_fall : 0.0005f + 0.03f * rng.randf();
+		real_t fall_speed = 0;
+		Vector3 position = start + Vector3(0, 0.001, 0);
+
+		for (unsigned int i = 0; i < 1000; ++i) {
+			const Vector3 to_target(target.x - position.x, 0, target.z - position.z);
+			const real_t distance = to_target.length();
+			Vector3 motion;
+			if (distance > 0.0001) {
+				motion = to_target * (math::min(speed, distance) / distance);
+			}
+			fall_speed = math::min(fall_speed + acceleration, max_fall);
+			motion.y = -fall_speed;
+
+			const BoxMoveInfo info =
+					mover->move_box(position, motion, box, world.data, Transform3D(), **world.library.mesher);
+			++move_count;
+			position += info.motion;
+			out_position = position;
+
+			if (touches_wrong_voxel(position)) {
+				return "touches a wrong voxel";
+			}
+			if (position.y < start.y - reference.agent.max_drop - 0.01) {
+				return "drops too deep";
+			}
+			if (info.on_ground) {
+				if (reference.is_refused(world.get_id(info.ground_voxel))) {
+					return "stands on a refused voxel";
+				}
+				fall_speed = 0;
+				if (info.motion.length() < 0.00001) {
+					break;
+				}
+			}
+		}
+		return position.distance_to(target) <= MAX_DISTANCE ? nullptr : "does not arrive";
+	}
+
+	const TestWorld &world;
+	const Reference &reference;
+	RandomPCG rng;
+	Ref<VoxelBoxMover> mover;
+	AABB box;
+	unsigned int move_count = 0;
+};
+
 enum WorldStyle { //
 	WORLD_HILLS,
 	WORLD_DENSE,
@@ -1077,6 +1184,9 @@ void test_path_steps_random_worlds() {
 	fill(action_counts, 0);
 	unsigned int cell_count = 0;
 	unsigned int error_count = 0;
+	unsigned int walk_count = 0;
+	unsigned int walk_error_count = 0;
+	unsigned int move_count = 0;
 	unsigned int world_index = 0;
 
 	for (const float width : { 0.6f, 1.f, 1.4f, 2.f, 3.f }) {
@@ -1112,6 +1222,7 @@ void test_path_steps_random_worlds() {
 				general_reader.start(world.data, library.path_voxels);
 				general_steps.start(agent, library.path_voxels, general_reader);
 				Reference reference(world, agent);
+				Walker walker(world, reference);
 
 				world.box.for_each_cell([&](const Vector3i pos) {
 					const PathCell cell = steps.get_cell(pos);
@@ -1140,6 +1251,45 @@ void test_path_steps_random_worlds() {
 					}
 					++cell_count;
 					const StdVector<ReferenceStep> expected_steps = reference.get_steps(pos, holds, feet);
+					for (const ReferenceStep &step : expected_steps) {
+						if (step.action >= PathStep::ACTION_CLIMB) {
+							continue;
+						}
+						++walk_count;
+						const Vector3 start = walker.get_position(pos, relative_feet);
+						const Vector3 target = walker.get_position(step.position, step.height);
+						Vector3 position;
+						const char *error = walker.walk(start, target, position);
+						if (error != nullptr) {
+							++walk_error_count;
+							if (walk_error_count < 10) {
+								print_line(
+										format("Walk from {} to {} in world {}: {} at {}. Size {} {} S {} D {}",
+											   start,
+											   target,
+											   world_index,
+											   error,
+											   position,
+											   width,
+											   height,
+											   agent.max_step_up,
+											   agent.max_drop)
+								);
+								// DBG
+								for (int y = pos.y + 1; y >= pos.y - 2; --y) {
+									String s = String("  y ") + String::num_int64(y) + ":";
+									for (int z = pos.z - 1; z <= pos.z + reference.columns; ++z) {
+										s += " |";
+										for (int x = pos.x - 1; x <= pos.x + reference.columns; ++x) {
+											s += String(" ") + String::num_int64(world.get_id(Vector3i(x, y, z)));
+										}
+									}
+									print_line(s);
+								}
+								// DBGEND
+							}
+						}
+					}
 					for (PathSteps *tested_steps : { &steps, &general_steps }) {
 						FixedArray<PathStep, PathSteps::MAX_STEPS> results;
 						const unsigned int count = tested_steps->get_steps(cell, results);
@@ -1192,6 +1342,7 @@ void test_path_steps_random_worlds() {
 						}
 					}
 				});
+				move_count += walker.move_count;
 				++world_index;
 			}
 		}
@@ -1206,7 +1357,9 @@ void test_path_steps_random_worlds() {
 				   action_counts[3],
 				   action_counts[4])
 	);
+	print_line(format("Walked {} steps with {} moves, {} failed", walk_count, move_count, walk_error_count));
 	ZN_TEST_ASSERT(error_count == 0);
+	ZN_TEST_ASSERT(walk_error_count == 0);
 	// The worlds must have all of it
 	ZN_TEST_ASSERT(general_steps.testing_get_quick_step_count() == 0);
 	ZN_TEST_ASSERT(steps.testing_get_quick_step_count() > 1000);
