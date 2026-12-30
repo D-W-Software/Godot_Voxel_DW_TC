@@ -1158,7 +1158,6 @@ void test_path_search_similar_costs() {
 	// The cost for the test agent is 1.000694. Only diagonal steps get more expensive by that.
 	library.voxels[PLANT].group = OTHER_GROUP;
 	library.voxels[PLANT].cost = 1.018f;
-	library.voxels[MUD].cost = 1.001f;
 	// Not used, and must not make the estimate lower
 	library.voxels[OTHER_CUBE].cost = 2;
 	library.update();
@@ -1169,7 +1168,7 @@ void test_path_search_similar_costs() {
 	rng.seed(1001);
 	unsigned int found_count = 0;
 
-	for (unsigned int world_index = 0; world_index < 20; ++world_index) {
+	for (unsigned int world_index = 0; world_index < 150; ++world_index) {
 		TestWorld world(library, SMALL_BLOCK_BOX);
 		fill_floor(world);
 		Box3i(Vector3i(-8, 0, -8), Vector3i(16, 1, 16)).for_each_cell([&world, &rng](const Vector3i pos) {
@@ -1178,9 +1177,6 @@ void test_path_search_similar_costs() {
 				world.fill(Box3i(pos, Vector3i(1, 2, 1)), CUBE);
 			} else if (number < 6) {
 				world.set(pos, PLANT);
-			}
-			if (rng.rand(4) == 0) {
-				world.set(pos - Vector3i(0, 1, 0), MUD);
 			}
 		});
 		const Vector3i start(-9, 0, static_cast<int>(rng.rand(16)) - 8);
@@ -1197,7 +1193,7 @@ void test_path_search_similar_costs() {
 			++found_count;
 		}
 	}
-	ZN_TEST_ASSERT(found_count > 200);
+	ZN_TEST_ASSERT(found_count > 2000);
 }
 
 // Changes voxels outside of the boxes that are said to contain everything that matters
