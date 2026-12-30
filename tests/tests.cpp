@@ -534,6 +534,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_path_voxel_reader);
 	VOXEL_TEST(test_path_voxel_reader_generator_edits);
 	VOXEL_TEST(test_path_voxel_reader_keeps_buffers);
+	VOXEL_TEST(test_path_steps_random_worlds);
 	VOXEL_TEST(test_path_table_auto_kind);
 	VOXEL_TEST(test_path_table_chosen_kinds);
 	VOXEL_TEST(test_path_table_boxes);

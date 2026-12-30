@@ -75,6 +75,7 @@ struct PathStep {
 
 	PathCell cell;
 	Action action = ACTION_WALK;
+	// The body touches a closed voxel on the way or at the end. One it only touches where it starts doesn't count.
 	bool passes_closed = false;
 	uint32_t cost = 0;
 };
@@ -233,6 +234,7 @@ private:
 			const int32_t feet
 	) const;
 	bool touches_closed(const ColumnRect columns, const int32_t bottom, const int32_t top) const;
+	bool touches_closed_on_way(const Direction direction, const int32_t bottom, const int32_t top) const;
 
 	bool find_target(const Direction direction, const int layer, Target &out_target) const;
 	bool find_highest_target(

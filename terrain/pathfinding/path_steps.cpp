@@ -353,6 +353,14 @@ bool PathSteps::touches_closed(const ColumnRect columns, const int32_t bottom, c
 	return false;
 }
 
+// Same for all columns the agent touches after it has started moving in a direction
+bool PathSteps::touches_closed_on_way(const Direction direction, const int32_t bottom, const int32_t top) const {
+	return touches_closed(get_columns(direction), bottom, top) ||
+			(direction.x != 0 && direction.z != 0 &&
+			 (touches_closed(get_columns({ direction.x, 0 }), bottom, top) ||
+			  touches_closed(get_columns({ 0, direction.z }), bottom, top)));
+}
+
 // Gets how the agent can be in the cell in a direction, with its feet in a layer of the window. There must be a layer
 // below. Returns false if it can't.
 bool PathSteps::find_target(const Direction direction, const int layer, Target &out_target) const {
@@ -510,6 +518,7 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 	int32_t height = start;
 	// Height if the agent has not fallen yet
 	int32_t max_height = start;
+	int32_t highest_height = start;
 	int32_t min_height = start;
 	int32_t ground = start;
 
@@ -529,15 +538,16 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 			return false;
 		}
 		min_height = math::min(min_height, ground);
+		highest_height = math::max(highest_height, max_height);
 
 		const int32_t previous_max_height = max_height;
-		const auto is_in_the_way = [begin, end, previous_max_height](const Obstacle &obstacle) {
+		const auto is_in_the_way = [begin, end, highest_height](const Obstacle &obstacle) {
 			if ((obstacle.flags & FLAG_OBSTACLE) == 0 || obstacle.enter_time > begin || obstacle.leave_time < end) {
 				return false;
 			}
 			// The agent came over it and has left it, so it can fall beside it
 			const bool is_left = obstacle.ground_enter_time <= obstacle.ground_leave_time &&
-					obstacle.ground_leave_time <= begin && obstacle.top <= previous_max_height;
+					obstacle.ground_leave_time <= begin && obstacle.top <= highest_height;
 			return !is_left;
 		};
 
@@ -731,10 +741,9 @@ bool PathSteps::walk(const int32_t start, const Direction direction, Target &out
 		return false;
 	}
 
-	const bool is_diagonal = direction.x != 0 && direction.z != 0;
 	const int32_t body_top = result.max_height + _height;
 	out_target.passes_closed = touches_closed(columns, start + _height, body_top) ||
-			touches_closed(is_diagonal ? columns : get_columns(direction), result.height, body_top) ||
+			touches_closed_on_way(direction, result.height, body_top) ||
 			touches_closed(get_columns({ 0, 0 }), result.min_height, start);
 	return true;
 }
@@ -772,7 +781,7 @@ bool PathSteps::move_while_held(
 			)) {
 			return false;
 		}
-		out_target.passes_closed = touches_closed(is_diagonal ? columns : target_columns, height, start + _height);
+		out_target.passes_closed = touches_closed_on_way(direction, height, start + _height);
 		return true;
 	}
 
@@ -792,7 +801,7 @@ bool PathSteps::move_while_held(
 		if (can_be_in(get_columns({ 0, 0 }), get_body_area({ 0, 0 }), start, height + _height, start) &&
 			can_be_in(columns, area, height, height + _height, height)) {
 			out_target.passes_closed = touches_closed(get_columns({ 0, 0 }), start + _height, height + _height) ||
-					touches_closed(is_diagonal ? columns : target_columns, height, height + _height);
+					touches_closed_on_way(direction, height, height + _height);
 			return true;
 		}
 	}
