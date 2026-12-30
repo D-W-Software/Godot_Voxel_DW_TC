@@ -25,8 +25,9 @@
 // - It has fallen down onto the highest box that carries it. From there, it must be able to climb everything that is in
 //   the way, by at most S. A box it has left no longer counts. Closed voxels can't be climbed, and boxes that begin
 //   above its head must be above it after climbing, too.
-// - It has not fallen yet. If something is in the way there, it can only wait until it has fallen. This is allowed for
-//   heights it could climb, but lower drops need free space sideways at the upper height, and then straight down.
+// - It has not fallen yet. If something is in the way there that is too high to climb, it waits until it has fallen.
+//   This is allowed for heights it could climb, but deeper drops need free space sideways at the upper height, and then
+//   straight down.
 // `VoxelBoxMover` may do either of both, or something between, depending on speed and gravity.
 // Diagonal steps also need free space at both corners, because the box mover moves along one axis after the other. If
 // it is stopped while falling, it slides away from the diagonal, so nothing may be in the way after a fall.
@@ -118,6 +119,7 @@ void PathSteps::set_agent(const PathAgent &agent) {
 	_max_rise = math::max(_max_step_up, VOXEL_SIZE);
 	_column_count = ceil_to_layers(_width);
 	_side_gap = (_column_count * VOXEL_SIZE - _width) / 2;
+	_can_be_quick = _side_gap + MIN_GROUND_OVERLAP <= VOXEL_SIZE - _side_gap - MIN_GROUND_OVERLAP;
 }
 
 PathSteps::VoxelInfo PathSteps::get_info(const PathVoxels::Voxel &voxel) const {
@@ -482,7 +484,7 @@ void PathSteps::find_obstacles(const Direction direction) {
 	);
 
 	// Voxels that matter as a whole
-	static constexpr unsigned int VOXEL_FLAGS = FLAG_UNTOUCHABLE | FLAG_LIQUID;
+	static constexpr unsigned int VOXEL_FLAGS = FLAG_UNTOUCHABLE | FLAG_LIQUID | FLAG_CLOSED;
 	for (int z = columns.min_z; z < columns.max_z; ++z) {
 		for (int x = columns.min_x; x < columns.max_x; ++x) {
 			if ((_window_flags[z * _window_size + x] & VOXEL_FLAGS) == 0) {
@@ -526,12 +528,14 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 	int32_t highest_height = start;
 	int32_t min_height = start;
 	int32_t ground = start;
+	bool passes_closed = false;
 
 	for (size_t time_index = 1; time_index < _times.size(); ++time_index) {
 		const int32_t begin = _times[time_index - 1];
 		const int32_t end = _times[time_index];
 
 		// Fall
+		const int32_t previous_ground = ground;
 		ground = -1;
 		for (const Obstacle &obstacle : _obstacles) {
 			if ((obstacle.flags & FLAG_GROUND) != 0 && obstacle.top <= height && obstacle.top > ground &&
@@ -567,8 +571,9 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 					if (obstacle.top > ground + _max_step_up || obstacle.top > start + _max_rise) {
 						return false;
 					}
-					// If it was met before, the agent is on it already
-					if (is_diagonal && ground < previous_max_height && obstacle.enter_time == begin) {
+					// If it was met before the fall, the agent is on it already
+					if (is_diagonal && ground < previous_max_height &&
+						(obstacle.enter_time == begin || ground < previous_ground)) {
 						return false;
 					}
 					height = obstacle.top;
@@ -591,8 +596,8 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 				if (obstacle.top <= height || obstacle.bottom >= max_height + _height || !is_in_the_way(obstacle)) {
 					continue;
 				}
-				if (obstacle.top <= max_height || (obstacle.flags & FLAG_GROUND) == 0) {
-					// It could land there, or can't rely on being stopped
+				if (obstacle.top <= max_height + _max_step_up || (obstacle.flags & FLAG_GROUND) == 0) {
+					// It could land there or climb it, or can't rely on being stopped
 					return false;
 				}
 				is_blocked = true;
@@ -618,6 +623,11 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 			}
 			if ((obstacle.flags & FLAG_LIQUID) != 0 && obstacle.bottom >= surface) {
 				return false;
+			}
+			if ((obstacle.flags & FLAG_CLOSED) != 0 && obstacle.top > ground) {
+				const bool is_at_start =
+						obstacle.enter_time < 0 && obstacle.bottom < start + _height && obstacle.top > start;
+				passes_closed = passes_closed || !is_at_start;
 			}
 		}
 	}
@@ -653,12 +663,12 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 		}
 	}
 
-	out_walk = { height, max_height, min_height };
+	out_walk = { height, max_height, min_height, passes_closed };
 	return true;
 }
 
 bool PathSteps::is_quick(const ColumnRect columns) const {
-	static constexpr unsigned int SLOW_FLAGS = FLAG_BOXES | FLAG_UNTOUCHABLE | FLAG_LIQUID;
+	static constexpr unsigned int SLOW_FLAGS = FLAG_BOXES | FLAG_UNTOUCHABLE | FLAG_LIQUID | FLAG_CLOSED;
 	for (int z = columns.min_z; z < columns.max_z; ++z) {
 		for (int x = columns.min_x; x < columns.max_x; ++x) {
 			if ((_window_flags[z * _window_size + x] & SLOW_FLAGS) != 0) {
@@ -734,14 +744,14 @@ bool PathSteps::walk_quickly(const int32_t start, const Direction direction, Wal
 	if (direction.x != 0 && direction.z != 0 && (start - ground > _max_step_up || height > math::max(start, ground))) {
 		return false;
 	}
-	out_walk = { ground, height, math::min(start, ground) };
+	out_walk = { ground, height, math::min(start, ground), false };
 	return true;
 }
 
 bool PathSteps::walk(const int32_t start, const Direction direction, Target &out_target) {
 	const ColumnRect columns = get_swept_columns(direction);
 	Walk result;
-	if (_quick_steps_enabled && is_quick(columns)) {
+	if (_quick_steps_enabled && _can_be_quick && is_quick(columns)) {
 #ifdef VOXEL_TESTS
 		++_quick_step_count;
 #endif
@@ -766,10 +776,8 @@ bool PathSteps::walk(const int32_t start, const Direction direction, Target &out
 		return false;
 	}
 
-	const int32_t body_top = result.max_height + _height;
-	out_target.passes_closed = touches_closed(columns, start + _height, body_top) ||
-			touches_closed_on_way(direction, result.height, body_top) ||
-			touches_closed(get_columns({ 0, 0 }), result.min_height, start);
+	out_target.passes_closed =
+			result.passes_closed || touches_closed(get_columns(direction), result.height, result.height + _height);
 	return true;
 }
 

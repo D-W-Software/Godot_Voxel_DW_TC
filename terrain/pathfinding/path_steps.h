@@ -196,6 +196,8 @@ private:
 		// Highest and lowest position of the feet on the way. The agent may be anywhere between them.
 		int32_t max_height;
 		int32_t min_height;
+		// Voxels touched where it starts or ends are not included
+		bool passes_closed;
 	};
 
 	struct Target {
@@ -272,6 +274,8 @@ private:
 	// Between the agent and the sides of the voxels it covers
 	int32_t _side_gap = 0;
 	int _column_count = 1;
+	// If the front always gets onto the next column before the back leaves one
+	bool _can_be_quick = false;
 
 	std::shared_ptr<const PathVoxels> _path_voxels;
 	PathVoxelReader *_reader = nullptr;

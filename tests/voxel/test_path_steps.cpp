@@ -629,6 +629,7 @@ public:
 	struct Walk {
 		int64_t lowest;
 		int64_t highest_now;
+		bool passes_closed;
 	};
 
 	// Walks in small parts. Returns false if something is in the way.
@@ -667,10 +668,12 @@ public:
 		int64_t highest = start;
 		int64_t highest_ever = start;
 		int64_t lowest = start;
+		bool passes_closed = false;
 
 		// Returns false if it can't be there
 		const auto check = [&]() {
 			// Fall
+			const int64_t previous_ground = ground;
 			ground = std::numeric_limits<int64_t>::min();
 			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
 				if (way_boxes[i].carries && contacts[i] == 2 && way_boxes[i].max[1] <= feet) {
@@ -708,8 +711,9 @@ public:
 			}
 			const bool is_diagonal = direction.x != 0 && direction.z != 0;
 			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
-				if (is_diagonal && highest > ground && is_solid(i) && previous_contacts[i] == 0 &&
-					way_boxes[i].max[1] > ground && way_boxes[i].min[1] < feet + height) {
+				if (is_diagonal && highest > ground && is_solid(i) &&
+					(previous_contacts[i] == 0 || ground < previous_ground) && way_boxes[i].max[1] > ground &&
+					way_boxes[i].min[1] < feet + height) {
 					return false;
 				}
 			}
@@ -721,7 +725,7 @@ public:
 			bool is_stopped = false;
 			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
 				if (is_solid(i) && way_boxes[i].max[1] > feet && way_boxes[i].min[1] < highest + height) {
-					if (way_boxes[i].max[1] <= highest || !way_boxes[i].carries || is_diagonal) {
+					if (way_boxes[i].max[1] <= highest + max_step_up || !way_boxes[i].carries || is_diagonal) {
 						return false;
 					}
 					is_stopped = true;
@@ -734,8 +738,16 @@ public:
 				highest = feet;
 			}
 			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
-				if (contacts[i] != 0 && !may_touch(way_boxes[i], ground, body_top)) {
+				if (contacts[i] == 0) {
+					continue;
+				}
+				if (!may_touch(way_boxes[i], ground, body_top)) {
 					return false;
+				}
+				if (way_boxes[i].closed && way_boxes[i].min[1] < body_top && way_boxes[i].max[1] > ground &&
+					(get_contact(origin, way_boxes[i]) == 0 || way_boxes[i].min[1] >= start + height ||
+					 way_boxes[i].max[1] <= start)) {
+					passes_closed = true;
 				}
 			}
 			return true;
@@ -770,6 +782,7 @@ public:
 		out_feet = feet;
 		out_walk.lowest = lowest;
 		out_walk.highest_now = highest;
+		out_walk.passes_closed = passes_closed;
 		return true;
 	}
 
@@ -966,11 +979,7 @@ public:
 					const int action = feet > start		 ? PathStep::ACTION_STEP_UP
 							: start - feet > max_step_up ? PathStep::ACTION_DROP
 														 : PathStep::ACTION_WALK;
-					bool closed = passes_closed(feet, result.highest_now + height);
-					for (const Vector3i corner : { cell, column }) {
-						closed = closed || touches_closed(corner, start + height, result.highest_now + height);
-					}
-					closed = closed || touches_closed(cell, result.lowest, start);
+					const bool closed = result.passes_closed || touches_closed(column, feet, feet + height);
 					add_step(column, feet, holds, action, closed);
 					continue;
 				}
@@ -1199,6 +1208,10 @@ enum WorldStyle { //
 	WORLD_STYLE_COUNT
 };
 
+int get_random_id(RandomPCG &rng) {
+	return 1 + static_cast<int>(rng.rand(TEST_VOXEL_COUNT - 1));
+}
+
 void fill_world(TestWorld &world, RandomPCG &rng, const WorldStyle style) {
 	const Box3i box = world.box;
 	Vector3i pos;
@@ -1208,7 +1221,7 @@ void fill_world(TestWorld &world, RandomPCG &rng, const WorldStyle style) {
 			for (pos.y = box.position.y; pos.y < box.position.y + box.size.y; ++pos.y) {
 				int id = AIR;
 				if (style == WORLD_DENSE) {
-					id = rng.rand(100) < 25 ? 1 + rng.rand(TEST_VOXEL_COUNT - 1) : AIR;
+					id = rng.rand(100) < 25 ? get_random_id(rng) : AIR;
 				} else if (style == WORLD_SLABS) {
 					const int r = rng.rand(100);
 					id = pos.y < ground || r < 4 ? CUBE : (r < 9 ? BOTTOM_HALF : (r < 11 ? CARPET : AIR));
@@ -1219,9 +1232,9 @@ void fill_world(TestWorld &world, RandomPCG &rng, const WorldStyle style) {
 						id = rng.rand(4) == 0 ? CUBE : WATER;
 					}
 				} else if (pos.y == ground) {
-					id = rng.rand(100) < 45 ? 1 + rng.rand(TEST_VOXEL_COUNT - 1) : AIR;
+					id = rng.rand(100) < 45 ? get_random_id(rng) : AIR;
 				} else if (rng.rand(100) < 8) {
-					id = 1 + rng.rand(TEST_VOXEL_COUNT - 1);
+					id = get_random_id(rng);
 				}
 				world.set_id(pos, id);
 			}
@@ -1372,6 +1385,21 @@ void test_path_steps_examples() {
 	ZN_TEST_ASSERT(is_step(e.get_step(Vector3i(1, 1, 0), 2, 0), Vector3i(2, 0, 0), 0, PathStep::ACTION_DROP, 2000));
 	ZN_TEST_ASSERT(e.has_step(Vector3i(1, 1, 0), 0, 0));
 
+	// An agent that is lower than the steps it can climb. Seen from their high side, the upper half of stairs starts
+	// above its head, so it is not met before trying to get onto the lower half.
+	e.reset();
+	e.set(Vector3i(1, 0, 0), STAIRS_NX);
+	e.agent.max_step_up = 1;
+	for (const float height : { 0.4f, 0.51f }) {
+		e.agent.height = height;
+		ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+	}
+	e.agent.height = 0.6f;
+	ZN_TEST_ASSERT(e.has_step(origin, 1, 0));
+	e.agent.height = 0.4f;
+	e.set(Vector3i(1, 0, 0), CUBE);
+	ZN_TEST_ASSERT(e.has_step(origin, 1, 0));
+
 	// Drops
 	e.reset();
 	e.set(Vector3i(1, -1, 0), AIR);
@@ -1401,7 +1429,7 @@ void test_path_steps_examples() {
 	e.agent.max_step_up = 0.75f;
 	ZN_TEST_ASSERT(is_step(e.get_step(origin, 1, 0), Vector3i(1, 0, 0), 0.75, PathStep::ACTION_STEP_UP, 1750));
 
-	// A gap is not crossed, even if the box mover could be fast enough
+	// A gap is only crossed by agents that touch both sides, even if a box could be fast enough
 	e.reset();
 	e.agent.width = 1.4f;
 	e.world.box.for_each_cell([&e](const Vector3i pos) {
@@ -1409,7 +1437,6 @@ void test_path_steps_examples() {
 			e.set(pos, AIR);
 		}
 	});
-	// Columns -1 and 0, then 0 and 1, then 1 and 2
 	ZN_TEST_ASSERT(e.has_step(Vector3i(-1, 0, 0), 0, 0));
 	ZN_TEST_ASSERT(e.has_step(Vector3i(0, 0, 0), 1, 0));
 	e.agent.width = 0.9f;
@@ -1736,7 +1763,7 @@ void test_path_steps_box() {
 			box.for_each_cell([&](const Vector3i pos) {
 				if (!kept_box.contains(pos)) {
 					const int floor_id = rng.rand(5) == 0 ? AIR : BOTTOM_HALF;
-					e.set(pos, pos.y == -1 ? floor_id : (rng.rand(12) == 0 ? rng.rand(TEST_VOXEL_COUNT) : AIR));
+					e.set(pos, pos.y == -1 ? floor_id : (rng.rand(12) == 0 ? get_random_id(rng) : AIR));
 				}
 			});
 		};
