@@ -454,6 +454,47 @@ With groups, 12 runs, next to the same cubes without a group:
 | clusters (worst case) | off, on | 574.2 (567.4-595.8) | 2266.1 (2252.7-2330.9) | x3.9 | the same |
 | clusters (worst case) | on, on | 705.8 (698.8-712.3) | 2406.4 (2374.8-2439.9) | x3.4 | the same |
 
+### Box mover benchmark
+
+`test_box_mover_bench` (`tests/voxel/test_box_mover.cpp`) counts how many moves of `VoxelBoxMover` are done per
+millisecond, with the code in use and with a copy of the code from before voxels were read under one lock
+(`tests/voxel/old_box_mover.*`). The terrain is loaded and nothing else uses it. It prints the median of 15 runs of 20 ms
+for a box of 0.6 x 1.8 x 0.6 and one of 3 x 3 x 3, walking and in the air, and checks no times. Run it with a release
+build, as described in "Blocky meshing benchmark", with `--include=test_box_mover_bench`.
+
+`project/tests/box_mover_bench.gd` moves 200 boxes over new ground while a viewer flies at 40 m/s in a straight line, with
+light on. Boxes too far behind are placed ahead of the viewer again, on loaded ground. It prints the longest frame and what
+took time in it, and the longest and average time of all moves in a frame. It only uses `get_motion`, so it also runs with
+older builds. It takes about 25 s:
+
+```sh
+timeout 120 "<godot.exe>" --headless --path project -s res://tests/box_mover_bench.gd   # --view, --fly-seconds, --boxes, --no-light
+```
+
+Results (release builds on Windows, 16 hardware threads, headless), as median (lowest-highest). An unrelated program used
+about one hardware thread during all runs. Unit benchmark, 5 runs, in moves per millisecond:
+
+| Box | Old code | New code | Ratio |
+|---|---|---|---|
+| 0.6 x 1.8 x 0.6, walking | 1101 (1081-1110) | 1863 (1855-1867) | x1.7 |
+| 0.6 x 1.8 x 0.6, in the air | 1573 (1542-1583) | 2140 (2111-2156) | x1.4 |
+| 3 x 3 x 3, walking | 185 (180-186) | 1251 (1249-1258) | x6.8 |
+| 3 x 3 x 3, in the air | 243 (238-245) | 1638 (1635-1651) | x6.7 |
+
+Flight benchmark, 6 runs with each build, alternating, in ms. The time of the moves includes the script that calls them:
+
+| | Before | After |
+|---|---|---|
+| All 200 moves in a frame, average | 0.267 (0.267-0.270) | 0.172 (0.171-0.173) |
+| All 200 moves in a frame, longest | 0.670 (0.569-0.846) | 0.503 (0.417-0.603) |
+| Frame, average | 0.326 (0.325-0.329) | 0.227 (0.226-0.231) |
+| 99.9% of frames are shorter than | 1.46 (1.44-1.50) | 1.22 (1.18-1.23) |
+| Longest frame | 3.13 (2.97-3.60) | 2.88 (2.58-3.10) |
+| Moves in the longest frame | 0.48 (0.46-0.52) | 0.30 (0.29-0.31) |
+
+The longest frame is hardly better, and the runs overlap. It is caused by the terrain's own process (2.2 to 3.0 ms of it),
+not by the moves.
+
 ### Light texture benchmark
 
 `project/tests/light_texture_bench.gd` compares ways to upload voxel light around the camera to a texture, with
@@ -610,3 +651,4 @@ One line per patch: what, why, and whether it should go upstream.
 - `edition/raycast.cpp`, `tests/voxel/test_raycast.*`: blocky raycasts return the nearest collision box of a model instead of the first one in its list, and raycasts on scaled terrains return the distance in world units and a normal of length 1, perpendicular to the surface. With `VoxelMesherCubes`, the normal points away from the surface instead of into the voxel. Bug fix: send upstream.
 - `terrain/voxel_a_star_grid_3d.*`, `doc/classes/VoxelAStarGrid3D.xml`, `tests/voxel/test_voxel_a_star_grid_3d.*`: `VoxelAStarGrid3D` reads each chunk of voxels at most once per search. Chunks with only one kind of voxel, such as air, were read again at each query. Paths are the same. The class reference says what counts where nothing is loaded. Bug fix: send upstream.
 - `.github/workflows/extension_release.yml`, `.github/workflows/extension_builds.yml` (inputs `use_cache`, `concurrency_group`), `.github/scripts/*addon*`, `.github/licenses/`, `voxel.gdextension-release`, `doc/source/getting_the_module.md`: the addon is packaged from a list of files, with licenses and version, checked and tested in an empty project (see "Addon package"). `voxel.gdextension-release` has no entries for macOS and iOS, and asks for Godot 4.6, below which godot-cpp refuses to load. Fork only.
+- `storage/voxel_data.*` (`get_voxels_in_box`), `terrain/fixed_lod/voxel_box_mover.*`, `doc/classes/VoxelBoxMover.xml`, `tests/voxel/test_box_mover.*`, `tests/voxel/old_box_mover.*`, `project/tests/box_mover_bench.gd`: `VoxelBoxMover` reads the voxels of a move with `VoxelData::get_voxels_in_box`, at once and under one lock for up to 4 x 4 x 4 blocks, instead of taking two or three locks for each voxel. It clips the search to the bounds, reads the library under its lock, and reuses its buffers instead of allocating. Results are the same. Generators are never called under a lock. The class reference says that cubes meshers work too, and that voxels that are not loaded count as air. Upstream: maybe.

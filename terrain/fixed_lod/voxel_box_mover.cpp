@@ -4,8 +4,10 @@
 #include "../../storage/voxel_buffer.h"
 #include "../../storage/voxel_data.h"
 #include "../../util/containers/std_vector.h"
+#include "../../util/math/box_bounds_3i.h"
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
+#include "../../util/thread/rw_lock.h"
 // #include "../../util/string/format.h"
 #include "../variable_lod/voxel_lod_terrain.h"
 #include "voxel_terrain.h"
@@ -13,6 +15,49 @@
 namespace zylann::voxel {
 
 namespace {
+
+// Memory used by a call, reused by the next calls of the same thread so they don't allocate.
+struct Buffers {
+	StdVector<uint32_t> voxels;
+	StdVector<AABB> potential_boxes;
+	StdVector<AABB> colliding_boxes;
+};
+
+Buffers &get_tls_buffers() {
+	static thread_local Buffers tls_buffers;
+	return tls_buffers;
+}
+
+// Takes the buffers of the current thread and gives them back at the end. Reading voxels can run a generator, and if it
+// is a script that uses a box mover too, that nested call must not touch the buffers in use. It gets empty ones.
+class ScopedBuffers {
+public:
+	ScopedBuffers() : buffers(std::move(get_tls_buffers())) {
+		buffers.potential_boxes.clear();
+		buffers.colliding_boxes.clear();
+	}
+
+	~ScopedBuffers() {
+		free_if_large(buffers.potential_boxes);
+		free_if_large(buffers.colliding_boxes);
+		get_tls_buffers() = std::move(buffers);
+	}
+
+	ScopedBuffers(const ScopedBuffers &) = delete;
+	ScopedBuffers &operator=(const ScopedBuffers &) = delete;
+
+	Buffers buffers;
+
+private:
+	// Only extreme moves need that many. Their memory is not kept.
+	static constexpr size_t MAX_KEPT_BOXES = 65536;
+
+	static void free_if_large(StdVector<AABB> &boxes) {
+		if (boxes.capacity() > MAX_KEPT_BOXES) {
+			boxes = StdVector<AABB>();
+		}
+	}
+};
 
 AABB expand_with_vector(AABB box, Vector3 v) {
 	if (v.x > 0) {
@@ -86,13 +131,18 @@ real_t calculate_i_offset(const AABB &box, AABB other, real_t motion, int i, int
 //
 // TODO one way to fix this would be to try a "hot side" projection instead
 //
-Vector3 get_motion(AABB box, Vector3 motion, Span<const AABB> environment_boxes, const real_t margin) {
+Vector3 get_motion(
+		AABB box,
+		Vector3 motion,
+		Span<const AABB> environment_boxes,
+		const real_t margin,
+		StdVector<AABB> &colliding_boxes
+) {
 	// The bounding box is expanded to include it's estimated version at next update.
 	// This also makes the algorithm tunnelling-free
 	const AABB expanded_box = expand_with_vector(box, motion);
 
-	// TODO Candidate for temp allocator
-	StdVector<AABB> colliding_boxes;
+	colliding_boxes.clear();
 	for (size_t i = 0; i < environment_boxes.size(); ++i) {
 		const AABB &other = environment_boxes[i];
 		if (expanded_box.intersects(other)) {
@@ -200,71 +250,213 @@ bool intersects(Span<const AABB> aabbs, const AABB &box) {
 	return false;
 }
 
-void collect_boxes_blocky(
+// Gets the end of the range of voxels starting at `pos` that can be read under one lock along an axis
+int get_read_end(const int pos, const int end, const int block_size) {
+	// The end does not always fit in 32 bits
+	const int64_t max_end =
+			(static_cast<int64_t>(math::floordiv(pos, block_size)) + VoxelData::MAX_READ_BOX_SIZE_IN_BLOCKS) *
+			block_size;
+	return static_cast<int>(math::min(max_end, static_cast<int64_t>(end)));
+}
+
+int get_limited_end(const int pos, const int end, const uint64_t max_size) {
+	return static_cast<int>(
+			math::min(static_cast<int64_t>(pos) + static_cast<int64_t>(max_size), static_cast<int64_t>(end))
+	);
+}
+
+// Reads all voxels of the box, then calls `action(pos, value)` for each of them, in ZYX order: results of `get_motion`
+// can depend on the order of boxes, because of the margin.
+// `buffer` must have room for them.
+template <typename F>
+void for_each_voxel_in_batch(
 		const VoxelData &voxels,
-		const VoxelMesherBlocky &mesher,
-		const Vector3i minp,
-		const Vector3i maxp,
-		const uint32_t collision_mask,
-		StdVector<AABB> &potential_boxes
+		const BoxBounds3i box,
+		const unsigned int channel,
+		Span<uint32_t> buffer,
+		const RWLock *action_lock,
+		F action
 ) {
-	Ref<VoxelBlockyLibraryBase> library_ref = mesher.get_library();
-	ERR_FAIL_COND_MSG(library_ref.is_null(), "VoxelMesherBlocky has no library assigned");
-	const int channel = VoxelBuffer::CHANNEL_TYPE;
-	VoxelSingleValue defval;
-	defval.i = 0;
+	const int block_size = voxels.get_block_size();
+	const Vector3i size = box.get_size();
 
-	const blocky::BakedLibrary &baked_data = library_ref->get_baked_data();
+	// Usually there is only one part
+	size_t part_begin = 0;
+	for (int y0 = box.min_pos.y; y0 < box.max_pos.y;) {
+		const int y1 = get_read_end(y0, box.max_pos.y, block_size);
+		for (int x0 = box.min_pos.x; x0 < box.max_pos.x;) {
+			const int x1 = get_read_end(x0, box.max_pos.x, block_size);
+			const Box3i part(x0, y0, box.min_pos.z, x1 - x0, y1 - y0, size.z);
+			const size_t part_volume = Vector3iUtil::get_volume_u64(part.size);
+			voxels.get_voxels_in_box(part, channel, 0, buffer.sub(part_begin, part_volume));
+			part_begin += part_volume;
+			x0 = x1;
+		}
+		y0 = y1;
+	}
 
-	Vector3i i = minp;
+	// Locks of voxels are released before this one is taken
+	if (action_lock != nullptr) {
+		action_lock->read_lock();
+	}
 
-	// TODO Optimization: read the whole box of voxels at once, querying individually is slower
-	for (i.z = minp.z; i.z < maxp.z; ++i.z) {
-		for (i.y = minp.y; i.y < maxp.y; ++i.y) {
-			for (i.x = minp.x; i.x < maxp.x; ++i.x) {
-				const int type_id = voxels.get_voxel(i, channel, defval).i;
+	Vector3i pos;
+	for (pos.z = box.min_pos.z; pos.z < box.max_pos.z; ++pos.z) {
+		for (int y0 = box.min_pos.y; y0 < box.max_pos.y;) {
+			const int y1 = get_read_end(y0, box.max_pos.y, block_size);
+			const size_t row_begin = static_cast<size_t>(size.z) * size.x * (y0 - box.min_pos.y);
 
-				if (baked_data.has_model(type_id)) {
-					const blocky::BakedModel &model = baked_data.models[type_id];
+			for (pos.y = y0; pos.y < y1; ++pos.y) {
+				for (int x0 = box.min_pos.x; x0 < box.max_pos.x;) {
+					const int x1 = get_read_end(x0, box.max_pos.x, block_size);
+					size_t i = row_begin + static_cast<size_t>(size.z) * (y1 - y0) * (x0 - box.min_pos.x) +
+							Vector3iUtil::get_zxy_index(0, pos.y - y0, pos.z - box.min_pos.z, x1 - x0, y1 - y0);
 
-					if ((model.box_collision_mask & collision_mask) == 0) {
-						continue;
+					for (pos.x = x0; pos.x < x1; ++pos.x) {
+						action(pos, buffer[i]);
+						i += y1 - y0;
 					}
-
-					for (const AABB &aabb : model.box_collision_aabbs) {
-						AABB world_box = aabb;
-						world_box.position += i;
-						potential_boxes.push_back(world_box);
-					}
+					x0 = x1;
 				}
+			}
+			y0 = y1;
+		}
+	}
+
+	if (action_lock != nullptr) {
+		action_lock->read_unlock();
+	}
+}
+
+// Same as above for a box of any size, reading as much as possible at once. Boxes that fit in `MAX_BATCH_VOLUME` and
+// don't touch more blocks than can be read at once are read under a single lock.
+template <typename F>
+void for_each_voxel(
+		const VoxelData &voxels,
+		const BoxBounds3i box,
+		const unsigned int channel,
+		StdVector<uint32_t> &buffer,
+		const RWLock *action_lock,
+		F action
+) {
+	if (box.is_empty()) {
+		return;
+	}
+
+	static constexpr uint64_t MAX_BATCH_VOLUME = 64 * 64 * 64;
+
+	// Sizes don't always fit in 32 bits
+	const uint64_t size_x = static_cast<int64_t>(box.max_pos.x) - static_cast<int64_t>(box.min_pos.x);
+	const uint64_t size_y = static_cast<int64_t>(box.max_pos.y) - static_cast<int64_t>(box.min_pos.y);
+	const uint64_t area = size_x * size_y;
+
+	// To keep the order, a batch can only have several layers if they are whole, and only several rows if they are
+	// whole
+	const uint64_t max_batch_size_z = math::max<uint64_t>(MAX_BATCH_VOLUME / area, 1);
+	const uint64_t max_batch_size_y =
+			area <= MAX_BATCH_VOLUME ? size_y : math::max<uint64_t>(MAX_BATCH_VOLUME / size_x, 1);
+	const uint64_t max_batch_size_x = math::min(size_x, MAX_BATCH_VOLUME);
+
+	const int block_size = voxels.get_block_size();
+
+	BoxBounds3i batch;
+	for (int z = box.min_pos.z; z < box.max_pos.z; z = batch.max_pos.z) {
+		batch.min_pos.z = z;
+		batch.max_pos.z = get_limited_end(z, get_read_end(z, box.max_pos.z, block_size), max_batch_size_z);
+
+		for (int y = box.min_pos.y; y < box.max_pos.y; y = batch.max_pos.y) {
+			batch.min_pos.y = y;
+			batch.max_pos.y = get_limited_end(y, box.max_pos.y, max_batch_size_y);
+
+			for (int x = box.min_pos.x; x < box.max_pos.x; x = batch.max_pos.x) {
+				batch.min_pos.x = x;
+				batch.max_pos.x = get_limited_end(x, box.max_pos.x, max_batch_size_x);
+
+				const size_t volume = Vector3iUtil::get_volume_u64(batch.get_size());
+				if (buffer.size() < volume) {
+					buffer.resize(volume);
+				}
+				for_each_voxel_in_batch(voxels, batch, channel, to_span(buffer).sub(0, volume), action_lock, action);
 			}
 		}
 	}
 }
 
-void collect_boxes_cubes(
+BoxBounds3i clip_to_bounds(BoxBounds3i box, const VoxelData &voxels) {
+	const BoxBounds3i bounds(voxels.get_bounds());
+	box.min_pos = math::max(box.min_pos, bounds.min_pos);
+	box.max_pos = math::min(box.max_pos, bounds.max_pos);
+	return box;
+}
+
+void collect_boxes_blocky(
 		const VoxelData &voxels,
-		const Vector3i minp,
-		const Vector3i maxp,
-		StdVector<AABB> &potential_boxes
+		const VoxelMesherBlocky &mesher,
+		BoxBounds3i box,
+		const uint32_t collision_mask,
+		Buffers &buffers
 ) {
-	const int channel = VoxelBuffer::CHANNEL_COLOR;
-	VoxelSingleValue defval;
-	defval.i = 0;
+	Ref<VoxelBlockyLibraryBase> library_ref = mesher.get_library();
+	ERR_FAIL_COND_MSG(library_ref.is_null(), "VoxelMesherBlocky has no library assigned");
 
-	Vector3i i = minp;
+	const blocky::BakedLibrary &baked_data = library_ref->get_baked_data();
+	const RWLock &baked_data_lock = library_ref->get_baked_data_rw_lock();
 
-	// TODO Optimization: read the whole box of voxels at once, querying individually is slower
-	for (i.z = minp.z; i.z < maxp.z; ++i.z) {
-		for (i.y = minp.y; i.y < maxp.y; ++i.y) {
-			for (i.x = minp.x; i.x < maxp.x; ++i.x) {
-				const int color_data = voxels.get_voxel(i, channel, defval).i;
-				if (color_data != 0) {
-					potential_boxes.push_back(AABB(i, Vector3(1, 1, 1)));
+	// Voxels outside of the bounds have the value 0. That is usually air, but its model can have collision boxes too.
+	bool can_collide_outside;
+	{
+		RWLockRead rlock(baked_data_lock);
+		can_collide_outside = baked_data.has_model(0) &&
+				(baked_data.models[0].box_collision_mask & collision_mask) != 0 &&
+				baked_data.models[0].box_collision_aabbs.size() > 0;
+	}
+	if (!can_collide_outside) {
+		box = clip_to_bounds(box, voxels);
+	}
+
+	StdVector<AABB> &potential_boxes = buffers.potential_boxes;
+
+	for_each_voxel(
+			voxels,
+			box,
+			VoxelBuffer::CHANNEL_TYPE,
+			buffers.voxels,
+			&baked_data_lock,
+			[&baked_data, &potential_boxes, collision_mask](const Vector3i pos, const uint32_t type_id) {
+				if (!baked_data.has_model(type_id)) {
+					return;
+				}
+				const blocky::BakedModel &model = baked_data.models[type_id];
+
+				if ((model.box_collision_mask & collision_mask) == 0) {
+					return;
+				}
+
+				for (const AABB &aabb : model.box_collision_aabbs) {
+					AABB world_box = aabb;
+					world_box.position += pos;
+					potential_boxes.push_back(world_box);
 				}
 			}
-		}
-	}
+	);
+}
+
+void collect_boxes_cubes(const VoxelData &voxels, const BoxBounds3i box, Buffers &buffers) {
+	StdVector<AABB> &potential_boxes = buffers.potential_boxes;
+
+	for_each_voxel(
+			voxels,
+			// Voxels outside of the bounds have the value 0, which is air
+			clip_to_bounds(box, voxels),
+			VoxelBuffer::CHANNEL_COLOR,
+			buffers.voxels,
+			nullptr,
+			[&potential_boxes](const Vector3i pos, const uint32_t color_data) {
+				if (color_data != 0) {
+					potential_boxes.push_back(AABB(pos, Vector3(1, 1, 1)));
+				}
+			}
+	);
 }
 
 void collect_boxes(
@@ -272,7 +464,7 @@ void collect_boxes(
 		const VoxelMesher &mesher,
 		const AABB query_box,
 		const uint32_t collision_nask,
-		StdVector<AABB> &potential_boxes
+		Buffers &buffers
 ) {
 	ZN_PROFILE_SCOPE();
 
@@ -285,18 +477,17 @@ void collect_boxes(
 		}
 	}
 
-	const Vector3i minp = math::floor_to_int(minf);
-	const Vector3i maxp = math::ceil_to_int(maxf);
+	const BoxBounds3i box(math::floor_to_int(minf), math::ceil_to_int(maxf));
 
 	const VoxelMesherBlocky *mesher_blocky = Object::cast_to<VoxelMesherBlocky>(&mesher);
 	if (mesher_blocky != nullptr) {
-		collect_boxes_blocky(voxels, *mesher_blocky, minp, maxp, collision_nask, potential_boxes);
+		collect_boxes_blocky(voxels, *mesher_blocky, box, collision_nask, buffers);
 		return;
 	}
 
 	const VoxelMesherCubes *mesher_cubes = Object::cast_to<VoxelMesherCubes>(&mesher);
 	if (mesher_cubes != nullptr) {
-		collect_boxes_cubes(voxels, minp, maxp, potential_boxes);
+		collect_boxes_cubes(voxels, box, buffers);
 		return;
 	}
 }
@@ -329,17 +520,17 @@ Vector3 VoxelBoxMover::get_motion(
 		expanded_box.size.y += _max_step_height;
 	}
 
-	// TODO Candidate for temp allocator
-	static thread_local StdVector<AABB> s_colliding_boxes;
-	StdVector<AABB> &potential_boxes = s_colliding_boxes;
-	potential_boxes.clear();
+	ScopedBuffers scoped_buffers;
+	Buffers &buffers = scoped_buffers.buffers;
+	StdVector<AABB> &potential_boxes = buffers.potential_boxes;
 
 	// Collect potential collisions with the terrain (broad phase)
 	// TODO If motion is really big, we may want something more optimal or reject it
-	collect_boxes(terrain_data, mesher, expanded_box, _collision_mask, potential_boxes);
+	collect_boxes(terrain_data, mesher, expanded_box, _collision_mask, buffers);
 
 	const real_t margin = 0.001;
-	const Vector3 slided_motion1 = zylann::voxel::get_motion(box, input_motion, to_span(potential_boxes), margin);
+	const Vector3 slided_motion1 =
+			zylann::voxel::get_motion(box, input_motion, to_span(potential_boxes), margin, buffers.colliding_boxes);
 	Vector3 final_motion = slided_motion1;
 
 	_has_stepped_up = false;
@@ -373,7 +564,8 @@ Vector3 VoxelBoxMover::get_motion(
 		const Vector3 momotion(input_motion.x, slided_motion1.y, input_motion.z);
 
 		// Do a second attempt at moving
-		Vector3 slided_motion2 = zylann::voxel::get_motion(mobox, momotion, to_span(potential_boxes), margin);
+		Vector3 slided_motion2 =
+				zylann::voxel::get_motion(mobox, momotion, to_span(potential_boxes), margin, buffers.colliding_boxes);
 
 		const real_t epsilon = 0.0001;
 		{
@@ -410,6 +602,15 @@ Vector3 VoxelBoxMover::get_motion(
 	return world_slided_motion;
 }
 
+#ifdef VOXEL_TESTS
+
+size_t VoxelBoxMover::testing_get_buffers_capacity() {
+	const Buffers &buffers = get_tls_buffers();
+	return buffers.voxels.capacity() + buffers.potential_boxes.capacity() + buffers.colliding_boxes.capacity();
+}
+
+#endif
+
 void VoxelBoxMover::set_collision_mask(uint32_t mask) {
 	_collision_mask = mask;
 }
@@ -445,13 +646,12 @@ bool VoxelBoxMover::intersects(
 	const Transform3D to_local = to_world.affine_inverse();
 	const AABB aabb = to_local.xform(aabb_world);
 
-	// TODO Candidate for temp allocator
-	static thread_local StdVector<AABB> s_colliding_boxes;
-	StdVector<AABB> &potential_boxes = s_colliding_boxes;
-	potential_boxes.clear();
+	ScopedBuffers scoped_buffers;
+	Buffers &buffers = scoped_buffers.buffers;
+	StdVector<AABB> &potential_boxes = buffers.potential_boxes;
 
 	// Collect potential collisions with the terrain (broad phase)
-	collect_boxes(terrain_data, mesher, aabb, _collision_mask, potential_boxes);
+	collect_boxes(terrain_data, mesher, aabb, _collision_mask, buffers);
 
 	return zylann::voxel::intersects(to_span(potential_boxes), aabb);
 }
