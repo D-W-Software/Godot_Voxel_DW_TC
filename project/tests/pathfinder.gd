@@ -1,8 +1,8 @@
 extends SceneTree
 ## Tests VoxelPathfinder, VoxelPathAgent and VoxelPathResult from a script (fork addition, see FORK.md): settings and
-## saving, everything that can be missing, each status, changes between searches, several threads, and the example of the
-## class reference, which walks along whole paths. Exits with 1 if anything is wrong. It prints some errors on purpose,
-## for searches that can't work and values that are not valid.
+## saving, everything that can be missing, each status, changes between searches, several threads, a generator that
+## searches, and the example of the class reference, which walks along whole paths. Exits with 1 if anything is wrong. It
+## prints some errors on purpose, for searches that can't work and values that are not valid.
 ##   godot --headless --path project -s res://tests/pathfinder.gd
 
 const DOC_PATH := "res://../doc/classes/%s.xml"
@@ -16,6 +16,28 @@ const DOOR := 4
 const WATER := 5
 
 const GROUP_DOORS := 1
+
+## Searches while it generates blocks, which happens in threads of the engine
+class SearchingGenerator extends VoxelGeneratorScript:
+	var inner: VoxelGenerator
+	var pathfinder: VoxelPathfinder
+	var agent: VoxelPathAgent
+	var mutex := Mutex.new()
+	var statuses: Array[VoxelPathResult.Status] = []
+	var is_called_by_main_thread := false
+
+	func _get_used_channels_mask() -> int:
+		return 1 << VoxelBuffer.CHANNEL_TYPE
+
+	func _generate_block(buffer: VoxelBuffer, origin: Vector3i, lod: int) -> void:
+		inner.generate_block(buffer, origin, lod)
+		var result := pathfinder.find_path(Vector3(0.5, 0.0, 0.5), Vector3(origin), agent)
+		mutex.lock()
+		statuses.append(result.get_status())
+		if OS.get_thread_caller_id() == OS.get_main_thread_id():
+			is_called_by_main_thread = true
+		mutex.unlock()
+
 
 var _failed := false
 var _terrain: VoxelTerrain
@@ -464,6 +486,34 @@ func _check_walking() -> void:
 	character.free()
 
 
+func _is_engine_idle() -> bool:
+	for count: int in VoxelEngine.get_stats()["tasks"].values():
+		if count > 0:
+			return false
+	return true
+
+
+## A generator can search too. Its voxels are in memory when they are loaded, so searches never call it.
+func _check_generator(area: AABB) -> void:
+	var generator := SearchingGenerator.new()
+	generator.inner = _terrain.generator
+	generator.pathfinder = _pathfinder
+	generator.agent = _agent
+	# Everything is loaded again
+	_terrain.generator = generator
+	var vt := _terrain.get_voxel_tool()
+	_check(await _wait(func() -> bool: return vt.is_area_editable(area) and _is_engine_idle()),
+		"the terrain did not load with a generator that searches")
+	_check(generator.statuses.size() >= 8, "the generator was not used")
+	_check(not generator.statuses.has(VoxelPathResult.STATUS_CANCELLED), "a generator could not search")
+
+	var from := Vector3(-5.5, 0.0, 0.5)
+	var to := Vector3(5.5, 0.0, 0.5)
+	_check_path(_find(from, to), VoxelPathResult.STATUS_FOUND, from, to, "after the generator searched")
+	_check(not generator.is_called_by_main_thread, "a search called the generator")
+	generator.pathfinder = null
+
+
 func _run() -> void:
 	_check_agent_settings()
 	_create_terrain()
@@ -481,6 +531,7 @@ func _run() -> void:
 		_check_searches()
 		_check_threads()
 		await _check_walking()
+		await _check_generator(area)
 	else:
 		_check(false, "the terrain did not load")
 

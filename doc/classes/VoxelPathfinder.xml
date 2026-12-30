@@ -5,7 +5,7 @@
 	</brief_description>
 	<description>
 		Finds the cheapest path an agent can take through the voxels of a [VoxelTerrain], or the path to the nearest place it can reach. The terrain must have a [VoxelMesherBlocky] or a [VoxelMesherCubes]. What voxels mean is told by their collision boxes and by the [member table]. What the agent can do is told by a [VoxelPathAgent].
-		Voxels are read from memory, or from the generator if they are loaded but were never changed. No physics, meshes, viewers or cameras are needed, so this also works on servers. Voxels that are not loaded, or outside of the bounds of the terrain, can't be passed.
+		Voxels are read from memory. No physics, meshes, viewers or cameras are needed, so this also works on servers. Voxels that are not loaded, or outside of the bounds of the terrain, can't be passed.
 		Positions are those of the feet, which is the middle of the bottom of the agent. They are in the space of the terrain, in voxels, as in [VoxelTool]. If the terrain was moved, rotated or scaled, convert them with [method Node3D.to_local] and [method Node3D.to_global] of the terrain.
 		This example is a character that walks along a path with a [VoxelBoxMover]. Its origin is at its feet. It only walks: agents that can climb or swim need their own movement for points with these actions.
 		[codeblock]

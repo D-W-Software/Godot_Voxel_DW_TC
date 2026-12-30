@@ -27,8 +27,8 @@ public:
 
 	// Searches in the calling thread. Never returns null. If there is no way to search, prints an error and returns a
 	// result with `STATUS_CANCELLED`.
-	// Can be called by several threads at once, and by a generator that runs because of a search, as long as the
-	// terrain and the table of this node don't change.
+	// Can be called by several threads at once, also from a generator, as long as the terrain and the table of this
+	// node don't change.
 	Ref<VoxelPathResult> find_path(const Vector3 from, const Vector3 to, Ref<VoxelPathAgent> agent);
 
 private:

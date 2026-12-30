@@ -8,7 +8,7 @@ Searches paths through a terrain, for agents of any size.
 
 Finds the cheapest path an agent can take through the voxels of a [VoxelTerrain](VoxelTerrain.md), or the path to the nearest place it can reach. The terrain must have a [VoxelMesherBlocky](VoxelMesherBlocky.md) or a [VoxelMesherCubes](VoxelMesherCubes.md). What voxels mean is told by their collision boxes and by the [table](VoxelPathfinder.md#i_table). What the agent can do is told by a [VoxelPathAgent](VoxelPathAgent.md).
 
-Voxels are read from memory, or from the generator if they are loaded but were never changed. No physics, meshes, viewers or cameras are needed, so this also works on servers. Voxels that are not loaded, or outside of the bounds of the terrain, can't be passed.
+Voxels are read from memory. No physics, meshes, viewers or cameras are needed, so this also works on servers. Voxels that are not loaded, or outside of the bounds of the terrain, can't be passed.
 
 Positions are those of the feet, which is the middle of the bottom of the agent. They are in the space of the terrain, in voxels, as in [VoxelTool](VoxelTool.md). If the terrain was moved, rotated or scaled, convert them with [Node3D.to_local](https://docs.godotengine.org/en/stable/classes/class_node3d.html#class-node3d-method-to-local) and [Node3D.to_global](https://docs.godotengine.org/en/stable/classes/class_node3d.html#class-node3d-method-to-global) of the terrain.
 
