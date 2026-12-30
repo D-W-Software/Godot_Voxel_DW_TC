@@ -20,6 +20,7 @@ void test_voxel_stream_sqlite_save_empty_instances();
 void test_voxel_stream_sqlite_instances_after_flush_failure();
 void test_voxel_stream_sqlite_damaged_instances();
 void test_voxel_stream_sqlite_locked_while_loading_instances();
+void test_voxel_stream_sqlite_too_many_instances();
 #endif
 
 } // namespace zylann::voxel::tests

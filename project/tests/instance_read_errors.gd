@@ -19,6 +19,8 @@ enum Kind {
 	SAVE_AND_UNLOAD,
 	## No instance can be read when the terrain gets another stream, and when it is freed
 	CHANGE_STREAM,
+	## Nothing fails, but instances are removed before they are there
+	REMOVE_WHILE_LOADING,
 }
 
 const ITEM_ID := 1
@@ -30,6 +32,8 @@ const GROUND_HEIGHT := 8.5
 const AREAS: Array[Vector2] = [Vector2(8, 8), Vector2(56, 24), Vector2(-24, -40), Vector2(24, -56)]
 ## Saved positions are slightly rounded
 const TOLERANCE := 0.02
+## More than what is remembered for a block that is loading
+const MANY_REMOVALS := 1500
 const MAX_FPS := 120
 ## Longer than the time between two attempts to read
 const TIMEOUT_FRAMES := 60 * MAX_FPS
@@ -154,6 +158,8 @@ func _test(kind: Kind, terrain_type: String, mesh_block_size: int) -> void:
 			await _test_save(expected, lod_index, kind == Kind.SAVE_AND_UNLOAD)
 		Kind.CHANGE_STREAM:
 			await _test_change_stream(expected, lod_index)
+		Kind.REMOVE_WHILE_LOADING:
+			await _test_remove_while_loading(expected, lod_index)
 
 	(_terrain.stream as VoxelStreamSQLite).database_path = ""
 	_viewer.queue_free()
@@ -167,12 +173,17 @@ func _test_read_blocks(expected: Dictionary, lod_index: int, with_unload: bool) 
 	_instancer.library = null
 	_break_stream()
 	_instancer.library = _library
+	# Instances that are not there yet must not appear later. Here, it is not known yet that they can not be read.
+	for id: int in expected:
+		_remove_one_per_area(id, expected[id], lod_index)
 	await _settle()
 	_check_unread_messages()
 
-	# Instances that are not there yet must not appear later
 	for id: int in expected:
 		_remove_one_per_area(id, expected[id], lod_index)
+	# Nothing is there, so these must not remove anything, also if there are too many to remember
+	for i in MANY_REMOVALS:
+		_instancer.remove_instances_in_sphere(Vector3(8.0 + i * 0.001, GROUND_HEIGHT + 5.0, 8.0), TOLERANCE)
 	await _save()
 	if with_unload:
 		_viewer.position.x = 100000.0
@@ -186,6 +197,34 @@ func _test_read_blocks(expected: Dictionary, lod_index: int, with_unload: bool) 
 		# Most likely before instances are read
 		_check(await _save(), "saving works again")
 	await _wait_until_all_same(expected, "once reading works again")
+	_check(await _save(), "saving works once instances are there")
+	await _reload_blocks()
+	_check_all_same(expected, "after loading what was saved")
+
+
+func _test_remove_while_loading(expected: Dictionary, lod_index: int) -> void:
+	# Loading tasks start here, and their results are only used in the next frame
+	_instancer.library = null
+	_instancer.library = _library
+	for id: int in expected:
+		_remove_one_per_area(id, expected[id], lod_index)
+	await _settle()
+	_check(_errors.take_unread_messages().is_empty(), "everything can be read")
+	_check_all_same(expected, "after removing instances that were loading")
+	# Otherwise the edits are lost when the library changes
+	_check(await _save(), "saving works once instances are there")
+
+	# The same if the blocks unload before their instances are there
+	_instancer.library = null
+	_instancer.library = _library
+	for id: int in expected:
+		_remove_one_per_area(id, expected[id], lod_index)
+	_viewer.position.x = 100000.0
+	await _settle()
+	_check(_instancer.get_child_count() == 0, "blocks unload")
+	_viewer.position.x = 0.0
+	await _settle()
+	_check_all_same(expected, "after removing instances that were loading in blocks that unloaded")
 	_check(await _save(), "saving works once instances are there")
 	await _reload_blocks()
 	_check_all_same(expected, "after loading what was saved")

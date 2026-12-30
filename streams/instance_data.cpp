@@ -4,6 +4,8 @@
 #include "../util/math/funcs.h"
 #include "../util/string/format.h"
 
+#include <limits>
+
 namespace zylann::voxel {
 
 namespace {
@@ -63,7 +65,28 @@ inline uint16_t position_to_u16(const float position, const float norm_scale) {
 	return static_cast<uint16_t>(math::min(norm_scale * position, 1.f) * 0xffff);
 }
 
+bool can_serialize_instance_block_data(const InstanceBlockData &src) {
+	// Counts would wrap around, and the result could not be read
+	ZN_ASSERT_RETURN_V_MSG(
+			src.layers.size() <= std::numeric_limits<uint8_t>::max(),
+			false,
+			format("Can't save instances of {} items in the same block", src.layers.size())
+	);
+	for (const InstanceBlockData::LayerData &layer : src.layers) {
+		ZN_ASSERT_RETURN_V_MSG(
+				layer.instances.size() <= std::numeric_limits<uint16_t>::max(),
+				false,
+				format("Can't save {} instances of item {} in the same block", layer.instances.size(), layer.id)
+		);
+	}
+	return true;
+}
+
 bool serialize_instance_block_data(const InstanceBlockData &src, StdVector<uint8_t> &dst) {
+	if (!can_serialize_instance_block_data(src)) {
+		return false;
+	}
+
 	const uint8_t instance_format = InstanceBlockData::FORMAT_SIMPLE_11B_V1;
 
 	// TODO Apparently big-endian is dead
@@ -151,8 +174,8 @@ bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t>
 	const size_t layer_header_size = 2 * sizeof(uint16_t) + 2 * sizeof(float) + sizeof(uint8_t);
 	const size_t instance_size = 3 * sizeof(uint16_t) + 5 * sizeof(uint8_t);
 	const size_t trailing_size = sizeof(uint32_t);
-	// The reader does not check it
-	ZN_ASSERT_RETURN_V(src.size() >= header_size + trailing_size, false);
+	// The reader does not check sizes
+	ZN_ASSERT_RETURN_V(src.size() > 0, false);
 
 	const uint8_t expected_version = INSTANCE_BLOCK_FORMAT_VERSION_1;
 	const uint8_t expected_instance_format = InstanceBlockData::FORMAT_SIMPLE_11B_V1;
@@ -166,6 +189,7 @@ bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t>
 		*out_is_damaged = version == expected_version;
 		ZN_ASSERT_RETURN_V(version == expected_version, false);
 	}
+	ZN_ASSERT_RETURN_V(src.size() >= header_size + trailing_size, false);
 
 	zylann::MemoryReader trailing_reader(src.sub(src.size() - trailing_size), r.endianness);
 	const bool has_trailing_magic = trailing_reader.get_32() == TRAILING_MAGIC;

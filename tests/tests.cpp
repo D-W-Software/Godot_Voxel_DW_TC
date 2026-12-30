@@ -350,6 +350,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_instance_data_saved_many_times);
 	VOXEL_TEST(test_instance_data_damaged);
 	VOXEL_TEST(test_instance_data_of_newer_version);
+	VOXEL_TEST(test_instance_data_too_large);
 	VOXEL_TEST(test_transform_3d_array_zxy);
 	VOXEL_TEST(test_transform_3d_array_zxy_all_bases);
 	VOXEL_TEST(test_octree_update);
@@ -470,6 +471,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_sqlite_instances_after_flush_failure);
 	VOXEL_TEST(test_voxel_stream_sqlite_damaged_instances);
 	VOXEL_TEST(test_voxel_stream_sqlite_locked_while_loading_instances);
+	VOXEL_TEST(test_voxel_stream_sqlite_too_many_instances);
 #endif
 #endif
 	VOXEL_TEST(test_sdf_hemisphere);

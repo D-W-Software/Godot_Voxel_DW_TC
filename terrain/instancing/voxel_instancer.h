@@ -557,6 +557,8 @@ private:
 		float radius;
 	};
 
+	static void remember_removed_sphere(StdVector<RemovedSphere> &spheres, const Vector3 center, const float radius);
+
 	struct Lod : public NonCopyable {
 		// Unordered list of layer IDs using this LOD level.
 		StdVector<int> layers;
@@ -592,10 +594,10 @@ private:
 		// Keys follow the mesh block coordinate system.
 		StdUnorderedMap<Vector3i, StdVector<KeptInstanceLayer>> reloading_blocks;
 
-		// Areas where instances were removed while a render block was in `reloading_blocks`. Applied like
+		// Areas where instances were removed while a render block was loading or in `reloading_blocks`. Applied like
 		// `edits_while_loading`.
 		// Keys follow the mesh block coordinate system.
-		StdUnorderedMap<Vector3i, StdVector<RemovedSphere>> removals_while_reloading;
+		StdUnorderedMap<Vector3i, StdVector<RemovedSphere>> removals_while_loading;
 
 		// Render blocks with items of which the stream could not read the instances, until these are loaded,
 		// and how many times they were tried again. Keys follow the mesh block coordinate system.
