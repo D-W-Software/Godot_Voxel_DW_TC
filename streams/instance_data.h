@@ -71,6 +71,8 @@ struct InstanceBlockData {
 	}
 };
 
+// Returns false and prints an error if there are more items or instances than the format can have
+bool can_serialize_instance_block_data(const InstanceBlockData &src);
 bool serialize_instance_block_data(const InstanceBlockData &src, StdVector<uint8_t> &dst);
 // If it returns false, `out_is_damaged` tells if the data is certainly damaged. If not, it can come from a newer
 // version that has another format.

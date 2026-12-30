@@ -68,6 +68,7 @@
 			<param index="1" name="radius" type="float" />
 			<description>
 				Removes all instances having their origin inside the given sphere. Coordinates are local to the instancer.
+				Instances that are still loading are removed once they are there. This is remembered for up to 1024 spheres per block.
 			</description>
 		</method>
 	</methods>

@@ -61,12 +61,19 @@ expected_errors=(
 	'ERROR: Assertion failed: "version == expected_version" is false.'
 	'ERROR: Assertion failed: "instance_format == expected_instance_format" is false.'
 	'ERROR: Assertion failed: "src.size() > header_size" is false.'
+	'ERROR: Assertion failed: "src.size() > 0" is false.'
+	'ERROR: Assertion failed: "f.data.size() - f.pos >= sizeof(uint32_t)" is false.'
+	'ERROR: Assertion failed: "decompressed_size <= static_cast<int64_t>(src'
 	'ERROR: Assertion failed: "decompress_lz4(f, src, dst)" is false.'
+	'ERROR: Assertion failed: "decompress_gd(f, dst, FileAccess::COMPRESSION_ZSTD)" is false.'
 	'ERROR: Assertion failed: "comp >= 0 && comp < COMPRESSION_COUNT" is false.'
 	"ERROR: LZ4 decompression error "
 	"ERROR: Expected 2416832525, found "
 	"ERROR: Expected 91 bytes, obtained "
 	"ERROR: Failed to decompress instance block"
+	# test_instance_data_too_large, test_voxel_stream_sqlite_too_many_instances
+	"ERROR: Can't save instances of 256 items in the same block"
+	"ERROR: Can't save 65536 instances of item "
 	# test_instance_loading_with_failed_read
 	"ERROR: Saved instances at block (1, 0, 0) lod 0 are damaged, they can't be loaded."
 	# test_blocky_side_connections_properties

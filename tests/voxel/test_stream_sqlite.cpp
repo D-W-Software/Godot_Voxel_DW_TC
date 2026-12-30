@@ -861,15 +861,41 @@ void test_voxel_stream_sqlite_locked_while_loading_instances() {
 	ZN_TEST_ASSERT(sqlite3_open(path.c_str(), &other_db) == SQLITE_OK);
 	ZN_TEST_ASSERT(sqlite3_exec(other_db, "BEGIN EXCLUSIVE", nullptr, nullptr, nullptr) == SQLITE_OK);
 
-	VoxelStream::InstancesQueryData query{ nullptr, position, 0, VoxelStream::RESULT_BLOCK_FOUND };
-	stream->load_instance_blocks(Span<VoxelStream::InstancesQueryData>(&query, 1));
-	ZN_TEST_ASSERT(query.result == VoxelStream::RESULT_ERROR);
-	ZN_TEST_ASSERT(!query.is_damaged);
-	ZN_TEST_ASSERT(query.data == nullptr);
+	// The first block waits until the timeout, others fail at once
+	VoxelStream::InstancesQueryData queries[] = {
+		{ nullptr, position, 0, VoxelStream::RESULT_BLOCK_FOUND },
+		{ nullptr, Vector3i(2, 0, 0), 0, VoxelStream::RESULT_BLOCK_FOUND },
+		{ nullptr, Vector3i(3, 0, 0), 0, VoxelStream::RESULT_BLOCK_FOUND },
+	};
+	stream->load_instance_blocks(Span<VoxelStream::InstancesQueryData>(queries, 3));
+	for (const VoxelStream::InstancesQueryData &query : queries) {
+		ZN_TEST_ASSERT(query.result == VoxelStream::RESULT_ERROR);
+		ZN_TEST_ASSERT(!query.is_damaged);
+		ZN_TEST_ASSERT(query.data == nullptr);
+	}
 
 	ZN_TEST_ASSERT(sqlite3_exec(other_db, "ROLLBACK", nullptr, nullptr, nullptr) == SQLITE_OK);
 	sqlite3_close(other_db);
 
+	ZN_TEST_ASSERT(load_test_instance_count(**stream, position) == 3);
+}
+
+// A block with more instances than the format can have fails to save, and the saved ones stay
+void test_voxel_stream_sqlite_too_many_instances() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String database_path = test_dir.get_path().path_join("database.sqlite");
+	const Vector3i position(1, 0, 0);
+
+	Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+	save_test_instances(**stream, position, make_test_instances(3));
+	ZN_TEST_ASSERT(stream->flush_cache());
+
+	VoxelStream::InstancesQueryData query{ make_test_instances(65536), position, 0, VoxelStream::RESULT_BLOCK_FOUND };
+	stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&query, 1));
+	ZN_TEST_ASSERT(query.result == VoxelStream::RESULT_ERROR);
+	// Nothing is left in the cache that would make this fail
+	ZN_TEST_ASSERT(stream->flush_cache());
 	ZN_TEST_ASSERT(load_test_instance_count(**stream, position) == 3);
 }
 

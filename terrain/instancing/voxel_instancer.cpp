@@ -112,7 +112,7 @@ void VoxelInstancer::clear_blocks() {
 		lod.saved_blocks.clear();
 		lod.edits_while_loading.clear();
 		lod.reloading_blocks.clear();
-		lod.removals_while_reloading.clear();
+		lod.removals_while_loading.clear();
 		lod.failed_loads.clear();
 	}
 }
@@ -149,7 +149,7 @@ void VoxelInstancer::discard_unsaved_blocks() {
 		lod.saved_blocks.clear();
 		lod.edits_while_loading.clear();
 		lod.reloading_blocks.clear();
-		lod.removals_while_reloading.clear();
+		lod.removals_while_loading.clear();
 		lod.failed_loads.clear();
 		// Loading tasks can still be using the previous cache
 		lod.quick_reload_cache = nullptr;
@@ -1838,7 +1838,7 @@ void VoxelInstancer::on_mesh_block_reload_canceled(const Vector3i render_grid_po
 	Lod &lod = _lods[lod_index];
 	lod.reloading_blocks.erase(render_grid_position);
 	// Instances of a surface that appears later are other ones
-	lod.removals_while_reloading.erase(render_grid_position);
+	lod.removals_while_loading.erase(render_grid_position);
 }
 
 bool VoxelInstancer::is_mesh_block_reloading(const Vector3i render_grid_position, const unsigned int lod_index) const {
@@ -1945,6 +1945,30 @@ void VoxelInstancer::save_all_modified_blocks(
 	}
 }
 
+void VoxelInstancer::remember_removed_sphere(
+		StdVector<RemovedSphere> &spheres,
+		const Vector3 center,
+		const float radius
+) {
+	for (const RemovedSphere &sphere : spheres) {
+		if (sphere.center.distance_to(center) + radius <= sphere.radius) {
+			return;
+		}
+	}
+	// A block that waits for long must not use more and more memory
+	const size_t max_spheres = 1024;
+	if (spheres.size() >= max_spheres) {
+		// Unlike edited boxes, spheres can't be merged, because that would remove instances between them
+		ZN_PRINT_WARNING_ONCE(
+				format("Instances were removed in more than {} spheres in a block that is still loading. The last ones "
+					   "are ignored there.",
+					   max_spheres)
+		);
+		return;
+	}
+	spheres.push_back(RemovedSphere{ center, radius });
+}
+
 void VoxelInstancer::remove_instances_in_sphere(const Vector3 p_center, const float p_radius) {
 	const Vector3 rv(p_radius, p_radius, p_radius);
 	const Box3i voxel_box = get_voxel_box(AABB(p_center - rv, 2 * rv));
@@ -1955,19 +1979,17 @@ void VoxelInstancer::remove_instances_in_sphere(const Vector3 p_center, const fl
 		const Box3i render_blocks_box = voxel_box.downscaled(1 << (_parent_mesh_block_size_po2 + lod_index));
 		for (auto it = lod.reloading_blocks.begin(); it != lod.reloading_blocks.end(); ++it) {
 			if (render_blocks_box.contains(it->first)) {
-				lod.removals_while_reloading[it->first].push_back(RemovedSphere{ p_center, p_radius });
+				remember_removed_sphere(lod.removals_while_loading[it->first], p_center, p_radius);
 			}
 		}
-		// The same if they could not be read yet
-		for (auto it = lod.failed_loads.begin(); it != lod.failed_loads.end(); ++it) {
-			if (!render_blocks_box.contains(it->first) ||
-				lod.reloading_blocks.find(it->first) != lod.reloading_blocks.end()) {
-				continue;
-			}
-			const RenderBlockState state = get_render_block_state(lod_index, it->first, false);
-			if (state == RENDER_BLOCK_LOADING || state == RENDER_BLOCK_PARTLY_LOADED) {
-				lod.removals_while_reloading[it->first].push_back(RemovedSphere{ p_center, p_radius });
-			}
+		// The same if they are loading, or could not be read yet
+		for (const int layer_id : lod.layers) {
+			const Layer &layer = get_layer(layer_id);
+			for_each_key_in_box(layer.blocks, render_blocks_box, [&](const Vector3i block_pos) {
+				if (_blocks[layer.blocks.find(block_pos)->second]->loading) {
+					remember_removed_sphere(lod.removals_while_loading[block_pos], p_center, p_radius);
+				}
+			});
 		}
 	}
 
@@ -3347,7 +3369,7 @@ void VoxelInstancer::apply_edits_made_while_loading() {
 			it = edits_while_loading.erase(it);
 		}
 
-		StdUnorderedMap<Vector3i, StdVector<RemovedSphere>> &removals = lod.removals_while_reloading;
+		StdUnorderedMap<Vector3i, StdVector<RemovedSphere>> &removals = lod.removals_while_loading;
 		for (auto it = removals.begin(); it != removals.end();) {
 			if (get_render_block_state(lod_index, it->first, false) != RENDER_BLOCK_LOADED) {
 				++it;
@@ -4014,7 +4036,7 @@ void VoxelInstancer::set_mesh_block_size_po2(unsigned int p_mesh_block_size_po2)
 		// Keys are not valid with another size
 		_lods[lod_index].edits_while_loading.clear();
 		_lods[lod_index].reloading_blocks.clear();
-		_lods[lod_index].removals_while_reloading.clear();
+		_lods[lod_index].removals_while_loading.clear();
 		_lods[lod_index].failed_loads.clear();
 	}
 }

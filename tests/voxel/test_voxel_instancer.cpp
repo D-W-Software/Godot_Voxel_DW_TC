@@ -160,20 +160,33 @@ void test_instance_data_damaged() {
 	}
 
 	StdVector<uint8_t> compressed;
-	ZN_TEST_ASSERT(CompressedData::compress(to_span_const(bytes), compressed, CompressedData::COMPRESSION_LZ4));
 	StdVector<uint8_t> decompressed;
-	ZN_TEST_ASSERT(CompressedData::decompress(to_span_const(compressed), decompressed));
-	ZN_TEST_ASSERT(decompressed == bytes);
-	for (size_t size = 1; size < compressed.size(); ++size) {
-		const StdVector<uint8_t> truncated(compressed.begin(), compressed.begin() + size);
-		ZN_TEST_ASSERT(!CompressedData::decompress(to_span_const(truncated), decompressed));
-	}
-	{
+	for (const CompressedData::Compression compression :
+		 { CompressedData::COMPRESSION_LZ4, CompressedData::COMPRESSION_ZSTD }) {
+		ZN_TEST_ASSERT(CompressedData::compress(to_span_const(bytes), compressed, compression));
+		ZN_TEST_ASSERT(CompressedData::decompress(to_span_const(compressed), decompressed));
+		ZN_TEST_ASSERT(decompressed == bytes);
+		for (size_t size = 0; size < compressed.size(); ++size) {
+			const StdVector<uint8_t> truncated(compressed.begin(), compressed.begin() + size);
+			ZN_TEST_ASSERT(!CompressedData::decompress(to_span_const(truncated), decompressed));
+		}
+		{
+			// Asks for 4 Gb
+			StdVector<uint8_t> wrong_size = compressed;
+			for (unsigned int i = 1; i < 5; ++i) {
+				wrong_size[i] = 0xff;
+			}
+			decompressed.clear();
+			ZN_TEST_ASSERT(!CompressedData::decompress(to_span_const(wrong_size), decompressed));
+			ZN_TEST_ASSERT(decompressed.size() == 0);
+		}
 		// The highest compression that is possible is not taken for damage
-		const StdVector<uint8_t> zeros(1000000, 0);
-		ZN_TEST_ASSERT(CompressedData::compress(to_span_const(zeros), compressed, CompressedData::COMPRESSION_LZ4));
+		const StdVector<uint8_t> zeros(20000000, 0);
+		ZN_TEST_ASSERT(CompressedData::compress(to_span_const(zeros), compressed, compression));
 		ZN_TEST_ASSERT(CompressedData::decompress(to_span_const(compressed), decompressed));
 		ZN_TEST_ASSERT(decompressed == zeros);
+	}
+	{
 		ZN_TEST_ASSERT(CompressedData::compress(Span<const uint8_t>(), compressed, CompressedData::COMPRESSION_LZ4));
 		ZN_TEST_ASSERT(CompressedData::decompress(to_span_const(compressed), decompressed));
 		ZN_TEST_ASSERT(decompressed.size() == 0);
@@ -191,6 +204,44 @@ void test_instance_data_of_newer_version() {
 		ZN_TEST_ASSERT(!deserialize_instance_block_data(data, to_span_const(bytes), &is_damaged));
 		ZN_TEST_ASSERT(!is_damaged);
 	}
+	// It can also be shorter than what this version saves
+	for (size_t size = 1; size < 10; ++size) {
+		const StdVector<uint8_t> bytes(size, 100);
+		InstanceBlockData data;
+		bool is_damaged = true;
+		ZN_TEST_ASSERT(!deserialize_instance_block_data(data, to_span_const(bytes), &is_damaged));
+		ZN_TEST_ASSERT(!is_damaged);
+	}
+}
+
+// More than the format can have must not be saved, because it could not be read
+void test_instance_data_too_large() {
+	const auto check = [](const unsigned int layer_count, const unsigned int instance_count, const bool expected) {
+		InstanceBlockData data;
+		data.position_range = 16;
+		data.layers.resize(layer_count);
+		for (unsigned int i = 0; i < layer_count; ++i) {
+			data.layers[i].id = i;
+			data.layers[i].scale_min = 1.f;
+			data.layers[i].scale_max = 2.f;
+		}
+		data.layers.back().instances.resize(instance_count);
+
+		StdVector<uint8_t> bytes;
+		ZN_TEST_ASSERT(serialize_instance_block_data(data, bytes) == expected);
+		if (!expected) {
+			ZN_TEST_ASSERT(bytes.size() == 0);
+			return;
+		}
+		InstanceBlockData read_data;
+		ZN_TEST_ASSERT(deserialize_instance_block_data(read_data, to_span_const(bytes)));
+		ZN_TEST_ASSERT(read_data.layers.size() == layer_count);
+		ZN_TEST_ASSERT(read_data.layers.back().instances.size() == instance_count);
+	};
+	check(255, 1, true);
+	check(256, 1, false);
+	check(1, 65535, true);
+	check(1, 65536, false);
 }
 
 void test_instance_data_serialization() {

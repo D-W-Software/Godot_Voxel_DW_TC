@@ -133,4 +133,6 @@ Where to consider the "up" direction is on the terrain when generating instances
 
 Removes all instances having their origin inside the given sphere. Coordinates are local to the instancer.
 
-_Generated on Dec 29, 2026_
+Instances that are still loading are removed once they are there. This is remembered for up to 1024 spheres per block.
+
+_Generated on Dec 30, 2026_

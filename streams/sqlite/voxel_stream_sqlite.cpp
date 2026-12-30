@@ -364,6 +364,14 @@ void VoxelStreamSQLite::load_instance_blocks(Span<VoxelStream::InstancesQueryDat
 
 		const ResultCode res = con->load_block(loc, temp_compressed_block_data, sqlite::Connection::INSTANCES);
 
+		if (res == RESULT_ERROR && !con->can_continue_transaction()) {
+			// The database is locked. Each of the other blocks would wait for it again until the timeout.
+			for (; i < blocks_to_load.size(); ++i) {
+				out_blocks[blocks_to_load[i]].result = RESULT_ERROR;
+			}
+			break;
+		}
+
 		if (res == RESULT_BLOCK_FOUND) {
 			StdVector<uint8_t> &temp_block_data = get_tls_temp_block_data();
 
@@ -417,6 +425,12 @@ void VoxelStreamSQLite::save_instance_blocks(Span<VoxelStream::InstancesQueryDat
 		VoxelStream::InstancesQueryData &q = p_blocks[i];
 
 		if (!validate_range(q.position_in_blocks, q.lod_index, coordinate_range, lod_count)) {
+			q.result = RESULT_ERROR;
+			continue;
+		}
+
+		// Not when flushing, because the block would stay in the cache, and each flush would fail
+		if (q.data != nullptr && !can_serialize_instance_block_data(*q.data)) {
 			q.result = RESULT_ERROR;
 			continue;
 		}
