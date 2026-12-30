@@ -17,7 +17,7 @@ scripts="$(cd "$(dirname "$0")" && pwd)"
 project="$(mktemp -d)"
 failed=0
 
-unzip -q "$archive" -d "$project" || exit 1
+bash "$scripts/unpack_zip.sh" "$archive" "$project" || exit 1
 cp "$scripts/addon_check/addon_check.gd" "$project/" || exit 1
 printf 'config_version=5\n\n[application]\n\nconfig/name="Addon check"\n' > "$project/project.godot"
 extension="$project/addons/zylann.voxel/voxel.gdextension"

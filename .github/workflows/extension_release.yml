@@ -99,7 +99,7 @@ jobs:
           temp="${RUNNER_TEMP//\\//}"
           name="Godot_v${GODOT_TAG}_${GODOT_FILE}"
           bash .github/actions/retry.sh curl -fsSLo "$temp/godot.zip" "https://github.com/godotengine/godot/releases/download/${GODOT_TAG}/${name}.zip"
-          unzip -q "$temp/godot.zip" -d "$temp/godot"
+          bash .github/scripts/unpack_zip.sh "$temp/godot.zip" "$temp/godot"
           # On Windows, only this one waits and prints
           name="${name/win64.exe/win64_console.exe}"
           echo "GODOT=$temp/godot/$name" >> "$GITHUB_ENV"
