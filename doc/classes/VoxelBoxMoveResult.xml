@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VoxelBoxMoveResult" inherits="RefCounted" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Tells what a box touched when it was moved with [method VoxelBoxMover.move_box].
+	</brief_description>
+	<description>
+		Create it once and give it to each call of [method VoxelBoxMover.move_box], which overwrites everything in it. This way, no object is created for each move. It can be used for any number of boxes, one after the other.
+		[codeblock]
+		var _box_mover := VoxelBoxMover.new()
+		var _move_result := VoxelBoxMoveResult.new()
+
+		func _physics_process(delta: float) -&gt; void:
+			_velocity.y -= GRAVITY * delta
+			var motion := _box_mover.move_box(global_position, _velocity * delta, BOX, terrain, _move_result)
+			if not _move_result.is_area_loaded():
+				# Wait for the ground to load
+				_velocity = Vector3.ZERO
+				return
+			global_position += motion
+
+			if _move_result.is_on_ground() or _move_result.is_on_ceiling():
+				_velocity.y = 0.0
+			if _move_result.is_on_ground():
+				var voxel_tool := terrain.get_voxel_tool()
+				voxel_tool.channel = VoxelBuffer.CHANNEL_TYPE
+				play_step_sound(voxel_tool.get_voxel(_move_result.get_ground_voxel()))
+			if _move_result.get_blocked_sides() &amp; VoxelBoxMoveResult.SIDE_POSITIVE_X:
+				print("There is a wall towards positive X")
+		[/codeblock]
+		Up, down and sides are those of the terrain. This only makes a difference if the terrain is rotated.
+		All values are 0 or [code]false[/code] before the first move, and if the box could not be moved because of an error.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_blocked_sides" qualifiers="const">
+			<return type="int" enum="VoxelBoxMoveResult.Side" is_bitfield="true" />
+			<description>
+				Gets the sides of the box on which the motion was shortened because something was in the way, as a combination of [enum Side] flags. Sides are those of the axes of the terrain.
+				A step that was climbed does not count. Standing on the ground only counts if the motion goes down, for example because of gravity.
+			</description>
+		</method>
+		<method name="get_climbed_height" qualifiers="const">
+			<return type="float" />
+			<description>
+				Gets how far the box climbed up a step, in world units. It is 0 if the box did not climb. This can be used to move a camera up smoothly.
+				If the box was falling (see [method VoxelBoxMover.set_falling_step_climbing_enabled]), this is the height above where the fall would have ended without the step.
+				It can also be 0 after a climb, if the box went over something and came down to the same height again. [method VoxelBoxMover.has_stepped_up] is [code]true[/code] in that case too.
+			</description>
+		</method>
+		<method name="get_ground_position" qualifiers="const">
+			<return type="Vector3" />
+			<description>
+				Gets the point on the ground nearest to the middle of the bottom of the box, in world space. It is on top of the collision box that carries the moved box. Without ground, it is zero: check [method is_on_ground] first.
+			</description>
+		</method>
+		<method name="get_ground_voxel" qualifiers="const">
+			<return type="Vector3i" />
+			<description>
+				Gets the position of the voxel that carries the box, in the space of the terrain. It can be used with [VoxelTool]. Without ground, it is zero: check [method is_on_ground] first.
+				If several voxels carry the box, this is the one with the collision box horizontally nearest to the middle of the bottom of the box. If they are at the same distance, it is the one with the smallest Z, then X, then Y.
+			</description>
+		</method>
+		<method name="get_motion" qualifiers="const">
+			<return type="Vector3" />
+			<description>
+				Gets by how much to move the box, in world space. This is what [method VoxelBoxMover.move_box] returned.
+			</description>
+		</method>
+		<method name="is_area_loaded" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Tells if all voxels searched for the move are loaded (in full detail, if the terrain has several levels of detail). Voxels that are not loaded don't stop the box, see [VoxelBoxMover]. This can be used to hold a box until its ground is loaded.
+				The search covers the box, its motion and a small distance around them, and also the maximum step height above them if climbing steps is enabled. Outside of the bounds of the terrain there is nothing to load, so that counts as loaded.
+				It is also [code]false[/code] if nothing could be searched, because the position or the motion is not finite or does not fit in 32-bit voxel coordinates, or because the mesher of the terrain is not supported.
+			</description>
+		</method>
+		<method name="is_on_ceiling" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Tells if something above shortened the motion. This is the same as testing [method get_blocked_sides] for [constant SIDE_POSITIVE_Y].
+			</description>
+		</method>
+		<method name="is_on_ground" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Tells if something carries the box at the end of the motion: the bottom of the box is within 0.002 voxels above a collision box (two times the distance that [method VoxelBoxMover.get_motion] keeps, which is larger far from the origin). The motion does not have to go down for this.
+				It is [code]false[/code] if the box moved up, unless it climbed a step. So it is [code]false[/code] as soon as the box jumps, even if it is still close to the ground.
+			</description>
+		</method>
+	</methods>
+	<constants>
+		<constant name="SIDE_NEGATIVE_X" value="1" enum="Side" is_bitfield="true">
+			The side towards negative X.
+		</constant>
+		<constant name="SIDE_POSITIVE_X" value="2" enum="Side" is_bitfield="true">
+			The side towards positive X.
+		</constant>
+		<constant name="SIDE_NEGATIVE_Y" value="4" enum="Side" is_bitfield="true">
+			The bottom.
+		</constant>
+		<constant name="SIDE_POSITIVE_Y" value="8" enum="Side" is_bitfield="true">
+			The top.
+		</constant>
+		<constant name="SIDE_NEGATIVE_Z" value="16" enum="Side" is_bitfield="true">
+			The side towards negative Z.
+		</constant>
+		<constant name="SIDE_POSITIVE_Z" value="32" enum="Side" is_bitfield="true">
+			The side towards positive Z.
+		</constant>
+	</constants>
+</class>

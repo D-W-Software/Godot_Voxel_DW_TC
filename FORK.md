@@ -293,6 +293,16 @@ uses the falling option of `VoxelBoxMover` from a script. CI runs it. To run it:
 "<godot.exe>" --headless --path project -s res://tests/box_mover_example.gd   # prints "Box mover example test passed", exit code 0
 ```
 
+### Box move result test
+
+`project/tests/box_move_result.gd` uses `VoxelBoxMover.move_box` from a script: standing, climbing, hitting a ceiling, one
+result for several boxes, and calls that can't work, which print errors on purpose. It also checks that 10,000 calls create
+no objects. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/box_move_result.gd   # prints "Box move result test passed", exit code 0
+```
+
 ### LOD reset after an edit test
 
 `project/tests/lod_reset_after_edit.gd` edits a `VoxelLodTerrain` and, in the same frame, sets a property that drops its
@@ -684,3 +694,4 @@ One line per patch: what, why, and whether it should go upstream.
   - Boxes no longer climb in the air when they move up or down a little, nor when they move at under 3 degrees to a wall.
   - A climb can go up to 0.0015 voxels farther than asked, and other motions can end up to 0.001 earlier (more than 16384 units from the origin, both grow with the margin).
   - Upstream: maybe.
+- `terrain/fixed_lod/voxel_box_move_result.*`, `terrain/fixed_lod/voxel_box_mover.*`, `register_types.cpp`, `config.py`, `doc/classes/VoxelBoxMoveResult.xml`, `doc/classes/VoxelBoxMover.xml`, `doc/source/blocky_terrain.md`, `tests/voxel/test_box_mover.*`, `project/tests/box_move_result.gd`: `VoxelBoxMover.move_box` returns the same motion as `get_motion` and fills a `VoxelBoxMoveResult`, which scripts create once: whether the box is on ground, on which voxel and where, which sides were blocked, how far it climbed, and whether all voxels searched were loaded. `get_motion` gives the same results as before. The example of the manual uses it. Upstream: maybe.

@@ -66,6 +66,7 @@
             - [ZN_SpotNoise](ZN_SpotNoise.md)
         - [VoxelAStarGrid3D](VoxelAStarGrid3D.md)
         - [VoxelBlockSerializer](VoxelBlockSerializer.md)
+        - [VoxelBoxMoveResult](VoxelBoxMoveResult.md)
         - [VoxelBoxMover](VoxelBoxMover.md)
         - [VoxelBuffer](VoxelBuffer.md)
         - [VoxelRaycastResult](VoxelRaycastResult.md)

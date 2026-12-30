@@ -4,7 +4,7 @@
 	</brief_description>
 	<description>
 		Utility class allowing to reproduce simple move-and-slide logic using only voxel AABBs, similar to Minecraft physics. This class may only be used with terrains having a [VoxelMesherBlocky] or a [VoxelMesherCubes]. With [VoxelMesherBlocky], boxes are those of [member VoxelBlockyModel.collision_aabbs]. With [VoxelMesherCubes], every voxel with a color other than 0 is a cube.
-		Voxels that are not loaded, or outside of the bounds of the terrain, have the value 0. This is usually air, so boxes go through them. If the voxels are loaded in a lower level of detail, that is used instead. To prevent characters from falling through ground that is still loading, check if the area is loaded first, for example with [method VoxelTool.is_area_editable].
+		Voxels that are not loaded, or outside of the bounds of the terrain, have the value 0. This is usually air, so boxes go through them. If the voxels are loaded in a lower level of detail, that is used instead. To prevent characters from falling through ground that is still loading, use [method move_box] and check [method VoxelBoxMoveResult.is_area_loaded] before applying the motion.
 		Only voxels touched by the moving box are searched. If the collision boxes of a model reach out of their voxel, the part outside of it can be missed.
 		Store an instance of it within a member variable of your script, and use it within [method Node._process] or [method Node._physics_process] (it works wherever you like).
 		[codeblock]
@@ -39,13 +39,13 @@
 			<description>
 				Given a motion vector, returns a modified vector telling you by how much to move your character. This is similar to [method CharacterBody3D.move_and_slide], except you have to apply the movement.
 				The box stops 0.001 voxels before obstacles. If it is already closer to something in its way, the result goes back up to that distance. Further than 16384 units from the origin, this distance becomes larger, because positions are less precise there (unless the engine is built with double precision).
-				See [method set_step_climbing_enabled] for how steps are climbed.
+				See [method set_step_climbing_enabled] for how steps are climbed. To know what the box touched, use [method move_box].
 			</description>
 		</method>
 		<method name="has_stepped_up" qualifiers="const">
 			<return type="bool" />
 			<description>
-				When step climbing is enabled, tells when the last call to [method get_motion] caused climbing to occur.
+				When step climbing is enabled, tells when the last call to [method get_motion] or [method move_box] caused climbing to occur.
 				Climbing modifies the motion vector upwards so that the body is snapped on top of the step. With [method set_falling_step_climbing_enabled], a falling body lands on the edge of the step instead. This can have implications in character controller code, such as considering the character to be on the floor instead of having jumped.
 			</description>
 		</method>
@@ -68,6 +68,18 @@
 			<return type="bool" />
 			<description>
 				Tells if step climbing is enabled.
+			</description>
+		</method>
+		<method name="move_box">
+			<return type="Vector3" />
+			<param index="0" name="pos" type="Vector3" />
+			<param index="1" name="motion" type="Vector3" />
+			<param index="2" name="aabb" type="AABB" />
+			<param index="3" name="terrain" type="Node" />
+			<param index="4" name="result" type="VoxelBoxMoveResult" />
+			<description>
+				Returns the same motion as [method get_motion], and overwrites the result with what the box touched: if it is on ground and on which voxel, what was in its way, and how far it climbed. Create the result once and use it for all calls. See [VoxelBoxMoveResult] for an example.
+				If the terrain is invalid or has no mesher, this prints an error, returns zero and clears the result.
 			</description>
 		</method>
 		<method name="set_collision_mask">
@@ -98,7 +110,7 @@
 			<return type="void" />
 			<param index="0" name="enabled" type="bool" />
 			<description>
-				When enabled, [method get_motion] will attempt to climb up small steps. This allows to implement Minecraft-like stairs. It works the same at any speed and number of calls per second.
+				When enabled, [method get_motion] and [method move_box] will attempt to climb up small steps. This allows to implement Minecraft-like stairs. It works the same at any speed and number of calls per second.
 				A box climbs if a step is in the way of its horizontal motion, and if there is enough space for the box on top of it. Something in the way along an axis that has less than 5% of the horizontal motion does not count, so brushing along a wall does not climb it.
 				The box must be walking: either the motion has no vertical part, or it goes down and there is ground right below the box. So gravity has to be part of the motion if boxes should not climb in the air.
 				To stand on the edge of a step, the result can be up to 0.0015 voxels longer than the given motion.

@@ -356,6 +356,8 @@ const CHARACTER_BOX := AABB(Vector3(-0.4, -0.9, -0.4), Vector3(0.8, 1.8, 0.8))
 var velocity := Vector3.ZERO
 var on_floor := false
 var box_mover := VoxelBoxMover.new()
+# Created once, and used again for each move
+var move_result := VoxelBoxMoveResult.new()
 
 
 func _ready() -> void:
@@ -365,11 +367,6 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
-	# Voxels that are not loaded don't stop the character, so wait for them
-	var area := AABB(global_position + CHARACTER_BOX.position, CHARACTER_BOX.size).grow(1.0)
-	if not terrain.get_voxel_tool().is_area_editable(area):
-		return
-
 	var input := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
 	velocity.x = input.x * SPEED
 	velocity.z = input.y * SPEED
@@ -378,22 +375,29 @@ func _physics_process(delta: float) -> void:
 		velocity.y = JUMP_SPEED
 
 	# Apply terrain collision
-	var motion := velocity * delta
-	var allowed_motion := box_mover.get_motion(global_position, motion, CHARACTER_BOX, terrain)
-	global_position += allowed_motion
+	var motion := box_mover.move_box(global_position, velocity * delta, CHARACTER_BOX, terrain, move_result)
+
+	# Voxels that are not loaded don't stop the character, so wait for them
+	if not move_result.is_area_loaded():
+		velocity = Vector3.ZERO
+		return
+
+	global_position += motion
 
 	# Stop falling on the floor, and stop rising at the ceiling
-	on_floor = motion.y < 0.0 and allowed_motion.y > motion.y
-	if on_floor or allowed_motion.y < motion.y:
+	on_floor = move_result.is_on_ground()
+	if on_floor or move_result.is_on_ceiling():
 		velocity.y = 0.0
 ```
+
+`move_result` also tells which voxel the character stands on (`get_ground_voxel()`), which walls it touched (`get_blocked_sides()`) and how far it climbed (`get_climbed_height()`). If you don't need any of this, `get_motion()` returns the same motion without a result.
 
 The example expects a terrain without rotation, scale or offset.
 
 Things to know about climbing steps:
 
 - Always include gravity in the motion, also on the floor. Characters only climb when they walk: either the motion has no vertical part, or it goes down and there is floor right below. Without gravity, they would also climb in the air.
-- Don't calculate the vertical velocity from the result. Climbing a step moves the character up at once, which would become a jump. `has_stepped_up()` tells if the last call climbed.
+- Don't calculate the vertical velocity from the result. Climbing a step moves the character up at once, which would become a jump. `has_stepped_up()` tells if the last call climbed, and `get_climbed_height()` of the result tells how far, for example to move the camera up smoothly.
 - There is one climb per call. If the character moves further than the depth of a step in one call, it stops at the next step. Split such motions into several calls.
 - The maximum height is in voxels, so it scales with the terrain.
 - `set_falling_step_climbing_enabled(true)` lets falling characters step onto an edge they would just miss. They never get higher than where they were before the call.

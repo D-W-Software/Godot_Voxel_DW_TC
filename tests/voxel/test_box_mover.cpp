@@ -2258,6 +2258,26 @@ void test_box_mover_reports_ground() {
 		);
 		ZN_TEST_ASSERT(!info.on_ground && info.blocked_sides == 0);
 	}
+
+	// Far away, positions are less precise and the margin is larger
+	const Ref<VoxelMesherBlocky> mesher = make_blocky_mesher(false);
+	const AABB aabb = make_centered_aabb(size);
+	const Transform3D far_transform(Basis(), Vector3(100000, 100000, -100000));
+	for (const Case &c : cases) {
+		const Vector3 start = far_transform.xform(Vector3(c.pos.x, 3, c.pos.y));
+		if (static_cast<double>(start.x) - 100000 != static_cast<double>(c.pos.x) && c.pos.x > 8) {
+			// Rounding can put it nearer to another block
+			continue;
+		}
+		const Vector3 fall(0, -3, 0);
+		const BoxMoveInfo info = mover->move_box(start, fall, aabb, data, far_transform, **mesher);
+		ZN_TEST_ASSERT(info.on_ground && info.ground_voxel == c.voxel);
+		ZN_TEST_ASSERT(info.ground_position.distance_to(far_transform.xform(c.ground_position)) < 0.02);
+		// Also from where it is after the move, with a rounded position
+		const Vector3 landed_pos = round_to_32_bits(start + info.motion);
+		const BoxMoveInfo info2 = mover->move_box(landed_pos, Vector3(0, -0.1, 0), aabb, data, far_transform, **mesher);
+		ZN_TEST_ASSERT(info2.on_ground && info2.ground_voxel == c.voxel);
+	}
 }
 
 void test_box_mover_reports_sides() {
@@ -2388,6 +2408,21 @@ void test_box_mover_reports_sides() {
 				move_local_box(**mover, data, terrain, Vector3(-1, 1, 3.5), Vector3(0.1, 0.2, 0), tall_size);
 		ZN_TEST_ASSERT(passage_info.blocked_sides == Result::SIDE_POSITIVE_Y);
 		ZN_TEST_ASSERT(passage_info.on_ground);
+
+		// Almost touches the ceiling of the passage, so it goes down up to the margin, which brings it close enough to
+		// the ground
+		mover->set_step_climbing_enabled(false);
+		const Vector3 lower_size(0.6, 2 - 2.8 * MARGIN, 0.6);
+		const BoxMoveInfo lowered_info = move_local_box(
+				**mover,
+				data,
+				terrain,
+				Vector3(-1, 2 - 0.1 * MARGIN - lower_size.y * 0.5, 3.5),
+				Vector3(0, 0.2, 0),
+				lower_size
+		);
+		ZN_TEST_ASSERT(Math::abs(lowered_info.motion.length() - 0.9 * MARGIN * scale) < 0.00001);
+		ZN_TEST_ASSERT(lowered_info.on_ground);
 	}
 }
 
