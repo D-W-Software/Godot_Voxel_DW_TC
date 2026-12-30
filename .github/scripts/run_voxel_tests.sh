@@ -96,6 +96,20 @@ expected_errors=(
 	# test_box_mover_batch_box_count
 	"ERROR: Can't move boxes: there are "
 	"ERROR: Can't move boxes: expected 2 vectors for all boxes or 2 for each of the "
+	# test_path_table_boxes
+	"ERROR: A model has too many collision boxes for path searches"
+	# test_path_table_invalid_arguments
+	"ERROR: Voxel ID "
+	"ERROR: Voxel kind "
+	"ERROR: Voxel group "
+	"ERROR: Cost "
+	# test_path_table_damaged_data
+	"ERROR: Data of VoxelPathTable has unknown version "
+	"ERROR: Data of VoxelPathTable is damaged"
+	# test_path_voxels_cache_meshers
+	"ERROR: Can't tell what voxels mean for path searches without a mesher"
+	"ERROR: VoxelMesherBlocky has no library assigned"
+	"ERROR: Path searches only support VoxelMesherBlocky and VoxelMesherCubes"
 )
 
 if [ "$status" -ne 0 ]; then

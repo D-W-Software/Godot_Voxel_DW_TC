@@ -29,6 +29,7 @@
 #include "voxel/test_huge_areas.h"
 #include "voxel/test_mesh_block_visibility.h"
 #include "voxel/test_octree.h"
+#include "voxel/test_path_table.h"
 #include "voxel/test_raycast.h"
 #include "voxel/test_region_file.h"
 #include "voxel/test_storage_funcs.h"
@@ -527,6 +528,18 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_box_mover_batch_keeps_arrays);
 	VOXEL_TEST(test_box_mover_batch_nested_in_generator);
 	VOXEL_TEST(test_box_mover_bench);
+	VOXEL_TEST(test_path_table_auto_kind);
+	VOXEL_TEST(test_path_table_chosen_kinds);
+	VOXEL_TEST(test_path_table_boxes);
+	VOXEL_TEST(test_path_table_collision_mask);
+	VOXEL_TEST(test_path_table_costs_and_groups);
+	VOXEL_TEST(test_path_table_invalid_arguments);
+	VOXEL_TEST(test_path_table_saving);
+	VOXEL_TEST(test_path_table_damaged_data);
+	VOXEL_TEST(test_path_voxels_cache_updates);
+	VOXEL_TEST(test_path_voxels_cache_replaced_models);
+	VOXEL_TEST(test_path_voxels_cache_meshers);
+	VOXEL_TEST(test_path_voxels_cache_threads);
 #ifdef VOXEL_ENABLE_MESH_SDF
 	VOXEL_TEST(test_stamp_sdf_huge);
 #endif
