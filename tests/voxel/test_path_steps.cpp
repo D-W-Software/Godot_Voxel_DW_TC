@@ -141,9 +141,8 @@ void test_path_voxel_reader() {
 			edited_data.set_bounds(Box3i(-32, -32, -32, 64, 64, 64));
 			edited_data.set_streaming_enabled(streaming);
 			edited_data.set_full_load_completed(!streaming);
-			ZN_TEST_ASSERT(edited_data.try_set_block(
-					Vector3i(), VoxelDataBlock(make_block(VoxelBuffer::DEPTH_8_BIT, channel), 0)
-			));
+			std::shared_ptr<VoxelBuffer> edited_voxels = make_block(VoxelBuffer::DEPTH_8_BIT, channel);
+			ZN_TEST_ASSERT(edited_data.try_set_block(Vector3i(), VoxelDataBlock(edited_voxels, 0)));
 			reader.start(edited_data, make_plain_path_voxels(channel));
 			ZN_TEST_ASSERT(reader.read_voxel(edited_pos) == 0);
 			ZN_TEST_ASSERT(edited_data.try_set_voxel(5, edited_pos, channel));
@@ -184,6 +183,9 @@ void test_path_voxel_reader_generator_edits() {
 			thread.start(edit, &data);
 			thread.wait_to_finish();
 		}
+		static void shrink_bounds(VoxelData &data) {
+			data.set_bounds(Box3i(-32, -32, -32, 40, 64, 64));
+		}
 		static BlockGenerator &get_generator(VoxelData &data) {
 			return static_cast<BlockGenerator &>(**data.get_generator());
 		}
@@ -220,6 +222,14 @@ void test_path_voxel_reader_generator_edits() {
 			reader.start(data, make_plain_path_voxels(VoxelBuffer::CHANNEL_TYPE));
 			ZN_TEST_ASSERT(reader.read_voxel(Vector3i(15, 15, 15)) == 99);
 			ZN_TEST_ASSERT(generator->block_count == 3);
+
+			// Bounds that get smaller while a block is read
+			ZN_TEST_ASSERT(data.try_set_block(Vector3i(0, 1, 0), VoxelDataBlock(0)));
+			generator->on_block = L::shrink_bounds;
+			ZN_TEST_ASSERT(
+					reader.read_voxel(Vector3i(7, 16, 0)) == math::min(get_generated_value(Vector3i(7, 16, 0)), 100u)
+			);
+			ZN_TEST_ASSERT(reader.read_voxel(Vector3i(8, 16, 0)) == reader.get_missing_index());
 		}
 	}
 }

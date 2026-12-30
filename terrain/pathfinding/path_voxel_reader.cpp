@@ -96,7 +96,7 @@ PathVoxelReader::Block PathVoxelReader::load_block(const Vector3i block_position
 	ZN_ASSERT_RETURN_V(_data != nullptr, block);
 
 	const Box3i block_box(block_position * BLOCK_SIZE, Vector3iUtil::create(BLOCK_SIZE));
-	const Box3i loadable_box = block_box.clipped(_data->get_bounds());
+	Box3i loadable_box = block_box.clipped(_data->get_bounds());
 	if (loadable_box.is_empty()) {
 		return block;
 	}
@@ -109,6 +109,8 @@ PathVoxelReader::Block PathVoxelReader::load_block(const Vector3i block_position
 	if (!_data->get_voxels_in_box(block_box, _path_voxels->channel, 0, voxels, &_generated_block)) {
 		return block;
 	}
+	// Bounds can change at any time. What was outside of them while reading has no known voxels.
+	loadable_box = loadable_box.clipped(_data->get_bounds());
 	block.voxels_index = _loaded_block_count;
 	++_loaded_block_count;
 
