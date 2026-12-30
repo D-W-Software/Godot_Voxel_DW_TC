@@ -56,12 +56,91 @@
 				distance_left -= length
 		[/codeblock]
 		The box is 0.02 smaller than the agent on each axis. With a box of the same size, rounding could make it touch voxels beside the path. If the character no longer gets nearer to the next point, voxels have changed: search again. [method VoxelPathResult.get_path_box] tells which changes matter.
+		Many agents can ask for paths at once with [method request_path]. The searches run in the threads of [VoxelEngine], and the results come with the signal [signal path_completed], a few per frame. Each pathfinder has its own requests, so use one for each terrain. This example keeps the paths of a group of agents up to date:
+		[codeblock]
+		extends Node
+
+		@export var pathfinder: VoxelPathfinder
+
+		var path_agent := VoxelPathAgent.new()
+		# The newest path of each agent
+		var paths := {}
+		var targets := {}
+		# The pending request of each agent, and the agent of each request
+		var ids := {}
+		var agents := {}
+		# Boxes that were edited since each pending request
+		var edited_boxes := {}
+
+		func _ready() -&gt; void:
+			pathfinder.path_completed.connect(_on_path_completed)
+
+		# Positions are in the space of the terrain
+		func request(agent: Node3D, target: Vector3) -&gt; void:
+			cancel(agent)
+			var id := pathfinder.request_path(agent.position, target, path_agent)
+			if id != 0:
+				targets[agent] = target
+				ids[agent] = id
+				agents[id] = agent
+				edited_boxes[id] = []
+
+		# Also call this before an agent is freed
+		func cancel(agent: Node3D) -&gt; void:
+			if ids.has(agent):
+				var id: int = ids[agent]
+				pathfinder.cancel_request(id)
+				forget_request(id)
+
+		func forget_request(id: int) -&gt; void:
+			ids.erase(agents[id])
+			agents.erase(id)
+			edited_boxes.erase(id)
+
+		func _on_path_completed(id: int, result: VoxelPathResult) -&gt; void:
+			var agent: Node3D = agents[id]
+			var boxes: Array = edited_boxes[id]
+			forget_request(id)
+			if result.get_status() == VoxelPathResult.STATUS_CANCELLED:
+				# The terrain was replaced
+				paths.erase(agent)
+				return
+			for box: AABB in boxes:
+				if result.get_path_box().intersects(box):
+					# The path can be wrong already
+					request(agent, targets[agent])
+					return
+			paths[agent] = result
+
+		# Call this after each edit, with the box of the voxels that changed
+		func on_edited(box: AABB) -&gt; void:
+			for id: int in edited_boxes:
+				edited_boxes[id].append(box)
+			for agent: Node3D in paths.keys():
+				if paths[agent].get_path_box().intersects(box) and not ids.has(agent):
+					paths.erase(agent)
+					request(agent, targets[agent])
+		[/codeblock]
+		A result can be older than an edit that was made while its request was pending, which is why the example keeps the boxes. With [method VoxelPathResult.get_path_box], paths that are no longer possible are found. With [method VoxelPathResult.get_searched_box] instead, paths are also searched again if a better one could be there now, which happens much more often.
 		Models with a mesh have no collision boxes by default. Agents go through them and can't stand on them, until the models get [member VoxelBlockyModel.collision_aabbs] or a kind in the [member table].
 		[VoxelLodTerrain] is not supported.
 	</description>
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="cancel_all_requests">
+			<return type="void" />
+			<description>
+				Cancels all requests, like [method cancel_request].
+			</description>
+		</method>
+		<method name="cancel_request">
+			<return type="bool" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Cancels a request of [method request_path], so that [signal path_completed] is not emitted for it. This also works while it is searched, and when it is done and waits for its signal. Returns [code]false[/code] if there is no such request, if it was cancelled already or if its signal was emitted.
+			</description>
+		</method>
 		<method name="find_path">
 			<return type="VoxelPathResult" />
 			<param index="0" name="from" type="Vector3" />
@@ -75,8 +154,35 @@
 				This can be called from any thread, also by several at once, as long as the properties of this node don't change and the terrain is not freed. Voxels can be changed meanwhile: each block of 16x16x16 voxels is read once, when the search gets there.
 			</description>
 		</method>
+		<method name="get_pending_request_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns how many requests wait for their search or for their signal, or are searched right now. Cancelled ones don't count.
+			</description>
+		</method>
+		<method name="request_path">
+			<return type="int" />
+			<param index="0" name="from" type="Vector3" />
+			<param index="1" name="to" type="Vector3" />
+			<param index="2" name="agent" type="VoxelPathAgent" />
+			<param index="3" name="priority" type="int" default="0" />
+			<description>
+				Requests the same search as [method find_path], and returns at once. It runs in the threads of [VoxelEngine]. When it is done, [signal path_completed] is emitted with the ID returned by this method. IDs are never 0, and this pathfinder never uses one twice.
+				Requests with a higher priority start first, and those with the same priority start in the order in which they were made. Every eighth search that starts is the oldest one waiting, so that low priorities are never left out.
+				The agent, the [member table] and the baked library are used as they are now. Later changes of them only count for later requests. Voxels are read when the search gets there, so edits made meanwhile may or may not be part of the result.
+				If the terrain is freed or gets another [member VoxelTerrain.stream] or [member VoxelTerrain.generator], or if [member terrain] is set to another one, all requests end with [constant VoxelPathResult.STATUS_CANCELLED]. If this node leaves the scene tree or is freed, they are cancelled without a signal.
+				If there is no terrain, mesher or agent, if a position is not finite, or if this node is not in the scene tree, an error is printed and 0 is returned.
+				This must be called from the main thread, like all methods about requests.
+			</description>
+		</method>
 	</methods>
 	<members>
+		<member name="max_results_per_frame" type="int" setter="set_max_results_per_frame" getter="get_max_results_per_frame" default="8">
+			How often [signal path_completed] can be emitted in one frame. The other results wait for the next frames. With 0, there is no limit.
+		</member>
+		<member name="max_threads" type="int" setter="set_max_threads" getter="get_max_threads" default="0">
+			How many threads of [VoxelEngine] can search for this pathfinder at the same time. With 0, it is half of them, and at least 1. The threads also do other tasks between parts of a search.
+		</member>
 		<member name="table" type="VoxelPathTable" setter="set_table" getter="get_table">
 			Tells what each voxel ID means. Without it, all have [constant VoxelPathTable.KIND_AUTO]. It is only used with [VoxelMesherBlocky]. Changes count for the next search.
 		</member>
@@ -84,4 +190,14 @@
 			The terrain to search in. This is [code]null[/code] if it was freed.
 		</member>
 	</members>
+	<signals>
+		<signal name="path_completed">
+			<param index="0" name="id" type="int" />
+			<param index="1" name="result" type="VoxelPathResult" />
+			<description>
+				Emitted when a request of [method request_path] is done, once for each that was not cancelled. This always happens on the main thread, while this node is processed. While it is not processed, for example because the game is paused, results wait. See [member Node.process_mode].
+				Handlers can request more paths, cancel requests and change the terrain. To free this node in a handler, use [method Node.queue_free].
+			</description>
+		</signal>
+	</signals>
 </class>

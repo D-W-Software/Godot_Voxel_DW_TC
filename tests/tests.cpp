@@ -31,6 +31,7 @@
 #include "voxel/test_mesh_block_visibility.h"
 #include "voxel/test_octree.h"
 #include "voxel/test_path_search.h"
+#include "voxel/test_path_search_queue.h"
 #include "voxel/test_path_steps.h"
 #include "voxel/test_path_table.h"
 #include "voxel/test_raycast.h"
@@ -547,6 +548,13 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_path_search_similar_costs);
 	VOXEL_TEST(test_path_search_boxes);
 	VOXEL_TEST(test_path_search_bench);
+	VOXEL_TEST(test_path_search_queue_order);
+	VOXEL_TEST(test_path_search_queue_low_priorities);
+	VOXEL_TEST(test_path_search_queue_parts);
+	VOXEL_TEST(test_path_search_queue_cancel);
+	VOXEL_TEST(test_path_search_queue_replaced_terrain);
+	VOXEL_TEST(test_path_search_queue_task_count);
+	VOXEL_TEST(test_path_search_queue_threads);
 	VOXEL_TEST(test_path_steps_examples);
 	VOXEL_TEST(test_path_steps_hold);
 	VOXEL_TEST(test_path_steps_costs);
