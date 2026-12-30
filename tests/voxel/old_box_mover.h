@@ -13,7 +13,8 @@ class VoxelMesher;
 
 namespace tests {
 
-// Copy of `VoxelBoxMover` from when it read voxels one by one. The results of `VoxelBoxMover` must be the same.
+// Copy of `VoxelBoxMover` from when it read voxels one by one. It also climbed steps in another way, and did not always
+// keep a margin. Otherwise the results of `VoxelBoxMover` must be the same.
 class OldBoxMover {
 public:
 	Vector3 get_motion(

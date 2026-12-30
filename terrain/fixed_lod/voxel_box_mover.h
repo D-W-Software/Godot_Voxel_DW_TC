@@ -40,6 +40,9 @@ public:
 	void set_step_climbing_enabled(bool enable);
 	bool is_step_climbing_enabled() const;
 
+	void set_falling_step_climbing_enabled(bool enable);
+	bool is_falling_step_climbing_enabled() const;
+
 	void set_max_step_height(float height);
 	float get_max_step_height() const;
 
@@ -65,6 +68,7 @@ private:
 	// Config
 	uint32_t _collision_mask = 0xffffffff; // Everything
 	bool _step_climbing_enabled = false;
+	bool _falling_step_climbing_enabled = false;
 	real_t _max_step_height = 0.5;
 
 	// States

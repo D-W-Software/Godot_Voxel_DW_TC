@@ -6,11 +6,14 @@
 #include "../../util/containers/std_vector.h"
 #include "../../util/math/box_bounds_3i.h"
 #include "../../util/math/conv.h"
+#include "../../util/math/vector3d.h"
 #include "../../util/profiling.h"
 #include "../../util/thread/rw_lock.h"
 // #include "../../util/string/format.h"
 #include "../variable_lod/voxel_lod_terrain.h"
 #include "voxel_terrain.h"
+#include <cmath>
+#include <limits>
 
 namespace zylann::voxel {
 
@@ -84,34 +87,150 @@ AABB expand_with_vector(AABB box, Vector3 v) {
 	return box;
 }
 
-real_t calculate_i_offset(const AABB &box, AABB other, real_t motion, int i, int j, int k, const real_t margin) {
-	const Vector3 other_end = other.position + other.size;
-	const Vector3 box_end = box.position + box.size;
+template <typename TVector>
+inline Vector3d to_vector3d(const TVector v) {
+	return Vector3d(v.x, v.y, v.z);
+}
 
-	if (other_end[k] <= box.position[k] || other.position[k] >= box_end[k]) {
-		return motion;
+AABB grow(const AABB &box, const Vector3 v) {
+	return AABB(box.position - v, box.size + v * 2);
+}
+
+// Smallest distance to keep between a box and what is in its way, in voxels.
+constexpr real_t MIN_MARGIN = 0.001;
+
+// Allows for rounding when a step is exactly as high as the maximum
+constexpr real_t STEP_HEIGHT_TOLERANCE = 0.00001;
+
+// Going over a step must get at least this much farther than sliding, so rounding alone doesn't decide.
+// The smallest useful climb gets 1.5 margins closer along an axis that has 5% of the motion, which is 0.000075.
+constexpr real_t MIN_CLIMB_PROGRESS = 0.00001;
+
+// Higher steps are not climbed, so an infinite height does not search the whole world
+constexpr real_t MAX_STEP_HEIGHT = 1024;
+
+// Far from the origin, positions can't be as close to each other as the smallest margin. When the caller adds the
+// motion to the position, it is rounded to the nearest one, by up to half the distance between two of them. The margin
+// follows that distance, so rounding can't put a box into its obstacle. Half a margin is still a bit more than the
+// rounding. With 32-bit positions this matters from 16384 units away.
+Vector3 get_margin(const Vector3 pos_world, const Basis &to_local) {
+	// Further away than this (2 million units) there is not much precision left, and margins would become huge
+	static constexpr real_t MAX_MARGIN = 0.25;
+
+	Vector3 step;
+	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+		const real_t p = Math::abs(pos_world[axis]);
+		step[axis] = 1.02 * (std::nextafter(p, std::numeric_limits<real_t>::max()) - p);
 	}
 
-	if (other_end[j] <= box.position[j] || other.position[j] >= box_end[j]) {
-		return motion;
+	Vector3 margin;
+	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+		const Vector3 row = to_local.rows[axis];
+		const real_t local_step = Math::abs(row.x) * step.x + Math::abs(row.y) * step.y + Math::abs(row.z) * step.z;
+		margin[axis] = math::clamp(local_step, MIN_MARGIN, MAX_MARGIN);
 	}
+	return margin;
+}
 
-	if (motion > 0.0 && other_end[i] <= box.position[i]) {
-		const real_t off = box.position[i] - other_end[i] - margin;
-		if (off < motion) {
-			motion = off;
+// Free space on both sides of a box along an axis
+struct Gaps {
+	// Towards negative coordinates
+	real_t before = std::numeric_limits<real_t>::max();
+	// Towards positive coordinates
+	real_t after = std::numeric_limits<real_t>::max();
+};
+
+inline bool overlaps_on_axis(const AABB &a, const AABB &b, const unsigned int axis) {
+	return a.position[axis] < b.position[axis] + b.size[axis] && b.position[axis] < a.position[axis] + a.size[axis];
+}
+
+// Obstacles that already overlap the box are ignored, so it can get out of them.
+Gaps get_gaps(const AABB &box, Span<const AABB> obstacles, const unsigned int axis) {
+	const unsigned int axis_j = (axis + 1) % 3;
+	const unsigned int axis_k = (axis + 2) % 3;
+	const real_t box_begin = box.position[axis];
+	const real_t box_end = box_begin + box.size[axis];
+
+	Gaps gaps;
+	for (const AABB &obstacle : obstacles) {
+		if (!overlaps_on_axis(box, obstacle, axis_j) || !overlaps_on_axis(box, obstacle, axis_k)) {
+			continue;
+		}
+		const real_t obstacle_begin = obstacle.position[axis];
+		const real_t obstacle_end = obstacle_begin + obstacle.size[axis];
+		if (obstacle_end <= box_begin) {
+			gaps.before = math::min(gaps.before, box_begin - obstacle_end);
+		} else if (obstacle_begin >= box_end) {
+			gaps.after = math::min(gaps.after, obstacle_begin - box_end);
 		}
 	}
+	return gaps;
+}
 
-	if (motion < 0.0 && other.position[i] >= box_end[i]) {
-		const real_t off = box_end[i] - other.position[i] + margin;
-		if (off > motion) {
-			motion = off;
-		}
+// Gets how far to go away from an obstacle closer than the margin. If there is no room for the margin on both sides,
+// goes to the middle.
+inline real_t get_separation(const real_t near_gap, const real_t far_gap, const real_t margin) {
+	return math::clamp<real_t>((far_gap - near_gap) * 0.5, 0, margin - near_gap);
+}
+
+// Gets how much a box can move along an axis, up to a margin before the first obstacle. If the box is already closer,
+// the result goes away from it.
+real_t slide_on_axis(
+		const AABB &box,
+		const real_t motion,
+		Span<const AABB> obstacles,
+		const unsigned int axis,
+		const real_t margin,
+		bool &out_blocked
+) {
+	out_blocked = false;
+	if (motion == 0) {
+		return motion;
 	}
+	const Gaps gaps = get_gaps(box, obstacles, axis);
+	const real_t front_gap = motion > 0 ? gaps.after : gaps.before;
+	real_t distance = front_gap - margin;
+	if (!(distance < Math::abs(motion))) {
+		return motion;
+	}
+	out_blocked = true;
+	if (distance < 0) {
+		distance = -get_separation(front_gap, motion > 0 ? gaps.before : gaps.after, margin);
+	}
+	return motion > 0 ? distance : -distance;
+}
 
+// Axes are moved one after the other, so a box can end closer than the margin to something it passed along another
+// axis. Gets a motion that keeps the margin there too. Axes that don't move stay as they are: rounding does not change
+// them.
+Vector3 keep_margin(const AABB &box, Vector3 motion, Span<const AABB> obstacles, const Vector3 margin) {
+	for (const unsigned int axis : { Vector3::AXIS_Y, Vector3::AXIS_X, Vector3::AXIS_Z }) {
+		if (motion[axis] == 0) {
+			continue;
+		}
+		const Gaps gaps = get_gaps(AABB(box.position + motion, box.size), obstacles, axis);
+		const real_t near_gap = math::min(gaps.before, gaps.after);
+		if (near_gap >= margin[axis]) {
+			continue;
+		}
+		real_t shift = get_separation(near_gap, math::max(gaps.before, gaps.after), margin[axis]);
+		if (gaps.after < gaps.before) {
+			shift = -shift;
+		}
+		if ((shift < 0) != (motion[axis] < 0)) {
+			// Going back, but not further than where the box comes from
+			shift = math::clamp(shift, -Math::abs(motion[axis]), Math::abs(motion[axis]));
+		}
+		motion[axis] += shift;
+	}
 	return motion;
 }
+
+struct SlideResult {
+	Vector3 motion;
+	// Tells if there is something in the way along each axis
+	bool blocked[Vector3iUtil::AXIS_COUNT] = { false, false, false };
+};
 
 // Gets the transformed vector for moving a box and slide.
 // This algorithm is free from tunnelling for axis-aligned movement,
@@ -131,16 +250,17 @@ real_t calculate_i_offset(const AABB &box, AABB other, real_t motion, int i, int
 //
 // TODO one way to fix this would be to try a "hot side" projection instead
 //
-Vector3 get_motion(
+SlideResult slide(
 		AABB box,
-		Vector3 motion,
+		const Vector3 motion,
 		Span<const AABB> environment_boxes,
-		const real_t margin,
+		const Vector3 margin,
 		StdVector<AABB> &colliding_boxes
 ) {
 	// The bounding box is expanded to include it's estimated version at next update.
-	// This also makes the algorithm tunnelling-free
-	const AABB expanded_box = expand_with_vector(box, motion);
+	// This also makes the algorithm tunnelling-free.
+	// Obstacles up to two margins away can matter: one to keep in front, and one behind when going back.
+	const AABB expanded_box = grow(expand_with_vector(box, motion), margin * 2);
 
 	colliding_boxes.clear();
 	for (size_t i = 0; i < environment_boxes.size(); ++i) {
@@ -150,95 +270,178 @@ Vector3 get_motion(
 		}
 	}
 
+	SlideResult result;
+	result.motion = motion;
+
 	if (colliding_boxes.size() == 0) {
-		return motion;
+		return result;
 	}
 
-	// print("Colliding: ", colliding_boxes.size())
+	const Span<const AABB> obstacles = to_span(colliding_boxes);
+	const AABB initial_box = box;
 
-	Vector3 new_motion = motion;
-
-	for (unsigned int i = 0; i < colliding_boxes.size(); ++i) {
-		new_motion.y = calculate_i_offset(colliding_boxes[i], box, new_motion.y, 1, 0, 2, margin);
+	for (const unsigned int axis : { Vector3::AXIS_Y, Vector3::AXIS_X, Vector3::AXIS_Z }) {
+		result.motion[axis] = slide_on_axis(box, motion[axis], obstacles, axis, margin[axis], result.blocked[axis]);
+		box.position[axis] += result.motion[axis];
 	}
-	box.position.y += new_motion.y;
 
-	for (unsigned int i = 0; i < colliding_boxes.size(); ++i) {
-		new_motion.x = calculate_i_offset(colliding_boxes[i], box, new_motion.x, 0, 1, 2, margin);
-	}
-	box.position.x += new_motion.x;
-
-	for (unsigned int i = 0; i < colliding_boxes.size(); ++i) {
-		new_motion.z = calculate_i_offset(colliding_boxes[i], box, new_motion.z, 2, 1, 0, margin);
-	}
-	box.position.z += new_motion.z;
-
-	return new_motion;
+	result.motion = keep_margin(initial_box, result.motion, obstacles, margin);
+	return result;
 }
 
 inline Vector2 get_xz(Vector3 v) {
 	return Vector2(v.x, v.z);
 }
 
-// Finds the first obstacle to a rectangle moving down through axis-aligned boxes
-real_t rect_cast_down(
-		Span<const AABB> boxes,
-		const Rect2 rect,
-		const real_t from_y,
-		const real_t min_y,
-		const real_t margin
+// If a step is in the way of a box, gets a motion that goes over it. Returns false if there is none that gets farther
+// than sliding.
+// Nothing is remembered between calls. Rules are about directions and distances, never about how much the box moves in
+// one call, so results don't depend on speed or on how often this is called.
+bool try_climb_step(
+		const AABB &box,
+		const Vector3 motion,
+		const SlideResult &slided,
+		Span<const AABB> obstacles,
+		const Vector3 margin,
+		const real_t max_step_height,
+		const bool falling_enabled,
+		StdVector<AABB> &colliding_boxes,
+		Vector3 &out_motion
 ) {
-	real_t hit_y = min_y;
-	for (const AABB box : boxes) {
-		if (box.position.y > from_y) {
-			// Box is above starting position
-			continue;
-		}
-		const real_t box_top = box.position.y + box.size.y;
-		if (box_top > from_y) {
-			// Ignore overlap
-			continue;
-		}
-		if (box_top + margin < min_y) {
-			// Too far
-			continue;
-		}
-		if (!rect.intersects(Rect2(get_xz(box.position), get_xz(box.size)))) {
-			continue;
-		}
-		hit_y = math::max(hit_y, box_top + margin);
+	if (!slided.blocked[Vector3::AXIS_X] && !slided.blocked[Vector3::AXIS_Z]) {
+		return false;
 	}
-	return hit_y;
-}
 
-// Finds the first obstacle to a rectangle moving up through axis-aligned boxes
-real_t rect_cast_up(
-		Span<const AABB> boxes,
-		const Rect2 rect,
-		const real_t from_y,
-		const real_t max_y,
-		const real_t margin
-) {
-	real_t hit_y = max_y;
-	for (const AABB box : boxes) {
-		if (box.position.y + box.size.y < from_y) {
-			// Box is below starting position
-			continue;
-		}
-		if (box.position.y < from_y) {
-			// Ignore overlap
-			continue;
-		}
-		if (box.position.y - margin > max_y) {
-			// Too far
-			continue;
-		}
-		if (!rect.intersects(Rect2(get_xz(box.position), get_xz(box.size)))) {
-			continue;
-		}
-		hit_y = math::min(hit_y, box.position.y - margin);
+	const real_t horizontal_length = get_xz(motion).length();
+	// An axis with less than this part of the motion does not count, so brushing along a wall doesn't climb it
+	const real_t min_axis_motion = 0.05 * horizontal_length;
+	const bool climb_x = slided.blocked[Vector3::AXIS_X] && Math::abs(motion.x) >= min_axis_motion;
+	const bool climb_z = slided.blocked[Vector3::AXIS_Z] && Math::abs(motion.z) >= min_axis_motion;
+	if (!climb_x && !climb_z) {
+		return false;
 	}
-	return hit_y;
+
+	const Gaps vertical_gaps = get_gaps(box, obstacles, Vector3::AXIS_Y);
+
+	// In a rotated terrain, horizontal motions can have a tiny vertical part because of rounding
+	const bool vertical = Math::abs(motion.y) > 0.000001 * horizontal_length;
+	bool falling = false;
+	if (vertical) {
+		if (motion.y > 0) {
+			return false;
+		}
+		if (vertical_gaps.before > margin.y * 2) {
+			if (!falling_enabled) {
+				return false;
+			}
+			falling = true;
+		}
+	}
+
+	const real_t start_y = box.position.y;
+	// Height at which the box is blocked
+	const real_t base_y = falling ? start_y + slided.motion.y : start_y;
+	const real_t base_end_y = base_y + box.size.y;
+
+	real_t max_top = base_y + max_step_height + STEP_HEIGHT_TOLERANCE;
+	if (falling) {
+		// Never go higher than where the fall began
+		max_top = math::min(max_top, start_y);
+	}
+
+	const Vector2 direction = get_xz(motion) / horizontal_length;
+	real_t best_progress = get_xz(slided.motion).dot(direction);
+	bool found = false;
+
+	// Where the box is when moving along each axis
+	AABB box_on_axis[Vector3iUtil::AXIS_COUNT] = { box, box, box };
+	box_on_axis[Vector3::AXIS_X].position.y = base_y;
+	box_on_axis[Vector3::AXIS_Z].position.y = base_y;
+	box_on_axis[Vector3::AXIS_Z].position.x += slided.motion.x;
+
+	// Try the tops of boxes in the way, from low to high
+	real_t previous_top = base_y;
+	while (true) {
+		real_t top = std::numeric_limits<real_t>::max();
+		// The motion can be too short to reach the edge of the step. In that case it has to be longer along one axis.
+		real_t extension = 0;
+		unsigned int extension_axis = Vector3::AXIS_X;
+
+		for (const AABB &obstacle : obstacles) {
+			const real_t obstacle_top = obstacle.position.y + obstacle.size.y;
+			if (obstacle_top <= previous_top || obstacle_top > max_top || obstacle_top > top ||
+				obstacle.position.y >= base_end_y) {
+				continue;
+			}
+			for (const unsigned int axis : { Vector3::AXIS_X, Vector3::AXIS_Z }) {
+				if (!(axis == Vector3::AXIS_X ? climb_x : climb_z)) {
+					continue;
+				}
+				const AABB &moved_box = box_on_axis[axis];
+				if (!overlaps_on_axis(moved_box, obstacle, Vector3::AXIS_X + Vector3::AXIS_Z - axis)) {
+					continue;
+				}
+				const real_t gap = motion[axis] > 0
+						? obstacle.position[axis] - (moved_box.position[axis] + moved_box.size[axis])
+						: moved_box.position[axis] - (obstacle.position[axis] + obstacle.size[axis]);
+				const real_t distance = Math::abs(motion[axis]);
+				if (gap < 0 || gap - margin[axis] >= distance) {
+					continue;
+				}
+				const real_t axis_extension = math::max<real_t>(gap + margin[axis] * 0.5 - distance, 0);
+				if (obstacle_top < top || axis_extension < extension) {
+					top = obstacle_top;
+					extension = axis_extension;
+					extension_axis = axis;
+				}
+			}
+		}
+
+		if (top > max_top) {
+			break;
+		}
+		previous_top = top;
+
+		// Lift the box, or let it fall less far. A margin has to remain above it, which is included in its size.
+		AABB lifted_box = box;
+		lifted_box.position.y = top + margin.y;
+		lifted_box.size.y += margin.y;
+		if (falling) {
+			lifted_box.position.y = math::min(lifted_box.position.y, start_y);
+		}
+		const real_t lift = lifted_box.position.y - start_y;
+		if (lift > 0 && lift + margin.y > vertical_gaps.after) {
+			// No room above. Higher steps don't fit either.
+			break;
+		}
+
+		Vector3 lifted_motion(motion.x, 0, motion.z);
+		lifted_motion[extension_axis] += motion[extension_axis] > 0 ? extension : -extension;
+		lifted_motion = slide(lifted_box, lifted_motion, obstacles, margin, colliding_boxes).motion;
+
+		const real_t progress = get_xz(lifted_motion).dot(direction);
+		if (progress <= best_progress + MIN_CLIMB_PROGRESS) {
+			continue;
+		}
+
+		// Lower it onto the ground, or to the height it had
+		lifted_box.position += lifted_motion;
+		lifted_box.size.y = box.size.y;
+		bool grounded;
+		const real_t lowering = slide_on_axis(
+				lifted_box, base_y - lifted_box.position.y, obstacles, Vector3::AXIS_Y, margin.y, grounded
+		);
+		lifted_motion.y = lift + lowering;
+		if (falling) {
+			lifted_motion.y = math::min<real_t>(lifted_motion.y, 0);
+		}
+
+		best_progress = progress;
+		out_motion = lifted_motion;
+		found = true;
+	}
+
+	return found;
 }
 
 bool intersects(Span<const AABB> aabbs, const AABB &box) {
@@ -393,6 +596,7 @@ void collect_boxes_blocky(
 		const VoxelData &voxels,
 		const VoxelMesherBlocky &mesher,
 		BoxBounds3i box,
+		const Vector3i origin,
 		const uint32_t collision_mask,
 		Buffers &buffers
 ) {
@@ -422,7 +626,7 @@ void collect_boxes_blocky(
 			VoxelBuffer::CHANNEL_TYPE,
 			buffers.voxels,
 			&baked_data_lock,
-			[&baked_data, &potential_boxes, collision_mask](const Vector3i pos, const uint32_t type_id) {
+			[&baked_data, &potential_boxes, origin, collision_mask](const Vector3i pos, const uint32_t type_id) {
 				if (!baked_data.has_model(type_id)) {
 					return;
 				}
@@ -434,14 +638,14 @@ void collect_boxes_blocky(
 
 				for (const AABB &aabb : model.box_collision_aabbs) {
 					AABB world_box = aabb;
-					world_box.position += pos;
+					world_box.position += pos - origin;
 					potential_boxes.push_back(world_box);
 				}
 			}
 	);
 }
 
-void collect_boxes_cubes(const VoxelData &voxels, const BoxBounds3i box, Buffers &buffers) {
+void collect_boxes_cubes(const VoxelData &voxels, const BoxBounds3i box, const Vector3i origin, Buffers &buffers) {
 	StdVector<AABB> &potential_boxes = buffers.potential_boxes;
 
 	for_each_voxel(
@@ -451,45 +655,73 @@ void collect_boxes_cubes(const VoxelData &voxels, const BoxBounds3i box, Buffers
 			VoxelBuffer::CHANNEL_COLOR,
 			buffers.voxels,
 			nullptr,
-			[&potential_boxes](const Vector3i pos, const uint32_t color_data) {
+			[&potential_boxes, origin](const Vector3i pos, const uint32_t color_data) {
 				if (color_data != 0) {
-					potential_boxes.push_back(AABB(pos, Vector3(1, 1, 1)));
+					potential_boxes.push_back(AABB(pos - origin, Vector3(1, 1, 1)));
 				}
 			}
 	);
 }
 
+// `query_box` and the resulting boxes are relative to `origin`
 void collect_boxes(
 		const VoxelData &voxels,
 		const VoxelMesher &mesher,
 		const AABB query_box,
+		const Vector3i origin,
 		const uint32_t collision_nask,
 		Buffers &buffers
 ) {
 	ZN_PROFILE_SCOPE();
 
-	const Vector3 minf = query_box.position;
-	const Vector3 maxf = query_box.position + query_box.size;
+	// With 64 bits, adding the origin does not round to other voxels
+	const Vector3d minf = to_vector3d(query_box.position) + to_vector3d(origin);
+	const Vector3d maxf = minf + to_vector3d(query_box.size);
+	BoxBounds3i box;
 	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
 		if (!math::fits_in_int32(minf[axis]) || !math::fits_in_int32(maxf[axis])) {
 			// Too far away or infinite. Searching every voxel up to the limits of integers would take forever.
 			return;
 		}
+		box.min_pos[axis] = math::to_int32_saturated(Math::floor(minf[axis]));
+		box.max_pos[axis] = math::to_int32_saturated(Math::ceil(maxf[axis]));
 	}
-
-	const BoxBounds3i box(math::floor_to_int(minf), math::ceil_to_int(maxf));
 
 	const VoxelMesherBlocky *mesher_blocky = Object::cast_to<VoxelMesherBlocky>(&mesher);
 	if (mesher_blocky != nullptr) {
-		collect_boxes_blocky(voxels, *mesher_blocky, box, collision_nask, buffers);
+		collect_boxes_blocky(voxels, *mesher_blocky, box, origin, collision_nask, buffers);
 		return;
 	}
 
 	const VoxelMesherCubes *mesher_cubes = Object::cast_to<VoxelMesherCubes>(&mesher);
 	if (mesher_cubes != nullptr) {
-		collect_boxes_cubes(voxels, box, buffers);
+		collect_boxes_cubes(voxels, box, origin, buffers);
 		return;
 	}
+}
+
+// Transforms a position to the space of the terrain, and splits it into a voxel and a position relative to it.
+Vector3 to_local_relative(
+		const Vector3 pos_world,
+		const Vector3 terrain_origin,
+		const Basis &to_local,
+		Vector3i &out_origin
+) {
+	// 64 bits, because the result has to be as precise as the position
+	const Vector3d d = to_vector3d(pos_world) - to_vector3d(terrain_origin);
+	Vector3 relative;
+	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+		const double p = math::dot(to_vector3d(to_local.rows[axis]), d);
+		// Nothing is found when too far away, infinite or NaN. Voxels are always closer than the maximum, so
+		// differences to the origin fit in integers.
+		if (Math::abs(p) < constants::MAX_VOLUME_EXTENT) {
+			out_origin[axis] = static_cast<int>(Math::floor(p));
+		} else {
+			out_origin[axis] = 0;
+		}
+		relative[axis] = p - out_origin[axis];
+	}
+	return relative;
 }
 
 } // namespace
@@ -508,93 +740,52 @@ Vector3 VoxelBoxMover::get_motion(
 	const Transform3D to_world = terrain_transform;
 	const Transform3D to_local = to_world.affine_inverse();
 
-	const Vector3 pos = to_local.xform(pos_world);
 	const Vector3 input_motion = to_local.basis.xform(motion_world);
 	const AABB aabb = Transform3D(to_local.basis, Vector3()).xform(aabb_world);
 
+	// Positions are relative to the voxel the box is at. This way, calculations are as precise far away as they are
+	// near the origin.
+	Vector3i origin;
+	const Vector3 pos = to_local_relative(pos_world, to_world.origin, to_local.basis, origin);
+	const Vector3 margin = get_margin(pos_world, to_local.basis);
+
 	const AABB box(aabb.position + pos, aabb.size);
 
+	const real_t max_step_height = math::min<real_t>(_max_step_height, MAX_STEP_HEIGHT);
+	const bool can_climb = _step_climbing_enabled && _max_step_height > 0;
+
+	// Also gather boxes that are not touched, but closer than the margin
 	AABB expanded_box = expand_with_vector(box, input_motion);
-	if (_step_climbing_enabled) {
-		// We'll have to gather a bit higher for ceilings in case we have to climb up steps
-		expanded_box.size.y += _max_step_height;
+	if (can_climb) {
+		// We'll have to gather a bit higher for ceilings in case we have to climb up steps, and a bit farther because
+		// climbing can lengthen the motion
+		expanded_box = grow(expanded_box, margin * 4);
+		expanded_box.size.y += max_step_height;
+	} else {
+		expanded_box = grow(expanded_box, margin * 2);
 	}
 
 	ScopedBuffers scoped_buffers;
 	Buffers &buffers = scoped_buffers.buffers;
-	StdVector<AABB> &potential_boxes = buffers.potential_boxes;
+	const StdVector<AABB> &potential_boxes = buffers.potential_boxes;
 
 	// Collect potential collisions with the terrain (broad phase)
 	// TODO If motion is really big, we may want something more optimal or reject it
-	collect_boxes(terrain_data, mesher, expanded_box, _collision_mask, buffers);
+	collect_boxes(terrain_data, mesher, expanded_box, origin, _collision_mask, buffers);
 
-	const real_t margin = 0.001;
-	const Vector3 slided_motion1 =
-			zylann::voxel::get_motion(box, input_motion, to_span(potential_boxes), margin, buffers.colliding_boxes);
-	Vector3 final_motion = slided_motion1;
+	const SlideResult slided = slide(box, input_motion, to_span(potential_boxes), margin, buffers.colliding_boxes);
+	Vector3 final_motion = slided.motion;
 
-	_has_stepped_up = false;
-
-	const real_t motion_diff_epsilon = 0.005;
-
-	if (_step_climbing_enabled &&
-		// Movement is horizontal?
-		Math::abs(slided_motion1.y) < 0.001 && get_xz(input_motion).length_squared() > 0.0001 &&
-		// Horizontal direction of input motion isn't the same as resulting slided motion?
-		get_xz(input_motion).distance_squared_to(get_xz(slided_motion1)) > motion_diff_epsilon * motion_diff_epsilon) {
-		//
-		AABB mobox = box;
-
-		// Raise the box as high as max step height and ceilings allow
-		{
-			const real_t me_top = box.position.y + box.size.y;
-			const real_t hit_h = rect_cast_up(
-					to_span(potential_boxes),
-					Rect2(get_xz(box.position), get_xz(box.size)),
-					me_top,
-					me_top + _max_step_height,
-					margin
-			);
-			const real_t step_h = hit_h - me_top;
-			mobox.position.y += step_h;
-		}
-
-		// Account for gravity that got cancelled by the first attempt,
-		// which would bias our step height. We're supposed to be on ground anyways
-		const Vector3 momotion(input_motion.x, slided_motion1.y, input_motion.z);
-
-		// Do a second attempt at moving
-		Vector3 slided_motion2 =
-				zylann::voxel::get_motion(mobox, momotion, to_span(potential_boxes), margin, buffers.colliding_boxes);
-
-		const real_t epsilon = 0.0001;
-		{
-			// Move the box back down as far as we raised it or until we touch ground
-			const real_t step_h = mobox.position.y - box.position.y;
-			const Vector3 slided_pos = mobox.position + slided_motion2;
-			const real_t hit_y = rect_cast_down(
-					to_span(potential_boxes),
-					Rect2(get_xz(slided_pos), get_xz(box.size)),
-					slided_pos.y + epsilon,
-					slided_pos.y - step_h,
-					margin
-			);
-			const real_t effective_step_h = math::max<real_t>(hit_y + epsilon - box.position.y, 0);
-			slided_motion2.y += effective_step_h;
-		}
-
-		if (slided_motion2.length_squared() > slided_motion1.length_squared() + epsilon) {
-			// print_line(
-			// 		format("Preferring step climb {} over {} (going from {} to {})",
-			// 			   slided_motion2,
-			// 			   slided_motion1,
-			// 			   p_pos,
-			// 			   p_pos + slided_motion2)
-			// );
-			final_motion = slided_motion2;
-			_has_stepped_up = true;
-		}
-	}
+	_has_stepped_up = can_climb &&
+			try_climb_step(box,
+						   input_motion,
+						   slided,
+						   to_span(potential_boxes),
+						   margin,
+						   max_step_height,
+						   _falling_step_climbing_enabled,
+						   buffers.colliding_boxes,
+						   final_motion);
 
 	// Switch back to world
 	const Vector3 world_slided_motion = to_world.basis.xform(final_motion);
@@ -621,6 +812,14 @@ void VoxelBoxMover::set_step_climbing_enabled(bool enable) {
 
 bool VoxelBoxMover::is_step_climbing_enabled() const {
 	return _step_climbing_enabled;
+}
+
+void VoxelBoxMover::set_falling_step_climbing_enabled(bool enable) {
+	_falling_step_climbing_enabled = enable;
+}
+
+bool VoxelBoxMover::is_falling_step_climbing_enabled() const {
+	return _falling_step_climbing_enabled;
 }
 
 bool VoxelBoxMover::has_stepped_up() const {
@@ -651,7 +850,7 @@ bool VoxelBoxMover::intersects(
 	StdVector<AABB> &potential_boxes = buffers.potential_boxes;
 
 	// Collect potential collisions with the terrain (broad phase)
-	collect_boxes(terrain_data, mesher, aabb, _collision_mask, buffers);
+	collect_boxes(terrain_data, mesher, aabb, Vector3i(), _collision_mask, buffers);
 
 	return zylann::voxel::intersects(to_span(potential_boxes), aabb);
 }
@@ -693,6 +892,13 @@ void VoxelBoxMover::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_step_climbing_enabled", "enabled"), &VoxelBoxMover::set_step_climbing_enabled);
 	ClassDB::bind_method(D_METHOD("is_step_climbing_enabled"), &VoxelBoxMover::is_step_climbing_enabled);
+
+	ClassDB::bind_method(
+			D_METHOD("set_falling_step_climbing_enabled", "enabled"), &VoxelBoxMover::set_falling_step_climbing_enabled
+	);
+	ClassDB::bind_method(
+			D_METHOD("is_falling_step_climbing_enabled"), &VoxelBoxMover::is_falling_step_climbing_enabled
+	);
 
 	ClassDB::bind_method(D_METHOD("set_max_step_height", "height"), &VoxelBoxMover::set_max_step_height);
 	ClassDB::bind_method(D_METHOD("get_max_step_height"), &VoxelBoxMover::get_max_step_height);

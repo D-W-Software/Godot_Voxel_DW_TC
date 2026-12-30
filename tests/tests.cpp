@@ -509,6 +509,15 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_box_mover_huge_areas);
 	VOXEL_TEST(test_box_mover_keeps_buffers);
 	VOXEL_TEST(test_box_mover_nested_in_generator);
+	VOXEL_TEST(test_box_mover_steps_at_any_speed);
+	VOXEL_TEST(test_box_mover_too_high_steps);
+	VOXEL_TEST(test_box_mover_steps_under_overhangs);
+	VOXEL_TEST(test_box_mover_step_directions);
+	VOXEL_TEST(test_box_mover_does_not_enter_walls);
+	VOXEL_TEST(test_box_mover_random_worlds);
+	VOXEL_TEST(test_box_mover_random_worlds_falling_option);
+	VOXEL_TEST(test_box_mover_falling_onto_edges);
+	VOXEL_TEST(test_box_mover_far_from_origin);
 	VOXEL_TEST(test_box_mover_bench);
 #ifdef VOXEL_ENABLE_MESH_SDF
 	VOXEL_TEST(test_stamp_sdf_huge);

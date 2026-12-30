@@ -406,21 +406,25 @@ enum ModelID { //
 
 constexpr uint32_t OTHER_MASK = 2;
 
+void add_box_model(VoxelBlockyLibrary &library, std::initializer_list<AABB> boxes, const uint32_t mask) {
+	StdVector<AABB> aabbs;
+	for (const AABB &aabb : boxes) {
+		aabbs.push_back(aabb);
+	}
+	// Only boxes matter here
+	Ref<VoxelBlockyModelEmpty> model;
+	model.instantiate();
+	model->set_collision_aabbs(to_span(aabbs));
+	model->set_collision_mask(mask);
+	library.add_model(model);
+}
+
 Ref<VoxelMesherBlocky> make_blocky_mesher(const bool solid_outside) {
 	Ref<VoxelBlockyLibrary> library;
 	library.instantiate();
 
 	const auto add_model = [&library](std::initializer_list<AABB> boxes, const uint32_t mask) {
-		StdVector<AABB> aabbs;
-		for (const AABB &aabb : boxes) {
-			aabbs.push_back(aabb);
-		}
-		// Only boxes matter here
-		Ref<VoxelBlockyModelEmpty> model;
-		model.instantiate();
-		model->set_collision_aabbs(to_span(aabbs));
-		model->set_collision_mask(mask);
-		library->add_model(model);
+		add_box_model(**library, boxes, mask);
 	};
 
 	const AABB cube(Vector3(0, 0, 0), Vector3(1, 1, 1));
@@ -486,12 +490,32 @@ bool is_same(const Vector3 a, const Vector3 b) {
 	return true;
 }
 
+constexpr double MARGIN = 0.001;
+
+// Tells if two motions are the same, except for the margins `VoxelBoxMover` keeps in more cases than the old code.
+// `rounding` is added to the tolerance.
+bool is_same_within_margin(const Vector3 a, const Vector3 b, const Basis &to_local, const double rounding) {
+	if (is_same(a, b)) {
+		return true;
+	}
+	const Vector3 diff = to_local.xform(a - b);
+	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+		// Not true with NaN
+		if (!(Math::abs(diff[axis]) <= MARGIN + rounding)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 struct MoverSettings {
 	uint32_t collision_mask = 0xffffffff;
 	bool step_climbing = false;
+	double rounding = 0.00001;
 };
 
-// Moves a box with the current code and the old code, which must give exactly the same results.
+// Moves a box with the current code and the old code, which must give the same results within the margin, unless one of
+// them climbed.
 // Returns true if something was in the way.
 bool compare_motion(
 		const VoxelData &data,
@@ -514,13 +538,15 @@ bool compare_motion(
 
 	const Vector3 expected = old_mover.get_motion(pos, motion, aabb, data, to_world, mesher);
 	const Vector3 result = mover->get_motion(pos, motion, aabb, data, to_world, mesher);
-	ZN_TEST_ASSERT(is_same(result, expected));
-	ZN_TEST_ASSERT(mover->has_stepped_up() == old_mover.has_stepped_up);
+	ZN_TEST_ASSERT(settings.step_climbing || (!mover->has_stepped_up() && !old_mover.has_stepped_up));
+	if (!mover->has_stepped_up() && !old_mover.has_stepped_up) {
+		ZN_TEST_ASSERT(is_same_within_margin(result, expected, to_world.basis.inverse(), settings.rounding));
+	}
 
 	// Buffers are large enough after the first call
 	const size_t capacity = VoxelBoxMover::testing_get_buffers_capacity();
 	const Vector3 result2 = mover->get_motion(pos, motion, aabb, data, to_world, mesher);
-	ZN_TEST_ASSERT(is_same(result2, expected));
+	ZN_TEST_ASSERT(is_same(result2, result));
 	ZN_TEST_ASSERT(VoxelBoxMover::testing_get_buffers_capacity() == capacity);
 
 	const AABB world_box(aabb.position + pos, aabb.size);
@@ -583,14 +609,17 @@ void test_box_mover_same_results() {
 
 			for (const Ref<VoxelMesher> &mesher : meshers) {
 				for (const Transform3D &to_world : transforms) {
+					const bool is_exact =
+							to_world.basis == Basis() || to_world.basis.get_scale() == Vector3(0.5, 0.5, 0.5);
 					for (unsigned int i = 0; i < 120; ++i) {
 						Vector3 pos = to_vec3(rand_vector3i(rng, -50 * 16, 50 * 16)) / 16.0;
 						// Mostly around the ground
 						if (i % 4 != 0) {
 							pos.y = rand_range(rng, -16, 80) / 16.0;
 						}
-						// Some boxes are aligned to voxels, and most are not
-						if (i % 3 != 0) {
+						// Some boxes are aligned to voxels, and most are not. In rotated terrains, rounding decides if
+						// aligned boxes touch or overlap, and the old code rounds differently.
+						if (i % 3 != 0 || !is_exact) {
 							pos += Vector3(rng.randf(), rng.randf(), rng.randf());
 						}
 
@@ -693,14 +722,17 @@ void test_box_mover_huge_areas() {
 		});
 
 		const AABB small_aabb = make_centered_aabb(Vector3(0.6, 0.6, 0.6));
+		// The old code is less precise far from the origin
+		MoverSettings far_settings;
+		far_settings.rounding = 0.05;
 		for (const Ref<VoxelMesherBlocky> &m : { mesher, mesher_solid_outside }) {
 			// Several layers
 			compare_motion(
-					data, **m, Transform3D(), Vector3(-50, -20, -20), Vector3(100, 70, 60), small_aabb, MoverSettings()
+					data, **m, Transform3D(), Vector3(-50, -20, -20), Vector3(100, 70, 60), small_aabb, far_settings
 			);
 			// Several rows of a layer
 			compare_motion(
-					data, **m, Transform3D(), Vector3(-300, 0.5, 0.5), Vector3(600, 500, 0), small_aabb, MoverSettings()
+					data, **m, Transform3D(), Vector3(-300, 0.5, 0.5), Vector3(600, 500, 0), small_aabb, far_settings
 			);
 			// Part of a row
 			compare_motion(
@@ -710,7 +742,7 @@ void test_box_mover_huge_areas() {
 					Vector3(-140000, 0.5, 0.5),
 					Vector3(300000, 0, 0),
 					small_aabb,
-					MoverSettings()
+					far_settings
 			);
 		}
 	}
@@ -841,7 +873,796 @@ void test_box_mover_nested_in_generator() {
 	mover.instantiate();
 	const Vector3 result = mover->get_motion(pos, motion, context.aabb, context.data, Transform3D(), **context.mesher);
 	ZN_TEST_ASSERT(generator->on_first_use == nullptr);
-	ZN_TEST_ASSERT(is_same(result, expected));
+	ZN_TEST_ASSERT(is_same_within_margin(result, expected, Basis(), 0.00001));
+}
+
+namespace {
+
+// Models for steps of any height. The value of a voxel tells its box:
+// - 0: air
+// - 1 to 100: from the bottom of the voxel up to that many hundredths
+// - 101 to 199: from that many hundredths (minus 100) up to the top of the voxel
+constexpr unsigned int HUNDREDTHS = 100;
+
+AABB get_step_box(const unsigned int value) {
+	if (value <= HUNDREDTHS) {
+		return AABB(Vector3(), Vector3(1, value / 100.0, 1));
+	}
+	const real_t bottom = (value - HUNDREDTHS) / 100.0;
+	return AABB(Vector3(0, bottom, 0), Vector3(1, 1 - bottom, 1));
+}
+
+Ref<VoxelMesherBlocky> make_step_mesher() {
+	Ref<VoxelBlockyLibrary> library;
+	library.instantiate();
+	add_box_model(**library, {}, 1);
+	for (unsigned int value = 1; value < 2 * HUNDREDTHS; ++value) {
+		add_box_model(**library, { get_step_box(value) }, 1);
+	}
+	library->bake();
+
+	Ref<VoxelMesherBlocky> mesher;
+	mesher.instantiate();
+	mesher->set_library(library);
+	return mesher;
+}
+
+// Makes a loaded world with the values of `get_value(pos)`
+template <typename F>
+void make_step_world(VoxelData &data, const Box3i block_box, F get_value) {
+	data.set_bounds(Box3i(block_box.position * BLOCK_SIZE, block_box.size * BLOCK_SIZE));
+	block_box.for_each_cell([&](const Vector3i bpos) {
+		std::shared_ptr<VoxelBuffer> voxels = make_block_voxels();
+		Box3i(Vector3i(), voxels->get_size()).for_each_cell([&](const Vector3i rpos) {
+			voxels->set_voxel(get_value(bpos * BLOCK_SIZE + rpos), rpos, VoxelBuffer::CHANNEL_TYPE);
+		});
+		ZN_TEST_ASSERT(data.try_set_block(bpos, VoxelDataBlock(voxels, 0)));
+	});
+}
+
+// Gets the value of a voxel in a column filled up to a height in hundredths
+int get_column_value(const int height, const int y) {
+	return math::clamp(height - y * static_cast<int>(HUNDREDTHS), 0, static_cast<int>(HUNDREDTHS));
+}
+
+// Stores a position with 32 bits, like scenes do unless the engine is built with double precision
+Vector3 round_to_32_bits(const Vector3 v) {
+	return Vector3(static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z));
+}
+
+// A box in a world of steps
+struct StepWalker {
+	const VoxelData *data = nullptr;
+	const VoxelMesher *mesher = nullptr;
+	Ref<VoxelBoxMover> mover;
+	Transform3D to_world;
+	AABB aabb = make_centered_aabb(Vector3(0.6, 1.8, 0.6));
+	Vector3 pos;
+	double fall_speed = 0.0;
+	bool store_32_bits = true;
+
+	StepWalker(const VoxelData &p_data, const VoxelMesher &p_mesher) : data(&p_data), mesher(&p_mesher) {
+		mover.instantiate();
+		mover->set_step_climbing_enabled(true);
+	}
+
+	Vector3 get_motion(const Vector3 motion) const {
+		return mover->get_motion(pos, motion, aabb, *data, to_world, *mesher);
+	}
+
+	void apply(const Vector3 motion) {
+		pos += motion;
+		if (store_32_bits) {
+			pos = round_to_32_bits(pos);
+		}
+	}
+
+	// Moves during one frame, with gravity
+	void walk(const Vector3 velocity, const double delta) {
+		static constexpr double GRAVITY = 20.0;
+		fall_speed += GRAVITY * delta;
+		const Vector3 wanted(velocity.x * delta, -fall_speed * delta, velocity.z * delta);
+		const Vector3 motion = get_motion(wanted);
+		if (motion.y > wanted.y) {
+			fall_speed = 0.0;
+		}
+		apply(motion);
+	}
+
+	// Box in the space of the terrain, without any rounding if the terrain is only moved
+	void get_exact_box(Vector3d &out_min, Vector3d &out_max) const {
+		const Transform3D to_local = to_world.affine_inverse();
+		const AABB local_aabb = Transform3D(to_local.basis, Vector3()).xform(aabb);
+		for (unsigned int i = 0; i < Vector3iUtil::AXIS_COUNT; ++i) {
+			double p = 0.0;
+			for (unsigned int j = 0; j < Vector3iUtil::AXIS_COUNT; ++j) {
+				p += static_cast<double>(to_local.basis.rows[i][j]) *
+						(static_cast<double>(pos[j]) - static_cast<double>(to_world.origin[j]));
+			}
+			out_min[i] = p + static_cast<double>(local_aabb.position[i]);
+			out_max[i] = out_min[i] + static_cast<double>(local_aabb.size[i]);
+		}
+	}
+
+	// Calls `action(obstacle_min, obstacle_max)` for all collision boxes in voxels touched by an area
+	template <typename F>
+	void for_each_obstacle(const Vector3d area_min, const Vector3d area_max, F action) const {
+		Vector3i min_pos;
+		Vector3i max_pos;
+		for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+			min_pos[axis] = static_cast<int>(Math::floor(area_min[axis]));
+			max_pos[axis] = static_cast<int>(Math::ceil(area_max[axis]));
+		}
+		Box3i::from_min_max(min_pos, max_pos).for_each_cell([&](const Vector3i voxel_pos) {
+			const uint32_t value = get_voxel_bits(*data, voxel_pos, VoxelBuffer::CHANNEL_TYPE, 0);
+			if (value == 0) {
+				return;
+			}
+			const AABB box = get_step_box(value);
+			Vector3d obstacle_min;
+			Vector3d obstacle_max;
+			for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+				obstacle_min[axis] = static_cast<double>(voxel_pos[axis]) + static_cast<double>(box.position[axis]);
+				obstacle_max[axis] = obstacle_min[axis] + static_cast<double>(box.size[axis]);
+			}
+			action(obstacle_min, obstacle_max);
+		});
+	}
+
+	// Gets how deep the box is in a collision box, or 0 if it is in none
+	double get_depth_inside() const {
+		Vector3d box_min;
+		Vector3d box_max;
+		get_exact_box(box_min, box_max);
+		double max_depth = 0.0;
+		for_each_obstacle(box_min, box_max, [&](const Vector3d obstacle_min, const Vector3d obstacle_max) {
+			double depth = std::numeric_limits<double>::max();
+			for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+				depth = math::min(
+						depth, math::min(obstacle_max[axis] - box_min[axis], box_max[axis] - obstacle_min[axis])
+				);
+			}
+			max_depth = math::max(max_depth, depth);
+		});
+		return max_depth;
+	}
+
+	// Gets the free space below the box, up to one voxel
+	double get_space_below() const {
+		Vector3d box_min;
+		Vector3d box_max;
+		get_exact_box(box_min, box_max);
+		double space = 1.0;
+		Vector3d area_min = box_min;
+		area_min.y -= 1.0;
+		for_each_obstacle(area_min, box_max, [&](const Vector3d obstacle_min, const Vector3d obstacle_max) {
+			if (obstacle_max.y <= box_min.y && obstacle_min.x < box_max.x && obstacle_max.x > box_min.x &&
+				obstacle_min.z < box_max.z && obstacle_max.z > box_min.z) {
+				space = math::min(space, box_min.y - obstacle_max.y);
+			}
+		});
+		return space;
+	}
+};
+
+constexpr double STEP_SPEEDS[] = { 0.1, 0.3, 1.0, 3.0, 10.0 };
+constexpr int STEP_CALL_RATES[] = { 30, 60, 144, 240 };
+
+} // namespace
+
+void test_box_mover_steps_at_any_speed() {
+	// Up four steps, each one voxel deep, then on flat ground
+	const Ref<VoxelMesherBlocky> mesher = make_step_mesher();
+	// It takes a whole number of calls with all speeds and rates
+	const double distance = 5.0;
+
+	struct Course {
+		Vector3i direction;
+		// Speed along the steps, relative to the speed towards them
+		double side;
+		Transform3D to_world;
+	};
+	const Course courses[] = {
+		{ Vector3i(1, 0, 0), 0.0, Transform3D() },
+		{ Vector3i(0, 0, -1), 0.6, Transform3D() },
+		{ Vector3i(-1, 0, 0), 0.0, Transform3D(Basis(Vector3(0, 1, 0), Math_PI * 0.5), Vector3(-3, 4, 5)) },
+	};
+
+	for (const int step_height : { 10, 25, 50 }) {
+		for (const Course &course : courses) {
+			const auto get_progress = [&course](const Vector3i pos) {
+				const int p = pos.x * course.direction.x + pos.z * course.direction.z;
+				// Voxels are at the other side of their position in negative directions
+				return course.direction.x + course.direction.z > 0 ? p : p - 1;
+			};
+			VoxelData data;
+			make_step_world(data, Box3i(-1, -1, -1, 2, 2, 2), [&](const Vector3i pos) {
+				return get_column_value(step_height * math::clamp(get_progress(pos) + 1, 0, 4), pos.y);
+			});
+
+			Vector3 min_end;
+			Vector3 max_end;
+			bool first = true;
+
+			for (const double speed : STEP_SPEEDS) {
+				for (const int rate : STEP_CALL_RATES) {
+					StepWalker walker(data, **mesher);
+					walker.to_world = course.to_world;
+					const Vector3 direction = to_vec3(course.direction);
+					const Vector3 side(direction.z, 0, direction.x);
+					// The front of the box starts half a voxel before the first step
+					const Vector3 start = direction * -0.8 + Vector3(0, 0.9 + MARGIN, 0);
+					walker.pos = round_to_32_bits(course.to_world.xform(start));
+
+					const Vector3 velocity = course.to_world.basis.xform((direction + side * course.side) * speed);
+					const int call_count = static_cast<int>(Math::round(distance / speed * rate));
+					int climb_count = 0;
+					for (int i = 0; i < call_count; ++i) {
+						walker.walk(velocity, 1.0 / rate);
+						climb_count += walker.mover->has_stepped_up() ? 1 : 0;
+						ZN_TEST_ASSERT(walker.get_depth_inside() == 0.0);
+					}
+					ZN_TEST_ASSERT(climb_count == 4);
+
+					const Vector3 end = course.to_world.affine_inverse().xform(walker.pos);
+					Vector3 expected = start + (direction + side * course.side) * distance;
+					expected.y += step_height * 4 / 100.0;
+					ZN_TEST_ASSERT(end.distance_to(expected) < 0.01);
+
+					min_end = first ? end : Vector3(math::min(min_end, end));
+					max_end = first ? end : Vector3(math::max(max_end, end));
+					first = false;
+				}
+			}
+			ZN_TEST_ASSERT((max_end - min_end).length() < 0.01);
+		}
+	}
+}
+
+void test_box_mover_too_high_steps() {
+	const Ref<VoxelMesherBlocky> mesher = make_step_mesher();
+
+	for (const int height : { 51, 100, 151 }) {
+		VoxelData data;
+		make_step_world(data, Box3i(-1, -1, -1, 2, 2, 2), [height](const Vector3i pos) {
+			return get_column_value(pos.x >= 0 ? height : 0, pos.y);
+		});
+		for (const double speed : STEP_SPEEDS) {
+			for (const int rate : STEP_CALL_RATES) {
+				for (const bool falling_option : { false, true }) {
+					StepWalker walker(data, **mesher);
+					walker.mover->set_falling_step_climbing_enabled(falling_option);
+					walker.pos = round_to_32_bits(Vector3(-0.35, 0.9 + MARGIN, 0.2));
+					// Far enough to reach the step
+					const int call_count = static_cast<int>(Math::ceil(0.1 / speed * rate)) + 200;
+					for (int i = 0; i < call_count; ++i) {
+						walker.walk(Vector3(speed, 0, speed * 0.1), 1.0 / rate);
+						ZN_TEST_ASSERT(!walker.mover->has_stepped_up());
+						ZN_TEST_ASSERT(walker.get_depth_inside() == 0.0);
+					}
+					ZN_TEST_ASSERT(walker.pos.y < 0.91);
+					ZN_TEST_ASSERT(Math::abs(walker.pos.x - (-0.3 - MARGIN)) < 0.0001);
+				}
+			}
+		}
+	}
+
+	// The limit is a setting
+	VoxelData data;
+	make_step_world(data, Box3i(-1, -1, -1, 2, 2, 2), [](const Vector3i pos) {
+		return get_column_value(pos.x >= 0 ? 50 : 0, pos.y);
+	});
+	const real_t inf = std::numeric_limits<real_t>::infinity();
+	const real_t nan = std::numeric_limits<real_t>::quiet_NaN();
+	StepWalker walker(data, **mesher);
+	walker.pos = Vector3(-0.35, 0.9 + MARGIN, 0.2);
+	const Vector3 motion(0.2, -0.01, 0);
+	for (const real_t max_height : { real_t(0), real_t(-0.5), real_t(-10), -inf, nan, real_t(0.0005), real_t(0.49) }) {
+		walker.mover->set_max_step_height(max_height);
+		const Vector3 result = walker.get_motion(motion);
+		ZN_TEST_ASSERT(!walker.mover->has_stepped_up());
+		ZN_TEST_ASSERT(result.distance_to(Vector3(0.05 - MARGIN, 0, 0)) < 0.0001);
+	}
+	for (const real_t max_height : { real_t(0.5), real_t(3), real_t(1.0e10), inf }) {
+		walker.mover->set_max_step_height(max_height);
+		const Vector3 result = walker.get_motion(motion);
+		ZN_TEST_ASSERT(walker.mover->has_stepped_up());
+		ZN_TEST_ASSERT(result.distance_to(Vector3(0.2, 0.5, 0)) < 0.0001);
+	}
+}
+
+void test_box_mover_steps_under_overhangs() {
+	const Ref<VoxelMesherBlocky> mesher = make_step_mesher();
+	static constexpr int STEP_HEIGHT = 25;
+
+	enum Place { OVER_START, OVER_STEP, OVER_BOTH, PLACE_COUNT };
+
+	// On the step, the top of the box is at 2.05
+	for (const int ceiling : { 204, 206, 230, 254 }) {
+		for (int place = 0; place < PLACE_COUNT; ++place) {
+			VoxelData data;
+			make_step_world(data, Box3i(-1, -1, -1, 2, 2, 2), [ceiling, place](const Vector3i pos) {
+				const bool on_step = pos.x >= 0;
+				if (pos.y == 2 && (place == OVER_BOTH || on_step == (place == OVER_STEP))) {
+					return static_cast<int>(HUNDREDTHS) + ceiling - 200;
+				}
+				return get_column_value(on_step ? STEP_HEIGHT : 0, pos.y);
+			});
+			const bool fits = ceiling > 205;
+
+			for (const double speed : STEP_SPEEDS) {
+				for (const int rate : STEP_CALL_RATES) {
+					StepWalker walker(data, **mesher);
+					walker.pos = round_to_32_bits(Vector3(-0.35, 0.9 + MARGIN, 0.2));
+					const int call_count = static_cast<int>(Math::ceil(0.7 / speed * rate));
+					int climb_count = 0;
+					for (int i = 0; i < call_count; ++i) {
+						walker.walk(Vector3(speed, 0, 0), 1.0 / rate);
+						climb_count += walker.mover->has_stepped_up() ? 1 : 0;
+						ZN_TEST_ASSERT(walker.get_depth_inside() == 0.0);
+					}
+					ZN_TEST_ASSERT(climb_count == (fits ? 1 : 0));
+					ZN_TEST_ASSERT((walker.pos.x > 0.3) == fits);
+					ZN_TEST_ASSERT(Math::abs(walker.pos.y - (fits ? 1.151 : 0.901)) < 0.001);
+				}
+			}
+		}
+	}
+
+	// If there is no room for a higher step, a lower one before it is climbed
+	VoxelData data;
+	make_step_world(data, Box3i(-1, -1, -1, 2, 2, 2), [](const Vector3i pos) {
+		if (pos.y == 2) {
+			return static_cast<int>(HUNDREDTHS) + 10;
+		}
+		return get_column_value(pos.x > 0 ? 50 : (pos.x == 0 ? 25 : 0), pos.y);
+	});
+	StepWalker walker(data, **mesher);
+	walker.pos = Vector3(-0.35, 0.9 + MARGIN, 0.2);
+	const Vector3 result = walker.get_motion(Vector3(2, -0.01, 0));
+	ZN_TEST_ASSERT(walker.mover->has_stepped_up());
+	ZN_TEST_ASSERT(result.distance_to(Vector3(1.05 - MARGIN, 0.25, 0)) < 0.0001);
+}
+
+void test_box_mover_step_directions() {
+	// A step on one side and a wall on another
+	const Ref<VoxelMesherBlocky> mesher = make_step_mesher();
+	VoxelData data;
+	make_step_world(data, Box3i(-1, -1, -1, 2, 2, 2), [](const Vector3i pos) {
+		return get_column_value(pos.z >= 4 ? 300 : (pos.x >= 0 ? 50 : 0), pos.y);
+	});
+	StepWalker walker(data, **mesher);
+	const Vector3 beside_step = Vector3(-0.3 - MARGIN, 0.9 + MARGIN, 0.2);
+
+	const auto climbs = [&walker](const Vector3 pos, const Vector3 motion) {
+		walker.pos = pos;
+		const Vector3 result = walker.get_motion(motion);
+		// Never goes farther than allowed, whatever the motion is
+		const double length = Vector2(motion.x, motion.z).length();
+		ZN_TEST_ASSERT(Vector2(result.x, result.z).length() < length + 0.0016);
+		return walker.mover->has_stepped_up();
+	};
+
+	// The rule is about the direction, not the speed
+	for (const double length : { 0.0001, 0.001, 0.01, 0.1, 1.0 }) {
+		ZN_TEST_ASSERT(climbs(beside_step, Vector3(1, 0, 0) * length));
+		ZN_TEST_ASSERT(climbs(beside_step, Vector3(1, 0, -1) * length));
+		ZN_TEST_ASSERT(climbs(beside_step, Vector3(0.055, 0, -1) * length));
+		ZN_TEST_ASSERT(!climbs(beside_step, Vector3(0.045, 0, -1) * length));
+		ZN_TEST_ASSERT(!climbs(beside_step, Vector3(0, 0, -1) * length));
+		ZN_TEST_ASSERT(!climbs(beside_step, Vector3(-1, 0, 0) * length));
+		// In the corner, when only the wall is in the way
+		const Vector3 corner(-1, 0.9 + MARGIN, 3.7 - MARGIN);
+		ZN_TEST_ASSERT(!climbs(corner, Vector3(0.1, 0, 1) * length));
+
+		// Must be walking: no vertical motion, or down with ground below
+		ZN_TEST_ASSERT(climbs(beside_step, Vector3(1, -1, 0) * length));
+		ZN_TEST_ASSERT(!climbs(beside_step, Vector3(1, 0.01, 0) * length));
+		ZN_TEST_ASSERT(climbs(beside_step + Vector3(0, 0.1, 0), Vector3(1, 0, 0) * length));
+		ZN_TEST_ASSERT(!climbs(beside_step + Vector3(0, 0.1, 0), Vector3(1, -0.01, 0) * length));
+		ZN_TEST_ASSERT(climbs(beside_step + Vector3(0, 0.9 * MARGIN, 0), Vector3(1, -0.01, 0) * length));
+		ZN_TEST_ASSERT(!climbs(beside_step + Vector3(0, 1.1 * MARGIN, 0), Vector3(1, -0.01, 0) * length));
+	}
+
+	// No motion gives no motion
+	walker.pos = beside_step;
+	ZN_TEST_ASSERT(is_same(walker.get_motion(Vector3()), Vector3()));
+	ZN_TEST_ASSERT(!walker.mover->has_stepped_up());
+
+	// A box that starts inside of something can still leave, and go up if it is in the ground
+	walker.pos = Vector3(-3, 0.7, 0.2);
+	for (const Vector3 motion : { Vector3(0.1, 0, 0), Vector3(0, 0.1, 0.1), Vector3(-0.1, -0.1, 0) }) {
+		ZN_TEST_ASSERT(walker.get_motion(motion).distance_to(motion) < 0.0001);
+		ZN_TEST_ASSERT(!walker.mover->has_stepped_up());
+	}
+}
+
+void test_box_mover_does_not_enter_walls() {
+	// Walks into a step that can't be climbed, at 10 per second with 60 calls. Sometimes a motion ends closer than the
+	// margin to the step, where rounding can put the box into it.
+	const Ref<VoxelMesherBlocky> mesher = make_step_mesher();
+	// The place matters too. At this one, the old code entered the step often.
+	static constexpr int STEP_X = 9;
+	VoxelData data;
+	make_step_world(data, Box3i(-1, -1, -1, 2, 2, 2), [](const Vector3i pos) {
+		return get_column_value(pos.x >= STEP_X ? 50 : 0, pos.y);
+	});
+
+	const Vector3 velocity(10, 0, 0);
+	const double delta = 1.0 / 60.0;
+
+	RandomPCG rng;
+	rng.seed(131183);
+
+	unsigned int old_enter_count = 0;
+	unsigned int old_pass_count = 0;
+
+	for (unsigned int i = 0; i < 3000; ++i) {
+		// Ends close to the step after a few calls
+		StepWalker walker(data, **mesher);
+		walker.mover->set_step_climbing_enabled(false);
+		// Rounding depends on the size
+		const double half_width = 0.25 + 0.1 * rng.randf();
+		walker.aabb = make_centered_aabb(Vector3(half_width * 2.0, 1.8, half_width * 2.0));
+		const double end = STEP_X - half_width - (i % 2 == 0 ? 0.000001 : MARGIN) * rng.randf();
+		walker.pos = round_to_32_bits(Vector3(end - velocity.x * delta * 3, 0.9 + MARGIN, 0.2));
+
+		StepWalker old_walker = walker;
+		bool old_entered = false;
+		for (unsigned int j = 0; j < 8; ++j) {
+			walker.walk(velocity, delta);
+			ZN_TEST_ASSERT(walker.get_depth_inside() == 0.0);
+
+			OldBoxMover old_mover;
+			old_walker.apply(old_mover.get_motion(
+					old_walker.pos,
+					Vector3(velocity.x * delta, -0.005, 0),
+					old_walker.aabb,
+					data,
+					Transform3D(),
+					**mesher
+			));
+			old_entered = old_entered || old_walker.get_depth_inside() > 0.0;
+		}
+		ZN_TEST_ASSERT(Math::abs(walker.pos.x - (STEP_X - half_width - MARGIN)) < 0.00001);
+		old_enter_count += old_entered ? 1 : 0;
+		old_pass_count += old_walker.pos.x > STEP_X ? 1 : 0;
+	}
+
+	// Make sure the test covers that case
+	print_line(format(
+			"The old code entered the step {} times, and went on through it {} times", old_enter_count, old_pass_count
+	));
+	ZN_TEST_ASSERT(sizeof(real_t) == 8 || (old_enter_count > 100 && old_pass_count > 100));
+}
+
+namespace {
+
+// Rooms, steps, ledges and ceilings of many heights
+int get_random_world_value(const Vector3i pos, RandomPCG &rng) {
+	static constexpr int GROUND_VALUES[] = { 10, 25, 40, 50, 50, 51, 100 };
+	static constexpr int VALUES[] = { 10, 25, 50, 51, 75, 100, 100, 110, 130, 150, 175 };
+	if (pos.y < 0) {
+		return HUNDREDTHS;
+	}
+	if (pos.y == 0) {
+		return rng.rand(3) == 0 ? GROUND_VALUES[rng.rand(7)] : 0;
+	}
+	return rng.rand(pos.y < 3 ? 14 : 20) == 0 ? VALUES[rng.rand(11)] : 0;
+}
+
+// Boxes walk, jump, fall and fly in random worlds
+void test_random_worlds(const bool falling_option) {
+	const Ref<VoxelMesherBlocky> mesher = make_step_mesher();
+	const Vector3 sizes[] = {
+		Vector3(0.6, 1.8, 0.6), Vector3(0.25, 0.25, 0.25), Vector3(1.5, 0.9, 1.5), Vector3(1, 1, 1), Vector3(3, 3, 3)
+	};
+	const double max_step_height = 0.5;
+
+	unsigned int climb_count = 0;
+	unsigned int falling_climb_count = 0;
+	unsigned int compared_blocked_count = 0;
+	unsigned int compared_falling_count = 0;
+
+	for (const uint64_t world_seed : { 1, 2, 3, 4, 5, 6 }) {
+		RandomPCG rng;
+		rng.seed(world_seed);
+		VoxelData data;
+		make_step_world(data, Box3i(-2, -1, -2, 4, 2, 4), [&rng](const Vector3i pos) {
+			return get_random_world_value(pos, rng);
+		});
+
+		for (unsigned int box_index = 0; box_index < 60; ++box_index) {
+			StepWalker walker(data, **mesher);
+			walker.mover->set_falling_step_climbing_enabled(falling_option);
+			walker.mover->set_max_step_height(max_step_height);
+			walker.aabb = make_centered_aabb(sizes[rng.rand(5)]);
+
+			const int rate = STEP_CALL_RATES[rng.rand(4)];
+			const double delta = 1.0 / rate;
+			Vector3 velocity;
+			double vertical_speed = 0.0;
+			bool flying = false;
+			bool placed = false;
+
+			for (unsigned int call_index = 0; call_index < 400; ++call_index) {
+				if (!placed || Math::abs(walker.pos.x) > 28 || Math::abs(walker.pos.z) > 28) {
+					do {
+						// Some boxes touch voxels
+						walker.pos = to_vec3(rand_vector3i(rng, -24 * 8, 24 * 8)) / 8.0;
+						if (rng.rand(2) == 0) {
+							walker.pos += Vector3(rng.randf(), rng.randf(), rng.randf());
+						}
+						walker.pos.y = walker.aabb.size.y * 0.5 + Math::abs(walker.pos.y) * 0.25;
+						walker.pos = round_to_32_bits(walker.pos);
+					} while (walker.get_depth_inside() > 0.0);
+					placed = true;
+				}
+				if (rng.rand(30) == 0 || velocity == Vector3()) {
+					const double speed = STEP_SPEEDS[rng.rand(5)];
+					const double angle = rng.rand(3) == 0 ? rng.rand(4) * Math_PI * 0.5 : rng.randf() * Math_TAU;
+					velocity = Vector3(Math::cos(angle) * speed, 0, Math::sin(angle) * speed);
+				}
+				if (rng.rand(60) == 0) {
+					flying = !flying;
+				}
+				const double space_below = walker.get_space_below();
+				if (flying) {
+					vertical_speed = rng.rand(3) == 0 ? rng.randf() - 0.5 : 0.0;
+				} else if (space_below < 2 * MARGIN && rng.rand(20) == 0) {
+					vertical_speed = 8.0 * rng.randf();
+				} else {
+					vertical_speed -= 20.0 * delta;
+				}
+
+				const Vector3 wanted = Vector3(velocity.x, vertical_speed, velocity.z) * delta;
+				const Vector3 motion = walker.get_motion(wanted);
+				const bool climbed = walker.mover->has_stepped_up();
+
+				// Not moved farther than asked
+				ZN_TEST_ASSERT(
+						Vector2(motion.x, motion.z).length() <= Vector2(wanted.x, wanted.z).length() + 0.002 + 0.00001
+				);
+				ZN_TEST_ASSERT(motion.y >= math::min<double>(wanted.y, 0.0) - MARGIN - 0.00001);
+				if (climbed) {
+					ZN_TEST_ASSERT(motion.y <= max_step_height + MARGIN + 0.00002);
+				} else {
+					ZN_TEST_ASSERT(motion.y <= math::max<double>(wanted.y, 0.0) + MARGIN + 0.00001);
+				}
+
+				// `2 * MARGIN` is where ground begins, don't depend on rounding there
+				const bool falling = wanted.y < 0 && space_below > 2 * MARGIN + 0.00001;
+				if (falling) {
+					ZN_TEST_ASSERT(motion.y <= 0);
+					ZN_TEST_ASSERT(falling_option || !climbed);
+				}
+
+				OldBoxMover old_mover;
+				old_mover.step_climbing_enabled = true;
+				old_mover.max_step_height = max_step_height;
+				const Vector3 old_motion =
+						old_mover.get_motion(walker.pos, wanted, walker.aabb, data, Transform3D(), **mesher);
+				if (!climbed && !old_mover.has_stepped_up) {
+					ZN_TEST_ASSERT(is_same_within_margin(motion, old_motion, Basis(), 0.00001));
+					compared_blocked_count += motion.is_equal_approx(wanted) ? 0 : 1;
+					compared_falling_count += falling ? 1 : 0;
+				}
+				climb_count += climbed ? 1 : 0;
+				falling_climb_count += climbed && falling ? 1 : 0;
+
+				walker.apply(motion);
+				ZN_TEST_ASSERT(walker.get_depth_inside() == 0.0);
+				if (motion.y > wanted.y || motion.y < wanted.y - 0.0001) {
+					vertical_speed = 0.0;
+				}
+			}
+		}
+	}
+
+	print_line(
+			format("Random worlds: {} climbs, {} of them while falling, compared {} blocked and {} falling moves",
+				   climb_count,
+				   falling_climb_count,
+				   compared_blocked_count,
+				   compared_falling_count)
+	);
+	// Make sure the test covers all of this
+	ZN_TEST_ASSERT(climb_count > 300);
+	ZN_TEST_ASSERT(compared_blocked_count > 5000);
+	ZN_TEST_ASSERT(compared_falling_count > 5000);
+	ZN_TEST_ASSERT((falling_climb_count > 20) == falling_option);
+}
+
+} // namespace
+
+void test_box_mover_random_worlds() {
+	test_random_worlds(false);
+}
+
+void test_box_mover_random_worlds_falling_option() {
+	test_random_worlds(true);
+}
+
+void test_box_mover_falling_onto_edges() {
+	// A ledge next to a pit
+	const Ref<VoxelMesherBlocky> mesher = make_step_mesher();
+	VoxelData data;
+	make_step_world(data, Box3i(-1, -1, -1, 2, 2, 2), [](const Vector3i pos) {
+		return get_column_value(pos.x >= 0 ? 200 : -500, pos.y);
+	});
+	const double ledge_top = 2.0;
+	const double half_height = 0.9;
+
+	StepWalker walker(data, **mesher);
+
+	RandomPCG rng;
+	rng.seed(131183);
+
+	unsigned int land_count = 0;
+
+	for (unsigned int i = 0; i < 5000; ++i) {
+		const double speed = STEP_SPEEDS[i % 5];
+		const double delta = 1.0 / STEP_CALL_RATES[(i / 5) % 4];
+		const double fall = delta * rng.randf() * 20.0 + 0.0001;
+		// From 0.5 falls above to 1.5 falls below
+		double start = ledge_top + fall * (1.5 - 2.0 * rng.randf());
+		if (i % 10 == 0) {
+			// Touches the height of the ledge, or almost
+			start = ledge_top + (i % 20 == 0 ? 0.0 : MARGIN * rng.randf());
+		}
+		walker.pos = round_to_32_bits(Vector3(-0.3 - MARGIN, start + half_height, 0.2));
+		const double start_bottom = static_cast<double>(walker.pos.y) + static_cast<double>(walker.aabb.position.y);
+		const double end_bottom = start_bottom - fall;
+		const Vector3 motion(speed * delta, -fall, 0);
+
+		walker.mover->set_falling_step_climbing_enabled(false);
+		const Vector3 motion_without_option = walker.get_motion(motion);
+		ZN_TEST_ASSERT(!walker.mover->has_stepped_up());
+		OldBoxMover old_mover;
+		const Vector3 old_motion = old_mover.get_motion(walker.pos, motion, walker.aabb, data, Transform3D(), **mesher);
+		ZN_TEST_ASSERT(is_same_within_margin(motion_without_option, old_motion, Basis(), 0.00001));
+
+		walker.mover->set_falling_step_climbing_enabled(true);
+		const Vector3 result = walker.get_motion(motion);
+		ZN_TEST_ASSERT(result.y <= 0);
+
+		// Leave out cases that depend on rounding
+		const double rounding = 0.000001;
+		const bool exact_start = start_bottom == ledge_top;
+		if (Math::abs(end_bottom - ledge_top) > rounding && Math::abs(end_bottom + 0.5 - ledge_top) > 0.0001 &&
+			(exact_start || Math::abs(start_bottom - ledge_top) > rounding)) {
+			const bool lands = start_bottom >= ledge_top && end_bottom < ledge_top && end_bottom + 0.5 > ledge_top;
+			ZN_TEST_ASSERT(walker.mover->has_stepped_up() == lands);
+			if (lands) {
+				++land_count;
+				const double height = start_bottom + result.y - ledge_top;
+				ZN_TEST_ASSERT(height >= 0 && height <= MARGIN + rounding);
+				ZN_TEST_ASSERT(result.x >= motion.x - rounding && result.x > MARGIN * 1.4);
+				ZN_TEST_ASSERT(result.x <= math::max<double>(motion.x, MARGIN * 1.5) + rounding);
+			} else {
+				ZN_TEST_ASSERT(is_same(result, motion_without_option));
+			}
+		}
+
+		// It stays on the ledge
+		const bool landed = walker.mover->has_stepped_up();
+		walker.apply(result);
+		ZN_TEST_ASSERT(walker.get_depth_inside() == 0.0);
+		if (landed) {
+			walker.apply(walker.get_motion(Vector3(0, -0.1, 0)));
+			ZN_TEST_ASSERT(Math::abs(walker.pos.y - half_height - ledge_top - MARGIN) < 0.00001);
+		}
+	}
+	ZN_TEST_ASSERT(land_count > 1000);
+
+	// Never gets on the ledge from below, however long it pushes against it
+	for (const int rate : STEP_CALL_RATES) {
+		walker.fall_speed = 0;
+		walker.pos = Vector3(-0.3 - MARGIN, ledge_top + half_height - 0.01, 0.2);
+		while (walker.pos.y > 0) {
+			walker.walk(Vector3(3, 0, 0), 1.0 / rate);
+			ZN_TEST_ASSERT(!walker.mover->has_stepped_up());
+		}
+	}
+
+	// Lands on the ground, then steps back onto the edge it passed
+	VoxelData ground_data;
+	make_step_world(ground_data, Box3i(-1, -1, -1, 2, 2, 2), [](const Vector3i pos) {
+		return get_column_value(pos.x >= 0 ? 40 : 0, pos.y);
+	});
+	StepWalker ground_walker(ground_data, **mesher);
+	ground_walker.pos = Vector3(-0.35, 0.45 + half_height, 0.2);
+	const Vector3 motion(0.2, -2, 0);
+	ZN_TEST_ASSERT(ground_walker.get_motion(motion).distance_to(Vector3(0.05 - MARGIN, -0.45 + MARGIN, 0)) < 0.0001);
+	ground_walker.mover->set_falling_step_climbing_enabled(true);
+	ZN_TEST_ASSERT(ground_walker.get_motion(motion).distance_to(Vector3(0.2, -0.05 + MARGIN, 0)) < 0.0001);
+	ZN_TEST_ASSERT(ground_walker.mover->has_stepped_up());
+	// Not if the edge is higher than where the fall began
+	ground_walker.pos.y = 0.39 + half_height;
+	ZN_TEST_ASSERT(ground_walker.get_motion(motion).x < 0.05);
+	ZN_TEST_ASSERT(!ground_walker.mover->has_stepped_up());
+}
+
+void test_box_mover_far_from_origin() {
+	const Ref<VoxelMesherBlocky> mesher = make_step_mesher();
+
+	struct Place {
+		// Voxel at the center of the world
+		Vector3i center;
+		Vector3 terrain_position;
+	};
+	const Place places[] = {
+		{ Vector3i(), Vector3() },
+		{ Vector3i(10000, 0, 0), Vector3() },
+		{ Vector3i(-10000, 10000, 10000), Vector3() },
+		{ Vector3i(16383, 16383, -16384), Vector3() },
+		{ Vector3i(100000, 0, -100000), Vector3() },
+		{ Vector3i(0, 100000, 0), Vector3() },
+		{ Vector3i(-100000, -100000, 100000), Vector3() },
+		// Moved terrains
+		{ Vector3i(), Vector3(10000.3, 9000.7, -10000.1) },
+		{ Vector3i(10000, -10000, 10000), Vector3(-9990.3, 9995.6, -5000.1) },
+		{ Vector3i(5000, 5000, -5000), Vector3(5000.3, 4999.7, -4999.1) },
+	};
+
+	for (const Place &place : places) {
+		// Ground, a wall on one side, and a step then a wall on the other side
+		const Vector3i center_block = math::floordiv(place.center, BLOCK_SIZE);
+		const Vector3i center = center_block * BLOCK_SIZE;
+		VoxelData data;
+		make_step_world(data, Box3i(center_block - Vector3i(1, 1, 1), Vector3i(2, 2, 2)), [&](const Vector3i pos) {
+			const Vector3i p = pos - center;
+			const int height = p.x >= 5 || p.x < -5 || p.z >= 5 || p.z < -5 ? 300 : (p.x >= 0 ? 50 : 0);
+			return get_column_value(height, p.y);
+		});
+
+		StepWalker walker(data, **mesher);
+		walker.store_32_bits = false;
+		walker.to_world.origin = place.terrain_position;
+		const Vector3 origin = to_vec3(center) + place.terrain_position;
+		const Vector3 start = origin + Vector3(-2.5, 0.95, 0.2);
+		walker.pos = start;
+		ZN_TEST_ASSERT(walker.get_depth_inside() == 0.0);
+
+		// Distance between two positions
+		const double precision =
+				0.0000001 * math::max(Math::abs(origin.x), math::max(Math::abs(origin.y), Math::abs(origin.z)));
+		const double tolerance = 0.0001 + MARGIN + 3 * precision;
+
+		// Rest
+		const double delta = 1.0 / 60.0;
+		for (unsigned int i = 0; i < 1000; ++i) {
+			walker.walk(Vector3(), delta);
+			ZN_TEST_ASSERT(walker.get_depth_inside() == 0.0);
+			ZN_TEST_ASSERT(i < 20 || Math::abs(walker.pos.y - origin.y - 0.9) < tolerance);
+		}
+		ZN_TEST_ASSERT(walker.pos.x == start.x && walker.pos.z == start.z);
+
+		// Touch walls
+		for (const Vector3 direction : { Vector3(-1, 0, 0), Vector3(0, 0, 1), Vector3(0, 0, -1), Vector3(-1, 0, 1) }) {
+			for (unsigned int i = 0; i < 120; ++i) {
+				walker.walk(direction * 10, delta);
+				ZN_TEST_ASSERT(!walker.mover->has_stepped_up());
+				ZN_TEST_ASSERT(walker.get_depth_inside() == 0.0);
+			}
+			for (const unsigned int axis : { Vector3::AXIS_X, Vector3::AXIS_Z }) {
+				if (direction[axis] != 0) {
+					ZN_TEST_ASSERT(Math::abs(walker.pos[axis] - origin[axis] - direction[axis] * 4.7) < tolerance);
+				}
+			}
+		}
+
+		// Climb the step, up to the other wall
+		unsigned int climb_count = 0;
+		for (unsigned int i = 0; i < 120; ++i) {
+			walker.walk(Vector3(10, 0, 0), delta);
+			climb_count += walker.mover->has_stepped_up() ? 1 : 0;
+			ZN_TEST_ASSERT(walker.get_depth_inside() == 0.0);
+		}
+		ZN_TEST_ASSERT(climb_count == 1);
+		ZN_TEST_ASSERT(Math::abs(walker.pos.x - origin.x - 4.7) < tolerance);
+		ZN_TEST_ASSERT(Math::abs(walker.pos.y - origin.y - 1.4) < tolerance);
+	}
 }
 
 namespace {
