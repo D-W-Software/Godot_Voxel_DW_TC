@@ -10,12 +10,7 @@
 namespace zylann::voxel {
 
 // Rounds a cost to thousandths. Prints an error and returns false if it is not a number between the limits.
-inline bool convert_path_cost(
-		const double cost,
-		const uint32_t min_cost,
-		const uint32_t max_cost,
-		uint32_t &out_cost
-) {
+inline bool convert_path_cost(const double cost, const uint32_t min_cost, const uint32_t max_cost, uint32_t &out_cost) {
 	const double rounded_cost = std::floor(cost * PathVoxels::COST_ONE + 0.5);
 	// Not true with NaN
 	const bool is_valid = rounded_cost >= min_cost && rounded_cost <= max_cost;
