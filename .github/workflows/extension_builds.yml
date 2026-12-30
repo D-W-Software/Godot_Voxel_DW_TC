@@ -21,13 +21,25 @@ on:
         type: string
         default: no
 
+      # Fork: a release uses no compilation cache, so nothing in it can come from another build.
+      use_cache:
+        required: false
+        type: boolean
+        default: true
+
+      # Fork: name of the concurrency group, instead of the branch or tag.
+      concurrency_group:
+        required: false
+        type: string
+        default: ""
+
 concurrency:
   # Cancel in-progress builds when triggering new ones, to save resources.
   # Not using `${{ github.workflow }}` because when called from another workflow, it takes the value of the caller,
   # which leads to unexpected cancellation.
   # See https://github.com/orgs/community/discussions/30708
   # group: ${{ github.workflow }}-${{ github.ref }}
-  group: extension-builds-${{ github.ref }}
+  group: extension-builds-${{ inputs.concurrency_group || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -126,6 +138,7 @@ jobs:
       
       # Load build cache
       - name: Cache .scons_cache
+        if: ${{ inputs.use_cache }}
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.scons-cache/
@@ -135,7 +148,10 @@ jobs:
         shell: sh
         env:
           SCONS_CACHE: ${{ github.workspace }}/.scons-cache/
+          USE_CACHE: ${{ inputs.use_cache }}
         run: |
+          # godot-cpp also uses a cache if the variable is empty
+          if [ "$USE_CACHE" != "true" ]; then unset SCONS_CACHE; fi
           scons target=${{ matrix.target-type }} platform=${{ matrix.target.platform }} arch=${{ matrix.target.arch }} precision=${{ matrix.float-precision }} dev_build=no verbose=yes use_static_cpp=yes voxel_tests=${{ inputs.with_tests }}
 
       # Clean up compilation files

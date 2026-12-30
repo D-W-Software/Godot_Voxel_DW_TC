@@ -1,67 +1,111 @@
-
 # Generates a GDExtension release package of the plugin.
+# Fork: one commit, built without a cache and without tests, checked and tested in an empty project. Publishes nothing.
+# See "CI and artifacts" in FORK.md.
 
 name: 🚢 Make GDExtension release package
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
 
 jobs:
   build_binaries:
     uses: ./.github/workflows/extension_builds.yml
     # The godot-cpp ref is defined once, in .github/actions/godot-cpp/action.yml.
+    with:
+      with_tests: no
+      use_cache: false
+      # Neither cancels a CI run of the same branch, nor is cancelled by one
+      concurrency_group: release-${{ github.run_id }}
 
   dist:
     runs-on: ubuntu-22.04
     needs: [build_binaries]
+    outputs:
+      oldest_godot: ${{ steps.package.outputs.oldest_godot }}
 
     steps:
       # Clone our repo
       - uses: actions/checkout@v4
 
+      - name: Checkout GodotCpp
+        uses: ./.github/actions/godot-cpp
+
+      - name: Test the package script
+        shell: bash
+        run: bash .github/scripts/test_package_addon.sh
+
       # Get builds
-      # Downloads all artifacts
       - uses: actions/download-artifact@v4
         with:
-          pattern: libvoxel
-          path: project/addons/zylann.voxel/bin
+          name: libvoxel
+          path: libraries
 
-      # Fix downloaded builds:
-      # download-artifact does not just download the file we want:
-      # it also creates a folder of the same name, and then puts the contents in it.
-      # See https://github.com/actions/download-artifact/issues/141
-      # In the present case, we want the contents instead of the folder.
-      - name: "Fix downloaded artifacts"
+      - name: Package
+        id: package
+        shell: bash
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'development build' }}
+          COMMIT: ${{ github.sha }}
         run: |
-          cd project/addons/zylann.voxel/bin
-          mv -v libvoxel/* .
-          rm -d libvoxel
-
-      # Copy license
-      - name: "Copy license"
-        run: |
-          cp LICENSE.md project/addons/zylann.voxel
-
-      # Setup GDExtension file
-      - name: "Setup GDExtension file"
-        run: |
-          cd project/addons/zylann.voxel
-          mv voxel.gdextension-release voxel.gdextension
-
-      # Remove unwanted files because upload-artifacts cannot filter files that go in the archive.
-      # The goal is to get an archive that can be decompressed at the root of a Godot project, 
-      # and have only necessary files go in matching directories. This is how the asset library works (otherwise the
-      # user has to remember to manually choose the right path to the addons/ folder)
-      - name: "Filter files"
-        # Delete all files in `project/` except the `addons` folder
-        run: |
-          cd project
-          find -maxdepth 1 -type f -delete
-          rm -r tests
-          ls -l
+          bash .github/scripts/package_addon.sh libraries package
+          unzip -l package/GodotVoxelExtension.zip
+          version_file=package/addons/zylann.voxel/VERSION.txt
+          echo "oldest_godot=$(sed -n 's/^Oldest Godot version: //p' "$version_file")" >> "$GITHUB_OUTPUT"
 
       # Make package
       - uses: actions/upload-artifact@v4
         with:
           name: GodotVoxelExtension
-          path: project
+          path: |
+            package/GodotVoxelExtension.zip
+            package/GodotVoxelExtension.zip.sha256
+          if-no-files-found: error
+
+  test:
+    name: Test ${{ matrix.platform }} ${{ matrix.arch }}, ${{ matrix.godot }} Godot
+    needs: [dist]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: windows, arch: x86_64, os: windows-latest, godot: newest, file: win64.exe }
+          - { platform: linux, arch: x86_64, os: ubuntu-22.04, godot: newest, file: linux.x86_64 }
+          - { platform: linux, arch: arm64, os: ubuntu-22.04-arm, godot: newest, file: linux.arm64 }
+          - { platform: linux, arch: x86_64, os: ubuntu-22.04, godot: oldest, file: linux.x86_64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the addon
+        uses: actions/download-artifact@v4
+        with:
+          name: GodotVoxelExtension
+          path: package
+
+      - name: Resolve Godot version
+        id: godot
+        uses: ./.github/actions/godot-version
+        with:
+          pin: ${{ matrix.godot == 'oldest' && format('{0}-stable', needs.dist.outputs.oldest_godot) || '' }}
+
+      - name: Get Godot
+        shell: bash
+        env:
+          GODOT_TAG: ${{ steps.godot.outputs.tag }}
+          GODOT_FILE: ${{ matrix.file }}
+        run: |
+          temp="${RUNNER_TEMP//\\//}"
+          name="Godot_v${GODOT_TAG}_${GODOT_FILE}"
+          bash .github/actions/retry.sh curl -fsSLo "$temp/godot.zip" "https://github.com/godotengine/godot/releases/download/${GODOT_TAG}/${name}.zip"
+          unzip -q "$temp/godot.zip" -d "$temp/godot"
+          # On Windows, only this one waits and prints
+          name="${name/win64.exe/win64_console.exe}"
+          echo "GODOT=$temp/godot/$name" >> "$GITHUB_ENV"
+
+      - name: Test the addon in an empty project
+        shell: bash
+        run: |
+          (cd package && sha256sum -c GodotVoxelExtension.zip.sha256)
+          bash .github/scripts/test_addon.sh package/GodotVoxelExtension.zip ${{ matrix.platform }}.${{ matrix.arch }}

@@ -481,7 +481,7 @@ arm64, with the unit tests compiled in, then runs the tests.
 On Android arm64, `voxel.gdextension-release` gives debug exports the `template_debug` library, which has no editor code
 (`android.debug.arm64`), and the Android editor the `editor` one (`android.debug.editor.arm64`). Both have the `debug`
 feature tag, and Godot picks the entry with the most matching tags. On the other platforms, Android x86_64 included, debug
-exports use the `editor` library. macOS and iOS have entries from upstream, but this fork does not build their libraries.
+exports use the `editor` library. This fork does not build libraries for macOS and iOS, so they have no entries.
 
 The `test` job waits for the build matrix but needs only the Linux editor build: it
 runs even when another build failed, and fails if the `libvoxel-linux-x86_64-single-editor` artifact is missing.
@@ -495,7 +495,31 @@ gh run list -R D-W-Software/Godot_Voxel_DW_TC --workflow extension_ci.yml --bran
 gh run download <run-id> -R D-W-Software/Godot_Voxel_DW_TC -n libvoxel
 ```
 
-`extension_release.yml` (by hand) builds without tests and packages the addon as `GodotVoxelExtension`.
+### Addon package
+
+`extension_release.yml` (by hand, on any branch or tag) builds all libraries of one commit without tests and without a
+compilation cache, makes the addon, checks it, and tests it in an empty project. It publishes nothing and does not
+cancel a CI run of the same branch:
+
+```sh
+gh workflow run extension_release.yml -R D-W-Software/Godot_Voxel_DW_TC --ref <branch or tag>
+gh run download <run-id> -R D-W-Software/Godot_Voxel_DW_TC -n GodotVoxelExtension
+sha256sum -c GodotVoxelExtension.zip.sha256
+```
+
+`GodotVoxelExtension.zip` can be unpacked in the root of a project. It contains only `addons/zylann.voxel/`: `bin/`,
+`editor/icons/`, `voxel.gdextension` and its `.uid`, `LICENSE.md`, `THIRD_PARTY_LICENSES.txt`, and `VERSION.txt` with the
+version (the tag, or "development build"), the commit, the commit of godot-cpp and the oldest Godot version.
+
+- `.github/scripts/package_addon.sh` lists what belongs in it, and refuses it if: a library does not contain the hash of
+  the commit, or contains the unit tests; a library is missing, or not named in `voxel.gdextension-release`; an Android
+  library is not aligned to 16 KB; a folder in `thirdparty/` is neither listed with its license nor marked as not
+  included; `compatibility_minimum` is not the Godot version that godot-cpp was generated for.
+- `.github/scripts/test_package_addon.sh` (Linux) checks these errors with small prepared files.
+- `.github/scripts/test_addon.sh` unpacks the archive in an empty project and runs `addon_check/addon_check.gd` with the
+  debug library, then with the release library: right commit, meshes, and an edit that is saved and read again. It runs
+  with the newest stable Godot on Windows and Linux (x86_64, arm64), and with the oldest one on Linux x86_64. It needs
+  the path of Godot in `GODOT`: `bash .github/scripts/test_addon.sh GodotVoxelExtension.zip windows.x86_64`.
 
 `linux.yml` and `windows.yml` build a whole Godot with the voxel module, against the newest stable Godot.
 
@@ -585,3 +609,4 @@ One line per patch: what, why, and whether it should go upstream.
 - `meshers/blocky/voxel_blocky_model_cube.*`, `storage/voxel_format_gd.cpp`, `storage/voxel_buffer_gd.cpp`: `VoxelBlockyModelCube.set_tile`/`get_tile` and `VoxelFormat.set_channel_depth` print an error on invalid enum values instead of crashing, and `VoxelBuffer.create_3d_texture_from_sdf_zxy` returns null (`update_3d_texture_from_sdf_zxy` leaves the texture alone) when the format or channel depth is not supported. Bug fix: send upstream.
 - `edition/raycast.cpp`, `tests/voxel/test_raycast.*`: blocky raycasts return the nearest collision box of a model instead of the first one in its list, and raycasts on scaled terrains return the distance in world units and a normal of length 1, perpendicular to the surface. With `VoxelMesherCubes`, the normal points away from the surface instead of into the voxel. Bug fix: send upstream.
 - `terrain/voxel_a_star_grid_3d.*`, `doc/classes/VoxelAStarGrid3D.xml`, `tests/voxel/test_voxel_a_star_grid_3d.*`: `VoxelAStarGrid3D` reads each chunk of voxels at most once per search. Chunks with only one kind of voxel, such as air, were read again at each query. Paths are the same. The class reference says what counts where nothing is loaded. Bug fix: send upstream.
+- `.github/workflows/extension_release.yml`, `.github/workflows/extension_builds.yml` (inputs `use_cache`, `concurrency_group`), `.github/scripts/*addon*`, `.github/licenses/`, `voxel.gdextension-release`, `doc/source/getting_the_module.md`: the addon is packaged from a list of files, with licenses and version, checked and tested in an empty project (see "Addon package"). `voxel.gdextension-release` has no entries for macOS and iOS, and asks for Godot 4.6, below which godot-cpp refuses to load. Fork only.
