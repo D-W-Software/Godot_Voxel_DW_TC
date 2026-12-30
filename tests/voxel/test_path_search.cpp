@@ -16,6 +16,7 @@
 #include "../../util/profiling_clock.h"
 #include "../../util/string/format.h"
 #include "../../util/testing/test_macros.h"
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -1376,7 +1377,7 @@ void test_path_search_far_away() {
 	}
 }
 
-// Prints numbers, but doesn't check times
+// Prints the median times of searches between four corners, but doesn't check them
 void test_path_search_bench() {
 	TestLibrary library;
 	static constexpr int SIZE = 48;
@@ -1428,13 +1429,19 @@ void test_path_search_bench() {
 		s.settings.agent.max_step_up = 1;
 		s.settings.agent.max_drop = 3;
 		for (const bool has_way : { true, false }) {
-			static constexpr unsigned int REPEAT_COUNT = 5;
+			// Long enough for the processor to reach its full speed, and for the median to skip interruptions
+			static constexpr uint64_t MIN_MICROSECONDS = 300000;
+			static constexpr unsigned int MIN_ROUND_COUNT = 3;
+			static constexpr unsigned int SEARCH_COUNT = 4;
 			uint64_t cell_count = 0;
 			uint64_t point_count = 0;
-			unsigned int search_count = 0;
-			ProfilingClock clock;
-			for (unsigned int i = 0; i < REPEAT_COUNT; ++i) {
-				for (unsigned int j = 0; j < 4; ++j) {
+			StdVector<uint64_t> round_times;
+			ProfilingClock total_clock;
+			while (round_times.size() < MIN_ROUND_COUNT || total_clock.get_elapsed_microseconds() < MIN_MICROSECONDS) {
+				cell_count = 0;
+				point_count = 0;
+				ProfilingClock clock;
+				for (unsigned int j = 0; j < SEARCH_COUNT; ++j) {
 					const Vector3 half(width / 2, 0, width / 2);
 					const Vector3 from = positions[j] + half;
 					// Nobody can get into the air
@@ -1443,17 +1450,18 @@ void test_path_search_bench() {
 					ZN_TEST_ASSERT(result.status == (has_way ? PathResult::STATUS_FOUND : PathResult::STATUS_PARTIAL));
 					cell_count += result.visited_cell_count;
 					point_count += result.points.size();
-					++search_count;
 				}
+				round_times.push_back(clock.get_elapsed_microseconds());
 			}
-			const uint64_t time = clock.get_elapsed_microseconds();
+			std::sort(round_times.begin(), round_times.end());
+			const uint64_t time = round_times[round_times.size() / 2];
 			print_line(
 					format("Path search bench: {} wide, {}: {} cells, {} points, {} us per search, {} ns per cell",
 						   static_cast<int>(width),
 						   has_way ? "with a way" : "without a way",
-						   cell_count / search_count,
-						   point_count / search_count,
-						   time / search_count,
+						   cell_count / SEARCH_COUNT,
+						   point_count / SEARCH_COUNT,
+						   time / SEARCH_COUNT,
 						   time * 1000 / cell_count)
 			);
 		}
