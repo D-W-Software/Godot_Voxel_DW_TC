@@ -283,6 +283,16 @@ CI test job runs it:
 "<godot.exe>" --headless --path project -s res://tests/failed_saves.gd   # prints "Failed saves test passed", exit code 0
 ```
 
+### Box mover example test
+
+`project/tests/box_mover_example.gd` runs the code of "Move and slide" in `doc/source/blocky_terrain.md`: a character waits
+until the terrain is loaded, falls on the ground, walks up two steps of half a block, stops at a wall and jumps. It also
+uses the falling option of `VoxelBoxMover` from a script. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/box_mover_example.gd   # prints "Box mover example test passed", exit code 0
+```
+
 ### LOD reset after an edit test
 
 `project/tests/lod_reset_after_edit.gd` edits a `VoxelLodTerrain` and, in the same frame, sets a property that drops its
@@ -651,4 +661,9 @@ One line per patch: what, why, and whether it should go upstream.
 - `edition/raycast.cpp`, `tests/voxel/test_raycast.*`: blocky raycasts return the nearest collision box of a model instead of the first one in its list, and raycasts on scaled terrains return the distance in world units and a normal of length 1, perpendicular to the surface. With `VoxelMesherCubes`, the normal points away from the surface instead of into the voxel. Bug fix: send upstream.
 - `terrain/voxel_a_star_grid_3d.*`, `doc/classes/VoxelAStarGrid3D.xml`, `tests/voxel/test_voxel_a_star_grid_3d.*`: `VoxelAStarGrid3D` reads each chunk of voxels at most once per search. Chunks with only one kind of voxel, such as air, were read again at each query. Paths are the same. The class reference says what counts where nothing is loaded. Bug fix: send upstream.
 - `.github/workflows/extension_release.yml`, `.github/workflows/extension_builds.yml` (inputs `use_cache`, `concurrency_group`), `.github/scripts/*addon*`, `.github/licenses/`, `voxel.gdextension-release`, `doc/source/getting_the_module.md`: the addon is packaged from a list of files, with licenses and version, checked and tested in an empty project (see "Addon package"). `voxel.gdextension-release` has no entries for macOS and iOS, and asks for Godot 4.6, below which godot-cpp refuses to load. Fork only.
-- `storage/voxel_data.*` (`get_voxels_in_box`), `terrain/fixed_lod/voxel_box_mover.*`, `doc/classes/VoxelBoxMover.xml`, `tests/voxel/test_box_mover.*`, `tests/voxel/old_box_mover.*`, `project/tests/box_mover_bench.gd`: `VoxelBoxMover` reads the voxels of a move with `VoxelData::get_voxels_in_box`, at once and under one lock for up to 4 x 4 x 4 blocks, instead of taking two or three locks for each voxel. It clips the search to the bounds, reads the library under its lock, and reuses its buffers instead of allocating. Results are the same. Generators are never called under a lock. The class reference says that cubes meshers work too, and that voxels that are not loaded count as air. Upstream: maybe.
+- `storage/voxel_data.*` (`get_voxels_in_box`), `terrain/fixed_lod/voxel_box_mover.*`, `doc/classes/VoxelBoxMover.xml`, `tests/voxel/test_box_mover.*`, `tests/voxel/old_box_mover.*`, `project/tests/box_mover_bench.gd`: `VoxelBoxMover` reads the voxels of a move with `VoxelData::get_voxels_in_box`, at once and under one lock for up to 4 x 4 x 4 blocks, instead of taking two or three locks for each voxel. It clips the search to the bounds, reads the library under its lock, and reuses its buffers instead of allocating. Reading this way does not change results; climbing steps, below, does. Generators are never called under a lock. The class reference says that cubes meshers work too, and that voxels that are not loaded count as air. Upstream: maybe.
+- `terrain/fixed_lod/voxel_box_mover.*`, `doc/classes/VoxelBoxMover.xml`, `doc/source/blocky_terrain.md`, `tests/voxel/test_box_mover.*`, `project/tests/box_mover_example.gd`: whether a box of `VoxelBoxMover` climbs a step no longer depends on its speed or the number of calls per second, low steps under overhangs are climbed if the box fits, and a motion always ends at least 0.001 voxels away from what is in its way, so rounding can't put the box into it. `set_falling_step_climbing_enabled` (off by default) lets falling boxes step onto an edge they would just miss. Far from the origin (from 16384), the margin grows with the distance between two positions. The example of the manual works in Godot 4, and a test runs it (see "Box mover example test"). What changes for existing projects:
+  - With step climbing, slow boxes climb too, also steps under overhangs.
+  - Boxes no longer climb in the air when they move up or down a little, nor when they move at under 3 degrees to a wall.
+  - A climb can go up to 0.0015 voxels farther than asked, and other motions can end up to 0.001 earlier (more than 16384 units from the origin, both grow with the margin).
+  - Upstream: maybe.

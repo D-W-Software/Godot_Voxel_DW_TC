@@ -90,7 +90,7 @@
 			<return type="void" />
 			<param index="0" name="height" type="float" />
 			<description>
-				Sets the maximum height that can be climbed like "stairs". The default is 0.5. With 0 or less, nothing is climbed.
+				Sets the maximum height that can be climbed like "stairs". The default is 0.5. With 0 or less, nothing is climbed. Steps higher than 1024 are never climbed.
 				The height is in voxels, so it scales with the terrain: if the terrain has a scale of 2, a height of 0.5 is 1 unit in the world.
 			</description>
 		</method>
