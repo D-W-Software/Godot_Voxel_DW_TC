@@ -147,11 +147,15 @@ PathSteps::VoxelInfo PathSteps::get_info(const PathVoxels::Voxel &voxel) const {
 			voxel.kind == PathVoxels::KIND_FORBIDDEN || ((_agent.refused_groups >> voxel.group) & 1) != 0;
 
 	unsigned int flags = 0;
+	// See `get_cost`
+	if (voxel.kind != PathVoxels::KIND_SOLID && (voxel.kind != PathVoxels::KIND_OPEN || info.cost > INFO_COST_ONE)) {
+		flags |= FLAG_BODY_COST;
+	}
 	if (is_refused) {
 		flags |= FLAG_UNTOUCHABLE | FLAG_REFUSED;
 	} else if (is_closed && _agent.can_pass_closed) {
 		// Without its shape
-		info.flags = FLAG_CLOSED;
+		info.flags = static_cast<uint16_t>(flags | FLAG_CLOSED);
 		return info;
 	} else if (voxel.kind == PathVoxels::KIND_CLIMBABLE && _agent.can_climb) {
 		flags |= FLAG_CLIMBABLE;
@@ -170,7 +174,7 @@ PathSteps::VoxelInfo PathSteps::get_info(const PathVoxels::Voxel &voxel) const {
 			info.box_count = voxel.box_count;
 		}
 	}
-	info.flags = static_cast<uint8_t>(flags);
+	info.flags = static_cast<uint16_t>(flags);
 	return info;
 }
 
@@ -232,7 +236,7 @@ void PathSteps::start(const PathAgent &agent, std::shared_ptr<const PathVoxels> 
 
 size_t PathSteps::get_capacity() const {
 	return _infos.capacity() * sizeof(VoxelInfo) + _window.capacity() * sizeof(uint32_t) +
-			_window_flags.capacity() * sizeof(uint8_t) + _obstacles.capacity() * sizeof(Obstacle) +
+			_window_flags.capacity() * sizeof(uint16_t) + _obstacles.capacity() * sizeof(Obstacle) +
 			_times.capacity() * sizeof(int32_t);
 }
 
@@ -260,7 +264,7 @@ void PathSteps::load_window(const Vector3i position, const int min_layer, const 
 			for (int layer = 0; layer < _window_layers; ++layer) {
 				flags |= _infos[dst[layer]].flags;
 			}
-			_window_flags[column_index] = static_cast<uint8_t>(flags);
+			_window_flags[column_index] = static_cast<uint16_t>(flags);
 			++column_index;
 			dst += _window_layers;
 		}
@@ -507,7 +511,7 @@ void PathSteps::find_obstacles(const Direction direction) {
 		obstacle.ground_leave_time = math::min(ground_x.end, ground_z.end);
 		obstacle.bottom = bottom;
 		obstacle.top = top;
-		obstacle.flags = static_cast<uint8_t>(flags);
+		obstacle.flags = static_cast<uint16_t>(flags);
 		_obstacles.push_back(obstacle);
 	};
 
@@ -735,16 +739,16 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 	return true;
 }
 
-bool PathSteps::is_quick(const ColumnRect columns) const {
-	static constexpr unsigned int SLOW_FLAGS = FLAG_BOXES | FLAG_UNTOUCHABLE | FLAG_LIQUID | FLAG_CLOSED;
+// Tells if a voxel in the columns has one of the flags
+bool PathSteps::has_any_flag(const ColumnRect columns, const unsigned int flags) const {
 	for (int z = columns.min_z; z < columns.max_z; ++z) {
 		for (int x = columns.min_x; x < columns.max_x; ++x) {
-			if ((_window_flags[z * _window_size + x] & SLOW_FLAGS) != 0) {
-				return false;
+			if ((_window_flags[z * _window_size + x] & flags) != 0) {
+				return true;
 			}
 		}
 	}
-	return true;
+	return false;
 }
 
 // Same as `walk_generally` if all shapes are slabs. They are as wide as the columns, so it is known in which order the
@@ -823,9 +827,11 @@ bool PathSteps::walk_quickly(const int32_t start, const Direction direction, Wal
 }
 
 bool PathSteps::walk(const int32_t start, const Direction direction, Target &out_target) {
+	static constexpr unsigned int SLOW_FLAGS = FLAG_BOXES | FLAG_UNTOUCHABLE | FLAG_LIQUID | FLAG_CLOSED;
 	const ColumnRect columns = get_swept_columns(direction);
+	const bool is_quick = _quick_steps_enabled && _can_be_quick && !has_any_flag(columns, SLOW_FLAGS);
 	Walk result;
-	if (_quick_steps_enabled && _can_be_quick && is_quick(columns)) {
+	if (is_quick) {
 #ifdef VOXEL_TESTS
 		++_quick_step_count;
 #endif
@@ -838,6 +844,15 @@ bool PathSteps::walk(const int32_t start, const Direction direction, Target &out
 
 	out_target.min_height = result.min_height;
 	out_target.max_height = result.max_height;
+
+	if (is_quick && !_agent.can_climb && !_agent.can_swim) {
+		// It ends on the highest ground that is not above its way, and its way was free. So `find_target` would find
+		// the same, and nothing else can hold the agent.
+		out_target.height = result.height;
+		out_target.holds = PathCell::HOLD_GROUND;
+		out_target.passes_closed = false;
+		return true;
+	}
 
 	const int layer = floor_to_layer(result.height);
 	if (_agent.can_climb || _agent.can_swim) {
@@ -1019,11 +1034,17 @@ uint32_t PathSteps::get_cost(const int32_t start, const Direction direction, con
 		}
 	};
 	const ColumnRect target_columns = get_columns(direction);
-	add_columns(target_columns, height);
-	if (direction.x != 0 && direction.z != 0) {
-		const ColumnRect start_columns = get_columns({ 0, 0 });
-		add_columns({ start_columns.min_x, target_columns.min_z, start_columns.max_x, target_columns.max_z }, height);
-		add_columns({ target_columns.min_x, start_columns.min_z, target_columns.max_x, start_columns.max_z }, height);
+	if (has_any_flag(get_swept_columns(direction), FLAG_BODY_COST)) {
+		add_columns(target_columns, height);
+		if (direction.x != 0 && direction.z != 0) {
+			const ColumnRect start_columns = get_columns({ 0, 0 });
+			add_columns(
+					{ start_columns.min_x, target_columns.min_z, start_columns.max_x, target_columns.max_z }, height
+			);
+			add_columns(
+					{ target_columns.min_x, start_columns.min_z, target_columns.max_x, start_columns.max_z }, height
+			);
+		}
 	}
 	if (!is_on_ground && (target.holds & PathCell::HOLD_CLIMB) != 0) {
 		// If nothing at the feet can be climbed, the voxel below carries the agent like ground

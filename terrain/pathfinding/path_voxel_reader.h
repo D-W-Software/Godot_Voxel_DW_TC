@@ -71,8 +71,15 @@ private:
 		bool has_nearby_costs;
 	};
 
-	// By value, because reading other blocks can move them in memory
-	Block get_block(const Vector3i block_position);
+	// The result is only valid until another block is read, because that can move blocks in memory
+	inline const Block &get_block(const Vector3i block_position) {
+		if (_last_block_index == NO_BLOCK || _blocks[_last_block_index].position != block_position) {
+			_last_block_index = find_or_load_block(block_position);
+		}
+		return _blocks[_last_block_index];
+	}
+
+	uint32_t find_or_load_block(const Vector3i block_position);
 	Block load_block(const Vector3i block_position);
 	void add_to_table(const uint32_t block_index);
 	size_t find_slot(const Vector3i block_position) const;
@@ -89,8 +96,8 @@ private:
 	StdVector<uint32_t> _voxels;
 	uint32_t _loaded_block_count = 0;
 
-	Block _last_block;
-	bool _has_last_block = false;
+	// Most reads are in the same block as the one before
+	uint32_t _last_block_index = NO_BLOCK;
 
 	VoxelBuffer _generated_block = VoxelBuffer(VoxelBuffer::ALLOCATOR_POOL);
 };

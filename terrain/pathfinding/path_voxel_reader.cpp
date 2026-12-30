@@ -37,7 +37,7 @@ void PathVoxelReader::finish() {
 	_blocks.clear();
 	std::fill(_table.begin(), _table.end(), NO_BLOCK);
 	_loaded_block_count = 0;
-	_has_last_block = false;
+	_last_block_index = NO_BLOCK;
 }
 
 size_t PathVoxelReader::get_capacity() const {
@@ -68,23 +68,17 @@ void PathVoxelReader::add_to_table(const uint32_t block_index) {
 	_table[find_slot(_blocks[block_index].position)] = block_index;
 }
 
-PathVoxelReader::Block PathVoxelReader::get_block(const Vector3i block_position) {
-	if (_has_last_block && _last_block.position == block_position) {
-		return _last_block;
-	}
+uint32_t PathVoxelReader::find_or_load_block(const Vector3i block_position) {
 	if (_table.size() > 0) {
 		const uint32_t block_index = _table[find_slot(block_position)];
 		if (block_index != NO_BLOCK) {
-			_last_block = _blocks[block_index];
-			_has_last_block = true;
-			return _last_block;
+			return block_index;
 		}
 	}
-	_last_block = load_block(block_position);
-	_has_last_block = true;
-	_blocks.push_back(_last_block);
-	add_to_table(static_cast<uint32_t>(_blocks.size() - 1));
-	return _last_block;
+	_blocks.push_back(load_block(block_position));
+	const uint32_t new_index = static_cast<uint32_t>(_blocks.size() - 1);
+	add_to_table(new_index);
+	return new_index;
 }
 
 PathVoxelReader::Block PathVoxelReader::load_block(const Vector3i block_position) {
@@ -141,7 +135,7 @@ PathVoxelReader::Block PathVoxelReader::load_block(const Vector3i block_position
 
 void PathVoxelReader::read_column(Vector3i pos, unsigned int count, uint32_t *dst) {
 	while (count > 0) {
-		const Block block = get_block(pos >> BLOCK_SIZE_PO2);
+		const Block &block = get_block(pos >> BLOCK_SIZE_PO2);
 		const Vector3i relative = pos & (BLOCK_SIZE - 1);
 		const unsigned int part = math::min(count, static_cast<unsigned int>(BLOCK_SIZE - relative.y));
 		if (block.voxels_index == NO_VOXELS) {

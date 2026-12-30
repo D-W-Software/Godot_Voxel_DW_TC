@@ -158,7 +158,7 @@ public:
 #endif
 
 private:
-	enum VoxelFlag : uint8_t { //
+	enum VoxelFlag : uint16_t { //
 		// Its shape is in the way
 		FLAG_OBSTACLE = 1,
 		// Its shape can carry the agent
@@ -174,12 +174,14 @@ private:
 		// The agent can swim in it
 		FLAG_LIQUID = 64,
 		// The agent passes it, but others can't
-		FLAG_CLOSED = 128
+		FLAG_CLOSED = 128,
+		// Touching it can make the cost of the body differ from 1
+		FLAG_BODY_COST = 256
 	};
 
 	// What a voxel means for the agent
 	struct VoxelInfo {
-		uint8_t flags = 0;
+		uint16_t flags = 0;
 		PathVoxels::Kind kind = PathVoxels::KIND_OPEN;
 		uint16_t top = 0;
 		uint16_t box_count = 0;
@@ -215,7 +217,7 @@ private:
 		// When it overlaps enough to carry the agent
 		int32_t ground_enter_time;
 		int32_t ground_leave_time;
-		uint8_t flags;
+		uint16_t flags;
 	};
 
 	struct Direction {
@@ -286,7 +288,7 @@ private:
 	bool walk(const int32_t start, const Direction direction, Target &out_target);
 	bool walk_generally(const int32_t start, const Direction direction, Walk &out_walk);
 	bool walk_quickly(const int32_t start, const Direction direction, Walk &out_walk) const;
-	bool is_quick(const ColumnRect columns) const;
+	bool has_any_flag(const ColumnRect columns, const unsigned int flags) const;
 	void find_obstacles(const Direction direction);
 	bool move_while_held(
 			const int32_t start,
@@ -324,7 +326,7 @@ private:
 	// Voxels around the cell of the current call. In ZXY order.
 	StdVector<uint32_t> _window;
 	// Flags of all voxels of each column
-	StdVector<uint8_t> _window_flags;
+	StdVector<uint16_t> _window_flags;
 	Vector3i _window_position;
 	// Columns along X and Z
 	int _window_size = 0;
