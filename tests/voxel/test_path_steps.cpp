@@ -739,12 +739,14 @@ public:
 			// Go by single units only where something changes
 			update_contacts(part_begin + 1, contacts);
 			update_contacts(part_begin + PART - 1, next_contacts);
-			const bool is_changing = contacts != next_contacts;
+			// Before it starts, it doesn't matter when exactly something carried it
+			const bool is_changing = part_begin >= 0 && contacts != next_contacts;
 			for (int time = part_begin + 1; time < part_begin + PART; time += 2) {
 				if (time != part_begin + 1) {
 					update_contacts(time, contacts);
 				}
-				if (time > 0 && !check()) {
+				// Nothing happens if it touches the same boxes as before
+				if (time > 0 && (time == 1 || contacts != previous_contacts) && !check()) {
 					return false;
 				}
 				for (unsigned int i = 0; i < way_boxes.size(); ++i) {
@@ -1275,18 +1277,6 @@ void test_path_steps_random_worlds() {
 											   agent.max_step_up,
 											   agent.max_drop)
 								);
-								// DBG
-								for (int y = pos.y + 1; y >= pos.y - 2; --y) {
-									String s = String("  y ") + String::num_int64(y) + ":";
-									for (int z = pos.z - 1; z <= pos.z + reference.columns; ++z) {
-										s += " |";
-										for (int x = pos.x - 1; x <= pos.x + reference.columns; ++x) {
-											s += String(" ") + String::num_int64(world.get_id(Vector3i(x, y, z)));
-										}
-									}
-									print_line(s);
-								}
-								// DBGEND
 							}
 						}
 					}
