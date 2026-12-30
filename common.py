@@ -80,6 +80,7 @@ def get_sources(env, is_editor_build):
 
         "terrain/*.cpp",
         "terrain/fixed_lod/*.cpp",
+        "terrain/pathfinding/*.cpp",
         "terrain/variable_lod/*.cpp",
 
         "engine/*.cpp",

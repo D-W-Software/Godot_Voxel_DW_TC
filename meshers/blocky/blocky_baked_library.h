@@ -164,6 +164,10 @@ struct BakedModel {
 	inline void clear() {
 		model.clear();
 		empty = true;
+		// Fork patch: not all models set these, and they must not get those of the model baked before with the same ID.
+		fluid_index = NULL_FLUID_INDEX;
+		box_collision_mask = 0;
+		box_collision_aabbs.clear();
 		light_emission = 0;
 		light_opacity = 0;
 		light_emission_rgb = 0;

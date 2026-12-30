@@ -75,6 +75,7 @@ def get_doc_classes():
         "VoxelModifierMesh",
         "VoxelModifierSphere",
         "VoxelNode",
+        "VoxelPathTable",
         "VoxelRaycastResult",
         "VoxelSaveCompletionTracker",
         "VoxelStream",
