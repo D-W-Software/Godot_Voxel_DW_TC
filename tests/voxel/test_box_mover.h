@@ -21,6 +21,9 @@ void test_box_mover_random_worlds();
 void test_box_mover_random_worlds_falling_option();
 void test_box_mover_falling_onto_edges();
 void test_box_mover_far_from_origin();
+void test_box_mover_reports_ground();
+void test_box_mover_reports_sides();
+void test_box_mover_reports_loaded_area();
 void test_box_mover_bench();
 
 } // namespace zylann::voxel::tests

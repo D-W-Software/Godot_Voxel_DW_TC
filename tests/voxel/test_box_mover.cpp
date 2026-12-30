@@ -508,6 +508,203 @@ bool is_same_within_margin(const Vector3 a, const Vector3 b, const Basis &to_loc
 	return true;
 }
 
+// Gets the collision boxes of a voxel, in the space of the terrain
+void get_collision_boxes(
+		const VoxelData &data,
+		const VoxelMesher &mesher,
+		const Vector3i voxel_pos,
+		const uint32_t collision_mask,
+		StdVector<AABB> &out_boxes
+) {
+	out_boxes.clear();
+	const VoxelMesherBlocky *mesher_blocky = Object::cast_to<VoxelMesherBlocky>(&mesher);
+	if (mesher_blocky == nullptr) {
+		if (get_voxel_bits(data, voxel_pos, VoxelBuffer::CHANNEL_COLOR, 0) != 0) {
+			out_boxes.push_back(AABB(voxel_pos, Vector3(1, 1, 1)));
+		}
+		return;
+	}
+	const Ref<VoxelBlockyLibraryBase> library = mesher_blocky->get_library();
+	const blocky::BakedLibrary &baked_library = library->get_baked_data();
+	const uint32_t value = get_voxel_bits(data, voxel_pos, VoxelBuffer::CHANNEL_TYPE, 0);
+	if (!baked_library.has_model(value) || (baked_library.models[value].box_collision_mask & collision_mask) == 0) {
+		return;
+	}
+	for (const AABB &aabb : baked_library.models[value].box_collision_aabbs) {
+		out_boxes.push_back(AABB(aabb.position + voxel_pos, aabb.size));
+	}
+}
+
+struct MoveInfoStats {
+	unsigned int ground_count = 0;
+	unsigned int no_ground_count = 0;
+	// More than one collision box carries the moved box
+	unsigned int shared_ground_count = 0;
+	// Rounding decides about the ground
+	unsigned int undecided_count = 0;
+	unsigned int blocked_count = 0;
+};
+
+// Checks what `VoxelBoxMover::move_box` tells about a move, with a search through single voxels below the moved box.
+void check_move_info(
+		const BoxMoveInfo &info,
+		const VoxelData &data,
+		const VoxelMesher &mesher,
+		const uint32_t collision_mask,
+		const Transform3D &to_world,
+		const Vector3 pos,
+		const Vector3 asked_motion_world,
+		const AABB aabb,
+		MoveInfoStats &stats
+) {
+	static constexpr double ROUNDING = 0.00001;
+
+	const Basis to_local = to_world.basis.inverse();
+	const Vector3 asked_motion = to_local.xform(asked_motion_world);
+	const Vector3 motion = to_local.xform(info.motion);
+
+	// Blocked sides
+	ZN_TEST_ASSERT(info.blocked_sides < 64);
+	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+		const bool negative_blocked = (info.blocked_sides & (1 << (axis * 2))) != 0;
+		const bool positive_blocked = (info.blocked_sides & (2 << (axis * 2))) != 0;
+		const double asked_distance = Math::abs(asked_motion[axis]);
+		const double distance = asked_motion[axis] < 0 ? -motion[axis] : motion[axis];
+		if (asked_distance == 0) {
+			ZN_TEST_ASSERT(!negative_blocked && !positive_blocked);
+			continue;
+		}
+		ZN_TEST_ASSERT(!(asked_motion[axis] < 0 ? positive_blocked : negative_blocked));
+		if (negative_blocked || positive_blocked) {
+			ZN_TEST_ASSERT(distance <= asked_distance + ROUNDING);
+			++stats.blocked_count;
+		} else if (asked_distance > ROUNDING * asked_motion.length()) {
+			ZN_TEST_ASSERT(distance >= asked_distance - ROUNDING);
+		}
+	}
+
+	if (!info.on_ground) {
+		ZN_TEST_ASSERT(info.ground_voxel == Vector3i() && info.ground_position == Vector3());
+	}
+
+	// Rising boxes are on no ground
+	if (asked_motion.y > ROUNDING * asked_motion.length()) {
+		if (motion.y > 2 * ROUNDING) {
+			ZN_TEST_ASSERT(!info.on_ground);
+			++stats.no_ground_count;
+			return;
+		}
+		if (motion.y > 0) {
+			++stats.undecided_count;
+			return;
+		}
+	}
+
+	// Moved box in the space of the terrain
+	const AABB local_aabb = Transform3D(to_local, Vector3()).xform(aabb);
+	Vector3d box_min;
+	Vector3d box_max;
+	for (unsigned int i = 0; i < Vector3iUtil::AXIS_COUNT; ++i) {
+		double p = 0.0;
+		for (unsigned int j = 0; j < Vector3iUtil::AXIS_COUNT; ++j) {
+			p += static_cast<double>(to_local.rows[i][j]) *
+					(static_cast<double>(pos[j]) + static_cast<double>(info.motion[j]) -
+					 static_cast<double>(to_world.origin[j]));
+		}
+		box_min[i] = p + static_cast<double>(local_aabb.position[i]);
+		box_max[i] = box_min[i] + static_cast<double>(local_aabb.size[i]);
+	}
+	const double middle_x = (box_min.x + box_max.x) * 0.5;
+	const double middle_z = (box_min.z + box_max.z) * 0.5;
+
+	struct Carrier {
+		Vector3i voxel;
+		Vector3d nearest_position;
+		double distance;
+	};
+	StdVector<Carrier> carriers;
+	StdVector<AABB> boxes;
+	bool undecided = false;
+
+	const Vector3i min_pos(
+			static_cast<int>(Math::floor(box_min.x)) - 1,
+			static_cast<int>(Math::floor(box_min.y)) - 1,
+			static_cast<int>(Math::floor(box_min.z)) - 1
+	);
+	const Vector3i max_pos(
+			static_cast<int>(Math::ceil(box_max.x)) + 1,
+			static_cast<int>(Math::floor(box_min.y)) + 1,
+			static_cast<int>(Math::ceil(box_max.z)) + 1
+	);
+	Box3i::from_min_max(min_pos, max_pos).for_each_cell([&](const Vector3i voxel_pos) {
+		get_collision_boxes(data, mesher, voxel_pos, collision_mask, boxes);
+		for (const AABB &box : boxes) {
+			const Vector3d other_min(box.position.x, box.position.y, box.position.z);
+			const Vector3d other_max = other_min + Vector3d(box.size.x, box.size.y, box.size.z);
+			// How far the condition is from not being true
+			const double gap = box_min.y - other_max.y;
+			double reserve = math::min(gap, 2 * MARGIN - gap);
+			reserve = math::min(reserve, math::min(box_max.x - other_min.x, other_max.x - box_min.x));
+			reserve = math::min(reserve, math::min(box_max.z - other_min.z, other_max.z - box_min.z));
+			if (Math::abs(reserve) < 2 * ROUNDING) {
+				undecided = true;
+			}
+			if (reserve <= 0) {
+				continue;
+			}
+			Carrier carrier;
+			carrier.voxel = voxel_pos;
+			carrier.nearest_position = Vector3d(
+					math::clamp(middle_x, other_min.x, other_max.x),
+					other_max.y,
+					math::clamp(middle_z, other_min.z, other_max.z)
+			);
+			const double dx = carrier.nearest_position.x - middle_x;
+			const double dz = carrier.nearest_position.z - middle_z;
+			carrier.distance = Math::sqrt(dx * dx + dz * dz);
+			carriers.push_back(carrier);
+		}
+	});
+
+	if (undecided) {
+		++stats.undecided_count;
+		return;
+	}
+	ZN_TEST_ASSERT(info.on_ground == (carriers.size() > 0));
+	if (carriers.size() == 0) {
+		++stats.no_ground_count;
+		return;
+	}
+
+	double min_distance = std::numeric_limits<double>::max();
+	for (const Carrier &carrier : carriers) {
+		min_distance = math::min(min_distance, carrier.distance);
+	}
+	const Carrier *expected = nullptr;
+	for (const Carrier &carrier : carriers) {
+		if (carrier.distance > min_distance + 3 * ROUNDING) {
+			continue;
+		}
+		if (carrier.distance > min_distance + 0.3 * ROUNDING) {
+			// Neither the same distance nor clearly farther
+			++stats.undecided_count;
+			return;
+		}
+		if (expected == nullptr || carrier.voxel.z < expected->voxel.z ||
+			(carrier.voxel.z == expected->voxel.z &&
+			 (carrier.voxel.x < expected->voxel.x ||
+			  (carrier.voxel.x == expected->voxel.x && carrier.voxel.y < expected->voxel.y)))) {
+			expected = &carrier;
+		}
+	}
+	ZN_TEST_ASSERT(info.ground_voxel == expected->voxel);
+	const Vector3 expected_position = to_world.xform(to_vec3(expected->nearest_position));
+	ZN_TEST_ASSERT(info.ground_position.distance_to(expected_position) < 0.0001);
+
+	++stats.ground_count;
+	stats.shared_ground_count += carriers.size() > 1 ? 1 : 0;
+}
+
 struct MoverSettings {
 	uint32_t collision_mask = 0xffffffff;
 	bool step_climbing = false;
@@ -524,7 +721,8 @@ bool compare_motion(
 		const Vector3 pos,
 		const Vector3 motion,
 		const AABB aabb,
-		const MoverSettings settings
+		const MoverSettings settings,
+		MoveInfoStats *info_stats = nullptr
 ) {
 	OldBoxMover old_mover;
 	old_mover.collision_mask = settings.collision_mask;
@@ -548,6 +746,15 @@ bool compare_motion(
 	const Vector3 result2 = mover->get_motion(pos, motion, aabb, data, to_world, mesher);
 	ZN_TEST_ASSERT(is_same(result2, result));
 	ZN_TEST_ASSERT(VoxelBoxMover::testing_get_buffers_capacity() == capacity);
+
+	// Telling what was touched does not change the motion
+	const bool stepped_up = mover->has_stepped_up();
+	const BoxMoveInfo info = mover->move_box(pos, motion, aabb, data, to_world, mesher);
+	ZN_TEST_ASSERT(is_same(info.motion, result));
+	ZN_TEST_ASSERT(info.stepped_up == stepped_up && mover->has_stepped_up() == stepped_up);
+	if (info_stats != nullptr) {
+		check_move_info(info, data, mesher, settings.collision_mask, to_world, pos, motion, aabb, *info_stats);
+	}
 
 	const AABB world_box(aabb.position + pos, aabb.size);
 	ZN_TEST_ASSERT(
@@ -594,6 +801,7 @@ void test_box_mover_same_results() {
 
 	unsigned int blocked_count = 0;
 	unsigned int free_count = 0;
+	MoveInfoStats info_stats;
 
 	for (const bool streaming : { true, false }) {
 		for (const unsigned int lod_count : { 1, 3 }) {
@@ -641,7 +849,8 @@ void test_box_mover_same_results() {
 									to_world.xform(pos),
 									to_world.basis.xform(motion),
 									aabbs[rng.rand(3)],
-									settings
+									settings,
+									&info_stats
 							)) {
 							++blocked_count;
 						} else {
@@ -669,6 +878,17 @@ void test_box_mover_same_results() {
 	// Make sure the test covers both
 	ZN_TEST_ASSERT(blocked_count > 500);
 	ZN_TEST_ASSERT(free_count > 500);
+	print_line(
+			format("Moves in transformed terrains: {} on ground, {} of them on several boxes, {} not, {} undecided",
+				   info_stats.ground_count,
+				   info_stats.shared_ground_count,
+				   info_stats.no_ground_count,
+				   info_stats.undecided_count)
+	);
+	ZN_TEST_ASSERT(info_stats.ground_count > 300);
+	ZN_TEST_ASSERT(info_stats.shared_ground_count > 150);
+	ZN_TEST_ASSERT(info_stats.no_ground_count > 500);
+	ZN_TEST_ASSERT(info_stats.undecided_count < 500);
 }
 
 void test_box_mover_huge_areas() {
@@ -798,6 +1018,19 @@ void test_box_mover_keeps_buffers() {
 			ZN_TEST_ASSERT(is_same(move(Vector3(8.5, 8.0, 8.5)), motion));
 			ZN_TEST_ASSERT(!is_same(move(Vector3(8.5, 1.0, 8.5)), motion));
 			ZN_TEST_ASSERT(VoxelBoxMover::testing_get_buffers_capacity() == capacity);
+
+			// Voxels of boxes need memory too, but only once
+			const auto move_and_report = [&](const Vector3 pos) {
+				return mover->move_box(pos, motion, aabb, ctx.data, Transform3D(), **ctx.mesher);
+			};
+			ZN_TEST_ASSERT(move_and_report(Vector3(8.5, 1.0, 8.5)).on_ground);
+			const size_t capacity_with_voxels = VoxelBoxMover::testing_get_buffers_capacity();
+			ZN_TEST_ASSERT(capacity_with_voxels > capacity);
+			for (unsigned int i = 0; i < 10000; ++i) {
+				const bool in_air = i % 3 == 0;
+				ZN_TEST_ASSERT(move_and_report(Vector3(8.5, in_air ? 8.0 : 1.0, 8.5)).on_ground == !in_air);
+				ZN_TEST_ASSERT(VoxelBoxMover::testing_get_buffers_capacity() == capacity_with_voxels);
+			}
 		}
 	};
 
@@ -1461,6 +1694,7 @@ void test_random_worlds(const bool falling_option) {
 	unsigned int falling_climb_count = 0;
 	unsigned int compared_blocked_count = 0;
 	unsigned int compared_falling_count = 0;
+	MoveInfoStats info_stats;
 
 	for (const uint64_t world_seed : { 1, 2, 3, 4, 5, 6 }) {
 		RandomPCG rng;
@@ -1518,6 +1752,24 @@ void test_random_worlds(const bool falling_option) {
 				const Vector3 motion = walker.get_motion(wanted);
 				const bool climbed = walker.mover->has_stepped_up();
 
+				// The same with a report of what was touched
+				const BoxMoveInfo info =
+						walker.mover->move_box(walker.pos, wanted, walker.aabb, data, Transform3D(), **mesher);
+				ZN_TEST_ASSERT(is_same(info.motion, motion));
+				ZN_TEST_ASSERT(info.stepped_up == climbed && walker.mover->has_stepped_up() == climbed);
+				ZN_TEST_ASSERT(info.area_loaded);
+				check_move_info(
+						info, data, **mesher, 0xffffffff, Transform3D(), walker.pos, wanted, walker.aabb, info_stats
+				);
+				if (!climbed) {
+					ZN_TEST_ASSERT(info.climbed_height == 0);
+				} else if (motion.y > 0) {
+					ZN_TEST_ASSERT(Math::abs(info.climbed_height - motion.y) < 0.00001);
+				} else {
+					ZN_TEST_ASSERT(info.climbed_height >= 0);
+					ZN_TEST_ASSERT(info.climbed_height <= max_step_height + MARGIN + 0.00002);
+				}
+
 				// Not moved farther than asked
 				ZN_TEST_ASSERT(
 						Vector2(motion.x, motion.z).length() <= Vector2(wanted.x, wanted.z).length() + 0.002 + 0.00001
@@ -1570,6 +1822,20 @@ void test_random_worlds(const bool falling_option) {
 	ZN_TEST_ASSERT(compared_blocked_count > 5000);
 	ZN_TEST_ASSERT(compared_falling_count > 5000);
 	ZN_TEST_ASSERT(falling_option ? falling_climb_count > 10 : falling_climb_count == 0);
+
+	print_line(
+			format("Reports: {} on ground, {} of them on several boxes, {} not, {} undecided, {} sides blocked",
+				   info_stats.ground_count,
+				   info_stats.shared_ground_count,
+				   info_stats.no_ground_count,
+				   info_stats.undecided_count,
+				   info_stats.blocked_count)
+	);
+	ZN_TEST_ASSERT(info_stats.ground_count > 5000);
+	ZN_TEST_ASSERT(info_stats.shared_ground_count > 1000);
+	ZN_TEST_ASSERT(info_stats.no_ground_count > 5000);
+	ZN_TEST_ASSERT(info_stats.undecided_count < 2000);
+	ZN_TEST_ASSERT(info_stats.blocked_count > 5000);
 }
 
 } // namespace
@@ -1792,6 +2058,426 @@ void test_box_mover_far_from_origin() {
 
 namespace {
 
+struct TestTerrain {
+	Ref<VoxelMesher> mesher;
+	Transform3D to_world;
+};
+
+// Terrains in which the same moves must have the same results
+void get_test_terrains(StdVector<TestTerrain> &out_terrains) {
+	Ref<VoxelMesherCubes> mesher_cubes;
+	mesher_cubes.instantiate();
+	const Ref<VoxelMesher> meshers[] = { make_blocky_mesher(false), mesher_cubes };
+
+	const Basis turned(Vector3(0, 1, 0), math::PI<real_t> * 0.5);
+	const Transform3D transforms[] = {
+		Transform3D(),
+		Transform3D(Basis(), Vector3(10.25, -20.3, 30.7)),
+		Transform3D(Basis::from_scale(Vector3(2, 2, 2)), Vector3(1.1, 2.2, 3.3)),
+		Transform3D(turned, Vector3(-3, 4, 5)),
+		Transform3D(turned.scaled(Vector3(2, 2, 2)), Vector3(-3.3, 4.1, 5.7)),
+		// The ground of this one is a wall in the world
+		Transform3D(Basis(Vector3(1, 0, 0), math::PI<real_t> * 0.5), Vector3(-3, 4, 5)),
+	};
+	for (const Ref<VoxelMesher> &mesher : meshers) {
+		for (const Transform3D &to_world : transforms) {
+			out_terrains.push_back({ mesher, to_world });
+		}
+	}
+}
+
+// Makes a loaded world with the same values for both meshers
+template <typename F>
+void make_model_world(VoxelData &data, const Box3i block_box, F get_value) {
+	data.set_bounds(Box3i(block_box.position * BLOCK_SIZE, block_box.size * BLOCK_SIZE));
+	block_box.for_each_cell([&](const Vector3i bpos) {
+		std::shared_ptr<VoxelBuffer> voxels = make_block_voxels();
+		Box3i(Vector3i(), voxels->get_size()).for_each_cell([&](const Vector3i rpos) {
+			const uint32_t value = get_value(bpos * BLOCK_SIZE + rpos);
+			voxels->set_voxel(value, rpos, VoxelBuffer::CHANNEL_TYPE);
+			voxels->set_voxel(value, rpos, VoxelBuffer::CHANNEL_COLOR);
+		});
+		ZN_TEST_ASSERT(data.try_set_block(bpos, VoxelDataBlock(voxels, 0)));
+	});
+}
+
+// Moves a box given in the space of the terrain. Checks everything that is known about any move.
+BoxMoveInfo move_local_box(
+		VoxelBoxMover &mover,
+		const VoxelData &data,
+		const TestTerrain &terrain,
+		const Vector3 pos,
+		const Vector3 motion,
+		const Vector3 size
+) {
+	const Transform3D &to_world = terrain.to_world;
+	const AABB aabb = Transform3D(to_world.basis, Vector3()).xform(make_centered_aabb(size));
+	const Vector3 pos_world = to_world.xform(pos);
+	const Vector3 motion_world = to_world.basis.xform(motion);
+
+	const BoxMoveInfo info = mover.move_box(pos_world, motion_world, aabb, data, to_world, **terrain.mesher);
+	const bool stepped_up = mover.has_stepped_up();
+	ZN_TEST_ASSERT(info.stepped_up == stepped_up);
+	ZN_TEST_ASSERT(
+			is_same(info.motion, mover.get_motion(pos_world, motion_world, aabb, data, to_world, **terrain.mesher))
+	);
+	ZN_TEST_ASSERT(mover.has_stepped_up() == stepped_up);
+
+	MoveInfoStats stats;
+	check_move_info(
+			info, data, **terrain.mesher, mover.get_collision_mask(), to_world, pos_world, motion_world, aabb, stats
+	);
+	return info;
+}
+
+bool is_near(const Vector3 a, const Vector3 b) {
+	return a.distance_to(b) < 0.0001;
+}
+
+} // namespace
+
+void test_box_mover_reports_ground() {
+	VoxelData data;
+	make_model_world(data, Box3i(-1, -1, -1, 3, 2, 3), [](const Vector3i pos) -> int {
+		if (pos.y != 0 || pos.z < 0 || pos.z > 1) {
+			return MODEL_AIR;
+		}
+		switch (pos.x) {
+			// Next to each other, with the same height
+			case 14:
+			case 15:
+				return MODEL_CUBE;
+			default:
+				break;
+		}
+		if (pos.z == 1) {
+			return MODEL_AIR;
+		}
+		switch (pos.x) {
+			case 0:
+			case 8:
+			case 9:
+			case 11:
+				return MODEL_CUBE;
+			case 2:
+			case 12:
+				return MODEL_BOTTOM_HALF;
+			case 4:
+				return MODEL_TOP_HALF;
+			case 6:
+				return MODEL_STAIRS;
+			default:
+				return MODEL_AIR;
+		}
+	});
+
+	struct Case {
+		// Where the middle of the box falls down
+		Vector2 pos;
+		Vector3i voxel;
+		Vector3 ground_position;
+		// Also with a mesher that makes every voxel a full block
+		bool with_cubes;
+	};
+
+	const Case cases[] = {
+		// Middle of a full block
+		{ Vector2(0.5, 0.5), Vector3i(0, 0, 0), Vector3(0.5, 1, 0.5), true },
+		{ Vector2(0.3, 0.6), Vector3i(0, 0, 0), Vector3(0.3, 1, 0.6), true },
+		// Only a side or a corner is on the block
+		{ Vector2(1.2, 0.5), Vector3i(0, 0, 0), Vector3(1, 1, 0.5), true },
+		{ Vector2(1.25, 1.28), Vector3i(0, 0, 0), Vector3(1, 1, 1), true },
+		{ Vector2(-0.25, -0.28), Vector3i(0, 0, 0), Vector3(0, 1, 0), true },
+		// Bottom half, top half
+		{ Vector2(2.5, 0.4), Vector3i(2, 0, 0), Vector3(2.5, 0.5, 0.4), false },
+		{ Vector2(4.6, 0.4), Vector3i(4, 0, 0), Vector3(4.6, 1, 0.4), false },
+		// Both parts of a model with two boxes. Only the end of the box is on the upper one in the second case.
+		{ Vector2(6.8, 0.4), Vector3i(6, 0, 0), Vector3(6.8, 1, 0.4), false },
+		{ Vector2(6.3, 0.4), Vector3i(6, 0, 0), Vector3(6.5, 1, 0.4), false },
+		{ Vector2(6.1, 0.4), Vector3i(6, 0, 0), Vector3(6.1, 0.5, 0.4), false },
+		// On two blocks, nearer to one of them
+		{ Vector2(8.9, 0.5), Vector3i(8, 0, 0), Vector3(8.9, 1, 0.5), true },
+		{ Vector2(9.1, 0.5), Vector3i(9, 0, 0), Vector3(9.1, 1, 0.5), true },
+		// In the middle of two blocks
+		{ Vector2(9, 0.5), Vector3i(8, 0, 0), Vector3(9, 1, 0.5), true },
+		// The higher one of two blocks carries the box, even if its middle is over the lower one
+		{ Vector2(12.2, 0.5), Vector3i(11, 0, 0), Vector3(12, 1, 0.5), false },
+		{ Vector2(12.4, 0.5), Vector3i(12, 0, 0), Vector3(12.4, 0.5, 0.5), false },
+		// In the middle of four blocks, then nearer to each of them
+		{ Vector2(15, 1), Vector3i(14, 0, 0), Vector3(15, 1, 1), true },
+		{ Vector2(14.9, 0.9), Vector3i(14, 0, 0), Vector3(14.9, 1, 0.9), true },
+		{ Vector2(15.1, 0.9), Vector3i(15, 0, 0), Vector3(15.1, 1, 0.9), true },
+		{ Vector2(14.9, 1.1), Vector3i(14, 0, 1), Vector3(14.9, 1, 1.1), true },
+		{ Vector2(15.1, 1.1), Vector3i(15, 0, 1), Vector3(15.1, 1, 1.1), true },
+		// Z comes before X
+		{ Vector2(15.1, 1), Vector3i(15, 0, 0), Vector3(15.1, 1, 1), true },
+		{ Vector2(15, 1.1), Vector3i(14, 0, 1), Vector3(15, 1, 1.1), true },
+	};
+
+	StdVector<TestTerrain> terrains;
+	get_test_terrains(terrains);
+	Ref<VoxelBoxMover> mover;
+	mover.instantiate();
+	const Vector3 size(0.6, 1.8, 0.6);
+
+	for (const TestTerrain &terrain : terrains) {
+		const bool is_cubes = Object::cast_to<VoxelMesherCubes>(*terrain.mesher) != nullptr;
+		for (const Case &c : cases) {
+			if (is_cubes && !c.with_cubes) {
+				continue;
+			}
+			const Vector3 ground_position = terrain.to_world.xform(c.ground_position);
+			const double standing_y = c.ground_position.y + MARGIN + size.y * 0.5;
+
+			const auto check = [&](const double y, const Vector3 motion) {
+				const BoxMoveInfo info =
+						move_local_box(**mover, data, terrain, Vector3(c.pos.x, y, c.pos.y), motion, size);
+				ZN_TEST_ASSERT(info.on_ground);
+				ZN_TEST_ASSERT(info.area_loaded);
+				ZN_TEST_ASSERT(info.ground_voxel == c.voxel);
+				ZN_TEST_ASSERT(is_near(info.ground_position, ground_position));
+				ZN_TEST_ASSERT(info.climbed_height == 0);
+			};
+			// Lands, stands with gravity, stands without a motion, and stands closer or farther than the margin
+			check(standing_y + 1.0, Vector3(0, -3, 0));
+			check(standing_y, Vector3(0, -0.01, 0));
+			check(standing_y, Vector3());
+			check(standing_y - MARGIN * 0.5, Vector3(0, -0.01, 0));
+			check(standing_y + MARGIN * 0.8, Vector3());
+
+			// Not close enough
+			const BoxMoveInfo info = move_local_box(
+					**mover, data, terrain, Vector3(c.pos.x, standing_y + MARGIN * 1.2, c.pos.y), Vector3(), size
+			);
+			ZN_TEST_ASSERT(!info.on_ground);
+		}
+
+		// Next to a block, but not on it
+		const BoxMoveInfo info = move_local_box(
+				**mover, data, terrain, Vector3(1.3 + MARGIN, 1.0 + MARGIN + 0.9, 0.5), Vector3(0, -0.01, 0), size
+		);
+		ZN_TEST_ASSERT(!info.on_ground && info.blocked_sides == 0);
+	}
+}
+
+void test_box_mover_reports_sides() {
+	typedef VoxelBoxMoveResult Result;
+
+	// A room with a low passage, and a step to climb
+	VoxelData data;
+	make_model_world(data, Box3i(-1, -1, -1, 2, 2, 2), [](const Vector3i pos) -> int {
+		const bool in_room = pos.y >= 0 && pos.y < 5 && pos.x >= -4 && pos.x < 4 && pos.z >= -4 && pos.z < 4;
+		const bool is_step = pos.z == -4 && pos.y == 0 && pos.x >= 1;
+		const bool is_passage_ceiling = pos.z == 3 && pos.y == 2 && pos.x >= -2 && pos.x < 0;
+		return !in_room || is_step || is_passage_ceiling ? MODEL_CUBE : MODEL_AIR;
+	});
+
+	StdVector<TestTerrain> terrains;
+	get_test_terrains(terrains);
+	const Vector3 size(0.6, 1.8, 0.6);
+	const double ground_y = 0.9 + MARGIN;
+	const Vector3 gravity(0, -0.1, 0);
+
+	for (const TestTerrain &terrain : terrains) {
+		const double scale = terrain.to_world.basis.get_scale().y;
+		Ref<VoxelBoxMover> mover;
+		mover.instantiate();
+		mover->set_max_step_height(1.0);
+
+		const auto check = [&](const Vector3 pos,
+							   const Vector3 motion,
+							   const Vector3 expected_motion,
+							   const uint8_t expected_sides,
+							   const bool expected_on_ground,
+							   const double expected_climbed_height) {
+			const BoxMoveInfo info = move_local_box(**mover, data, terrain, pos, motion, size);
+			ZN_TEST_ASSERT(is_near(info.motion, terrain.to_world.basis.xform(expected_motion)));
+			ZN_TEST_ASSERT(info.blocked_sides == expected_sides);
+			ZN_TEST_ASSERT(info.on_ground == expected_on_ground);
+			ZN_TEST_ASSERT(Math::abs(info.climbed_height - expected_climbed_height * scale) < 0.0001);
+			ZN_TEST_ASSERT(info.stepped_up == (expected_climbed_height > 0));
+			ZN_TEST_ASSERT(info.area_loaded);
+		};
+
+		const Vector3 on_ground(0.5, ground_y, 0.5);
+		const Vector3 in_air(0.5, 2.5, 0.5);
+		// How far the box can go to the walls
+		const double to_positive = 4 - 0.5 - 0.3 - MARGIN;
+		const double to_negative = 4 + 0.5 - 0.3 - MARGIN;
+
+		// Climbing only makes a difference at the step
+		for (const bool climbing : { false, true }) {
+			mover->set_step_climbing_enabled(climbing);
+
+			// Nothing in the way
+			check(in_air, Vector3(0.1, -0.2, 0.3), Vector3(0.1, -0.2, 0.3), 0, false, 0);
+			check(in_air, Vector3(), Vector3(), 0, false, 0);
+			// Walks, with and without gravity
+			check(on_ground, Vector3(0.1, 0, 0.3), Vector3(0.1, 0, 0.3), 0, true, 0);
+			check(on_ground, Vector3(0.1, 0, 0.3) + gravity, Vector3(0.1, 0, 0.3), Result::SIDE_NEGATIVE_Y, true, 0);
+
+			// Each wall
+			check(on_ground, Vector3(5, 0, 0), Vector3(to_positive, 0, 0), Result::SIDE_POSITIVE_X, true, 0);
+			check(on_ground, Vector3(-5, 0, 0), Vector3(-to_negative, 0, 0), Result::SIDE_NEGATIVE_X, true, 0);
+			check(in_air, Vector3(0, 0, 5), Vector3(0, 0, to_positive), Result::SIDE_POSITIVE_Z, false, 0);
+			check(in_air, Vector3(0, 0, -5), Vector3(0, 0, -to_negative), Result::SIDE_NEGATIVE_Z, false, 0);
+
+			// A corner
+			check(in_air,
+				  Vector3(-5, 0, 5),
+				  Vector3(-to_negative, 0, to_positive),
+				  Result::SIDE_NEGATIVE_X | Result::SIDE_POSITIVE_Z,
+				  false,
+				  0);
+			check(on_ground,
+				  Vector3(-5, -0.1, 0.2),
+				  Vector3(-to_negative, 0, 0.2),
+				  Result::SIDE_NEGATIVE_X | Result::SIDE_NEGATIVE_Y,
+				  true,
+				  0);
+
+			// Lands
+			check(in_air, Vector3(0, -3, 0), Vector3(0, -2.5 + ground_y, 0), Result::SIDE_NEGATIVE_Y, true, 0);
+
+			// Jumps, also slowly, so it is still close to the ground
+			check(on_ground, Vector3(0.1, 0.2, 0), Vector3(0.1, 0.2, 0), 0, false, 0);
+			check(on_ground, Vector3(0.1, MARGIN * 0.5, 0), Vector3(0.1, MARGIN * 0.5, 0), 0, false, 0);
+
+			// Hits the ceiling
+			const double to_ceiling = 5 - 2.5 - 0.9 - MARGIN;
+			check(in_air, Vector3(0, 3, 0), Vector3(0, to_ceiling, 0), Result::SIDE_POSITIVE_Y, false, 0);
+
+			// Slides along a wall, pushing against it, and then only falling beside it
+			const Vector3 at_wall = in_air + Vector3(to_positive, 0, 0);
+			check(at_wall, Vector3(0.1, -0.2, 0.3), Vector3(0, -0.2, 0.3), Result::SIDE_POSITIVE_X, false, 0);
+			check(at_wall, Vector3(0, -0.2, 0), Vector3(0, -0.2, 0), 0, false, 0);
+			check(at_wall, Vector3(-0.1, -0.2, 0), Vector3(-0.1, -0.2, 0), 0, false, 0);
+		}
+
+		// Climbs. The step was not in the way then.
+		const Vector3 at_step(1 - 0.3 - MARGIN, ground_y, -3.5);
+		const Vector3 at_step_motion = Vector3(0.5, 0, 0) + gravity;
+		check(at_step, at_step_motion, Vector3(0.5, 1, 0), Result::SIDE_NEGATIVE_Y, true, 1);
+		check(at_step, Vector3(0.5, 0, 0), Vector3(0.5, 1, 0), 0, true, 1);
+		// The wall behind it was
+		check(at_step, Vector3(5, 0, 0), Vector3(3, 1, 0), Result::SIDE_POSITIVE_X, true, 1);
+		// Along another wall
+		check(at_step + Vector3(0, 0, -0.2 + MARGIN),
+			  Vector3(0.5, 0, -0.5),
+			  Vector3(0.5, 1, 0),
+			  Result::SIDE_NEGATIVE_Z,
+			  true,
+			  1);
+
+		mover->set_step_climbing_enabled(false);
+		check(at_step, at_step_motion, Vector3(), Result::SIDE_POSITIVE_X | Result::SIDE_NEGATIVE_Y, true, 0);
+
+		// Steps onto the edge while falling. The height is that above where the fall would have ended.
+		mover->set_step_climbing_enabled(true);
+		mover->set_falling_step_climbing_enabled(true);
+		check(at_step + Vector3(0, 1.1, 0),
+			  Vector3(0.5, -0.4, 0),
+			  Vector3(0.5, -0.1, 0),
+			  Result::SIDE_NEGATIVE_Y,
+			  true,
+			  0.3);
+
+		// Jumps in a passage that is hardly higher than the box: it can't leave the ground
+		const Vector3 tall_size(0.6, 2 - 2 * MARGIN, 0.6);
+		const BoxMoveInfo passage_info =
+				move_local_box(**mover, data, terrain, Vector3(-1, 1, 3.5), Vector3(0.1, 0.2, 0), tall_size);
+		ZN_TEST_ASSERT(passage_info.blocked_sides == Result::SIDE_POSITIVE_Y);
+		ZN_TEST_ASSERT(passage_info.on_ground);
+	}
+}
+
+void test_box_mover_reports_loaded_area() {
+	const real_t inf = std::numeric_limits<real_t>::infinity();
+	const real_t nan = std::numeric_limits<real_t>::quiet_NaN();
+
+	StdVector<TestTerrain> terrains;
+	get_test_terrains(terrains);
+	// In this one, air is solid
+	const Ref<VoxelMesher> solid_mesher = make_blocky_mesher(true);
+	terrains.push_back({ solid_mesher, Transform3D() });
+	const Vector3 size(0.6, 1.8, 0.6);
+
+	for (const TestTerrain &terrain : terrains) {
+		Ref<VoxelBoxMover> mover;
+		mover.instantiate();
+
+		const auto is_loaded = [&](const VoxelData &data, const Vector3 pos, const Vector3 motion) {
+			return move_local_box(**mover, data, terrain, pos, motion, size).area_loaded;
+		};
+
+		// The block at the origin, and those beside it towards negative coordinates, are loaded and empty
+		VoxelData data;
+		data.set_bounds(Box3i(-32, -32, -32, 64, 64, 64));
+		Box3i(-1, 0, -1, 2, 1, 2).for_each_cell([&data](const Vector3i bpos) {
+			std::shared_ptr<VoxelBuffer> voxels = make_block_voxels();
+			ZN_TEST_ASSERT(data.try_set_block(bpos, VoxelDataBlock(voxels, 0)));
+		});
+
+		for (const bool climbing : { false, true }) {
+			mover->set_step_climbing_enabled(climbing);
+			ZN_TEST_ASSERT(is_loaded(data, Vector3(8, 8, 8), Vector3(0.1, -0.1, 0.1)));
+			// Across blocks that are loaded
+			ZN_TEST_ASSERT(is_loaded(data, Vector3(1, 8, 1), Vector3(-5, 0, -5)));
+			// Above, and stopped by nothing: what is not loaded counts as air
+			ZN_TEST_ASSERT(is_loaded(data, Vector3(8, 1, 8), Vector3(0, -0.05, 0)));
+			ZN_TEST_ASSERT(!is_loaded(data, Vector3(8, 1, 8), Vector3(0, -0.2, 0)));
+			ZN_TEST_ASSERT(!is_loaded(data, Vector3(8, 0.9 + MARGIN, 8), Vector3(0.1, 0, 0)));
+			const BoxMoveInfo info = move_local_box(**mover, data, terrain, Vector3(8, 1, 8), Vector3(0, -3, 0), size);
+			ZN_TEST_ASSERT(!info.area_loaded);
+			ZN_TEST_ASSERT(terrain.mesher == solid_mesher || (!info.on_ground && info.blocked_sides == 0));
+			// Beside
+			ZN_TEST_ASSERT(is_loaded(data, Vector3(15.5, 8, 8), Vector3(0.1, 0, 0)));
+			ZN_TEST_ASSERT(!is_loaded(data, Vector3(15.5, 8, 8), Vector3(0.3, 0, 0)));
+			ZN_TEST_ASSERT(!is_loaded(data, Vector3(8, 8, -15.5), Vector3(0, 0, -0.3)));
+			// Inside
+			ZN_TEST_ASSERT(!is_loaded(data, Vector3(24, 8, 8), Vector3()));
+
+			// Outside of the bounds, there is nothing to load
+			ZN_TEST_ASSERT(is_loaded(data, Vector3(40, 8, 8), Vector3(0.1, -0.1, 0.1)));
+			ZN_TEST_ASSERT(is_loaded(data, Vector3(8, -100, 8), Vector3(0, -10, 0)));
+			ZN_TEST_ASSERT(!is_loaded(data, Vector3(40, 8, 8), Vector3(-10, 0, 0)));
+
+			// Far too large to search. Most of it was not looked at.
+			for (const real_t v : { inf, -inf, nan, real_t(1e12) }) {
+				for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+					Vector3 vec(0.1, 0.2, 0.3);
+					vec[axis] = v;
+					const AABB aabb = make_centered_aabb(size);
+					const Transform3D &to_world = terrain.to_world;
+					for (const BoxMoveInfo &far_info :
+						 { mover->move_box(vec, Vector3(0, -1, 0), aabb, data, to_world, **terrain.mesher),
+						   mover->move_box(Vector3(), vec, aabb, data, to_world, **terrain.mesher),
+						   mover->move_box(Vector3(), vec, AABB(vec, size), data, to_world, **terrain.mesher),
+						   mover->move_box(
+								   Vector3(), Vector3(), AABB(Vector3(), vec), data, to_world, **terrain.mesher
+						   ) }) {
+						ZN_TEST_ASSERT(!far_info.area_loaded && !far_info.on_ground);
+						ZN_TEST_ASSERT(far_info.blocked_sides == 0 && far_info.climbed_height == 0);
+						ZN_TEST_ASSERT(far_info.ground_position == Vector3() && far_info.ground_voxel == Vector3i());
+					}
+				}
+			}
+		}
+
+		// Without streaming, all is loaded at once
+		data.set_streaming_enabled(false);
+		data.set_full_load_completed(false);
+		ZN_TEST_ASSERT(!is_loaded(data, Vector3(8, 8, 8), Vector3(0.1, -0.1, 0.1)));
+		ZN_TEST_ASSERT(is_loaded(data, Vector3(40, 8, 8), Vector3(0.1, -0.1, 0.1)));
+		ZN_TEST_ASSERT(!is_loaded(data, Vector3(33, 8, 8), Vector3(-2, 0, 0)));
+		data.set_full_load_completed(true);
+		ZN_TEST_ASSERT(is_loaded(data, Vector3(8, 8, 8), Vector3(0.1, -0.1, 0.1)));
+		ZN_TEST_ASSERT(is_loaded(data, Vector3(24, 8, 8), Vector3(0.1, -0.1, 0.1)));
+	}
+}
+
+namespace {
+
 // Counts how many moves are done per millisecond. Returns the median of several runs.
 template <typename F>
 double measure_moves_per_ms(const StdVector<Vector3> &positions, F move) {
@@ -1886,15 +2572,20 @@ void test_box_mover_bench() {
 			const double new_speed = measure_moves_per_ms(positions, [&](const Vector3 pos) {
 				sum += mover->get_motion(pos, motion, aabb, data, Transform3D(), **mesher);
 			});
+			const double report_speed = measure_moves_per_ms(positions, [&](const Vector3 pos) {
+				const BoxMoveInfo info = mover->move_box(pos, motion, aabb, data, Transform3D(), **mesher);
+				sum += info.motion + info.ground_position;
+			});
 			// Uses the results, so the calls can't be optimized out
 			ZN_TEST_ASSERT(sum.is_finite());
 
 			print_line(
-					format("Box {}, {}: old {} moves/ms, new {} moves/ms",
+					format("Box {}, {}: old {} moves/ms, new {} moves/ms, with report {} moves/ms",
 						   size.y == 3 ? "3 x 3 x 3" : "0.6 x 1.8 x 0.6",
 						   state_names[state],
 						   static_cast<int>(old_speed),
-						   static_cast<int>(new_speed))
+						   static_cast<int>(new_speed),
+						   static_cast<int>(report_speed))
 			);
 		}
 	}

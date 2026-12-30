@@ -357,6 +357,12 @@ jobs:
           # Fork addition: the code of doc/source/blocky_terrain.md that moves a character works (see FORK.md).
           bash .github/scripts/run_scene_test.sh --no-errors box_mover_example 300 "Box mover example test passed"
 
+      - name: Test the results of box moves from a script
+        shell: bash
+        run: |
+          # Fork addition: VoxelBoxMover.move_box works from scripts and creates no objects (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh box_move_result 300 "Box move result test passed"
+
       - name: Check the example shaders for blocks
         shell: bash
         run: |

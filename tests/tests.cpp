@@ -519,6 +519,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_box_mover_random_worlds_falling_option);
 	VOXEL_TEST(test_box_mover_falling_onto_edges);
 	VOXEL_TEST(test_box_mover_far_from_origin);
+	VOXEL_TEST(test_box_mover_reports_ground);
+	VOXEL_TEST(test_box_mover_reports_sides);
+	VOXEL_TEST(test_box_mover_reports_loaded_area);
 	VOXEL_TEST(test_box_mover_bench);
 #ifdef VOXEL_ENABLE_MESH_SDF
 	VOXEL_TEST(test_stamp_sdf_huge);
