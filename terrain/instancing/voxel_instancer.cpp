@@ -1927,13 +1927,13 @@ void VoxelInstancer::save_all_modified_blocks(
 				if (chunk.data == nullptr || !stream_dependency->save_tracker->is_failed(saved_block, chunk.save_id)) {
 					continue;
 				}
-				UniquePtr<InstanceBlockData> data = make_unique_instance<InstanceBlockData>();
-				chunk.data->copy_to(*data);
+				UniquePtr<InstanceBlockData> block_data = make_unique_instance<InstanceBlockData>();
+				chunk.data->copy_to(*block_data);
 				SaveBlockDataTask *task = ZN_NEW(SaveBlockDataTask(
 						_parent->get_volume_id(),
 						it->first,
 						lod_index,
-						std::move(data),
+						std::move(block_data),
 						stream_dependency,
 						tracker,
 						with_flush
