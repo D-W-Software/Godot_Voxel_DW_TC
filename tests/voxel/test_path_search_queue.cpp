@@ -484,4 +484,45 @@ void test_path_search_queue_threads() {
 	ZN_TEST_ASSERT(t.is_unused());
 }
 
+// Searches that end at once, so that threads and the main thread use the queue at the same time as often as possible
+void test_path_search_queue_threads_short() {
+	QueueTester t;
+	ThreadedTaskRunner runner;
+	runner.set_name("Path search test");
+	runner.set_thread_count(4);
+	constexpr unsigned int REQUEST_COUNT = 20000;
+	constexpr unsigned int MAX_TASK_COUNT = 4;
+	// They only wait for each other if there are too many
+	constexpr unsigned int MAX_PENDING_COUNT = 8;
+
+	unsigned int added_count = 0;
+	unsigned int finished_count = 0;
+	while (finished_count < REQUEST_COUNT) {
+		if (added_count < REQUEST_COUNT && t.queue->get_pending_count() < MAX_PENDING_COUNT) {
+			// There is no place to start in the air
+			t.add(Vector3(0.5, 10, 0.5), Vector3(0.5, 0, 0.5));
+			++added_count;
+		}
+		// There is no such request, but this looks at all of them
+		ZN_TEST_ASSERT(!t.queue->cancel(0));
+		if (t.queue->pop_finished() != nullptr) {
+			++finished_count;
+		}
+		t.begin_tasks(MAX_TASK_COUNT);
+		for (IThreadedTask *task : t.tasks) {
+			runner.enqueue(task, false);
+		}
+		t.tasks.clear();
+	}
+	runner.wait_for_all_tasks();
+	runner.dequeue_completed_tasks([](IThreadedTask *task) { ZN_DELETE(task); });
+	ZN_TEST_ASSERT(t.is_unused());
+
+	// No task is still counted, or was counted out twice
+	for (unsigned int i = 0; i < 2 * MAX_TASK_COUNT; ++i) {
+		t.add_short();
+	}
+	ZN_TEST_ASSERT(t.begin_tasks(MAX_TASK_COUNT) == MAX_TASK_COUNT);
+}
+
 } // namespace zylann::voxel::tests

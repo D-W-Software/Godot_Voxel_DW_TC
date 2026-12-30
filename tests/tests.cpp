@@ -555,6 +555,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_path_search_queue_replaced_terrain);
 	VOXEL_TEST(test_path_search_queue_task_count);
 	VOXEL_TEST(test_path_search_queue_threads);
+	VOXEL_TEST(test_path_search_queue_threads_short);
 	VOXEL_TEST(test_path_steps_examples);
 	VOXEL_TEST(test_path_steps_hold);
 	VOXEL_TEST(test_path_steps_costs);

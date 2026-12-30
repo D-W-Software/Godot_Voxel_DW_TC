@@ -10,6 +10,7 @@ void test_path_search_queue_cancel();
 void test_path_search_queue_replaced_terrain();
 void test_path_search_queue_task_count();
 void test_path_search_queue_threads();
+void test_path_search_queue_threads_short();
 
 } // namespace zylann::voxel::tests
 

@@ -23,8 +23,6 @@ class VoxelPathfinder : public Node {
 public:
 	static constexpr int DEFAULT_MAX_RESULTS_PER_FRAME = 8;
 
-	~VoxelPathfinder();
-
 	void set_terrain(VoxelTerrain *terrain);
 	// Null if it was freed
 	VoxelTerrain *get_terrain() const;

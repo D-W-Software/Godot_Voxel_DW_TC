@@ -282,20 +282,64 @@ func _test_same_results(terrain: VoxelTerrain, count: int) -> void:
 	await _wait(requester.is_done, "results")
 	_check_results(requester, expected)
 	check(requester.ids.size() == expected.size(), "wrong number of signals")
+	check(not requester.pathfinder.is_processing_internal(), "the pathfinder is processed without requests")
 	requester.pathfinder.free()
 
 
-## The only thread is busy until everything was requested, so the order is known
-func _test_order(terrain: VoxelTerrain) -> void:
+## Leaves one thread, which is busy until `semaphore.post()` of the generator of the returned terrain
+func _hold_threads() -> VoxelTerrain:
 	await _wait(_is_engine_idle, "no tasks")
-	var requester := Requester.new(self, _create_pathfinder(terrain))
-	var thread_count := VoxelEngine.get_thread_count()
 	VoxelEngine.set_thread_count(1)
 	var holding_generator := HoldingGenerator.new()
 	var holding_terrain := VoxelTerrain.new()
 	holding_terrain.generator = holding_generator
 	root.add_child(holding_terrain)
 	await _wait(holding_generator.is_thread_held, "a thread that is busy")
+	return holding_terrain
+
+
+## No thread is free, so everything is done by the main thread
+func _test_busy_threads() -> void:
+	var thread_count := VoxelEngine.get_thread_count()
+	var holding_terrain := await _hold_threads()
+	var terrain := _create_terrain()
+	# It does not load anything, so only requests can hold its generators
+	terrain.process_mode = Node.PROCESS_MODE_DISABLED
+
+	var requester := Requester.new(self, _create_pathfinder(terrain))
+	for i in 10:
+		_request_long(requester)
+	terrain.generator = _create_generator()
+	await _wait(requester.is_done, "requests of a replaced generator while threads are busy")
+	for result: VoxelPathResult in requester.results.values():
+		check(result.get_status() == CANCELLED, "wrong status while threads are busy")
+
+	for action: String in ["leave", "free"]:
+		terrain.generator = _create_generator()
+		var generator: WeakRef = weakref(terrain.generator)
+		for i in 5:
+			_request_long(requester)
+		requester.pending.clear()
+		if action == "leave":
+			root.remove_child(requester.pathfinder)
+			root.add_child(requester.pathfinder)
+		else:
+			requester.pathfinder.free()
+		terrain.generator = null
+		check(generator.get_ref() == null, "requests were not dropped at once: " + action)
+
+	terrain.free()
+	holding_terrain.generator.semaphore.post()
+	holding_terrain.free()
+	await _wait(_is_engine_idle, "no tasks")
+	VoxelEngine.set_thread_count(thread_count)
+
+
+## The only thread is busy until everything was requested, so the order is known
+func _test_order(terrain: VoxelTerrain) -> void:
+	var thread_count := VoxelEngine.get_thread_count()
+	var holding_terrain := await _hold_threads()
+	var requester := Requester.new(self, _create_pathfinder(terrain))
 	var waiting: Array[Array] = []
 	for i in 30:
 		var priority := _rng.randi_range(-3, 3)
@@ -314,7 +358,7 @@ func _test_order(terrain: VoxelTerrain) -> void:
 					best = i
 		expected.append(waiting[best][0])
 		waiting.remove_at(best)
-	holding_generator.semaphore.post()
+	holding_terrain.generator.semaphore.post()
 	await _wait(requester.is_done, "requests with priorities")
 	check(requester.ids == expected, "wrong order: %s instead of %s" % [requester.ids, expected])
 	requester.pathfinder.free()
@@ -351,6 +395,16 @@ func _test_low_priorities(terrain: VoxelTerrain) -> void:
 func _test_max_threads(terrain: VoxelTerrain) -> void:
 	var requester := Requester.new(self, _create_pathfinder(terrain))
 	var pathfinder := requester.pathfinder
+	var thread_count := VoxelEngine.get_thread_count()
+	for limit: int in [0, 1, 2]:
+		await _wait(_is_engine_idle, "no tasks")
+		pathfinder.max_threads = limit
+		for i in 12:
+			_request_long(requester)
+		var task_count: int = VoxelEngine.get_stats()["thread_pools"]["general"]["tasks"]
+		check(task_count <= (maxi(thread_count / 2, 1) if limit == 0 else limit),
+			"%d threads search with max_threads = %d" % [task_count, limit])
+		await _wait(requester.is_done, "requests with max_threads")
 	for i in _round_count:
 		pathfinder.max_threads = 4
 		for j in 12:
@@ -432,6 +486,9 @@ func _test_handlers(terrain: VoxelTerrain, other_terrain: VoxelTerrain) -> void:
 					"request":
 						if state.count < 50:
 							requester.request(from, _get_random_position(), _agent)
+							# It is done now, but its signal has to wait for the next frame
+							while not _is_engine_idle():
+								OS.delay_usec(100)
 					"cancel":
 						if not requester.pending.is_empty():
 							requester.cancel(requester.pending.keys().pick_random())
@@ -464,6 +521,9 @@ func _test_handlers(terrain: VoxelTerrain, other_terrain: VoxelTerrain) -> void:
 			var expected_count: int = {
 				"request": 15 + 49, "cancel": 8, "terrain": 16, "leave": 2 }.get(action, 1)
 			check(state.count == expected_count, "%d signals: %s" % [state.count, action])
+			if action == "request":
+				check(requester.max_count_in_frame == (15 if limit == 0 else limit),
+					"%d signals in a frame while handlers request" % requester.max_count_in_frame)
 			if action == "terrain":
 				var cancelled_count := requester.results.values().filter(
 					func(result: VoxelPathResult) -> bool: return result.get_status() == CANCELLED).size()
@@ -690,6 +750,7 @@ func _run() -> void:
 		await _test_missing(terrain)
 		await _test_same_results(terrain, 500)
 		await _test_order(terrain)
+		await _test_busy_threads()
 		await _test_low_priorities(terrain)
 		await _test_max_threads(terrain)
 		await _test_results_per_frame(terrain)

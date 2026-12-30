@@ -10,10 +10,6 @@
 
 namespace zylann::voxel {
 
-VoxelPathfinder::~VoxelPathfinder() {
-	_queue->cancel_all();
-}
-
 void VoxelPathfinder::set_terrain(VoxelTerrain *terrain) {
 	if (terrain != get_terrain()) {
 		_queue->end_all();
