@@ -492,13 +492,13 @@ void test_path_search_queue_threads_short() {
 	runner.set_thread_count(4);
 	constexpr unsigned int REQUEST_COUNT = 20000;
 	constexpr unsigned int MAX_TASK_COUNT = 4;
-	// They only wait for each other if there are too many
-	constexpr unsigned int MAX_PENDING_COUNT = 8;
 
 	unsigned int added_count = 0;
 	unsigned int finished_count = 0;
 	while (finished_count < REQUEST_COUNT) {
-		if (added_count < REQUEST_COUNT && t.queue->get_pending_count() < MAX_PENDING_COUNT) {
+		// With one at a time, tasks end while the next ones begin. With more, they take requests at the same time.
+		const unsigned int max_pending_count = added_count % 2000 < 1000 ? 1 : 8;
+		if (added_count < REQUEST_COUNT && t.queue->get_pending_count() < max_pending_count) {
 			// There is no place to start in the air
 			t.add(Vector3(0.5, 10, 0.5), Vector3(0.5, 0, 0.5));
 			++added_count;
