@@ -109,6 +109,20 @@ public:
 	VoxelSingleValue get_voxel(Vector3i pos, unsigned int channel_index, VoxelSingleValue defval) const;
 	bool try_set_voxel(uint64_t value, Vector3i pos, unsigned int channel_index);
 
+	// Fork addition: largest box `get_voxels_in_box` can read, in blocks along each axis.
+	static constexpr int MAX_READ_BOX_SIZE_IN_BLOCKS = 4;
+
+	// Fork addition: reads all voxels of a box at once, in ZXY order. Each gets the lowest 32 bits of what `get_voxel`
+	// returns (with the SDF channel, the bits of the `float`). `dst` must have the size of the box.
+	// Voxels stored in memory at LOD0 are all read under the same lock, so edits are seen either completely or not at
+	// all. Others (from the generator, or from a higher LOD) are obtained afterwards one by one, without holding a lock.
+	// The part of the box that is within the bounds can touch up to `MAX_READ_BOX_SIZE_IN_BLOCKS` blocks along each
+	// axis. Split larger boxes, so writers don't have to wait for long.
+	// Returns true if all of the box is loaded at LOD0. Without streaming, that is if the full load is completed.
+	// Outside of the bounds counts as loaded.
+	bool get_voxels_in_box(const Box3i box, const unsigned int channel, const uint32_t defval, Span<uint32_t> dst)
+			const;
+
 	float get_voxel_f(Vector3i pos, unsigned int channel_index) const;
 	bool try_set_voxel_f(const real_t value, const Vector3i pos, const unsigned int channel_index);
 

@@ -22,6 +22,7 @@
 #include "voxel/test_blocky_shader_data.h"
 #include "voxel/test_blocky_side_connections.h"
 #include "voxel/test_blocky_tangents.h"
+#include "voxel/test_box_mover.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_dropped_mesh_tasks.h"
 #include "voxel/test_edition_funcs.h"
@@ -500,6 +501,10 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_raycast_bounds);
 	VOXEL_TEST(test_raycast_blocky_solid_outside_bounds);
 	VOXEL_TEST(test_voxel_tool_do_box_huge);
+	VOXEL_TEST(test_voxel_data_get_voxels_in_box);
+	VOXEL_TEST(test_voxel_data_get_voxels_in_box_consistency);
+	VOXEL_TEST(test_voxel_data_get_voxels_in_box_unloading);
+	VOXEL_TEST(test_voxel_data_get_voxels_in_box_generator_edits);
 #ifdef VOXEL_ENABLE_MESH_SDF
 	VOXEL_TEST(test_stamp_sdf_huge);
 #endif

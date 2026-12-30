@@ -7,6 +7,7 @@
 #include "metadata/voxel_metadata_variant.h"
 #include "voxel_buffer_gd.h"
 #include "voxel_data_grid.h"
+#include <cstring>
 
 namespace zylann::voxel {
 
@@ -149,7 +150,7 @@ void VoxelData::set_full_load_completed(bool complete) {
 	_full_load_completed = complete;
 }
 
-inline VoxelSingleValue get_voxel_sv(VoxelBuffer &vb, Vector3i pos, unsigned int channel) {
+inline VoxelSingleValue get_voxel_sv(const VoxelBuffer &vb, Vector3i pos, unsigned int channel) {
 	VoxelSingleValue v;
 	if (channel == VoxelBuffer::CHANNEL_SDF) {
 		v.f = vb.get_voxel_f(pos.x, pos.y, pos.z, channel);
@@ -253,6 +254,218 @@ VoxelSingleValue VoxelData::get_voxel(Vector3i pos, unsigned int channel_index, 
 		}
 		return defval;
 	}
+}
+
+namespace {
+
+inline uint32_t get_lowest_32_bits(const VoxelSingleValue v, const unsigned int channel) {
+	if (channel == VoxelBuffer::CHANNEL_SDF) {
+		// Only the `float` was written
+		uint32_t bits;
+		static_assert(sizeof(bits) == sizeof(v.f));
+		memcpy(&bits, &v.f, sizeof(bits));
+		return bits;
+	}
+	return static_cast<uint32_t>(v.i);
+}
+
+// Calls `action(pos, dst_index)` at the bottom of every column of `box`, where `dst_index` is the index of that voxel in
+// a ZXY array covering `dst_box`.
+template <typename F>
+inline void for_each_column_zx(const Box3i box, const Box3i dst_box, F action) {
+	const Vector3i end = box.position + box.size;
+	const Vector3i rpos = box.position - dst_box.position;
+	Vector3i pos = box.position;
+	for (pos.z = box.position.z; pos.z < end.z; ++pos.z) {
+		size_t dst_index = Vector3iUtil::get_zxy_index(Vector3i(rpos.x, rpos.y, pos.z - dst_box.position.z), dst_box.size);
+		for (pos.x = box.position.x; pos.x < end.x; ++pos.x) {
+			action(pos, dst_index);
+			dst_index += dst_box.size.y;
+		}
+	}
+}
+
+void fill_box(const Box3i box, const Box3i dst_box, Span<uint32_t> dst, const uint32_t value) {
+	for_each_column_zx(box, dst_box, [&box, &dst, value](const Vector3i pos, const size_t dst_index) {
+		for (int i = 0; i < box.size.y; ++i) {
+			dst[dst_index + i] = value;
+		}
+	});
+}
+
+template <typename T>
+void copy_box(
+		const Span<const T> src,
+		const Vector3i src_size,
+		const Vector3i src_origin,
+		const Box3i box,
+		const Box3i dst_box,
+		Span<uint32_t> dst
+) {
+	for_each_column_zx(box, dst_box, [&](const Vector3i pos, const size_t dst_index) {
+		const size_t src_index = Vector3iUtil::get_zxy_index(pos - src_origin, src_size);
+		for (int i = 0; i < box.size.y; ++i) {
+			dst[dst_index + i] = src[src_index + i];
+		}
+	});
+}
+
+// Reads the voxels of a box contained in a block. The caller must hold the spatial lock.
+void read_block_voxels(
+		const VoxelBuffer &voxels,
+		const Vector3i block_origin,
+		const unsigned int channel,
+		const Box3i box,
+		const Box3i dst_box,
+		Span<uint32_t> dst
+) {
+	if (voxels.get_channel_compression(channel) == VoxelBuffer::COMPRESSION_UNIFORM) {
+		const VoxelSingleValue v = get_voxel_sv(voxels, box.position - block_origin, channel);
+		fill_box(box, dst_box, dst, get_lowest_32_bits(v, channel));
+		return;
+	}
+	if (channel != VoxelBuffer::CHANNEL_SDF) {
+		const VoxelBuffer::Depth depth = voxels.get_channel_depth(channel);
+		if (depth == VoxelBuffer::DEPTH_8_BIT) {
+			Span<const uint8_t> src;
+			ZN_ASSERT_RETURN(voxels.get_channel_data_read_only(channel, src));
+			copy_box(src, voxels.get_size(), block_origin, box, dst_box, dst);
+			return;
+		}
+		if (depth == VoxelBuffer::DEPTH_16_BIT) {
+			Span<const uint16_t> src;
+			ZN_ASSERT_RETURN(voxels.get_channel_data_read_only(channel, src));
+			copy_box(src, voxels.get_size(), block_origin, box, dst_box, dst);
+			return;
+		}
+	}
+	for_each_column_zx(box, dst_box, [&](Vector3i pos, const size_t dst_index) {
+		pos -= block_origin;
+		for (int i = 0; i < box.size.y; ++i) {
+			dst[dst_index + i] = get_lowest_32_bits(get_voxel_sv(voxels, pos, channel), channel);
+			++pos.y;
+		}
+	});
+}
+
+} // namespace
+
+bool VoxelData::get_voxels_in_box(
+		const Box3i box,
+		const unsigned int channel,
+		const uint32_t defval,
+		Span<uint32_t> dst
+) const {
+	ZN_PROFILE_SCOPE();
+
+	ZN_ASSERT_RETURN_V(channel < VoxelBuffer::MAX_CHANNELS, false);
+	ZN_ASSERT_RETURN_V(box.size.x >= 0 && box.size.y >= 0 && box.size.z >= 0, false);
+	ZN_ASSERT_RETURN_V(dst.size() == Vector3iUtil::get_volume_u64(box.size), false);
+
+	// This locks settings, which must not be done while holding the other locks
+	const Box3i clipped_box = box.clipped(get_bounds());
+	if (clipped_box != box) {
+		dst.fill(defval);
+	}
+
+	const bool streaming = _streaming_enabled;
+	if (!streaming && !_full_load_completed) {
+		dst.fill(defval);
+		return false;
+	}
+	if (clipped_box.is_empty()) {
+		return true;
+	}
+
+	const Lod &data_lod0 = _lods[0];
+	const int block_size = data_lod0.map.get_block_size();
+	const Box3i blocks_box = clipped_box.downscaled(block_size);
+
+	if (blocks_box.size.x > MAX_READ_BOX_SIZE_IN_BLOCKS || blocks_box.size.y > MAX_READ_BOX_SIZE_IN_BLOCKS ||
+		blocks_box.size.z > MAX_READ_BOX_SIZE_IN_BLOCKS) {
+		ZN_PRINT_ERROR("The box is too large to be read at once");
+		dst.fill(defval);
+		return false;
+	}
+
+	enum BlockState : uint8_t { BLOCK_MISSING, BLOCK_WITHOUT_VOXELS, BLOCK_READ };
+
+	static constexpr unsigned int MAX_BLOCKS =
+			MAX_READ_BOX_SIZE_IN_BLOCKS * MAX_READ_BOX_SIZE_IN_BLOCKS * MAX_READ_BOX_SIZE_IN_BLOCKS;
+	FixedArray<BlockState, MAX_BLOCKS> states;
+	bool all_loaded = true;
+	bool all_read = true;
+
+	{
+		// Holds references until voxels are read. Declared before the lock, so they are released after it.
+		FixedArray<std::shared_ptr<VoxelBuffer>, MAX_BLOCKS> buffers;
+
+		SpatialLock3D::Read srlock(data_lod0.spatial_lock, BoxBounds3i(blocks_box));
+		{
+			RWLockRead rlock(data_lod0.map_lock);
+			unsigned int i = 0;
+			blocks_box.for_each_cell_zxy([&](const Vector3i bpos) {
+				const VoxelDataBlock *block = data_lod0.map.get_block(bpos);
+				if (block == nullptr) {
+					states[i] = BLOCK_MISSING;
+					all_loaded = false;
+					all_read = false;
+				} else if (!block->has_voxels()) {
+					states[i] = BLOCK_WITHOUT_VOXELS;
+					all_read = false;
+				} else {
+					states[i] = BLOCK_READ;
+					buffers[i] = block->get_voxels_shared();
+				}
+				++i;
+			});
+		}
+
+		unsigned int i = 0;
+		blocks_box.for_each_cell_zxy([&](const Vector3i bpos) {
+			if (states[i] == BLOCK_READ) {
+				const Vector3i origin = bpos * block_size;
+				const Box3i block_box = Box3i(origin, Vector3iUtil::create(block_size)).clipped(clipped_box);
+				read_block_voxels(*buffers[i], origin, channel, block_box, box, dst);
+			}
+			++i;
+		});
+	}
+
+	if (!all_read) {
+		// No lock is held from here: generators can take long, and they can run scripts that access this data.
+		const bool has_generator = get_generator().is_valid();
+		const bool has_lods = get_lod_count() > 1;
+
+		VoxelSingleValue defval_sv;
+		defval_sv.i = defval;
+
+		unsigned int i = 0;
+		blocks_box.for_each_cell_zxy([&](const Vector3i bpos) {
+			const BlockState state = states[i];
+			++i;
+			if (state == BLOCK_READ) {
+				return;
+			}
+			const Box3i block_box =
+					Box3i(bpos * block_size, Vector3iUtil::create(block_size)).clipped(clipped_box);
+			// A block that isn't loaded can still be loaded in a higher LOD.
+			// Otherwise we know what is there only if the block is loaded, or if everything is.
+			const bool can_have_value = (streaming && state == BLOCK_MISSING) ? has_lods : has_generator;
+			if (!can_have_value) {
+				fill_box(block_box, box, dst, defval);
+				return;
+			}
+			for_each_column_zx(block_box, box, [&](Vector3i pos, const size_t dst_index) {
+				for (int j = 0; j < block_box.size.y; ++j) {
+					dst[dst_index + j] = get_lowest_32_bits(get_voxel(pos, channel, defval_sv), channel);
+					++pos.y;
+				}
+			});
+		});
+	}
+
+	return streaming ? all_loaded : true;
 }
 
 std::shared_ptr<VoxelBuffer> VoxelData::try_get_writable_voxel_buffer_assuming_spatial_lock(
