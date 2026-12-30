@@ -269,15 +269,16 @@ inline uint32_t get_lowest_32_bits(const VoxelSingleValue v, const unsigned int 
 	return static_cast<uint32_t>(v.i);
 }
 
-// Calls `action(pos, dst_index)` at the bottom of every column of `box`, where `dst_index` is the index of that voxel in
-// a ZXY array covering `dst_box`.
+// Calls `action(pos, dst_index)` at the bottom of every column of `box`, where `dst_index` is the index of that voxel
+// in a ZXY array covering `dst_box`.
 template <typename F>
 inline void for_each_column_zx(const Box3i box, const Box3i dst_box, F action) {
 	const Vector3i end = box.position + box.size;
 	const Vector3i rpos = box.position - dst_box.position;
 	Vector3i pos = box.position;
 	for (pos.z = box.position.z; pos.z < end.z; ++pos.z) {
-		size_t dst_index = Vector3iUtil::get_zxy_index(Vector3i(rpos.x, rpos.y, pos.z - dst_box.position.z), dst_box.size);
+		size_t dst_index =
+				Vector3iUtil::get_zxy_index(Vector3i(rpos.x, rpos.y, pos.z - dst_box.position.z), dst_box.size);
 		for (pos.x = box.position.x; pos.x < end.x; ++pos.x) {
 			action(pos, dst_index);
 			dst_index += dst_box.size.y;
@@ -447,8 +448,7 @@ bool VoxelData::get_voxels_in_box(
 			if (state == BLOCK_READ) {
 				return;
 			}
-			const Box3i block_box =
-					Box3i(bpos * block_size, Vector3iUtil::create(block_size)).clipped(clipped_box);
+			const Box3i block_box = Box3i(bpos * block_size, Vector3iUtil::create(block_size)).clipped(clipped_box);
 			// A block that isn't loaded can still be loaded in a higher LOD.
 			// Otherwise we know what is there only if the block is loaded, or if everything is.
 			const bool can_have_value = (streaming && state == BLOCK_MISSING) ? has_lods : has_generator;

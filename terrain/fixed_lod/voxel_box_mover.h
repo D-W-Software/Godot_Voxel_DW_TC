@@ -3,6 +3,7 @@
 
 #include "../../util/godot/classes/ref_counted.h"
 #include "../../util/godot/macros.h"
+#include <cstddef>
 
 ZN_GODOT_FORWARD_DECLARE(class Node);
 
@@ -43,6 +44,11 @@ public:
 	float get_max_step_height() const;
 
 	bool has_stepped_up() const;
+
+#ifdef VOXEL_TESTS
+	// Gets how many elements fit in the buffers the current thread reuses for each call
+	static size_t testing_get_buffers_capacity();
+#endif
 
 private:
 #if defined(ZN_GODOT)

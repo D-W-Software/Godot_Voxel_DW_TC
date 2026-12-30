@@ -454,6 +454,23 @@ With groups, 12 runs, next to the same cubes without a group:
 | clusters (worst case) | off, on | 574.2 (567.4-595.8) | 2266.1 (2252.7-2330.9) | x3.9 | the same |
 | clusters (worst case) | on, on | 705.8 (698.8-712.3) | 2406.4 (2374.8-2439.9) | x3.4 | the same |
 
+### Box mover benchmark
+
+`test_box_mover_bench` (`tests/voxel/test_box_mover.cpp`) counts how many moves of `VoxelBoxMover` are done per
+millisecond, with the code in use and with a copy of the code from before voxels were read under one lock
+(`tests/voxel/old_box_mover.*`). The terrain is loaded and nothing else uses it. It prints the median of 15 runs of 20 ms
+for a box of 0.6 x 1.8 x 0.6 and one of 3 x 3 x 3, walking and in the air, and checks no times. Run it with a release
+build, as described in "Blocky meshing benchmark", with `--include=test_box_mover_bench`.
+
+`project/tests/box_mover_bench.gd` moves 200 boxes over new ground while a viewer flies at 40 m/s in a straight line, with
+light on. Boxes too far behind are placed ahead of the viewer again, on loaded ground. It prints the longest frame and what
+took time in it, and the longest and average time of all moves in a frame. It only uses `get_motion`, so it also runs with
+older builds. It takes about 25 s:
+
+```sh
+timeout 120 "<godot.exe>" --headless --path project -s res://tests/box_mover_bench.gd   # --view, --fly-seconds, --boxes, --no-light
+```
+
 ### Light texture benchmark
 
 `project/tests/light_texture_bench.gd` compares ways to upload voxel light around the camera to a texture, with
@@ -585,3 +602,4 @@ One line per patch: what, why, and whether it should go upstream.
 - `meshers/blocky/voxel_blocky_model_cube.*`, `storage/voxel_format_gd.cpp`, `storage/voxel_buffer_gd.cpp`: `VoxelBlockyModelCube.set_tile`/`get_tile` and `VoxelFormat.set_channel_depth` print an error on invalid enum values instead of crashing, and `VoxelBuffer.create_3d_texture_from_sdf_zxy` returns null (`update_3d_texture_from_sdf_zxy` leaves the texture alone) when the format or channel depth is not supported. Bug fix: send upstream.
 - `edition/raycast.cpp`, `tests/voxel/test_raycast.*`: blocky raycasts return the nearest collision box of a model instead of the first one in its list, and raycasts on scaled terrains return the distance in world units and a normal of length 1, perpendicular to the surface. With `VoxelMesherCubes`, the normal points away from the surface instead of into the voxel. Bug fix: send upstream.
 - `terrain/voxel_a_star_grid_3d.*`, `doc/classes/VoxelAStarGrid3D.xml`, `tests/voxel/test_voxel_a_star_grid_3d.*`: `VoxelAStarGrid3D` reads each chunk of voxels at most once per search. Chunks with only one kind of voxel, such as air, were read again at each query. Paths are the same. The class reference says what counts where nothing is loaded. Bug fix: send upstream.
+- `storage/voxel_data.*` (`get_voxels_in_box`), `terrain/fixed_lod/voxel_box_mover.*`, `doc/classes/VoxelBoxMover.xml`, `tests/voxel/test_box_mover.*`, `tests/voxel/old_box_mover.*`, `project/tests/box_mover_bench.gd`: `VoxelBoxMover` reads the voxels of a move with `VoxelData::get_voxels_in_box`, at once and under one lock for up to 4 x 4 x 4 blocks, instead of taking two or three locks for each voxel. It clips the search to the bounds, reads the library under its lock, and reuses its buffers instead of allocating. Results are the same. Generators are never called under a lock. The class reference says that cubes meshers work too, and that voxels that are not loaded count as air. Upstream: maybe.

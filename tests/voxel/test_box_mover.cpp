@@ -1,15 +1,27 @@
 #include "test_box_mover.h"
 #include "../../generators/voxel_generator.h"
+#include "../../meshers/blocky/voxel_blocky_library.h"
+#include "../../meshers/blocky/voxel_blocky_model_empty.h"
+#include "../../meshers/blocky/voxel_mesher_blocky.h"
+#include "../../meshers/cubes/voxel_mesher_cubes.h"
 #include "../../storage/voxel_buffer.h"
 #include "../../storage/voxel_data.h"
+#include "../../terrain/fixed_lod/voxel_box_mover.h"
 #include "../../util/containers/std_vector.h"
+#include "../../util/godot/core/print_string.h"
 #include "../../util/godot/core/random_pcg.h"
 #include "../../util/math/conv.h"
 #include "../../util/memory/memory.h"
+#include "../../util/profiling_clock.h"
+#include "../../util/string/format.h"
 #include "../../util/testing/test_macros.h"
 #include "../../util/thread/thread.h"
+#include "old_box_mover.h"
+#include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <initializer_list>
+#include <limits>
 
 namespace zylann::voxel::tests {
 
@@ -130,9 +142,7 @@ void add_random_blocks(VoxelData &data, RandomPCG &rng) {
 					voxels->set_voxel(rng.rand(max_type), pos.x, pos.y, pos.z, VoxelBuffer::CHANNEL_TYPE);
 					voxels->set_voxel(rng.rand(), pos.x, pos.y, pos.z, VoxelBuffer::CHANNEL_COLOR);
 					const uint64_t high_bits = rng.rand();
-					voxels->set_voxel(
-							(high_bits << 32) | rng.rand(), pos.x, pos.y, pos.z, VoxelBuffer::CHANNEL_DATA5
-					);
+					voxels->set_voxel((high_bits << 32) | rng.rand(), pos.x, pos.y, pos.z, VoxelBuffer::CHANNEL_DATA5);
 					voxels->set_voxel_f(rng.randf(), pos, VoxelBuffer::CHANNEL_SDF);
 				});
 			}
@@ -147,10 +157,9 @@ void test_voxel_data_get_voxels_in_box() {
 	// Not aligned to blocks, and partly negative
 	const Box3i bounds = Box3i::from_min_max(Vector3i(-40, -35, -50), Vector3i(50, 35, 45));
 
-	const unsigned int channels[] = { VoxelBuffer::CHANNEL_TYPE,
-									  VoxelBuffer::CHANNEL_SDF,
-									  VoxelBuffer::CHANNEL_COLOR,
-									  VoxelBuffer::CHANNEL_DATA5 };
+	const unsigned int channels[] = {
+		VoxelBuffer::CHANNEL_TYPE, VoxelBuffer::CHANNEL_SDF, VoxelBuffer::CHANNEL_COLOR, VoxelBuffer::CHANNEL_DATA5
+	};
 
 	enum LoadMode { LOAD_STREAMING, LOAD_FULL, LOAD_FULL_NOT_COMPLETED };
 
@@ -172,7 +181,8 @@ void test_voxel_data_get_voxels_in_box() {
 
 				for (unsigned int i = 0; i < 150; ++i) {
 					// Some boxes touch as many blocks as possible
-					const int max_size = i % 25 == 0 ? BLOCK_SIZE * (VoxelData::MAX_READ_BOX_SIZE_IN_BLOCKS - 1) + 1 : 8;
+					const int max_size =
+							i % 25 == 0 ? BLOCK_SIZE * (VoxelData::MAX_READ_BOX_SIZE_IN_BLOCKS - 1) + 1 : 8;
 					const Box3i box(rand_vector3i(rng, -70, 60), rand_vector3i(rng, 1, max_size));
 					check_voxels_in_box(data, box, channels[rng.rand(4)], rng.rand(3));
 				}
@@ -299,8 +309,7 @@ void test_voxel_data_get_voxels_in_box_unloading() {
 	bool last_read = false;
 	while (!last_read) {
 		last_read = context.done;
-		const bool loaded =
-				context.data.get_voxels_in_box(voxels_box, VoxelBuffer::CHANNEL_TYPE, 5, to_span(values));
+		const bool loaded = context.data.get_voxels_in_box(voxels_box, VoxelBuffer::CHANNEL_TYPE, 5, to_span(values));
 		bool any_missing = false;
 		bool expected_values = true;
 		for (const uint32_t value : values) {
@@ -368,6 +377,493 @@ void test_voxel_data_get_voxels_in_box_generator_edits() {
 			ZN_TEST_ASSERT(matching);
 
 			check_voxels_in_box(data, box, VoxelBuffer::CHANNEL_TYPE, 0);
+		}
+	}
+}
+
+namespace {
+
+enum ModelID { //
+	MODEL_AIR = 0,
+	MODEL_CUBE,
+	MODEL_BOTTOM_HALF,
+	MODEL_TOP_HALF,
+	MODEL_STAIRS,
+	MODEL_WITHOUT_BOXES,
+	MODEL_OTHER_MASK,
+	MODEL_COUNT
+};
+
+constexpr uint32_t OTHER_MASK = 2;
+
+Ref<VoxelMesherBlocky> make_blocky_mesher(const bool solid_outside) {
+	Ref<VoxelBlockyLibrary> library;
+	library.instantiate();
+
+	const auto add_model = [&library](std::initializer_list<AABB> boxes, const uint32_t mask) {
+		StdVector<AABB> aabbs;
+		for (const AABB &aabb : boxes) {
+			aabbs.push_back(aabb);
+		}
+		// Only boxes matter here
+		Ref<VoxelBlockyModelEmpty> model;
+		model.instantiate();
+		model->set_collision_aabbs(to_span(aabbs));
+		model->set_collision_mask(mask);
+		library->add_model(model);
+	};
+
+	const AABB cube(Vector3(0, 0, 0), Vector3(1, 1, 1));
+	const AABB bottom_half(Vector3(0, 0, 0), Vector3(1, 0.5, 1));
+	const AABB top_half(Vector3(0, 0.5, 0), Vector3(1, 0.5, 1));
+
+	if (solid_outside) {
+		add_model({ cube }, 1);
+	} else {
+		add_model({}, 1);
+	}
+	add_model({ cube }, 1);
+	add_model({ bottom_half }, 1);
+	add_model({ top_half }, 1);
+	add_model({ bottom_half, AABB(Vector3(0.5, 0.5, 0), Vector3(0.5, 0.5, 1)) }, 1 | OTHER_MASK);
+	add_model({}, 1 | OTHER_MASK);
+	add_model({ cube }, OTHER_MASK);
+	library->bake();
+
+	Ref<VoxelMesherBlocky> mesher;
+	mesher.instantiate();
+	mesher->set_library(library);
+	return mesher;
+}
+
+// Scattered voxels above ground, with a few missing blocks
+void add_random_world(VoxelData &data, RandomPCG &rng) {
+	const unsigned int lod_count = data.get_lod_count();
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		data.get_bounds().downscaled(BLOCK_SIZE << lod_index).for_each_cell([&](const Vector3i bpos) {
+			const unsigned int kind = rng.rand(12);
+			if (kind == 0) {
+				return;
+			}
+			if (kind == 1) {
+				ZN_TEST_ASSERT(data.try_set_block(bpos, VoxelDataBlock(lod_index)));
+				return;
+			}
+			std::shared_ptr<VoxelBuffer> voxels = make_block_voxels();
+			if (kind > 2) {
+				const Vector3i origin = bpos * BLOCK_SIZE;
+				Box3i(Vector3i(), voxels->get_size()).for_each_cell([&](const Vector3i rpos) {
+					const int y = (origin.y + rpos.y) * (1 << lod_index);
+					if (y < 0 || rng.rand(8) == 0) {
+						// The last value has no model
+						const uint32_t v = y < -2 ? MODEL_CUBE : 1 + rng.rand(MODEL_COUNT);
+						voxels->set_voxel(v, rpos, VoxelBuffer::CHANNEL_TYPE);
+						voxels->set_voxel(v, rpos, VoxelBuffer::CHANNEL_COLOR);
+					}
+				});
+			}
+			ZN_TEST_ASSERT(data.try_set_block(bpos, VoxelDataBlock(voxels, lod_index)));
+		});
+	}
+}
+
+bool is_same(const Vector3 a, const Vector3 b) {
+	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+		if (a[axis] != b[axis] && !(Math::is_nan(a[axis]) && Math::is_nan(b[axis]))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+struct MoverSettings {
+	uint32_t collision_mask = 0xffffffff;
+	bool step_climbing = false;
+};
+
+// Moves a box with the current code and the old code, which must give exactly the same results.
+// Returns true if something was in the way.
+bool compare_motion(
+		const VoxelData &data,
+		const VoxelMesher &mesher,
+		const Transform3D &to_world,
+		const Vector3 pos,
+		const Vector3 motion,
+		const AABB aabb,
+		const MoverSettings settings
+) {
+	OldBoxMover old_mover;
+	old_mover.collision_mask = settings.collision_mask;
+	old_mover.step_climbing_enabled = settings.step_climbing;
+
+	Ref<VoxelBoxMover> mover;
+	mover.instantiate();
+	mover->set_collision_mask(settings.collision_mask);
+	mover->set_step_climbing_enabled(settings.step_climbing);
+	mover->set_max_step_height(old_mover.max_step_height);
+
+	const Vector3 expected = old_mover.get_motion(pos, motion, aabb, data, to_world, mesher);
+	const Vector3 result = mover->get_motion(pos, motion, aabb, data, to_world, mesher);
+	ZN_TEST_ASSERT(is_same(result, expected));
+	ZN_TEST_ASSERT(mover->has_stepped_up() == old_mover.has_stepped_up);
+
+	// Buffers are large enough after the first call
+	const size_t capacity = VoxelBoxMover::testing_get_buffers_capacity();
+	const Vector3 result2 = mover->get_motion(pos, motion, aabb, data, to_world, mesher);
+	ZN_TEST_ASSERT(is_same(result2, expected));
+	ZN_TEST_ASSERT(VoxelBoxMover::testing_get_buffers_capacity() == capacity);
+
+	const AABB world_box(aabb.position + pos, aabb.size);
+	ZN_TEST_ASSERT(
+			mover->intersects(world_box, data, to_world, mesher) ==
+			old_mover.intersects(world_box, data, to_world, mesher)
+	);
+
+	return !result.is_equal_approx(motion);
+}
+
+AABB make_centered_aabb(const Vector3 size) {
+	return AABB(-size * 0.5, size);
+}
+
+} // namespace
+
+void test_box_mover_same_results() {
+	// Not aligned to blocks
+	const Box3i bounds = Box3i::from_min_max(Vector3i(-40, -20, -38), Vector3i(41, 25, 40));
+
+	Ref<VoxelMesherCubes> mesher_cubes;
+	mesher_cubes.instantiate();
+	const Ref<VoxelMesher> meshers[] = { make_blocky_mesher(false), make_blocky_mesher(true), mesher_cubes };
+
+	const Transform3D transforms[] = {
+		Transform3D(),
+		Transform3D(Basis(), Vector3(10.25, -20, 30.7)),
+		Transform3D(Basis::from_scale(Vector3(0.5, 0.5, 0.5)), Vector3(10, -20, 30)),
+		Transform3D(Basis::from_scale(Vector3(2, 1, 3)), Vector3()),
+		Transform3D(Basis(Vector3(0, 1, 0), Math_PI * 0.5), Vector3(-3, 4, 5)),
+		Transform3D(Basis(Vector3(1, 0, 0), Math_PI * 0.5), Vector3(-3, 4, 5)),
+	};
+
+	const AABB aabbs[] = {
+		make_centered_aabb(Vector3(0.6, 1.8, 0.6)),
+		make_centered_aabb(Vector3(3, 3, 3)),
+		make_centered_aabb(Vector3(0.25, 0.25, 0.25)),
+	};
+
+	const uint32_t masks[] = { 0xffffffff, 1, OTHER_MASK, 0 };
+
+	RandomPCG rng;
+	rng.seed(131183);
+
+	unsigned int blocked_count = 0;
+	unsigned int free_count = 0;
+
+	for (const bool streaming : { true, false }) {
+		for (const unsigned int lod_count : { 1, 3 }) {
+			VoxelData data;
+			data.set_lod_count(lod_count);
+			data.set_bounds(bounds);
+			data.set_streaming_enabled(streaming);
+			data.set_full_load_completed(!streaming);
+			if (lod_count > 1) {
+				data.set_generator(Ref<PositionGenerator>(memnew(PositionGenerator)));
+			}
+			add_random_world(data, rng);
+
+			for (const Ref<VoxelMesher> &mesher : meshers) {
+				for (const Transform3D &to_world : transforms) {
+					for (unsigned int i = 0; i < 120; ++i) {
+						Vector3 pos = to_vec3(rand_vector3i(rng, -50 * 16, 50 * 16)) / 16.0;
+						// Mostly around the ground
+						if (i % 4 != 0) {
+							pos.y = rand_range(rng, -16, 80) / 16.0;
+						}
+						// Some boxes are aligned to voxels, and most are not
+						if (i % 3 != 0) {
+							pos += Vector3(rng.randf(), rng.randf(), rng.randf());
+						}
+
+						const float speed = i % 10 == 0 ? 8.f : 0.4f;
+						Vector3 motion =
+								Vector3(rng.randf() - 0.5f, rng.randf() - 0.5f, rng.randf() - 0.5f) * 2.f * speed;
+						if (i % 5 == 0) {
+							motion[rng.rand(3)] = 0;
+						}
+
+						MoverSettings settings;
+						settings.collision_mask = masks[i % 2 == 0 ? 0 : rng.rand(4)];
+						settings.step_climbing = rng.rand(2) == 0;
+
+						if (compare_motion(
+									data,
+									**mesher,
+									to_world,
+									to_world.xform(pos),
+									to_world.basis.xform(motion),
+									aabbs[rng.rand(3)],
+									settings
+							)) {
+							++blocked_count;
+						} else {
+							++free_count;
+						}
+					}
+				}
+
+				// Long moves, from one side of the bounds to the other
+				MoverSettings settings;
+				settings.step_climbing = true;
+				compare_motion(
+						data, **mesher, Transform3D(), Vector3(-100, 5, 1), Vector3(200, 0, 0), aabbs[0], settings
+				);
+				compare_motion(
+						data, **mesher, Transform3D(), Vector3(2, 150, 1), Vector3(0, -200, 0), aabbs[0], settings
+				);
+				compare_motion(
+						data, **mesher, Transform3D(), Vector3(-100, 5, 100), Vector3(200, -4, -200), aabbs[0], settings
+				);
+			}
+		}
+	}
+
+	// Make sure the test covers both
+	ZN_TEST_ASSERT(blocked_count > 500);
+	ZN_TEST_ASSERT(free_count > 500);
+}
+
+void test_box_mover_huge_areas() {
+	const real_t inf = std::numeric_limits<real_t>::infinity();
+	const real_t nan = std::numeric_limits<real_t>::quiet_NaN();
+
+	const Ref<VoxelMesherBlocky> mesher = make_blocky_mesher(false);
+	const Ref<VoxelMesherBlocky> mesher_solid_outside = make_blocky_mesher(true);
+	const AABB aabb = make_centered_aabb(Vector3(0.6, 1.8, 0.6));
+
+	RandomPCG rng;
+	rng.seed(131183);
+
+	{
+		VoxelData data;
+		data.set_bounds(Box3i::from_min_max(Vector3i(-32, -32, -32), Vector3i(32, 32, 32)));
+		add_random_world(data, rng);
+
+		// Can't be searched
+		for (const real_t v : { inf, -inf, nan, real_t(1e12), real_t(-1e12) }) {
+			for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+				Vector3 vec(0.1, 0.2, 0.3);
+				vec[axis] = v;
+				compare_motion(data, **mesher, Transform3D(), Vector3(), vec, aabb, MoverSettings());
+				compare_motion(data, **mesher, Transform3D(), vec, Vector3(0, -1, 0), aabb, MoverSettings());
+				compare_motion(
+						data,
+						**mesher,
+						Transform3D(),
+						Vector3(),
+						Vector3(0, -1, 0),
+						AABB(vec, aabb.size),
+						MoverSettings()
+				);
+			}
+		}
+	}
+
+	// Long moves in large bounds are read in several parts, sometimes with less than a layer or a row at once
+	{
+		VoxelData data;
+		data.set_bounds(Box3i::from_min_max(Vector3i(-400000, -32, -32), Vector3i(400000, 1000, 32)));
+		Box3i(-2, -2, -2, 4, 4, 4).for_each_cell([&](const Vector3i bpos) {
+			std::shared_ptr<VoxelBuffer> voxels = make_block_voxels();
+			Box3i(Vector3i(), voxels->get_size()).for_each_cell([&](const Vector3i rpos) {
+				if (rng.rand(200) == 0) {
+					voxels->set_voxel(MODEL_CUBE, rpos, VoxelBuffer::CHANNEL_TYPE);
+				}
+			});
+			ZN_TEST_ASSERT(data.try_set_block(bpos, VoxelDataBlock(voxels, 0)));
+		});
+
+		const AABB small_aabb = make_centered_aabb(Vector3(0.6, 0.6, 0.6));
+		for (const Ref<VoxelMesherBlocky> &m : { mesher, mesher_solid_outside }) {
+			// Several layers
+			compare_motion(
+					data, **m, Transform3D(), Vector3(-50, -20, -20), Vector3(100, 70, 60), small_aabb, MoverSettings()
+			);
+			// Several rows of a layer
+			compare_motion(
+					data, **m, Transform3D(), Vector3(-300, 0.5, 0.5), Vector3(600, 500, 0), small_aabb, MoverSettings()
+			);
+			// Part of a row
+			compare_motion(
+					data,
+					**m,
+					Transform3D(),
+					Vector3(-140000, 0.5, 0.5),
+					Vector3(300000, 0, 0),
+					small_aabb,
+					MoverSettings()
+			);
+		}
+	}
+
+	// Nothing is searched outside of the bounds, so this does not take long
+	{
+		VoxelData data;
+		data.set_bounds(Box3i::from_min_max(Vector3i(-16, -16, -16), Vector3i(16, 16, 16)));
+		data.get_bounds().downscaled(BLOCK_SIZE).for_each_cell([&data](const Vector3i bpos) {
+			std::shared_ptr<VoxelBuffer> voxels = make_block_voxels();
+			voxels->fill(bpos.y < 0 ? MODEL_CUBE : MODEL_AIR, VoxelBuffer::CHANNEL_TYPE);
+			ZN_TEST_ASSERT(data.try_set_block(bpos, VoxelDataBlock(voxels, 0)));
+		});
+		Ref<VoxelBoxMover> mover;
+		mover.instantiate();
+		const Vector3 motion =
+				mover->get_motion(Vector3(0.5, 5, 0.5), Vector3(0, -1.0e9, 0), aabb, data, Transform3D(), **mesher);
+		ZN_TEST_ASSERT(Math::abs(motion.y - (-5.0 + 0.9 + 0.001)) < 0.0001);
+		const AABB huge_box(Vector3(-1.0e9, 0.5, -1.0e9), Vector3(2.0e9, 1.0, 2.0e9));
+		ZN_TEST_ASSERT(mover->intersects(huge_box, data, Transform3D(), **mesher) == false);
+	}
+}
+
+void test_box_mover_nested_in_generator() {
+	// A generator that runs while a box is moved can move a box too, even though both use buffers of the same thread
+	struct Context {
+		VoxelData data;
+		Ref<VoxelMesherBlocky> mesher;
+		AABB aabb;
+
+		static void move_box(void *userdata) {
+			Context &context = *static_cast<Context *>(userdata);
+			Ref<VoxelBoxMover> mover;
+			mover.instantiate();
+			const Vector3 motion = mover->get_motion(
+					Vector3(8, 8, 8), Vector3(30, 20, -10), context.aabb, context.data, Transform3D(), **context.mesher
+			);
+			ZN_TEST_ASSERT(motion.is_finite());
+		}
+	};
+
+	Context context;
+	context.mesher = make_blocky_mesher(false);
+	context.aabb = make_centered_aabb(Vector3(0.6, 1.8, 0.6));
+	context.data.set_bounds(Box3i(-32, -32, -32, 64, 64, 64));
+	context.data.set_streaming_enabled(false);
+	context.data.set_full_load_completed(true);
+
+	Ref<PositionGenerator> generator(memnew(PositionGenerator));
+	generator->userdata = &context;
+	context.data.set_generator(generator);
+
+	const Vector3 pos(0.5, 3.5, 0.5);
+	const Vector3 motion(3, -10, 2);
+
+	OldBoxMover old_mover;
+	const Vector3 expected =
+			old_mover.get_motion(pos, motion, context.aabb, context.data, Transform3D(), **context.mesher);
+
+	generator->on_first_use = Context::move_box;
+	Ref<VoxelBoxMover> mover;
+	mover.instantiate();
+	const Vector3 result = mover->get_motion(pos, motion, context.aabb, context.data, Transform3D(), **context.mesher);
+	ZN_TEST_ASSERT(generator->on_first_use == nullptr);
+	ZN_TEST_ASSERT(is_same(result, expected));
+}
+
+namespace {
+
+// Counts how many moves are done per millisecond. Returns the median of several runs.
+template <typename F>
+double measure_moves_per_ms(const StdVector<Vector3> &positions, F move) {
+	static constexpr unsigned int SAMPLES = 15;
+	static constexpr uint64_t SAMPLE_TIME_US = 20'000;
+
+	StdVector<double> samples;
+	unsigned int position_index = 0;
+	for (unsigned int i = 0; i < SAMPLES; ++i) {
+		unsigned int count = 0;
+		uint64_t elapsed = 0;
+		ProfilingClock clock;
+		while (elapsed < SAMPLE_TIME_US) {
+			for (unsigned int j = 0; j < 64; ++j) {
+				move(positions[position_index]);
+				position_index = (position_index + 1) % positions.size();
+			}
+			count += 64;
+			elapsed = clock.get_elapsed_microseconds();
+		}
+		samples.push_back(1000.0 * count / elapsed);
+	}
+	std::sort(samples.begin(), samples.end());
+	return samples[samples.size() / 2];
+}
+
+} // namespace
+
+void test_box_mover_bench() {
+	// Hilly ground made of cubes and half blocks. Nothing else uses the terrain.
+	VoxelData data;
+	data.set_bounds(Box3i(-64, -32, -64, 128, 64, 128));
+	const auto get_ground_height = [](const int x, const int z) {
+		return static_cast<int>(Math::floor(4.0 * Math::sin(x * 0.11) + 4.0 * Math::sin(z * 0.07)));
+	};
+	data.get_bounds().downscaled(BLOCK_SIZE).for_each_cell([&](const Vector3i bpos) {
+		std::shared_ptr<VoxelBuffer> voxels = make_block_voxels();
+		const Vector3i origin = bpos * BLOCK_SIZE;
+		Box3i(Vector3i(), voxels->get_size()).for_each_cell([&](const Vector3i rpos) {
+			const Vector3i pos = origin + rpos;
+			const int height = get_ground_height(pos.x, pos.z);
+			if (pos.y < height) {
+				voxels->set_voxel(MODEL_CUBE, rpos, VoxelBuffer::CHANNEL_TYPE);
+			} else if (pos.y == height && (pos.x + pos.z) % 7 == 0) {
+				voxels->set_voxel(MODEL_BOTTOM_HALF, rpos, VoxelBuffer::CHANNEL_TYPE);
+			}
+		});
+		voxels->compress_uniform_channels();
+		ZN_TEST_ASSERT(data.try_set_block(bpos, VoxelDataBlock(voxels, 0)));
+	});
+
+	const Ref<VoxelMesherBlocky> mesher = make_blocky_mesher(false);
+
+	Ref<VoxelBoxMover> mover;
+	mover.instantiate();
+	mover->set_step_climbing_enabled(true);
+	OldBoxMover old_mover;
+	old_mover.step_climbing_enabled = true;
+
+	const Vector3 motion(0.08, -0.1, 0.05);
+
+	for (const Vector3 size : { Vector3(0.6, 1.8, 0.6), Vector3(3, 3, 3) }) {
+		const AABB aabb = make_centered_aabb(size);
+
+		for (const bool walking : { true, false }) {
+			RandomPCG rng;
+			rng.seed(131183);
+			StdVector<Vector3> positions;
+			for (unsigned int i = 0; i < 1024; ++i) {
+				Vector3 pos(100.f * (rng.randf() - 0.5f), 25, 100.f * (rng.randf() - 0.5f));
+				if (walking) {
+					// Put it on the ground
+					pos += old_mover.get_motion(pos, Vector3(0, -50, 0), aabb, data, Transform3D(), **mesher);
+				}
+				positions.push_back(pos);
+			}
+
+			Vector3 sum;
+			const double old_speed = measure_moves_per_ms(positions, [&](const Vector3 pos) {
+				sum += old_mover.get_motion(pos, motion, aabb, data, Transform3D(), **mesher);
+			});
+			const double new_speed = measure_moves_per_ms(positions, [&](const Vector3 pos) {
+				sum += mover->get_motion(pos, motion, aabb, data, Transform3D(), **mesher);
+			});
+			// Uses the results, so the calls can't be optimized out
+			ZN_TEST_ASSERT(sum.is_finite());
+
+			print_line(
+					format("Box {}, {}: old {} moves/ms, new {} moves/ms",
+						   size.y == 3 ? "3 x 3 x 3" : "0.6 x 1.8 x 0.6",
+						   walking ? "walking" : "in the air",
+						   static_cast<int>(old_speed),
+						   static_cast<int>(new_speed))
+			);
 		}
 	}
 }

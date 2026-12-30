@@ -3,7 +3,9 @@
 	<brief_description>
 	</brief_description>
 	<description>
-		Utility class allowing to reproduce simple move-and-slide logic using only voxel AABBs, similar to Minecraft physics. This class may only be used with blocky voxels.
+		Utility class allowing to reproduce simple move-and-slide logic using only voxel AABBs, similar to Minecraft physics. This class may only be used with terrains having a [VoxelMesherBlocky] or a [VoxelMesherCubes]. With [VoxelMesherBlocky], boxes are those of [member VoxelBlockyModel.collision_aabbs]. With [VoxelMesherCubes], every voxel with a color other than 0 is a cube.
+		Voxels that are not loaded, or outside of the bounds of the terrain, have the value 0. This is usually air, so boxes go through them. If the voxels are loaded in a lower level of detail, that is used instead. To prevent characters from falling through ground that is still loading, check if the area is loaded first, for example with [method VoxelTool.is_area_editable].
+		Only voxels touched by the moving box are searched. If the collision boxes of a model reach out of their voxel, the part outside of it can be missed.
 		Store an instance of it within a member variable of your script, and use it within [method Node._process] or [method Node._physics_process] (it works wherever you like).
 		[codeblock]
 		var motion = Vector3(0, 0, -10 * delta) # Move forward
