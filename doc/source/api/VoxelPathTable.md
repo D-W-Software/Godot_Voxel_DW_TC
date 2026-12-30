@@ -48,7 +48,7 @@ With [VoxelMesherCubes](VoxelMesherCubes.md), every voxel that has a color other
 
 Setters print an error and change nothing if a value is not in its range. [Resource.changed](https://docs.godotengine.org/en/stable/classes/class_resource.html#class-resource-signal-changed) is emitted when something really changed.
 
-[b]Note:[/b] No search uses this resource yet.
+No search uses this resource yet.
 
 ## Properties: 
 

@@ -841,6 +841,17 @@ void test_path_voxels_cache_meshers() {
 	check_auto_kinds(*blocky_voxels);
 	check_cubes(*cache.get(cubes.ptr(), nullptr));
 	check_auto_kinds(*cache.get(blocky.ptr(), nullptr));
+
+	// Also to a library that was never baked, which has no ID of a bake like cubes
+	Ref<VoxelBlockyLibrary> unbaked_library;
+	unbaked_library.instantiate();
+	Ref<VoxelMesherBlocky> unbaked_blocky;
+	unbaked_blocky.instantiate();
+	unbaked_blocky->set_library(unbaked_library);
+	check_cubes(*cache.get(cubes.ptr(), nullptr));
+	const PathVoxelsPtr unbaked_voxels = cache.get(unbaked_blocky.ptr(), nullptr);
+	ZN_TEST_ASSERT(unbaked_voxels->channel == VoxelBuffer::CHANNEL_TYPE);
+	ZN_TEST_ASSERT(is_empty(*unbaked_voxels, 1, PathVoxels::KIND_OPEN));
 }
 
 // Threads ask while the main thread bakes and changes the table

@@ -41,7 +41,7 @@
 		Boxes are cut off at the voxel they belong to, because [VoxelBoxMover] too only looks at the voxels that a box touches. Voxels with taller boxes, such as fences, should be [constant KIND_CLOSED]. Positions of boxes are rounded to 1/4096 of a voxel, and costs to 1/1000.
 		With [VoxelMesherCubes], every voxel that has a color other than 0 is a solid cube with a cost of 1, and the settings are not used. Other meshers are not supported.
 		Setters print an error and change nothing if a value is not in its range. [signal Resource.changed] is emitted when something really changed.
-		[b]Note:[/b] No search uses this resource yet.
+		No search uses this resource yet.
 	</description>
 	<tutorials>
 	</tutorials>
