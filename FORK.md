@@ -469,7 +469,8 @@ With groups, 12 runs, next to the same cubes without a group:
 `test_box_mover_bench` (`tests/voxel/test_box_mover.cpp`) counts how many moves of `VoxelBoxMover` are done per
 millisecond, with the code in use and with a copy of the code from before voxels were read under one lock
 (`tests/voxel/old_box_mover.*`). The terrain is loaded and nothing else uses it. It prints the median of 15 runs of 20 ms
-for a box of 0.6 x 1.8 x 0.6 and one of 3 x 3 x 3, walking and in the air, and checks no times. Run it with a release
+for a box of 0.6 x 1.8 x 0.6 and one of 3 x 3 x 3, walking, walking without anything in the way sideways, and in the air,
+and checks no times. Run it with a release
 build, as described in "Blocky meshing benchmark", with `--include=test_box_mover_bench`.
 
 `project/tests/box_mover_bench.gd` moves 200 boxes over new ground while a viewer flies at 40 m/s in a straight line, with
@@ -504,6 +505,22 @@ Flight benchmark, 6 runs with each build, alternating, in ms. The time of the mo
 
 The longest frame is hardly better, and the runs overlap. It is caused by the terrain's own process (2.2 to 3.0 ms of it),
 not by the moves.
+
+Climbing steps at any speed was measured later in the same way, with 7 runs of each build, alternating, in moves per
+millisecond. "Before" is the new code of the first table:
+
+| Box | Before | After | Change |
+|---|---|---|---|
+| 0.6 x 1.8 x 0.6, walking | 1877 (1835-1885) | 1782 (1755-1786) | -5% |
+| 0.6 x 1.8 x 0.6, walking without steps | 1884 (1868-1903) | 1792 (1765-1807) | -5% |
+| 0.6 x 1.8 x 0.6, in the air | 2142 (2118-2171) | 2101 (2084-2120) | -2% |
+| 3 x 3 x 3, walking | 1257 (1244-1264) | 1289 (1283-1301) | +3% |
+| 3 x 3 x 3, walking without steps | 1269 (1249-1271) | 1303 (1296-1318) | +3% |
+| 3 x 3 x 3, in the air | 1644 (1628-1661) | 1691 (1683-1695) | +3% |
+
+The small box needs about 27 ns more per move on the ground. This is not from climbing, but from keeping the margin and
+from calculating relative to the voxel of the box, also far from the origin. The large box gains more from looking up the
+model of air only once.
 
 ### Light texture benchmark
 

@@ -117,6 +117,18 @@ Vector3 get_margin(const Vector3 pos_world, const Basis &to_local) {
 	// Further away than this (2 million units) there is not much precision left, and margins would become huge
 	static constexpr real_t MAX_MARGIN = 0.25;
 
+	// The distance between two positions is at most `p * epsilon`. Usually that is enough to know that the margin is
+	// the smallest one, without calculating the exact distance, which is slow.
+	const Vector3 max_step = pos_world.abs() * (real_t(1.02) * std::numeric_limits<real_t>::epsilon());
+	bool is_small = true;
+	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+		// Not true with NaN
+		is_small = is_small && to_local.rows[axis].abs().dot(max_step) <= MIN_MARGIN;
+	}
+	if (is_small) {
+		return Vector3(MIN_MARGIN, MIN_MARGIN, MIN_MARGIN);
+	}
+
 	Vector3 step;
 	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
 		const real_t p = Math::abs(pos_world[axis]);
@@ -198,6 +210,15 @@ real_t slide_on_axis(
 		distance = -get_separation(front_gap, motion > 0 ? gaps.before : gaps.after, margin);
 	}
 	return motion > 0 ? distance : -distance;
+}
+
+bool intersects(Span<const AABB> aabbs, const AABB &box) {
+	for (unsigned int i = 0; i < aabbs.size(); ++i) {
+		if (aabbs[i].intersects(box)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 // Axes are moved one after the other, so a box can end closer than the margin to something it passed along another
@@ -285,7 +306,11 @@ SlideResult slide(
 		box.position[axis] += result.motion[axis];
 	}
 
-	result.motion = keep_margin(initial_box, result.motion, obstacles, margin);
+	// Usually nothing is closer than the margin. Slightly less, because of things exactly at the margin, like the
+	// ground.
+	if (intersects(obstacles, grow(box, margin * 0.999))) {
+		result.motion = keep_margin(initial_box, result.motion, obstacles, margin);
+	}
 	return result;
 }
 
@@ -458,15 +483,6 @@ bool try_climb_step(
 	return found;
 }
 
-bool intersects(Span<const AABB> aabbs, const AABB &box) {
-	for (unsigned int i = 0; i < aabbs.size(); ++i) {
-		if (aabbs[i].intersects(box)) {
-			return true;
-		}
-	}
-	return false;
-}
-
 // Gets the end of the range of voxels starting at `pos` that can be read under one lock along an axis
 int get_read_end(const int pos, const int end, const int block_size) {
 	// The end does not always fit in 32 bits
@@ -621,18 +637,21 @@ void collect_boxes_blocky(
 	const RWLock &baked_data_lock = library_ref->get_baked_data_rw_lock();
 
 	// Voxels outside of the bounds have the value 0. That is usually air, but its model can have collision boxes too.
-	bool can_collide_outside;
-	{
+	const BoxBounds3i clipped_box = clip_to_bounds(box, voxels);
+	if (clipped_box.min_pos != box.min_pos || clipped_box.max_pos != box.max_pos) {
 		RWLockRead rlock(baked_data_lock);
-		can_collide_outside = baked_data.has_model(0) &&
+		const bool can_collide_outside = baked_data.has_model(0) &&
 				(baked_data.models[0].box_collision_mask & collision_mask) != 0 &&
 				baked_data.models[0].box_collision_aabbs.size() > 0;
-	}
-	if (!can_collide_outside) {
-		box = clip_to_bounds(box, voxels);
+		if (!can_collide_outside) {
+			box = clipped_box;
+		}
 	}
 
 	StdVector<AABB> &potential_boxes = buffers.potential_boxes;
+
+	// Most voxels are air, so remember that it has no boxes instead of looking at its model each time
+	uint32_t id_without_boxes = std::numeric_limits<uint32_t>::max();
 
 	for_each_voxel(
 			voxels,
@@ -640,13 +659,19 @@ void collect_boxes_blocky(
 			VoxelBuffer::CHANNEL_TYPE,
 			buffers.voxels,
 			&baked_data_lock,
-			[&baked_data, &potential_boxes, origin, collision_mask](const Vector3i pos, const uint32_t type_id) {
+			[&baked_data, &potential_boxes, &id_without_boxes, origin, collision_mask](
+					const Vector3i pos, const uint32_t type_id
+			) {
+				if (type_id == id_without_boxes) {
+					return;
+				}
 				if (!baked_data.has_model(type_id)) {
 					return;
 				}
 				const blocky::BakedModel &model = baked_data.models[type_id];
 
-				if ((model.box_collision_mask & collision_mask) == 0) {
+				if ((model.box_collision_mask & collision_mask) == 0 || model.box_collision_aabbs.size() == 0) {
+					id_without_boxes = type_id;
 					return;
 				}
 
@@ -677,6 +702,17 @@ void collect_boxes_cubes(const VoxelData &voxels, const BoxBounds3i box, const V
 	);
 }
 
+// Faster than `Math::floor`, for values that fit in 32 bits
+inline int floor_to_int32(const double x) {
+	const int i = static_cast<int>(x);
+	return i > x ? i - 1 : i;
+}
+
+inline int ceil_to_int32(const double x) {
+	const int i = static_cast<int>(x);
+	return i < x && i != std::numeric_limits<int>::max() ? i + 1 : i;
+}
+
 // `query_box` and the resulting boxes are relative to `origin`
 void collect_boxes(
 		const VoxelData &voxels,
@@ -697,8 +733,8 @@ void collect_boxes(
 			// Too far away or infinite. Searching every voxel up to the limits of integers would take forever.
 			return;
 		}
-		box.min_pos[axis] = math::to_int32_saturated(Math::floor(minf[axis]));
-		box.max_pos[axis] = math::to_int32_saturated(Math::ceil(maxf[axis]));
+		box.min_pos[axis] = floor_to_int32(minf[axis]);
+		box.max_pos[axis] = ceil_to_int32(maxf[axis]);
 	}
 
 	const VoxelMesherBlocky *mesher_blocky = Object::cast_to<VoxelMesherBlocky>(&mesher);
@@ -729,7 +765,7 @@ Vector3 to_local_relative(
 		// Nothing is found when too far away, infinite or NaN. Voxels are always closer than the maximum, so
 		// differences to the origin fit in integers.
 		if (Math::abs(p) < constants::MAX_VOLUME_EXTENT) {
-			out_origin[axis] = static_cast<int>(Math::floor(p));
+			out_origin[axis] = floor_to_int32(p);
 		} else {
 			out_origin[axis] = 0;
 		}

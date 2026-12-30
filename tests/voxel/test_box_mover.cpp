@@ -1853,18 +1853,28 @@ void test_box_mover_bench() {
 
 	const Vector3 motion(0.08, -0.1, 0.05);
 
+	// The first one includes boxes that walk against something, some of which climb
+	enum State { WALKING, WALKING_WITHOUT_STEPS, IN_THE_AIR, STATE_COUNT };
+	const char *state_names[STATE_COUNT] = { "walking", "walking without steps", "in the air" };
+
 	for (const Vector3 size : { Vector3(0.6, 1.8, 0.6), Vector3(3, 3, 3) }) {
 		const AABB aabb = make_centered_aabb(size);
 
-		for (const bool walking : { true, false }) {
+		for (int state = 0; state < STATE_COUNT; ++state) {
 			RandomPCG rng;
 			rng.seed(131183);
 			StdVector<Vector3> positions;
-			for (unsigned int i = 0; i < 1024; ++i) {
+			while (positions.size() < 1024) {
 				Vector3 pos(100.f * (rng.randf() - 0.5f), 25, 100.f * (rng.randf() - 0.5f));
-				if (walking) {
+				if (state != IN_THE_AIR) {
 					// Put it on the ground
 					pos += old_mover.get_motion(pos, Vector3(0, -50, 0), aabb, data, Transform3D(), **mesher);
+				}
+				if (state == WALKING_WITHOUT_STEPS) {
+					const Vector3 result = old_mover.get_motion(pos, motion, aabb, data, Transform3D(), **mesher);
+					if (old_mover.has_stepped_up || result.x != motion.x || result.z != motion.z) {
+						continue;
+					}
 				}
 				positions.push_back(pos);
 			}
@@ -1882,7 +1892,7 @@ void test_box_mover_bench() {
 			print_line(
 					format("Box {}, {}: old {} moves/ms, new {} moves/ms",
 						   size.y == 3 ? "3 x 3 x 3" : "0.6 x 1.8 x 0.6",
-						   walking ? "walking" : "in the air",
+						   state_names[state],
 						   static_cast<int>(old_speed),
 						   static_cast<int>(new_speed))
 			);
