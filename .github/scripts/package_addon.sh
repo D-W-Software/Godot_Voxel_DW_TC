@@ -198,8 +198,8 @@ cat >> "$licenses" << 'EOF'
 Windows: contains parts of the Microsoft Visual C++ runtime, distributed under the license terms of Visual Studio.
 Linux: contains parts of libstdc++ and libgcc (GPL version 3 with the GCC Runtime Library Exception 3.1, which allows
 this use under any license).
-Android: parts of the compiler runtime and headers of LLVM (Apache License 2.0 with LLVM Exceptions, which asks for no
-notice in compiled programs).
+Android: contains parts of the compiler runtime and headers of LLVM (Apache License 2.0 with LLVM Exceptions, which asks
+for no notice in compiled programs). The C++ library itself, libc++_shared.so, is not in this addon.
 EOF
 
 # --- Version ----------------------------------------------------------------------------------------------------------
