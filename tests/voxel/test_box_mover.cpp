@@ -466,7 +466,7 @@ void add_random_world(VoxelData &data, RandomPCG &rng) {
 					const int y = (origin.y + rpos.y) * (1 << lod_index);
 					if (y < 0 || rng.rand(8) == 0) {
 						// The last value has no model
-						const uint32_t v = y < -2 ? MODEL_CUBE : 1 + rng.rand(MODEL_COUNT);
+						const uint32_t v = y < -2 ? static_cast<uint32_t>(MODEL_CUBE) : 1 + rng.rand(MODEL_COUNT);
 						voxels->set_voxel(v, rpos, VoxelBuffer::CHANNEL_TYPE);
 						voxels->set_voxel(v, rpos, VoxelBuffer::CHANNEL_COLOR);
 					}
@@ -551,8 +551,8 @@ void test_box_mover_same_results() {
 		Transform3D(Basis(), Vector3(10.25, -20, 30.7)),
 		Transform3D(Basis::from_scale(Vector3(0.5, 0.5, 0.5)), Vector3(10, -20, 30)),
 		Transform3D(Basis::from_scale(Vector3(2, 1, 3)), Vector3()),
-		Transform3D(Basis(Vector3(0, 1, 0), Math_PI * 0.5), Vector3(-3, 4, 5)),
-		Transform3D(Basis(Vector3(1, 0, 0), Math_PI * 0.5), Vector3(-3, 4, 5)),
+		Transform3D(Basis(Vector3(0, 1, 0), math::PI<real_t> * 0.5), Vector3(-3, 4, 5)),
+		Transform3D(Basis(Vector3(1, 0, 0), math::PI<real_t> * 0.5), Vector3(-3, 4, 5)),
 	};
 
 	const AABB aabbs[] = {
