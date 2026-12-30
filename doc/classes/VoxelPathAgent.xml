@@ -44,7 +44,7 @@
 			<param index="1" name="allowed" type="bool" />
 			<description>
 				If [code]false[/code], the agent neither touches voxels of that group nor stands on them. All groups from 0 to 31 are allowed by default. Groups are set with [method VoxelPathTable.set_voxel_group].
-				[b]Note:[/b] All voxels that got no other group are in group 0, also air. An agent that may not use group 0 can only be in voxels that have another one, so most of the time it finds no place to stand.
+				All voxels that got no other group are in group 0, also air. An agent that may not use group 0 can only be in voxels that have another one, so most of the time it finds no place to stand.
 			</description>
 		</method>
 		<method name="set_group_cost">

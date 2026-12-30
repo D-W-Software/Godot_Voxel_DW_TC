@@ -110,7 +110,7 @@ Tells if the agent may use voxels of a group. See [set_group_allowed](VoxelPathA
 
 If `false`, the agent neither touches voxels of that group nor stands on them. All groups from 0 to 31 are allowed by default. Groups are set with [VoxelPathTable.set_voxel_group](VoxelPathTable.md#i_set_voxel_group).
 
-[b]Note:[/b] All voxels that got no other group are in group 0, also air. An agent that may not use group 0 can only be in voxels that have another one, so most of the time it finds no place to stand.
+All voxels that got no other group are in group 0, also air. An agent that may not use group 0 can only be in voxels that have another one, so most of the time it finds no place to stand.
 
 ### [void](#)<span id="i_set_group_cost"></span> **set_group_cost**( [int](https://docs.godotengine.org/en/stable/classes/class_int.html) group, [float](https://docs.godotengine.org/en/stable/classes/class_float.html) cost ) 
 
