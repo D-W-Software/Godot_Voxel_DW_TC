@@ -313,6 +313,16 @@ print errors on purpose, leave an empty batch. CI runs it. To run it:
 "<godot.exe>" --headless --path project -s res://tests/box_move_batch.gd   # prints "Box move batch test passed", exit code 0
 ```
 
+### Path table test
+
+`project/tests/path_table.gd` runs the example of `doc/classes/VoxelPathTable.xml` and uses a `VoxelPathTable` from a
+script: `changed` is emitted once for each real change, and not for equal, invalid or default values, and a saved table
+is the same after loading. It prints errors on purpose. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/path_table.gd   # prints "Path table test passed", exit code 0
+```
+
 ### LOD reset after an edit test
 
 `project/tests/lod_reset_after_edit.gd` edits a `VoxelLodTerrain` and, in the same frame, sets a property that drops its
@@ -735,3 +745,5 @@ One line per patch: what, why, and whether it should go upstream.
   - Upstream: maybe.
 - `terrain/fixed_lod/voxel_box_move_result.*`, `terrain/fixed_lod/voxel_box_mover.*`, `register_types.cpp`, `config.py`, `doc/classes/VoxelBoxMoveResult.xml`, `doc/classes/VoxelBoxMover.xml`, `doc/source/blocky_terrain.md`, `tests/voxel/test_box_mover.*`, `project/tests/box_move_result.gd`: `VoxelBoxMover.move_box` returns the same motion as `get_motion` and fills a `VoxelBoxMoveResult`, which scripts create once: whether the box is on ground, on which voxel and where, which sides were blocked, how far it climbed, and whether all voxels searched were loaded. `get_motion` gives the same results as before. The example of the manual uses it. Upstream: maybe.
 - `terrain/fixed_lod/voxel_box_move_batch.*`, `doc/tools/bbcode.py`, `terrain/fixed_lod/voxel_box_mover.*`, `register_types.cpp`, `config.py`, `doc/classes/VoxelBoxMoveBatch.xml`, `doc/classes/VoxelBoxMover.xml`, `doc/source/blocky_terrain.md`, `tests/voxel/test_box_mover.*`, `project/tests/box_move_batch.gd`, `project/tests/box_mover_bench.gd`: `VoxelBoxMover.move_boxes` moves many boxes in one call, in the thread that calls it, with the same results as `move_box`. It fills packed arrays of a `VoxelBoxMoveBatch`, which scripts create once. They are not allocated again as long as the number of boxes stays the same and no script holds them. Terrain, mesher and transforms are looked up once for all boxes, but each box takes its own lock. `doc/tools/bbcode.py` no longer takes brackets in code blocks for tags. Upstream: maybe.
+- `terrain/pathfinding/`, `common.py`, `register_types.cpp`, `config.py`, `misc/fuzzer_config.txt`, `doc/classes/VoxelPathTable.xml`, `tests/voxel/test_path_table.*`, `project/tests/path_table.gd`: `VoxelPathTable` is a resource that tells for each voxel ID what it means for agents that search a path: kind, cost, group and cost nearby. What is not set follows from the collision boxes and fluids of the models. `PathVoxelsCache` turns it and the baked library into a `PathVoxels`, which never changes, is shared between threads, and only has whole numbers. It is built again after the library was baked or the table changed. No search uses it yet. Upstream: maybe.
+- `meshers/blocky/blocky_baked_library.h`, `tests/voxel/test_blocky_baked_library.*`: baking a `VoxelBlockyLibrary` again gives the same models as baking a new one. Before, a model could keep what the one with the same ID had: a removed model still got random ticks and stopped `VoxelBoxMover`, a model that replaced a fluid was still a fluid, one that replaced a cube still had full sides, which hid what is behind it with occlusion culling, and cut sides could have the shape of older neighbors. Lists of vertices and boxes keep their memory. Bug fix: send upstream.

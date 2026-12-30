@@ -56,6 +56,7 @@
                 - [VoxelMesherBlocky](VoxelMesherBlocky.md)
                 - [VoxelMesherCubes](VoxelMesherCubes.md)
                 - [VoxelMesherTransvoxel](VoxelMesherTransvoxel.md)
+            - [VoxelPathTable](VoxelPathTable.md)
             - [VoxelStream](VoxelStream.md)
                 - [VoxelStreamMemory](VoxelStreamMemory.md)
                 - [VoxelStreamRegionFiles](VoxelStreamRegionFiles.md)

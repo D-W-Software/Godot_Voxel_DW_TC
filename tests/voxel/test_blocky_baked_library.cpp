@@ -230,6 +230,9 @@ void test_blocky_library_bake_again() {
 		}
 	}
 	ZN_TEST_ASSERT(all_same);
+	ZN_TEST_ASSERT(
+			library->get_baked_data().connectivity_opaque == new_library->get_baked_data().connectivity_opaque
+	);
 
 	// Lists keep their memory
 	const BakedModel &cube = models[5];

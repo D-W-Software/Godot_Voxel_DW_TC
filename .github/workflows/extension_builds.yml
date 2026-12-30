@@ -369,6 +369,12 @@ jobs:
           # Fork addition: VoxelBoxMover.move_boxes gives the results of move_box (see FORK.md). It causes some errors on purpose.
           bash .github/scripts/run_scene_test.sh box_move_batch 300 "Box move batch test passed"
 
+      - name: Test the table for path searches from a script
+        shell: bash
+        run: |
+          # Fork addition: the example of VoxelPathTable works, and it only emits `changed` if something changed (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh path_table 300 "Path table test passed"
+
       - name: Check the example shaders for blocks
         shell: bash
         run: |

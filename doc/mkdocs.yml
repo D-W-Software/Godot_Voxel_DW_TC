@@ -90,6 +90,7 @@ nav:
     - api/VoxelModifierMesh.md
     - api/VoxelModifierSphere.md
     - api/VoxelNode.md
+    - api/VoxelPathTable.md
     - api/VoxelRaycastResult.md
     - api/VoxelSaveCompletionTracker.md
     - api/VoxelStream.md
