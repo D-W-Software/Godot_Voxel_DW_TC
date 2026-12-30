@@ -471,6 +471,30 @@ older builds. It takes about 25 s:
 timeout 120 "<godot.exe>" --headless --path project -s res://tests/box_mover_bench.gd   # --view, --fly-seconds, --boxes, --no-light
 ```
 
+Results (release builds on Windows, 16 hardware threads, headless), as median (lowest-highest). An unrelated program used
+about one hardware thread during all runs. Unit benchmark, 5 runs, in moves per millisecond:
+
+| Box | Old code | New code | Ratio |
+|---|---|---|---|
+| 0.6 x 1.8 x 0.6, walking | 1101 (1081-1110) | 1863 (1855-1867) | x1.7 |
+| 0.6 x 1.8 x 0.6, in the air | 1573 (1542-1583) | 2140 (2111-2156) | x1.4 |
+| 3 x 3 x 3, walking | 185 (180-186) | 1251 (1249-1258) | x6.8 |
+| 3 x 3 x 3, in the air | 243 (238-245) | 1638 (1635-1651) | x6.7 |
+
+Flight benchmark, 6 runs with each build, alternating, in ms. The time of the moves includes the script that calls them:
+
+| | Before | After |
+|---|---|---|
+| All 200 moves in a frame, average | 0.267 (0.267-0.270) | 0.172 (0.171-0.173) |
+| All 200 moves in a frame, longest | 0.670 (0.569-0.846) | 0.503 (0.417-0.603) |
+| Frame, average | 0.326 (0.325-0.329) | 0.227 (0.226-0.231) |
+| 99.9% of frames are shorter than | 1.46 (1.44-1.50) | 1.22 (1.18-1.23) |
+| Longest frame | 3.13 (2.97-3.60) | 2.88 (2.58-3.10) |
+| Moves in the longest frame | 0.48 (0.46-0.52) | 0.30 (0.29-0.31) |
+
+The longest frame is hardly better, and the runs overlap. It is caused by the terrain's own process (2.2 to 3.0 ms of it),
+not by the moves.
+
 ### Light texture benchmark
 
 `project/tests/light_texture_bench.gd` compares ways to upload voxel light around the camera to a texture, with
