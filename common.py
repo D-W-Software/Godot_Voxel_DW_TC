@@ -206,6 +206,7 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_huge_areas.cpp",
             "tests/voxel/test_mesh_block_visibility.cpp",
             "tests/voxel/test_octree.cpp",
+            "tests/voxel/test_path_steps.cpp",
             "tests/voxel/test_path_table.cpp",
             "tests/voxel/test_raycast.cpp",
             "tests/voxel/test_region_file.cpp",

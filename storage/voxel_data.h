@@ -119,11 +119,14 @@ public:
 	// lock. The part of the box that is within the bounds can touch up to `MAX_READ_BOX_SIZE_IN_BLOCKS` blocks along
 	// each axis. Split larger boxes, so writers don't have to wait for long. Returns true if all of the box is loaded
 	// at LOD0. Without streaming, that is if the full load is completed. Outside of the bounds counts as loaded.
+	// With `generated_block`, blocks that are known to come from the generator are generated as a whole into it, one
+	// after the other, instead of voxel by voxel. That is faster if most of the voxels of a block are needed.
 	bool get_voxels_in_box(
 			const Box3i box,
 			const unsigned int channel,
 			const uint32_t defval,
-			Span<uint32_t> dst
+			Span<uint32_t> dst,
+			VoxelBuffer *generated_block = nullptr
 	) const;
 
 	float get_voxel_f(Vector3i pos, unsigned int channel_index) const;

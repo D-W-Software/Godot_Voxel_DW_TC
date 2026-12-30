@@ -355,7 +355,8 @@ bool VoxelData::get_voxels_in_box(
 		const Box3i box,
 		const unsigned int channel,
 		const uint32_t defval,
-		Span<uint32_t> dst
+		Span<uint32_t> dst,
+		VoxelBuffer *generated_block
 ) const {
 	ZN_PROFILE_SCOPE();
 
@@ -435,7 +436,8 @@ bool VoxelData::get_voxels_in_box(
 
 	if (!all_read) {
 		// No lock is held from here: generators can take long, and they can run scripts that access this data.
-		const bool has_generator = get_generator().is_valid();
+		const Ref<VoxelGenerator> generator = get_generator();
+		const bool has_generator = generator.is_valid();
 		const bool has_lods = get_lod_count() > 1;
 
 		VoxelSingleValue defval_sv;
@@ -454,6 +456,18 @@ bool VoxelData::get_voxels_in_box(
 			const bool can_have_value = (streaming && state == BLOCK_MISSING) ? has_lods : has_generator;
 			if (!can_have_value) {
 				fill_box(block_box, box, dst, defval);
+				return;
+			}
+			if (generated_block != nullptr && !(streaming && state == BLOCK_MISSING)) {
+				const Vector3i origin = bpos * block_size;
+				const VoxelFormat format = get_format();
+				generated_block->create(Vector3iUtil::create(block_size), &format);
+				VoxelGenerator::VoxelQueryData q{ *generated_block, origin, 0 };
+				generator->generate_block(q);
+#ifdef VOXEL_ENABLE_MODIFIERS
+				_modifiers.apply(q.voxel_buffer, AABB(q.origin_in_voxels, q.voxel_buffer.get_size()));
+#endif
+				read_block_voxels(*generated_block, origin, channel, block_box, box, dst);
 				return;
 			}
 			for_each_column_zx(block_box, box, [&](Vector3i pos, const size_t dst_index) {

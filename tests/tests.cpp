@@ -30,6 +30,7 @@
 #include "voxel/test_huge_areas.h"
 #include "voxel/test_mesh_block_visibility.h"
 #include "voxel/test_octree.h"
+#include "voxel/test_path_steps.h"
 #include "voxel/test_path_table.h"
 #include "voxel/test_raycast.h"
 #include "voxel/test_region_file.h"
@@ -530,6 +531,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_box_mover_batch_keeps_arrays);
 	VOXEL_TEST(test_box_mover_batch_nested_in_generator);
 	VOXEL_TEST(test_box_mover_bench);
+	VOXEL_TEST(test_path_voxel_reader);
+	VOXEL_TEST(test_path_voxel_reader_generator_edits);
+	VOXEL_TEST(test_path_voxel_reader_keeps_buffers);
 	VOXEL_TEST(test_path_table_auto_kind);
 	VOXEL_TEST(test_path_table_chosen_kinds);
 	VOXEL_TEST(test_path_table_boxes);
