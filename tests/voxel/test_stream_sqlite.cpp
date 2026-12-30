@@ -790,6 +790,89 @@ void test_voxel_stream_sqlite_instances_after_flush_failure() {
 	ZN_TEST_ASSERT(load_test_instance_count(**stream2, position2) == 2);
 }
 
+// Instances that can't be decoded are reported as damaged, unless they could come from a newer version. Such a block can
+// be saved again.
+void test_voxel_stream_sqlite_damaged_instances() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String database_path = test_dir.get_path().path_join("database.sqlite");
+
+	const Vector3i damaged_position(1, 0, 0);
+	const Vector3i newer_position(2, 0, 0);
+	const Vector3i valid_position(3, 0, 0);
+	{
+		Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+		save_test_instances(**stream, valid_position, make_test_instances(3));
+		ZN_TEST_ASSERT(stream->flush_cache());
+	}
+	{
+		using namespace sqlite;
+		const StdString path = zylann::godot::to_std_string(database_path);
+		Connection con;
+		ZN_TEST_ASSERT(con.open(path.c_str(), BlockLocation::FORMAT_STRING_CSD));
+		// LZ4 without anything after the header, and a compression that does not exist
+		const uint8_t damaged_data[] = { 2, 10, 0, 0, 0 };
+		const uint8_t newer_data[] = { 100, 1, 2, 3 };
+		const BlockLocation damaged_location{ damaged_position, 0 };
+		const BlockLocation newer_location{ newer_position, 0 };
+		ZN_TEST_ASSERT(con.save_block(damaged_location, Span<const uint8_t>(damaged_data, 5), Connection::INSTANCES));
+		ZN_TEST_ASSERT(con.save_block(newer_location, Span<const uint8_t>(newer_data, 4), Connection::INSTANCES));
+	}
+
+	Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+	VoxelStream::InstancesQueryData queries[] = {
+		{ nullptr, damaged_position, 0, VoxelStream::RESULT_BLOCK_FOUND },
+		{ nullptr, newer_position, 0, VoxelStream::RESULT_BLOCK_FOUND },
+		{ nullptr, valid_position, 0, VoxelStream::RESULT_ERROR },
+	};
+	stream->load_instance_blocks(Span<VoxelStream::InstancesQueryData>(queries, 3));
+	ZN_TEST_ASSERT(queries[0].result == VoxelStream::RESULT_ERROR && queries[0].is_damaged);
+	ZN_TEST_ASSERT(queries[0].data == nullptr);
+	ZN_TEST_ASSERT(queries[1].result == VoxelStream::RESULT_ERROR && !queries[1].is_damaged);
+	ZN_TEST_ASSERT(queries[1].data == nullptr);
+	ZN_TEST_ASSERT(queries[2].result == VoxelStream::RESULT_BLOCK_FOUND && !queries[2].is_damaged);
+	ZN_TEST_ASSERT(queries[2].data != nullptr);
+
+	save_test_instances(**stream, damaged_position, make_test_instances(5));
+	ZN_TEST_ASSERT(stream->flush_cache());
+	Ref<VoxelStreamSQLite> stream2 = open_test_stream(database_path);
+	ZN_TEST_ASSERT(load_test_instance_count(**stream2, damaged_position) == 5);
+}
+
+// A database locked by another program is not damaged, and reading works as soon as it is unlocked
+void test_voxel_stream_sqlite_locked_while_loading_instances() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String database_path = test_dir.get_path().path_join("database.sqlite");
+
+	const Vector3i position(1, 0, 0);
+	{
+		Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+		save_test_instances(**stream, position, make_test_instances(3));
+		ZN_TEST_ASSERT(stream->flush_cache());
+	}
+
+	Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+	// Opens the connection, which is used again below
+	ZN_TEST_ASSERT(load_test_instance_count(**stream, Vector3i()) == -1);
+
+	const StdString path = zylann::godot::to_std_string(database_path);
+	sqlite3 *other_db = nullptr;
+	ZN_TEST_ASSERT(sqlite3_open(path.c_str(), &other_db) == SQLITE_OK);
+	ZN_TEST_ASSERT(sqlite3_exec(other_db, "BEGIN EXCLUSIVE", nullptr, nullptr, nullptr) == SQLITE_OK);
+
+	VoxelStream::InstancesQueryData query{ nullptr, position, 0, VoxelStream::RESULT_BLOCK_FOUND };
+	stream->load_instance_blocks(Span<VoxelStream::InstancesQueryData>(&query, 1));
+	ZN_TEST_ASSERT(query.result == VoxelStream::RESULT_ERROR);
+	ZN_TEST_ASSERT(!query.is_damaged);
+	ZN_TEST_ASSERT(query.data == nullptr);
+
+	ZN_TEST_ASSERT(sqlite3_exec(other_db, "ROLLBACK", nullptr, nullptr, nullptr) == SQLITE_OK);
+	sqlite3_close(other_db);
+
+	ZN_TEST_ASSERT(load_test_instance_count(**stream, position) == 3);
+}
+
 #endif // VOXEL_ENABLE_INSTANCER
 
 } // namespace zylann::voxel::tests

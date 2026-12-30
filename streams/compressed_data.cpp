@@ -11,10 +11,16 @@
 namespace zylann::voxel::CompressedData {
 
 bool decompress_lz4(MemoryReader &f, Span<const uint8_t> src, StdVector<uint8_t> &dst) {
+	const uint32_t header_size = sizeof(uint8_t) + sizeof(uint32_t);
+	ZN_ASSERT_RETURN_V(src.size() > header_size, false);
+
 	const int64_t decompressed_size = f.get_32();
 	ZN_ASSERT_RETURN_V(decompressed_size >= 0, false);
-
-	const int header_size = sizeof(uint8_t) + sizeof(uint32_t);
+	// LZ4 can't compress more than this. Otherwise damaged data could ask for gigabytes of memory.
+	const int64_t max_compression_ratio = 255;
+	ZN_ASSERT_RETURN_V(
+			decompressed_size <= static_cast<int64_t>(src.size() - header_size) * max_compression_ratio, false
+	);
 
 	dst.resize(decompressed_size);
 

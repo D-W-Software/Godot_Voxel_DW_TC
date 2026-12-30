@@ -370,12 +370,15 @@ void VoxelStreamSQLite::load_instance_blocks(Span<VoxelStream::InstancesQueryDat
 			if (!CompressedData::decompress(to_span_const(temp_compressed_block_data), temp_block_data)) {
 				ERR_PRINT("Failed to decompress instance block");
 				q.result = RESULT_ERROR;
+				// Otherwise it can come from a newer version
+				q.is_damaged = temp_compressed_block_data[0] < CompressedData::COMPRESSION_COUNT;
 				continue;
 			}
 			q.data = make_unique_instance<InstanceBlockData>();
-			if (!deserialize_instance_block_data(*q.data, to_span_const(temp_block_data))) {
+			if (!deserialize_instance_block_data(*q.data, to_span_const(temp_block_data), &q.is_damaged)) {
 				ERR_PRINT("Failed to deserialize instance block");
 				q.result = RESULT_ERROR;
+				q.data = nullptr;
 				continue;
 			}
 		}

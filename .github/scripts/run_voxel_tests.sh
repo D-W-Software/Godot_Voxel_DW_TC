@@ -55,8 +55,18 @@ expected_errors=(
 	"ERROR: VoxelStreamSQLite: failed to save cached data to the previous database before changing the path"
 	# test_voxel_terrain_failed_flush_is_reported
 	"ERROR: VoxelStreamSQLite: flush did not complete"
-	# test_instance_layers_to_keep_with_failed_read
-	"ERROR: Could not read saved instances at block (1, 2, 3) lod 0"
+	# test_instance_data_damaged, test_instance_data_of_newer_version, test_voxel_stream_sqlite_damaged_instances
+	'ERROR: Assertion failed: "src.size() >= header_size + trailing_size" is false.'
+	'ERROR: Assertion failed: "src.size() - r.pos >= layer'
+	'ERROR: Assertion failed: "version == expected_version" is false.'
+	'ERROR: Assertion failed: "instance_format == expected_instance_format" is false.'
+	'ERROR: Assertion failed: "src.size() > header_size" is false.'
+	'ERROR: Assertion failed: "decompress_lz4(f, src, dst)" is false.'
+	'ERROR: Assertion failed: "comp >= 0 && comp < COMPRESSION_COUNT" is false.'
+	"ERROR: LZ4 decompression error "
+	"ERROR: Failed to decompress instance block"
+	# test_instance_loading_with_failed_read
+	"ERROR: Saved instances at block (1, 0, 0) lod 0 are damaged, they can't be loaded."
 	# test_blocky_side_connections_properties
 	"ERROR: connect_uv_offsets must have exactly 4 entries"
 	# test_voxel_buffer_sdf_3d_texture_invalid_arguments

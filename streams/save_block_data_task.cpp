@@ -51,7 +51,14 @@ bool load_instance_layers_to_keep(VoxelStream &stream, Vector3i block_pos, uint8
 	VoxelStream::InstancesQueryData query{ nullptr, block_pos, lod, VoxelStream::RESULT_BLOCK_NOT_FOUND };
 	stream.load_instance_blocks(Span<VoxelStream::InstancesQueryData>(&query, 1));
 	if (query.result == VoxelStream::RESULT_ERROR) {
-		return false;
+		if (!query.is_damaged) {
+			return false;
+		}
+		ZN_PRINT_ERROR(
+				format("Saved instances at block {} lod {} are damaged, they can't be kept.",
+					   block_pos,
+					   static_cast<int>(lod))
+		);
 	}
 	if (query.result == VoxelStream::RESULT_BLOCK_FOUND && query.data != nullptr) {
 		for (InstanceBlockData::LayerData &layer : query.data->layers) {

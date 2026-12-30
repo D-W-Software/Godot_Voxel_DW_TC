@@ -74,7 +74,7 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 	StdVector<Layer> layers;
 
 	// Results are only needed for these
-	const StdVector<uint16_t> requested_layer_ids = _pending_layer_ids;
+	StdVector<uint16_t> requested_layer_ids = _pending_layer_ids;
 
 	for (KeptInstanceLayer &kept_layer : _kept_layers) {
 		if (!contains(to_span_const(requested_layer_ids), kept_layer.layer_id)) {
@@ -106,6 +106,9 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 			query.result = VoxelStream::RESULT_BLOCK_NOT_FOUND;
 			++query_count;
 		});
+
+		// Data blocks that could not be read, one bit each. Only the items in `query.data` are known, if there is any.
+		uint8_t unread_octants = 0;
 
 		{
 			unsigned int stream_queries_count = 0;
@@ -153,17 +156,74 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 				VoxelStream::InstancesQueryData &query = queries[query_index];
 				if (query.data != nullptr &&
 					!load_instance_layers_to_keep(**_stream, query.position_in_blocks, query.lod_index, *query.data)) {
-					ZN_PRINT_ERROR(
-							format("Could not read saved instances at block {} lod {}. Some items are missing there.",
-								   query.position_in_blocks,
-								   static_cast<int>(query.lod_index))
-					);
+					unread_octants |= (1 << query_index);
 				}
 			}
 
 			for (unsigned int i = 0; i < stream_queries_count; ++i) {
 				const unsigned int octant_index = stream_queries_octant_indices[i];
 				queries[octant_index] = std::move(stream_queries[i]);
+
+				VoxelStream::InstancesQueryData &query = queries[octant_index];
+				if (query.result == VoxelStream::RESULT_ERROR) {
+					if (query.is_damaged) {
+						// Nothing can be saved from it, so it is like a block that was never saved
+						ZN_PRINT_ERROR(
+								format("Saved instances at block {} lod {} are damaged, they can't be loaded.",
+									   query.position_in_blocks,
+									   static_cast<int>(query.lod_index))
+						);
+					} else {
+						unread_octants |= (1 << octant_index);
+						query.data = nullptr;
+					}
+				}
+			}
+		}
+
+		// Items that can have saved instances we don't know about must not be loaded or generated, because saving them
+		// later would overwrite these instances
+		const uint8_t octants_to_check = unread_octants & _octants_in_bounds;
+		for (size_t i = 0; octants_to_check != 0 && i < requested_layer_ids.size();) {
+			const uint16_t layer_id = requested_layer_ids[i];
+			size_t layer_index;
+			const bool has_layer = find(to_span_const(layers), layer_index, [layer_id](const Layer &layer) {
+				return layer.id == layer_id;
+			});
+
+			bool is_unknown = false;
+			for (unsigned int octant_index = 0; octant_index < query_count; ++octant_index) {
+				const uint8_t octant_bit = 1 << octant_index;
+				if ((octants_to_check & octant_bit) == 0 ||
+					(has_layer && (layers[layer_index].edited_mask & octant_bit) != 0)) {
+					continue;
+				}
+				const InstanceBlockData *data = queries[octant_index].data.get();
+				is_unknown = is_unknown || data == nullptr ||
+						(!data->has_layer(layer_id) && !contains(to_span_const(data->layer_ids_to_drop), layer_id));
+			}
+			if (!is_unknown) {
+				++i;
+				continue;
+			}
+
+			if (has_layer) {
+				layers[layer_index] = std::move(layers.back());
+				layers.pop_back();
+			}
+			requested_layer_ids[i] = requested_layer_ids.back();
+			requested_layer_ids.pop_back();
+			unordered_remove_value(_pending_layer_ids, layer_id);
+
+			InstanceLoadingTaskOutput o;
+			o.load_id = _load_id;
+			o.layer_id = layer_id;
+			o.read_failed = true;
+			o.edited_mask = 0;
+			o.render_block_position = _render_grid_position;
+			{
+				MutexLock mlock(_output_queue->mutex);
+				_output_queue->results.push_back(std::move(o));
 			}
 		}
 

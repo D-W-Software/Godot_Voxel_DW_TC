@@ -8,6 +8,7 @@
 #include "../../meshers/cubes/voxel_mesher_cubes.h"
 #include "../../storage/voxel_buffer.h"
 #include "../../storage/voxel_data.h"
+#include "../../streams/compressed_data.h"
 #include "../../streams/instance_data.h"
 #include "../../streams/save_block_data_task.h"
 #include "../../streams/voxel_stream_memory.h"
@@ -94,6 +95,101 @@ void test_instance_data_positions_far_from_block() {
 		// The others must stay precise
 		const Vector3f position = dst_data.layers[0].instances[i].transform.origin;
 		ZN_TEST_ASSERT(math::distance(position, expected_positions[i]) < 0.01f);
+	}
+}
+
+namespace {
+// Two items with 3 and 2 instances
+StdVector<uint8_t> serialize_test_instances() {
+	InstanceBlockData data;
+	data.position_range = 16;
+	for (unsigned int i = 0; i < 2; ++i) {
+		InstanceBlockData::LayerData layer;
+		layer.id = i + 1;
+		layer.scale_min = 1.f;
+		layer.scale_max = 2.f;
+		layer.instances.resize(3 - i);
+		data.layers.push_back(layer);
+	}
+	StdVector<uint8_t> bytes;
+	ZN_TEST_ASSERT_V(serialize_instance_block_data(data, bytes), bytes);
+	return bytes;
+}
+
+// Where the format of the instances of the first item is
+const unsigned int TEST_INSTANCE_FORMAT_POSITION = 6 + 12;
+} // namespace
+
+// Damaged data must be recognized without reading outside of it
+void test_instance_data_damaged() {
+	const StdVector<uint8_t> bytes = serialize_test_instances();
+	bool is_damaged = true;
+	{
+		InstanceBlockData data;
+		ZN_TEST_ASSERT(deserialize_instance_block_data(data, to_span_const(bytes), &is_damaged));
+		ZN_TEST_ASSERT(!is_damaged);
+		ZN_TEST_ASSERT(data.layers.size() == 2 && data.layers[1].instances.size() == 2);
+	}
+
+	const auto check_damaged = [](const StdVector<uint8_t> &damaged_bytes) {
+		// A copy with the exact size, so that tools can find reads past the end
+		const StdVector<uint8_t> copy(damaged_bytes.begin(), damaged_bytes.end());
+		InstanceBlockData data;
+		bool is_copy_damaged = false;
+		ZN_TEST_ASSERT(!deserialize_instance_block_data(data, to_span_const(copy), &is_copy_damaged));
+		ZN_TEST_ASSERT(is_copy_damaged);
+	};
+
+	for (size_t size = 0; size < bytes.size(); ++size) {
+		check_damaged(StdVector<uint8_t>(bytes.begin(), bytes.begin() + size));
+	}
+	{
+		StdVector<uint8_t> wrong_end = bytes;
+		wrong_end.back() ^= 1;
+		check_damaged(wrong_end);
+		// Damaged in more than one place
+		wrong_end[TEST_INSTANCE_FORMAT_POSITION] = 100;
+		check_damaged(wrong_end);
+	}
+	{
+		// More instances than there are
+		StdVector<uint8_t> wrong_count = bytes;
+		wrong_count[6 + 2] = 0xff;
+		wrong_count[6 + 3] = 0xff;
+		check_damaged(wrong_count);
+	}
+
+	StdVector<uint8_t> compressed;
+	ZN_TEST_ASSERT(CompressedData::compress(to_span_const(bytes), compressed, CompressedData::COMPRESSION_LZ4));
+	StdVector<uint8_t> decompressed;
+	ZN_TEST_ASSERT(CompressedData::decompress(to_span_const(compressed), decompressed));
+	ZN_TEST_ASSERT(decompressed == bytes);
+	for (size_t size = 1; size < compressed.size(); ++size) {
+		const StdVector<uint8_t> truncated(compressed.begin(), compressed.begin() + size);
+		ZN_TEST_ASSERT(!CompressedData::decompress(to_span_const(truncated), decompressed));
+	}
+	{
+		// The highest compression that is possible is not taken for damage
+		const StdVector<uint8_t> zeros(1000000, 0);
+		ZN_TEST_ASSERT(CompressedData::compress(to_span_const(zeros), compressed, CompressedData::COMPRESSION_LZ4));
+		ZN_TEST_ASSERT(CompressedData::decompress(to_span_const(compressed), decompressed));
+		ZN_TEST_ASSERT(decompressed == zeros);
+		ZN_TEST_ASSERT(CompressedData::compress(Span<const uint8_t>(), compressed, CompressedData::COMPRESSION_LZ4));
+		ZN_TEST_ASSERT(CompressedData::decompress(to_span_const(compressed), decompressed));
+		ZN_TEST_ASSERT(decompressed.size() == 0);
+	}
+}
+
+// What a newer version saved can't be read, but it must not be taken for damage, because that could be overwritten
+void test_instance_data_of_newer_version() {
+	const unsigned int positions[] = { 0, TEST_INSTANCE_FORMAT_POSITION };
+	for (const unsigned int position : positions) {
+		StdVector<uint8_t> bytes = serialize_test_instances();
+		bytes[position] = 100;
+		InstanceBlockData data;
+		bool is_damaged = true;
+		ZN_TEST_ASSERT(!deserialize_instance_block_data(data, to_span_const(bytes), &is_damaged));
+		ZN_TEST_ASSERT(!is_damaged);
 	}
 }
 
@@ -447,13 +543,19 @@ void test_instance_layers_to_keep_with_failed_read() {
 		SaveBlockDataTask task(VolumeID(), block_pos, 0, std::move(data), stream_dependency, tracker, false);
 		task.run(context);
 		ZN_TEST_ASSERT_V(tracker->is_complete(), false);
+		// Tells the instancer to save it again
+		ZN_TEST_ASSERT_V(
+				stream_dependency->save_tracker->is_failed({ block_pos, 0, true }, task.get_save_id()) ==
+						tracker->has_failed(),
+				false
+		);
 		return !tracker->has_failed();
 	};
 
 	stream->fail_loads = true;
 	ZN_TEST_ASSERT(!save(10));
 	{
-		// Loading what was not saved tells that something is missing, and gives the rest
+		// Loading what was not saved gives it, and tells that the other item is not known
 		std::shared_ptr<InstancerQuickReloadingCache> cache = make_shared_instance<InstancerQuickReloadingCache>();
 		UniquePtr<InstanceBlockData> cached_data = L::create_data(1, 10);
 		cached_data->keep_other_layers = true;
@@ -483,7 +585,8 @@ void test_instance_layers_to_keep_with_failed_read() {
 		task.run(context);
 		ZN_TEST_ASSERT(output_queue->results.size() == 2);
 		for (const InstanceLoadingTaskOutput &output : output_queue->results) {
-			ZN_TEST_ASSERT(output.nothing_to_load == (output.layer_id == 2));
+			ZN_TEST_ASSERT(!output.nothing_to_load);
+			ZN_TEST_ASSERT(output.read_failed == (output.layer_id == 2));
 			ZN_TEST_ASSERT(output.transforms.size() == (output.layer_id == 1 ? 10 : 0));
 		}
 	}
@@ -494,6 +597,102 @@ void test_instance_layers_to_keep_with_failed_read() {
 	ZN_TEST_ASSERT(save(5));
 	ZN_TEST_ASSERT(L::get_saved_count(**stream, block_pos, 1) == 5);
 	ZN_TEST_ASSERT(L::get_saved_count(**stream, block_pos, 2) == 20);
+}
+
+// Items that can have saved instances in a data block that could not be read must not count as loaded
+void test_instance_loading_with_failed_read() {
+	// One of 8 data blocks can't be read
+	class FailingStream : public VoxelStreamMemory {
+	public:
+		void load_instance_blocks(Span<InstancesQueryData> out_blocks) override {
+			VoxelStreamMemory::load_instance_blocks(out_blocks);
+			for (InstancesQueryData &query : out_blocks) {
+				if (query.position_in_blocks == Vector3i(1, 0, 0)) {
+					query.result = RESULT_ERROR;
+					query.is_damaged = is_damaged;
+				}
+			}
+		}
+
+		bool is_damaged = false;
+	};
+
+	Ref<FailingStream> stream;
+	stream.instantiate();
+	{
+		UniquePtr<InstanceBlockData> data = make_unique_instance<InstanceBlockData>();
+		data->position_range = 16;
+		InstanceBlockData::LayerData layer;
+		layer.id = 2;
+		layer.instances.resize(4);
+		data->layers.push_back(layer);
+		VoxelStream::InstancesQueryData query{ std::move(data), Vector3i(), 0, VoxelStream::RESULT_BLOCK_FOUND };
+		stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&query, 1));
+	}
+
+	const auto load = [&stream](const uint8_t octants_in_bounds) {
+		// Item 1 is known everywhere
+		StdVector<KeptInstanceLayer> kept_layers;
+		kept_layers.push_back(KeptInstanceLayer());
+		kept_layers[0].layer_id = 1;
+		kept_layers[0].octant_mask = 0xff;
+		kept_layers[0].transforms.resize(3);
+
+		std::shared_ptr<InstancerTaskOutputQueue> output_queue = make_shared_instance<InstancerTaskOutputQueue>();
+		StdVector<uint16_t> pending_layer_ids;
+		pending_layer_ids.push_back(1);
+		pending_layer_ids.push_back(2);
+		pending_layer_ids.push_back(3);
+		LoadInstanceChunkTask task(
+				output_queue,
+				stream,
+				Ref<VoxelGenerator>(),
+				nullptr,
+				Ref<VoxelInstanceLibrary>(),
+				Array(),
+				-1,
+				-1,
+				Vector3i(),
+				0,
+				32,
+				16,
+				UP_MODE_POSITIVE_Y,
+				1,
+				std::move(pending_layer_ids),
+				octants_in_bounds,
+				std::move(kept_layers)
+		);
+		ThreadedTaskContext context(0, TaskPriority());
+		task.run(context);
+		return output_queue;
+	};
+
+	const auto check_loaded = [](const InstancerTaskOutputQueue &queue) {
+		ZN_TEST_ASSERT(queue.results.size() == 3);
+		for (const InstanceLoadingTaskOutput &output : queue.results) {
+			ZN_TEST_ASSERT(!output.read_failed);
+			ZN_TEST_ASSERT(output.nothing_to_load == (output.layer_id == 3));
+			if (output.layer_id == 2) {
+				ZN_TEST_ASSERT(output.transforms.size() == 4);
+				ZN_TEST_ASSERT(output.edited_mask == 1);
+			}
+		}
+	};
+
+	{
+		const std::shared_ptr<InstancerTaskOutputQueue> queue = load(0xff);
+		ZN_TEST_ASSERT(queue->results.size() == 3);
+		for (const InstanceLoadingTaskOutput &output : queue->results) {
+			ZN_TEST_ASSERT(output.read_failed == (output.layer_id != 1));
+			ZN_TEST_ASSERT(!output.nothing_to_load);
+			ZN_TEST_ASSERT(output.transforms.size() == (output.layer_id == 1 ? 3 : 0));
+		}
+	}
+	// Nothing is loaded or saved outside of the bounds, so it does not matter there
+	check_loaded(*load(0xff & ~(1 << 1)));
+	// What is damaged stays lost, so the block is like one that was never saved
+	stream->is_damaged = true;
+	check_loaded(*load(0xff));
 }
 
 void test_instance_ground_finder() {

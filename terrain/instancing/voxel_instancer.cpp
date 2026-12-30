@@ -63,6 +63,9 @@ StdVector<Transform3f> &get_tls_transform_cache() {
 	static thread_local StdVector<Transform3f> tls_transform_cache;
 	return tls_transform_cache;
 }
+
+const uint32_t MIN_LOAD_RETRY_DELAY_MS = 500;
+const uint32_t MAX_LOAD_RETRY_DELAY_MS = 30000;
 } // namespace
 
 VoxelInstancer::VoxelInstancer() {
@@ -110,6 +113,7 @@ void VoxelInstancer::clear_blocks() {
 		lod.edits_while_loading.clear();
 		lod.reloading_blocks.clear();
 		lod.removals_while_reloading.clear();
+		lod.failed_loads.clear();
 	}
 }
 
@@ -146,6 +150,7 @@ void VoxelInstancer::discard_unsaved_blocks() {
 		lod.edits_while_loading.clear();
 		lod.reloading_blocks.clear();
 		lod.removals_while_reloading.clear();
+		lod.failed_loads.clear();
 		// Loading tasks can still be using the previous cache
 		lod.quick_reload_cache = nullptr;
 	}
@@ -254,6 +259,7 @@ void VoxelInstancer::process() {
 	ZN_PROFILE_SCOPE();
 
 	process_task_results();
+	retry_failed_loads();
 
 	if (_parent != nullptr) {
 		if (_library.is_valid()) {
@@ -339,6 +345,26 @@ void VoxelInstancer::process_task_results() {
 			continue;
 		}
 		block.load_id = output.load_id;
+
+		if (output.read_failed) {
+			// Still loading, so that it is not saved, and edits are applied when its instances are known
+			block.load_failed = true;
+			StdUnorderedMap<Vector3i, unsigned int> &failed_loads = _lods[layer.lod_index].failed_loads;
+			if (failed_loads.find(output.render_block_position) == failed_loads.end()) {
+				failed_loads.insert({ output.render_block_position, 0 });
+				ZN_PRINT_ERROR(
+						format("Could not read saved instances at block {} lod {}. They are neither shown nor "
+							   "overwritten until reading them works.",
+							   output.render_block_position,
+							   layer.lod_index)
+				);
+			}
+			continue;
+		}
+		if (output.load_id == _load_retry_id) {
+			_load_retry_worked = true;
+		}
+
 		block.loading = false;
 		block.loading_surface_arrays = Array();
 
@@ -405,6 +431,121 @@ void VoxelInstancer::process_task_results() {
 	}
 
 	results.clear();
+}
+
+void VoxelInstancer::retry_failed_loads() {
+	bool has_failed_loads = false;
+	for (const Lod &lod : _lods) {
+		has_failed_loads = has_failed_loads || lod.failed_loads.size() > 0;
+	}
+	if (!has_failed_loads || _parent == nullptr || _library.is_null()) {
+		_load_retry_time_ms = 0;
+		_load_retry_id = 0;
+		_load_retry_worked = false;
+		return;
+	}
+
+	const uint64_t now = Time::get_singleton()->get_ticks_msec();
+	if (_load_retry_time_ms == 0) {
+		_load_retry_delay_ms = MIN_LOAD_RETRY_DELAY_MS;
+		_load_retry_time_ms = now + _load_retry_delay_ms;
+	}
+	if (now < _load_retry_time_ms && !_load_retry_worked) {
+		return;
+	}
+
+	ZN_PROFILE_SCOPE();
+
+	struct Retry {
+		Vector3i position;
+		unsigned int lod_index;
+		unsigned int count;
+	};
+	StdVector<Retry> retries;
+
+	for (unsigned int lod_index = 0; lod_index < _lods.size(); ++lod_index) {
+		Lod &lod = _lods[lod_index];
+		for (auto it = lod.failed_loads.begin(); it != lod.failed_loads.end();) {
+			bool is_loading = false;
+			bool is_waiting = false;
+			for (const int layer_id : lod.layers) {
+				const Layer &layer = get_layer(layer_id);
+				const auto block_it = layer.blocks.find(it->first);
+				if (block_it != layer.blocks.end()) {
+					const Block &block = *_blocks[block_it->second];
+					is_loading = is_loading || block.loading;
+					is_waiting = is_waiting || block.load_failed;
+				}
+			}
+			if (!is_loading) {
+				// Loaded or unloaded since
+				it = lod.failed_loads.erase(it);
+				continue;
+			}
+			if (is_waiting) {
+				retries.push_back(Retry{ it->first, lod_index, it->second });
+			}
+			++it;
+		}
+	}
+
+	if (_load_retry_worked) {
+		_load_retry_delay_ms = MIN_LOAD_RETRY_DELAY_MS;
+	} else {
+		_load_retry_delay_ms = math::min(2 * _load_retry_delay_ms, MAX_LOAD_RETRY_DELAY_MS);
+		if (retries.size() > 1) {
+			// Not always the same one, it can be the only one that can't be read
+			retries[0] = *std::min_element(retries.begin(), retries.end(), [](const Retry &a, const Retry &b) {
+				return a.count < b.count;
+			});
+			retries.resize(1);
+		}
+	}
+	_load_retry_time_ms = now + _load_retry_delay_ms;
+	_load_retry_worked = false;
+
+	for (const Retry &retry : retries) {
+		Lod &lod = _lods[retry.lod_index];
+		++lod.failed_loads[retry.position];
+
+		increment_last_load_id();
+		StdVector<uint16_t> pending_layer_ids;
+		Array surface_arrays;
+		int32_t vertex_range_end = -1;
+		int32_t index_range_end = -1;
+
+		for (const int layer_id : lod.layers) {
+			const Layer &layer = get_layer(layer_id);
+			const auto block_it = layer.blocks.find(retry.position);
+			if (block_it == layer.blocks.end()) {
+				continue;
+			}
+			Block &block = *_blocks[block_it->second];
+			if (!block.load_failed) {
+				continue;
+			}
+			block.load_failed = false;
+			block.load_id = _last_load_id;
+			pending_layer_ids.push_back(layer_id);
+			if (surface_arrays.is_empty()) {
+				// Items without a generator can have none
+				surface_arrays = block.loading_surface_arrays;
+				vertex_range_end = block.loading_vertex_range_end;
+				index_range_end = block.loading_index_range_end;
+			}
+		}
+
+		push_loading_task(
+				retry.position,
+				retry.lod_index,
+				surface_arrays,
+				vertex_range_end,
+				index_range_end,
+				std::move(pending_layer_ids)
+		);
+	}
+
+	_load_retry_id = retries.size() == 1 ? _last_load_id : 0;
 }
 
 #ifdef TOOLS_ENABLED
@@ -1774,6 +1915,33 @@ void VoxelInstancer::save_all_modified_blocks(
 			}
 		}
 		lod.modified_blocks = std::move(loading_blocks);
+
+		// Save again what could not be saved. Blocks saved above have a newer save now.
+		if (lod.quick_reload_cache != nullptr) {
+			std::shared_ptr<StreamingDependency> stream_dependency = _parent->get_streaming_dependency();
+			ZN_ASSERT_RETURN(stream_dependency != nullptr);
+			MutexLock mlock(lod.quick_reload_cache->mutex);
+			for (auto it = lod.quick_reload_cache->map.begin(); it != lod.quick_reload_cache->map.end(); ++it) {
+				InstancerQuickReloadingCache::Chunk &chunk = it->second;
+				const BlockSaveTracker::Block saved_block{ it->first, static_cast<uint8_t>(lod_index), true };
+				if (chunk.data == nullptr || !stream_dependency->save_tracker->is_failed(saved_block, chunk.save_id)) {
+					continue;
+				}
+				UniquePtr<InstanceBlockData> data = make_unique_instance<InstanceBlockData>();
+				chunk.data->copy_to(*data);
+				SaveBlockDataTask *task = ZN_NEW(SaveBlockDataTask(
+						_parent->get_volume_id(),
+						it->first,
+						lod_index,
+						std::move(data),
+						stream_dependency,
+						tracker,
+						with_flush
+				));
+				chunk.save_id = task->get_save_id();
+				tasks.push_io_task(task);
+			}
+		}
 	}
 }
 
@@ -1787,6 +1955,17 @@ void VoxelInstancer::remove_instances_in_sphere(const Vector3 p_center, const fl
 		const Box3i render_blocks_box = voxel_box.downscaled(1 << (_parent_mesh_block_size_po2 + lod_index));
 		for (auto it = lod.reloading_blocks.begin(); it != lod.reloading_blocks.end(); ++it) {
 			if (render_blocks_box.contains(it->first)) {
+				lod.removals_while_reloading[it->first].push_back(RemovedSphere{ p_center, p_radius });
+			}
+		}
+		// The same if they could not be read yet
+		for (auto it = lod.failed_loads.begin(); it != lod.failed_loads.end(); ++it) {
+			if (!render_blocks_box.contains(it->first) ||
+				lod.reloading_blocks.find(it->first) != lod.reloading_blocks.end()) {
+				continue;
+			}
+			const RenderBlockState state = get_render_block_state(lod_index, it->first, false);
+			if (state == RENDER_BLOCK_LOADING || state == RENDER_BLOCK_PARTLY_LOADED) {
 				lod.removals_while_reloading[it->first].push_back(RemovedSphere{ p_center, p_radius });
 			}
 		}
@@ -2297,19 +2476,10 @@ void VoxelInstancer::create_render_blocks(
 	ZN_PROFILE_SCOPE();
 	ZN_ASSERT_RETURN(_library.is_valid());
 	ZN_ASSERT_RETURN(_parent != nullptr);
-	Ref<VoxelStream> stream = _parent->get_stream();
-	Ref<VoxelGenerator> generator = _parent->get_generator();
-
-	const unsigned int render_block_size = 1 << _parent_mesh_block_size_po2;
-	const unsigned int data_block_size = 1 << _parent_data_block_size_po2;
 
 	Lod &lod = _lods[lod_index];
 
-	++_last_load_id;
-	if (_last_load_id == 0) {
-		// 0 means no load
-		++_last_load_id;
-	}
+	increment_last_load_id();
 	StdVector<uint16_t> pending_layer_ids;
 
 	// Create empty blocks in pending state
@@ -2333,6 +2503,40 @@ void VoxelInstancer::create_render_blocks(
 		block.loading_index_range_end = index_range_end;
 		pending_layer_ids.push_back(layer_id);
 	}
+
+	push_loading_task(
+			render_grid_position,
+			lod_index,
+			surface_arrays,
+			vertex_range_end,
+			index_range_end,
+			std::move(pending_layer_ids)
+	);
+}
+
+void VoxelInstancer::increment_last_load_id() {
+	++_last_load_id;
+	if (_last_load_id == 0) {
+		// 0 means no load
+		++_last_load_id;
+	}
+}
+
+void VoxelInstancer::push_loading_task(
+		const Vector3i render_grid_position,
+		const int lod_index,
+		Array surface_arrays,
+		const int32_t vertex_range_end,
+		const int32_t index_range_end,
+		StdVector<uint16_t> &&pending_layer_ids
+) {
+	Ref<VoxelStream> stream = _parent->get_stream();
+	Ref<VoxelGenerator> generator = _parent->get_generator();
+
+	const unsigned int render_block_size = 1 << _parent_mesh_block_size_po2;
+	const unsigned int data_block_size = 1 << _parent_data_block_size_po2;
+
+	const Lod &lod = _lods[lod_index];
 
 	StdVector<KeptInstanceLayer> kept_layers;
 	const auto reloading_block_it = lod.reloading_blocks.find(render_grid_position);
@@ -3811,6 +4015,7 @@ void VoxelInstancer::set_mesh_block_size_po2(unsigned int p_mesh_block_size_po2)
 		_lods[lod_index].edits_while_loading.clear();
 		_lods[lod_index].reloading_blocks.clear();
 		_lods[lod_index].removals_while_reloading.clear();
+		_lods[lod_index].failed_loads.clear();
 	}
 }
 

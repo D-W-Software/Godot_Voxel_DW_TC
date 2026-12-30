@@ -572,6 +572,8 @@ VoxelStream::ResultCode Connection::load_block(
 		}
 		if (rc != SQLITE_DONE) {
 			ERR_PRINT(sqlite3_errmsg(db));
+			// Otherwise the reset before loading the next block would report this error again, and that block would fail
+			sqlite3_reset(get_block_statement);
 			return VoxelStream::RESULT_ERROR;
 		}
 		break;

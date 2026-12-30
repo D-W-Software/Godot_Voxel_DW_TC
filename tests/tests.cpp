@@ -348,6 +348,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_instance_data_positions_far_from_block);
 	VOXEL_TEST(test_instance_data_serialization);
 	VOXEL_TEST(test_instance_data_saved_many_times);
+	VOXEL_TEST(test_instance_data_damaged);
+	VOXEL_TEST(test_instance_data_of_newer_version);
 	VOXEL_TEST(test_transform_3d_array_zxy);
 	VOXEL_TEST(test_transform_3d_array_zxy_all_bases);
 	VOXEL_TEST(test_octree_update);
@@ -466,6 +468,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_sqlite_instances_kept_when_saving_voxels);
 	VOXEL_TEST(test_voxel_stream_sqlite_save_empty_instances);
 	VOXEL_TEST(test_voxel_stream_sqlite_instances_after_flush_failure);
+	VOXEL_TEST(test_voxel_stream_sqlite_damaged_instances);
+	VOXEL_TEST(test_voxel_stream_sqlite_locked_while_loading_instances);
 #endif
 #endif
 	VOXEL_TEST(test_sdf_hemisphere);
@@ -508,6 +512,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_memory_instances);
 	VOXEL_TEST(test_instance_layers_to_keep);
 	VOXEL_TEST(test_instance_layers_to_keep_with_failed_read);
+	VOXEL_TEST(test_instance_loading_with_failed_read);
 	VOXEL_TEST(test_instance_ground_finder);
 	VOXEL_TEST(test_instance_ground_finder_models);
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);

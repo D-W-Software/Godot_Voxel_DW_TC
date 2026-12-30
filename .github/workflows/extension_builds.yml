@@ -305,6 +305,12 @@ jobs:
           # Fork addition: items added to a library or moved to another LOD keep their saved instances (see FORK.md).
           bash .github/scripts/run_scene_test.sh --no-errors instance_item_changes 900 "Instance item changes test passed"
 
+      - name: Check saved instances that can not be read
+        shell: bash
+        run: |
+          # Fork addition: saved instances and edits are not lost when the stream fails for some time (see FORK.md).
+          bash .github/scripts/run_scene_test.sh instance_read_errors 900 "Instance read errors test passed"
+
       - name: Check instances removed in an area
         shell: bash
         run: |

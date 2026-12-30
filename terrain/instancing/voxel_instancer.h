@@ -196,6 +196,7 @@ private:
 	void process_mesh_lods();
 	void process_collision_distances();
 	void process_fading();
+	void retry_failed_loads();
 
 	void add_layer(int layer_id, int lod_index);
 	void remove_layer(int layer_id);
@@ -239,6 +240,16 @@ private:
 			const int32_t index_range_end,
 			const int only_layer_id = -1
 	);
+	// Requests loading instances of blocks that are in the loading state, and have the last load ID
+	void push_loading_task(
+			const Vector3i render_grid_position,
+			const int lod_index,
+			Array surface_arrays,
+			const int32_t vertex_range_end,
+			const int32_t index_range_end,
+			StdVector<uint16_t> &&pending_layer_ids
+	);
+	void increment_last_load_id();
 
 	struct Block;
 
@@ -490,6 +501,9 @@ private:
 		// generation completes, we can check if the block is still present. Such a block must not be saved, because it
 		// looks as if it had no instances.
 		bool loading = false;
+		// If true, the block is still loading, but no task does it, because the stream could not read it. It loads again
+		// later, see `Lod::failed_loads`.
+		bool load_failed = false;
 		// Load that populates or populated the block, 0 if there was none. Results of older loads can still arrive
 		// after it is done, and are out of date.
 		uint32_t load_id = 0;
@@ -583,6 +597,10 @@ private:
 		// Keys follow the mesh block coordinate system.
 		StdUnorderedMap<Vector3i, StdVector<RemovedSphere>> removals_while_reloading;
 
+		// Render blocks with items of which the stream could not read the instances, until these are loaded,
+		// and how many times they were tried again. Keys follow the mesh block coordinate system.
+		StdUnorderedMap<Vector3i, unsigned int> failed_loads;
+
 		std::shared_ptr<InstancerQuickReloadingCache> quick_reload_cache;
 
 		// FixedArray<MeshLodDistances, VoxelInstanceLibraryMultiMeshItem::MAX_MESH_LODS> mesh_lod_distances;
@@ -623,6 +641,15 @@ private:
 	std::shared_ptr<InstancerTaskOutputQueue> _debug_held_loading_results;
 #endif
 	uint32_t _last_load_id = 0;
+
+	// While the stream can't read blocks, only one is tried again at a time, less and less often. Each attempt can take
+	// long, for example when a database is locked. When it works, all others are loaded.
+	uint32_t _load_retry_delay_ms = 0;
+	// 0 if no retry is planned
+	uint64_t _load_retry_time_ms = 0;
+	// Load of the block that is tried, 0 if there is none
+	uint32_t _load_retry_id = 0;
+	bool _load_retry_worked = false;
 
 	struct FadingInBlock {
 		uint16_t layer_id = 0;

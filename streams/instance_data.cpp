@@ -140,7 +140,20 @@ bool serialize_instance_block_data(const InstanceBlockData &src, StdVector<uint8
 	return true;
 }
 
-bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t> src) {
+bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t> src, bool *out_is_damaged) {
+	bool is_damaged = true;
+	if (out_is_damaged == nullptr) {
+		out_is_damaged = &is_damaged;
+	}
+	*out_is_damaged = true;
+
+	const size_t header_size = 2 * sizeof(uint8_t) + sizeof(float);
+	const size_t layer_header_size = 2 * sizeof(uint16_t) + 2 * sizeof(float) + sizeof(uint8_t);
+	const size_t instance_size = 3 * sizeof(uint16_t) + 5 * sizeof(uint8_t);
+	const size_t trailing_size = sizeof(uint32_t);
+	// The reader does not check it
+	ZN_ASSERT_RETURN_V(src.size() >= header_size + trailing_size, false);
+
 	const uint8_t expected_version = INSTANCE_BLOCK_FORMAT_VERSION_1;
 	const uint8_t expected_instance_format = InstanceBlockData::FORMAT_SIMPLE_11B_V1;
 
@@ -150,8 +163,12 @@ bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t>
 	if (version == INSTANCE_BLOCK_FORMAT_VERSION_0) {
 		r.endianness = zylann::ENDIANNESS_BIG_ENDIAN;
 	} else {
+		*out_is_damaged = version == expected_version;
 		ZN_ASSERT_RETURN_V(version == expected_version, false);
 	}
+
+	zylann::MemoryReader trailing_reader(src.sub(src.size() - trailing_size), r.endianness);
+	const bool has_trailing_magic = trailing_reader.get_32() == TRAILING_MAGIC;
 
 	const uint8_t layers_count = r.get_8();
 	dst.layers.resize(layers_count);
@@ -161,6 +178,7 @@ bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t>
 	for (size_t i = 0; i < dst.layers.size(); ++i) {
 		InstanceBlockData::LayerData &layer = dst.layers[i];
 
+		ZN_ASSERT_RETURN_V(src.size() - r.pos >= layer_header_size + trailing_size, false);
 		layer.id = r.get_16();
 
 		const uint16_t instance_count = r.get_16();
@@ -172,7 +190,9 @@ bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t>
 		const float scale_range = layer.scale_max - layer.scale_min;
 
 		const uint8_t instance_format = r.get_8();
+		*out_is_damaged = instance_format == expected_instance_format || !has_trailing_magic;
 		ZN_ASSERT_RETURN_V(instance_format == expected_instance_format, false);
+		ZN_ASSERT_RETURN_V(src.size() - r.pos >= layer.instances.size() * instance_size + trailing_size, false);
 
 		for (size_t j = 0; j < layer.instances.size(); ++j) {
 			const float x = (static_cast<float>(r.get_16()) / 0xffff) * dst.position_range;
@@ -198,6 +218,7 @@ bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t>
 			control_end == TRAILING_MAGIC, false, format("Expected {}, found {}", TRAILING_MAGIC, control_end)
 	);
 
+	*out_is_damaged = false;
 	return true;
 }
 
