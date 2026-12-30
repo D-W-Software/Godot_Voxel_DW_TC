@@ -303,6 +303,16 @@ no objects. CI runs it. To run it:
 "<godot.exe>" --headless --path project -s res://tests/box_move_result.gd   # prints "Box move result test passed", exit code 0
 ```
 
+### Box move batch test
+
+`project/tests/box_move_batch.gd` uses `VoxelBoxMover.move_boxes` from a script: all results and flags are those of
+`move_box`, arrays that the script keeps don't change, 1,000 calls create no objects, and calls that can't work, which
+print errors on purpose, leave an empty batch. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/box_move_batch.gd   # prints "Box move batch test passed", exit code 0
+```
+
 ### LOD reset after an edit test
 
 `project/tests/lod_reset_after_edit.gd` edits a `VoxelLodTerrain` and, in the same frame, sets a property that drops its
@@ -486,10 +496,10 @@ build, as described in "Blocky meshing benchmark", with `--include=test_box_move
 `project/tests/box_mover_bench.gd` moves 200 boxes over new ground while a viewer flies at 40 m/s in a straight line, with
 light on. Boxes too far behind are placed ahead of the viewer again, on loaded ground. It prints the longest frame and what
 took time in it, and the longest and average time of all moves in a frame. It only uses `get_motion`, so it also runs with
-older builds. It takes about 25 s:
+older builds. With `--move-boxes`, it moves all boxes with one call of `move_boxes` instead. It takes about 25 s:
 
 ```sh
-timeout 120 "<godot.exe>" --headless --path project -s res://tests/box_mover_bench.gd   # --view, --fly-seconds, --boxes, --no-light
+timeout 120 "<godot.exe>" --headless --path project -s res://tests/box_mover_bench.gd   # --view, --fly-seconds, --boxes, --no-light, --move-boxes
 ```
 
 Results (release builds on Windows, 16 hardware threads, headless), as median (lowest-highest). An unrelated program used
@@ -705,3 +715,4 @@ One line per patch: what, why, and whether it should go upstream.
   - A climb can go up to 0.0015 voxels farther than asked, and other motions can end up to 0.001 earlier (more than 16384 units from the origin, both grow with the margin).
   - Upstream: maybe.
 - `terrain/fixed_lod/voxel_box_move_result.*`, `terrain/fixed_lod/voxel_box_mover.*`, `register_types.cpp`, `config.py`, `doc/classes/VoxelBoxMoveResult.xml`, `doc/classes/VoxelBoxMover.xml`, `doc/source/blocky_terrain.md`, `tests/voxel/test_box_mover.*`, `project/tests/box_move_result.gd`: `VoxelBoxMover.move_box` returns the same motion as `get_motion` and fills a `VoxelBoxMoveResult`, which scripts create once: whether the box is on ground, on which voxel and where, which sides were blocked, how far it climbed, and whether all voxels searched were loaded. `get_motion` gives the same results as before. The example of the manual uses it. Upstream: maybe.
+- `terrain/fixed_lod/voxel_box_move_batch.*`, `doc/tools/bbcode.py`, `terrain/fixed_lod/voxel_box_mover.*`, `register_types.cpp`, `config.py`, `doc/classes/VoxelBoxMoveBatch.xml`, `doc/classes/VoxelBoxMover.xml`, `doc/source/blocky_terrain.md`, `tests/voxel/test_box_mover.*`, `project/tests/box_move_batch.gd`, `project/tests/box_mover_bench.gd`: `VoxelBoxMover.move_boxes` moves many boxes in one call, in the thread that calls it, with the same results as `move_box`. It fills packed arrays of a `VoxelBoxMoveBatch`, which scripts create once. They are not allocated again as long as the number of boxes stays the same and no script holds them. Terrain, mesher and transforms are looked up once for all boxes, but each box takes its own lock. `doc/tools/bbcode.py` no longer takes brackets in code blocks for tags. Upstream: maybe.

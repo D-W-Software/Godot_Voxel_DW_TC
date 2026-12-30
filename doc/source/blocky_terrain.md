@@ -392,6 +392,8 @@ func _physics_process(delta: float) -> void:
 
 `move_result` also tells which voxel the character stands on (`get_ground_voxel()`), which walls it touched (`get_blocked_sides()`) and how far it climbed (`get_climbed_height()`). If you don't need any of this, `get_motion()` returns the same motion without a result.
 
+To move many characters in each frame, `move_boxes()` takes the positions and motions of all of them in packed arrays, and fills a `VoxelBoxMoveBatch` with the same results. See the [class reference](api/VoxelBoxMoveBatch.md) for an example.
+
 The example expects a terrain without rotation, scale or offset.
 
 Things to know about climbing steps:

@@ -1,9 +1,10 @@
 extends SceneTree
 ## Benchmark of VoxelBoxMover on a blocky VoxelTerrain that is loading (fork addition, see FORK.md "Box mover
-## benchmark"). 200 boxes walk over new ground while a viewer flies in a straight line, with light on. It only uses
-## `get_motion`, so it also runs with older builds. Works with --headless.
+## benchmark"). 200 boxes walk over new ground while a viewer flies in a straight line, with light on. Without
+## `--move-boxes` it only uses `get_motion`, so it also runs with older builds. Works with --headless.
 ##   godot --headless --path project -s res://tests/box_mover_bench.gd -- [options]
-## Options: --view N (160), --fly-seconds S (20), --boxes N (200), --no-light
+## Options: --view N (160), --fly-seconds S (20), --boxes N (200), --no-light, --move-boxes (moves all boxes with one
+## call of `move_boxes`)
 ##
 ## Prints the longest frame and what took time in it, and the longest and average time of the moves of all boxes in a
 ## frame.
@@ -24,6 +25,7 @@ var _view := 160
 var _fly_seconds := 20.0
 var _box_count := 200
 var _light := true
+var _use_move_boxes := false
 
 var _terrain: VoxelTerrain
 var _viewer: VoxelViewer
@@ -36,6 +38,12 @@ var _velocities := PackedVector3Array()
 ## 0 if the box has to be placed
 var _placed := PackedByteArray()
 var _random_generators: Array[RandomNumberGenerator] = []
+## `VoxelBoxMoveBatch`, which older builds don't have
+var _batch: Variant
+var _motions := PackedVector3Array()
+var _size_of_boxes := PackedVector3Array([BOX.position, BOX.size])
+## Time of the calls of `move_boxes`, without the script around them
+var _calls_usec := 0
 
 
 ## Adds light emitters (type 2) and partly transparent blobs (type 3) to some blocks of another generator.
@@ -77,6 +85,8 @@ func _initialize() -> void:
 				_box_count = int(args[i + 1])
 			"--no-light":
 				_light = false
+			"--move-boxes":
+				_use_move_boxes = true
 	_run.call_deferred()
 
 
@@ -87,7 +97,14 @@ func _run() -> void:
 	OS.low_processor_usage_mode = false
 	OS.low_processor_usage_mode_sleep_usec = 1
 	_build_scene()
-	print("BENCH view %d, boxes %d, light %s, flight %.0f s" % [_view, _box_count, _light, _fly_seconds])
+	print("BENCH view %d, boxes %d, light %s, flight %.0f s, %s" % [
+		_view, _box_count, _light, _fly_seconds, "move_boxes" if _use_move_boxes else "get_motion"])
+	if _use_move_boxes:
+		_batch = ClassDB.instantiate("VoxelBoxMoveBatch")
+		if _batch == null:
+			push_error("This build has no move_boxes")
+			quit(1)
+			return
 
 	if not await _wait_loaded(20000):
 		push_error("The terrain did not finish loading in time")
@@ -101,6 +118,7 @@ func _run() -> void:
 	_positions.resize(_box_count)
 	_velocities.resize(_box_count)
 	_placed.resize(_box_count)
+	_motions.resize(_box_count)
 	for i in _box_count:
 		for attempt in 20:
 			if _place(i):
@@ -218,6 +236,34 @@ func _move_boxes(delta: float) -> void:
 		_velocities[i] = velocity
 
 
+## Does the same as `_move_boxes`, with one call
+func _move_boxes_at_once(delta: float) -> void:
+	for i in _box_count:
+		if _placed[i] == 0:
+			_motions[i] = Vector3.ZERO
+			continue
+		var velocity := _velocities[i]
+		velocity.y -= GRAVITY * delta
+		_velocities[i] = velocity
+		_motions[i] = velocity * delta
+
+	var t := Time.get_ticks_usec()
+	# Not typed, so the script also compiles with older builds
+	var mover: Variant = _mover
+	mover.move_boxes(_positions, _motions, _size_of_boxes, _terrain, _batch)
+	_calls_usec += Time.get_ticks_usec() - t
+
+	var results: PackedVector3Array = _batch.get_motions()
+	for i in _box_count:
+		if _placed[i] == 0:
+			continue
+		var motion := results[i]
+		_positions[i] += motion
+		if absf(motion.y - _motions[i].y) > 0.0001:
+			# On the ground
+			_velocities[i].y = 0.0
+
+
 func _fly() -> void:
 	_mover.set_step_climbing_enabled(true)
 	_mover.set_max_step_height(1.1)
@@ -256,7 +302,10 @@ func _fly() -> void:
 				if _place(i):
 					replaced += 1
 		var t_placed := Time.get_ticks_usec()
-		_move_boxes(delta)
+		if _use_move_boxes:
+			_move_boxes_at_once(delta)
+		else:
+			_move_boxes(delta)
 		var moves_time := Time.get_ticks_usec() - t_placed
 		moves_sum += moves_time
 		moves_max = maxi(moves_max, moves_time)
@@ -282,3 +331,5 @@ func _fly() -> void:
 		(t_prev - t_start) / 1000.0 / frames])
 	print("moves of all boxes in a frame: longest %.3f ms, average %.4f ms" % [
 		moves_max / 1000.0, moves_sum / 1000.0 / frames])
+	if _use_move_boxes:
+		print("calls of move_boxes: average %.4f ms" % (_calls_usec / 1000.0 / frames))
