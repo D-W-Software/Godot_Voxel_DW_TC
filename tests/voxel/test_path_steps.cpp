@@ -705,7 +705,9 @@ public:
 			// Closed voxels can't be climbed, and what is above the head can't either. On a diagonal, being stopped
 			// after a fall leads away from it.
 			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
-				if (is_solid(i) && way_boxes[i].max[1] > feet && way_boxes[i].min[1] < feet + height) {
+				const bool is_above_head = way_boxes[i].min[1] >= ground + height - 2 * GROUND_OVERLAP;
+				if (is_solid(i) && way_boxes[i].max[1] > (is_above_head ? ground : feet) &&
+					way_boxes[i].min[1] < feet + height) {
 					return false;
 				}
 			}
@@ -1399,6 +1401,11 @@ void test_path_steps_examples() {
 	e.agent.height = 0.4f;
 	e.set(Vector3i(1, 0, 0), CUBE);
 	ZN_TEST_ASSERT(e.has_step(origin, 1, 0));
+
+	// It can't climb through something above its head
+	e.set(Vector3i(0, 0, 0), TOP_HALF);
+	ZN_TEST_ASSERT(e.get_cell(origin).holds != 0);
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
 
 	// Drops
 	e.reset();

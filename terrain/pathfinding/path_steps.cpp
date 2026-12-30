@@ -24,7 +24,7 @@
 // carried by it. In each part, it is checked for both extremes:
 // - It has fallen down onto the highest box that carries it. From there, it must be able to climb everything that is in
 //   the way, by at most S. A box it has left no longer counts. Closed voxels can't be climbed, and boxes that begin
-//   above its head must be above it after climbing, too.
+//   above its head stop it from climbing if it would touch them.
 // - It has not fallen yet. If something is in the way there that is too high to climb, it waits until it has fallen.
 //   This is allowed for heights it could climb, but deeper drops need free space sideways at the upper height, and then
 //   straight down.
@@ -583,7 +583,8 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 		}
 
 		for (const Obstacle &obstacle : _obstacles) {
-			if (obstacle.top > height && obstacle.bottom < height + _height && is_in_the_way(obstacle)) {
+			if (obstacle.top > ground && obstacle.bottom < height + _height && is_in_the_way(obstacle) &&
+				(obstacle.top > height || obstacle.bottom >= ground + _height - MIN_CLIMB_OVERLAP)) {
 				return false;
 			}
 		}
@@ -697,10 +698,16 @@ bool PathSteps::walk_quickly(const int32_t start, const Direction direction, Wal
 				for (int layer = floor_to_layer(start); layer * VOXEL_SIZE < height + _height; ++layer) {
 					const VoxelInfo &info = _infos[column[layer]];
 					const int32_t top = layer * VOXEL_SIZE + info.top;
-					if (info.top == 0 || top <= height) {
+					if (info.top == 0 || top <= start) {
 						continue;
 					}
-					if (top > start + _max_step_up || layer * VOXEL_SIZE >= start + _height - MIN_CLIMB_OVERLAP) {
+					if (layer * VOXEL_SIZE >= start + _height - MIN_CLIMB_OVERLAP) {
+						return false;
+					}
+					if (top <= height) {
+						continue;
+					}
+					if (top > start + _max_step_up) {
 						return false;
 					}
 					if ((info.flags & FLAG_GROUND) == 0) {
