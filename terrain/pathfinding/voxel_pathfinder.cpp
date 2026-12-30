@@ -194,7 +194,8 @@ void VoxelPathfinder::send_results() {
 		count = math::min(count, static_cast<unsigned int>(_max_results_per_frame));
 	}
 
-	const ObjectID self_id = get_instance_id();
+	zylann::godot::ObjectWeakRef<VoxelPathfinder> self;
+	self.set(this);
 	for (unsigned int i = 0; i < count; ++i) {
 		UniquePtr<PathRequest> request = _queue->pop_finished();
 		if (request == nullptr) {
@@ -212,7 +213,7 @@ void VoxelPathfinder::send_results() {
 		request = nullptr;
 
 		emit_signal(VoxelStringNames::get_singleton().path_completed, id, path_result);
-		if (ObjectDB::get_instance(self_id) == nullptr) {
+		if (self.get() == nullptr) {
 			// A handler freed this node, so nothing of it can be used
 			return;
 		}
