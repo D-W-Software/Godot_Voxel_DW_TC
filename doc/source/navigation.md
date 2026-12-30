@@ -13,6 +13,8 @@ Grid-based pathfinding
 Voxels can be interpreted as a grid to do pathfinding on directly. This may be suitable for blocky voxels.
 You can implement your own logic this way, or you can use [VoxelAStarGrid3D](api/VoxelAStarGrid3D.md). This has a relatively limited range and only works well with "character" agents that are 1x2 voxels in size.
 
+In this fork, [VoxelPathfinder](api/VoxelPathfinder.md) finds paths through a `VoxelTerrain` for agents of any size, also with partial blocks, ladders, water, doors and costs. Its class reference has an example of a character that walks along a path.
+
 
 Waypoint-based pathfinding
 ----------------------------

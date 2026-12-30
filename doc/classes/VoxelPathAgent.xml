@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VoxelPathAgent" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Size and abilities of something that searches a path.
+	</brief_description>
+	<description>
+		Tells [VoxelPathfinder] how large an agent is, what it can do, which voxels it avoids, and how far it searches. One resource can be used by any number of agents and searches. Changes count for the next search.
+		An agent has the shape of a box. It covers whole voxels sideways, and stands in the middle of them: with a [member width] up to 1 it is in the middle of a voxel, and with one up to 2 in the middle of 2x2 voxels. It walks in eight directions, and needs free space at both corners to walk diagonally.
+		Lengths are in voxels. Numbers out of range are limited to it, and NaN prints an error and changes nothing. [signal Resource.changed] is emitted when something really changed.
+		[codeblock]
+		const GROUP_DOORS = 1
+
+		func create_villager() -&gt; VoxelPathAgent:
+			var agent := VoxelPathAgent.new()
+			agent.width = 0.6
+			agent.height = 1.8
+			agent.can_climb = true
+			# Goes through doors, but only if the way around is a lot longer
+			agent.can_pass_closed = true
+			agent.set_group_cost(GROUP_DOORS, 5.0)
+			return agent
+		[/codeblock]
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_group_cost" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="group" type="int" />
+			<description>
+				Gets the cost of a group. See [method set_group_cost].
+			</description>
+		</method>
+		<method name="is_group_allowed" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="group" type="int" />
+			<description>
+				Tells if the agent may use voxels of a group. See [method set_group_allowed].
+			</description>
+		</method>
+		<method name="set_group_allowed">
+			<return type="void" />
+			<param index="0" name="group" type="int" />
+			<param index="1" name="allowed" type="bool" />
+			<description>
+				If [code]false[/code], the agent neither touches voxels of that group nor stands on them. All groups from 0 to 31 are allowed by default. Groups are set with [method VoxelPathTable.set_voxel_group].
+				[b]Note:[/b] All voxels that got no other group are in group 0, also air. An agent that may not use group 0 can only be in voxels that have another one, so most of the time it finds no place to stand.
+			</description>
+		</method>
+		<method name="set_group_cost">
+			<return type="void" />
+			<param index="0" name="group" type="int" />
+			<param index="1" name="cost" type="float" />
+			<description>
+				Sets by how much this agent multiplies the costs of voxels of a group, from 0.1 to 100. It is 1 by default for all groups from 0 to 31, and rounded to 1/1000. See [method VoxelPathTable.set_voxel_cost] and [method VoxelPathTable.set_voxel_group]. Other values print an error and change nothing.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="can_climb" type="bool" setter="set_can_climb" getter="get_can_climb" default="false">
+			If enabled, the agent goes up and down voxels of [constant VoxelPathTable.KIND_CLIMBABLE], such as ladders.
+		</member>
+		<member name="can_pass_closed" type="bool" setter="set_can_pass_closed" getter="get_can_pass_closed" default="false">
+			If enabled, the agent goes through voxels of [constant VoxelPathTable.KIND_CLOSED], such as doors. [constant VoxelPathResult.FLAG_PASSES_CLOSED] tells where.
+		</member>
+		<member name="can_swim" type="bool" setter="set_can_swim" getter="get_can_swim" default="false">
+			If enabled, the agent swims at the surface of voxels of [constant VoxelPathTable.KIND_LIQUID]. Otherwise it never touches them.
+		</member>
+		<member name="height" type="float" setter="set_height" getter="get_height" default="1.8">
+			Height of the agent, from 0.1 to 16 voxels.
+		</member>
+		<member name="max_distance" type="int" setter="set_max_distance" getter="get_max_distance" default="32">
+			How far the path can go from its start along X and Z, from 1 to 256 voxels. This is a square area around the start.
+		</member>
+		<member name="max_drop" type="float" setter="set_max_drop" getter="get_max_drop" default="3.0">
+			How far the agent can go down with one step, from 0 to 64 voxels.
+		</member>
+		<member name="max_step_up" type="float" setter="set_max_step_up" getter="get_max_step_up" default="0.5">
+			How far the agent can go up with one step, from 0 to 8 voxels. When it walks with [VoxelBoxMover], use the same height in [method VoxelBoxMover.set_max_step_height].
+		</member>
+		<member name="max_vertical_distance" type="int" setter="set_max_vertical_distance" getter="get_max_vertical_distance" default="16">
+			How far the path can go from its start up or down, from 1 to 256 voxels.
+		</member>
+		<member name="max_visited_cells" type="int" setter="set_max_visited_cells" getter="get_max_visited_cells" default="20000">
+			The search ends when it has looked at the steps from that many places, from 1 to 1000000. If the target can't be reached, all places within the distances are visited, so this limits how long such searches take. The target itself does not count.
+		</member>
+		<member name="width" type="float" setter="set_width" getter="get_width" default="0.6">
+			Size of the agent along X and Z, from 0.1 to 8 voxels.
+		</member>
+	</members>
+</class>

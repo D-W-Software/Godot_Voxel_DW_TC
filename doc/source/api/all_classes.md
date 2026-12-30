@@ -14,6 +14,7 @@
                 - [VoxelTerrain](VoxelTerrain.md)
             - [VoxelViewer](VoxelViewer.md)
         - [VoxelInstanceComponent](VoxelInstanceComponent.md)
+        - [VoxelPathfinder](VoxelPathfinder.md)
         - [VoxelTerrainMultiplayerSynchronizer](VoxelTerrainMultiplayerSynchronizer.md)
     - RefCounted
         - Resource
@@ -56,6 +57,7 @@
                 - [VoxelMesherBlocky](VoxelMesherBlocky.md)
                 - [VoxelMesherCubes](VoxelMesherCubes.md)
                 - [VoxelMesherTransvoxel](VoxelMesherTransvoxel.md)
+            - [VoxelPathAgent](VoxelPathAgent.md)
             - [VoxelPathTable](VoxelPathTable.md)
             - [VoxelStream](VoxelStream.md)
                 - [VoxelStreamMemory](VoxelStreamMemory.md)
@@ -71,6 +73,7 @@
         - [VoxelBoxMoveResult](VoxelBoxMoveResult.md)
         - [VoxelBoxMover](VoxelBoxMover.md)
         - [VoxelBuffer](VoxelBuffer.md)
+        - [VoxelPathResult](VoxelPathResult.md)
         - [VoxelRaycastResult](VoxelRaycastResult.md)
         - [VoxelSaveCompletionTracker](VoxelSaveCompletionTracker.md)
         - [VoxelTool](VoxelTool.md)
