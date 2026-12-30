@@ -22,12 +22,13 @@ inline size_t get_hash(const Vector3i position) {
 } // namespace
 
 void PathVoxelReader::start(const VoxelData &data, std::shared_ptr<const PathVoxels> path_voxels) {
-	ZN_ASSERT_RETURN(path_voxels != nullptr);
-	ZN_ASSERT_RETURN(data.get_block_size() == static_cast<unsigned int>(BLOCK_SIZE));
+	// First, so that nothing of the last search is used if this one can't start
 	finish();
-	_data = &data;
+	ZN_ASSERT_RETURN(path_voxels != nullptr);
 	_path_voxels = std::move(path_voxels);
 	_missing_index = static_cast<uint32_t>(_path_voxels->voxels.size()) + 1;
+	ZN_ASSERT_RETURN(data.get_block_size() == static_cast<unsigned int>(BLOCK_SIZE));
+	_data = &data;
 }
 
 void PathVoxelReader::finish() {
