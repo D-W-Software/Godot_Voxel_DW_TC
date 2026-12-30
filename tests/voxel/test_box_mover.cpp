@@ -2147,6 +2147,11 @@ void test_box_mover_reports_ground() {
 			case 14:
 			case 15:
 				return MODEL_CUBE;
+			// Touching at an edge
+			case 17:
+				return pos.z == 1 ? MODEL_CUBE : MODEL_AIR;
+			case 18:
+				return pos.z == 0 ? MODEL_CUBE : MODEL_AIR;
 			default:
 				break;
 		}
@@ -2212,6 +2217,7 @@ void test_box_mover_reports_ground() {
 		// Z comes before X
 		{ Vector2(15.1, 1), Vector3i(15, 0, 0), Vector3(15.1, 1, 1), true },
 		{ Vector2(15, 1.1), Vector3i(14, 0, 1), Vector3(15, 1, 1.1), true },
+		{ Vector2(18, 1), Vector3i(18, 0, 0), Vector3(18, 1, 1), true },
 	};
 
 	StdVector<TestTerrain> terrains;
@@ -2372,6 +2378,21 @@ void test_box_mover_reports_sides() {
 			check(at_wall, Vector3(0.1, -0.2, 0.3), Vector3(0, -0.2, 0.3), Result::SIDE_POSITIVE_X, false, 0);
 			check(at_wall, Vector3(0, -0.2, 0), Vector3(0, -0.2, 0), 0, false, 0);
 			check(at_wall, Vector3(-0.1, -0.2, 0), Vector3(-0.1, -0.2, 0), 0, false, 0);
+
+			// Exactly along a wall in world space. In turned terrains, rounding makes it push against the wall a tiny
+			// bit.
+			for (const Vector3 along_wall : { Vector3(0, 0, 0.3), Vector3(0, 0, -0.3) }) {
+				const Transform3D &to_world = terrain.to_world;
+				const BoxMoveInfo info = mover->move_box(
+						to_world.xform(at_wall + Vector3(MARGIN * 0.1, 0, 0)),
+						to_world.basis.xform(along_wall).snapped(Vector3(0.1, 0.1, 0.1)),
+						Transform3D(to_world.basis, Vector3()).xform(make_centered_aabb(size)),
+						data,
+						to_world,
+						**terrain.mesher
+				);
+				ZN_TEST_ASSERT(info.blocked_sides == 0);
+			}
 		}
 
 		// Climbs. The step was not in the way then.
