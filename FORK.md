@@ -354,6 +354,21 @@ walks along whole paths with `VoxelBoxMover`. It prints errors on purpose. CI ru
 "<godot.exe>" --headless --path project -s res://tests/pathfinder.gd   # prints "Pathfinder test passed", exit code 0
 ```
 
+### Path requests test
+
+`project/tests/path_search.gd` requests paths with `VoxelPathfinder.request_path`, with one and with four threads. 500
+random requests must give the same results as `find_path` and one signal each. It checks the order of priorities, that
+low ones are not left out, the limit of signals per frame, cancelling at any time, and handlers that request, cancel,
+change the terrain, or remove or free the pathfinder. It lowers the number of threads while requests wait. During
+searches, it edits and unloads the terrain, changes its stream, generator, mesher and library, and frees the terrain or
+the pathfinder. It also uses two terrains at once, saves and loads while a single thread searches, and runs the second
+example of the class reference. It has no camera. It prints errors on purpose. `--rounds=N` repeats the parts with
+random timing more often, `--seed=N` changes the random numbers. CI runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/path_search.gd   # prints "Path search test passed", exit code 0
+```
+
 ### LOD reset after an edit test
 
 `project/tests/lod_reset_after_edit.gd` edits a `VoxelLodTerrain` and, in the same frame, sets a property that drops its

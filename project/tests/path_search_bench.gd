@@ -15,7 +15,7 @@ const BOUNDS_MIN_Y := -128
 const BOUNDS_MAX_Y := 192
 ## Loaded before the measurements, for the searches
 const SMALL_VIEW := 48
-const LARGE_VIEW := 192
+const LARGE_VIEW := 320
 ## More than the pathfinder uses
 const MAX_SEARCH_THREADS := 16
 
@@ -109,23 +109,24 @@ func _wait_until_idle() -> bool:
 	return true
 
 
-## The nearest place to stand above the middle of the area
-func _find_ground() -> bool:
+## The highest place to stand in a column of the area, or the given one if it has none
+func _find_ground(from: Vector3, max_distance: int) -> Vector3:
 	var vt := _terrain.get_voxel_tool()
 	vt.channel = VoxelBuffer.CHANNEL_TYPE
-	for y in range(SMALL_VIEW - 1, -SMALL_VIEW, -1):
-		if vt.get_voxel(Vector3i(0, y, 0)) != 0:
-			_ground = Vector3(0.5, y + 1, 0.5)
-			_viewer.position = _ground
-			return true
-	printerr("FAIL: no ground")
-	return false
+	for i in range(max_distance, -max_distance, -1):
+		var pos := from + Vector3(0, i, 0)
+		if vt.get_voxel(Vector3i(pos.floor())) == 0 and vt.get_voxel(Vector3i(pos.floor()) + Vector3i.DOWN) != 0:
+			return pos
+	return from
+
+
+func _get_random_position(max_distance: int) -> Vector3:
+	var offset := Vector3(_rng.randi_range(-max_distance, max_distance), 0, _rng.randi_range(-max_distance, max_distance))
+	return _find_ground(_ground + offset, MAX_VERTICAL_DISTANCE - 1)
 
 
 func _get_random_request() -> PackedVector3Array:
-	return [
-		_ground + Vector3(_rng.randi_range(-2, 2), 0, _rng.randi_range(-2, 2)),
-		_ground + Vector3(_rng.randi_range(-22, 22), 0, _rng.randi_range(-22, 22))]
+	return [_get_random_position(2), _get_random_position(MAX_DISTANCE - 2)]
 
 
 func _request(positions: PackedVector3Array) -> void:
@@ -289,7 +290,9 @@ func _run() -> void:
 	print("bench: %s, %d hardware threads, %d voxel threads" % [
 		OS.get_processor_name(), OS.get_processor_count(), VoxelEngine.get_thread_count()])
 
-	var is_done := await _wait_until_idle() and _find_ground()
+	var is_done := await _wait_until_idle()
+	_ground = _find_ground(Vector3(0.5, 0, 0.5), SMALL_VIEW - 2)
+	_viewer.position = _ground
 	if is_done and "idle" in _only:
 		is_done = await _measure_idle(false) and await _measure_idle(true)
 	if is_done and "load" in _only:

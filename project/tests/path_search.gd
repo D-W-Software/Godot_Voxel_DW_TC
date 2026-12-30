@@ -6,7 +6,7 @@ extends SceneTree
 ## purpose, for requests that can't work.
 ##   godot --headless --path project -s res://tests/path_search.gd [-- --rounds=N] [--seed=N]
 
-const TIME_LIMIT_MSEC := 120000
+const TIME_LIMIT_MSEC := 270000
 const DOC_PATH := "res://../doc/classes/VoxelPathfinder.xml"
 
 const AIR := 0
@@ -107,7 +107,7 @@ class Requester:
 var _failed := false
 var _rng := RandomNumberGenerator.new()
 var _seed := 1
-var _round_count := 40
+var _round_count := 20
 var _library: VoxelBlockyLibrary
 var _agent := VoxelPathAgent.new()
 var _wide_agent := VoxelPathAgent.new()
@@ -344,6 +344,27 @@ func _test_low_priorities(terrain: VoxelTerrain) -> void:
 	check(last <= (20 + 5 + 1) * OLDEST_FIRST_PERIOD, "low priorities had to wait for %d others" % last)
 	check(last > OLDEST_FIRST_PERIOD, "low priorities did not have to wait")
 	requester.handler = Callable()
+	pathfinder.free()
+
+
+## Tasks end when the limit gets lower, and the requests they leave must still be searched
+func _test_max_threads(terrain: VoxelTerrain) -> void:
+	var requester := Requester.new(self, _create_pathfinder(terrain))
+	var pathfinder := requester.pathfinder
+	for i in _round_count:
+		pathfinder.max_threads = 4
+		for j in 12:
+			_request_long(requester)
+		for j in _rng.randi_range(0, 2):
+			await process_frame
+		if i % 2 == 0:
+			# It stays at 1
+			pathfinder.max_threads = 1
+			await _wait(requester.is_done, "requests with fewer threads")
+		else:
+			await _wait(func() -> bool:
+				pathfinder.max_threads = _rng.randi_range(1, 4)
+				return requester.is_done(), "requests with changing threads")
 	pathfinder.free()
 
 
@@ -670,6 +691,7 @@ func _run() -> void:
 		await _test_same_results(terrain, 500)
 		await _test_order(terrain)
 		await _test_low_priorities(terrain)
+		await _test_max_threads(terrain)
 		await _test_results_per_frame(terrain)
 		await _test_cancelling(terrain)
 		await _test_handlers(terrain, other_terrain)

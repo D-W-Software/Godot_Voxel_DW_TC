@@ -381,6 +381,12 @@ jobs:
           # Fork addition: VoxelPathfinder finds paths, works with everything that can be missing or change, and its example walks along them (see FORK.md). It causes some errors on purpose.
           bash .github/scripts/run_scene_test.sh pathfinder 300 "Pathfinder test passed"
 
+      - name: Check path requests
+        shell: bash
+        run: |
+          # Fork addition: searches in threads give the same results as find_path and exactly one signal, whatever happens to the terrain and the pathfinder meanwhile (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh path_search 300 "Path search test passed"
+
       - name: Check the example shaders for blocks
         shell: bash
         run: |
