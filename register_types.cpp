@@ -304,6 +304,7 @@ void initialize_voxel_module(ModuleInitializationLevel p_level) {
 		ClassDB::register_class<VoxelGeneratorMultipassCB>();
 
 		// Utilities
+		ClassDB::register_class<VoxelBoxMoveBatch>();
 		ClassDB::register_class<VoxelBoxMoveResult>();
 		ClassDB::register_class<VoxelBoxMover>();
 		ClassDB::register_class<VoxelRaycastResult>();

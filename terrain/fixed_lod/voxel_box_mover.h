@@ -2,7 +2,9 @@
 #define VOXEL_BOX_MOVER_H
 
 #include "../../util/godot/classes/ref_counted.h"
+#include "../../util/godot/core/packed_arrays.h"
 #include "../../util/godot/macros.h"
+#include "voxel_box_move_batch.h"
 #include "voxel_box_move_result.h"
 #include <cstddef>
 
@@ -12,6 +14,7 @@ namespace zylann::voxel {
 
 class VoxelData;
 class VoxelMesher;
+struct BoxMoverTerrain;
 
 // Helper to get simple AABB physics
 class VoxelBoxMover : public RefCounted {
@@ -34,6 +37,20 @@ public:
 			const VoxelData &terrain_data,
 			const Transform3D &terrain_transform,
 			const VoxelMesher &mesher
+	);
+
+	// Same as `move_box` for each box, in one call. `boxes` holds the position and the size of each box in turn, or
+	// only once if all boxes are the same. If the sizes of the arrays don't match, prints an error and clears the
+	// batch.
+	void move_boxes(
+			// Not references, because the arrays could be those of the batch
+			const PackedVector3Array positions_world,
+			const PackedVector3Array motions_world,
+			const PackedVector3Array boxes_world,
+			const VoxelData &terrain_data,
+			const Transform3D &terrain_transform,
+			const VoxelMesher &mesher,
+			VoxelBoxMoveBatch &batch
 	);
 
 	bool intersects(
@@ -70,9 +87,7 @@ private:
 			const Vector3 pos_world,
 			const Vector3 motion_world,
 			const AABB aabb_world,
-			const VoxelData &terrain_data,
-			const Transform3D &terrain_transform,
-			const VoxelMesher &mesher,
+			const BoxMoverTerrain &terrain,
 			const bool with_details
 	) const;
 
@@ -96,6 +111,14 @@ private:
 			Ref<VoxelBoxMoveResult> p_result
 	);
 #endif
+
+	void _b_move_boxes(
+			PackedVector3Array p_positions,
+			PackedVector3Array p_motions,
+			PackedVector3Array p_boxes,
+			Object *p_terrain_node,
+			Ref<VoxelBoxMoveBatch> p_batch
+	);
 
 	bool _b_intersects(AABB p_aabb, Object *p_terrain_node) const;
 

@@ -38,6 +38,7 @@ def get_doc_classes():
         "VoxelBlockyFluid",
         "VoxelBlockyType",
         "VoxelBlockyTypeLibrary",
+        "VoxelBoxMoveBatch",
         "VoxelBoxMoveResult",
         "VoxelBoxMover",
         "VoxelBuffer",

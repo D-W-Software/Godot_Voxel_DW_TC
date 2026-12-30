@@ -24,6 +24,7 @@ VoxelBlockyModelFluid
 VoxelBlockyModelMesh
 VoxelBlockyType
 VoxelBlockyTypeLibrary
+VoxelBoxMoveBatch
 VoxelBoxMoveResult
 VoxelBoxMover
 VoxelBuffer

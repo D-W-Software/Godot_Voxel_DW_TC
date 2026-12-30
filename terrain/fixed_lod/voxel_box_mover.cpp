@@ -8,14 +8,32 @@
 #include "../../util/math/conv.h"
 #include "../../util/math/vector3d.h"
 #include "../../util/profiling.h"
+#include "../../util/string/format.h"
 #include "../../util/thread/rw_lock.h"
-// #include "../../util/string/format.h"
 #include "../variable_lod/voxel_lod_terrain.h"
 #include "voxel_terrain.h"
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace zylann::voxel {
+
+// What moves need to know about a terrain. It is the same for all boxes, so it is only looked up once per call.
+struct BoxMoverTerrain {
+	const VoxelData &voxels;
+	const Transform3D to_world;
+	const Transform3D to_local;
+	// Null if the mesher is another one
+	const VoxelMesherBlocky *mesher_blocky;
+	const bool has_cubes;
+
+	BoxMoverTerrain(const VoxelData &p_voxels, const Transform3D &p_to_world, const VoxelMesher &p_mesher) :
+			voxels(p_voxels),
+			to_world(p_to_world),
+			to_local(p_to_world.affine_inverse()),
+			mesher_blocky(Object::cast_to<VoxelMesherBlocky>(&p_mesher)),
+			has_cubes(mesher_blocky == nullptr && Object::cast_to<VoxelMesherCubes>(&p_mesher) != nullptr) {}
+};
 
 namespace {
 
@@ -865,8 +883,7 @@ bool is_outside_of_bounds(const Vector3d min_pos, const Vector3d max_pos, const 
 // Returns true if all voxels of the area are loaded, and false if they are not, or if they can't be searched. Outside
 // of the bounds, there is nothing to load.
 bool collect_boxes(
-		const VoxelData &voxels,
-		const VoxelMesher &mesher,
+		const BoxMoverTerrain &terrain,
 		const AABB query_box,
 		const Vector3i origin,
 		const uint32_t collision_nask,
@@ -874,6 +891,8 @@ bool collect_boxes(
 		Buffers &buffers
 ) {
 	ZN_PROFILE_SCOPE();
+
+	const VoxelData &voxels = terrain.voxels;
 
 	// With 64 bits, adding the origin does not round to other voxels
 	const Vector3d minf = to_vector3d(query_box.position) + to_vector3d(origin);
@@ -888,13 +907,12 @@ bool collect_boxes(
 		box.max_pos[axis] = ceil_to_int32(maxf[axis]);
 	}
 
-	const VoxelMesherBlocky *mesher_blocky = Object::cast_to<VoxelMesherBlocky>(&mesher);
-	if (mesher_blocky != nullptr) {
-		return collect_boxes_blocky(voxels, *mesher_blocky, box, origin, collision_nask, with_box_voxels, buffers);
+	if (terrain.mesher_blocky != nullptr) {
+		return collect_boxes_blocky(
+				voxels, *terrain.mesher_blocky, box, origin, collision_nask, with_box_voxels, buffers
+		);
 	}
-
-	const VoxelMesherCubes *mesher_cubes = Object::cast_to<VoxelMesherCubes>(&mesher);
-	if (mesher_cubes != nullptr) {
+	if (terrain.has_cubes) {
 		return collect_boxes_cubes(voxels, box, origin, with_box_voxels, buffers);
 	}
 	return false;
@@ -945,8 +963,8 @@ Vector3 VoxelBoxMover::get_motion(
 		const Transform3D &terrain_transform,
 		const VoxelMesher &mesher
 ) {
-	const BoxMoveInfo info =
-			calculate_move(pos_world, motion_world, aabb_world, terrain_data, terrain_transform, mesher, false);
+	const BoxMoverTerrain terrain(terrain_data, terrain_transform, mesher);
+	const BoxMoveInfo info = calculate_move(pos_world, motion_world, aabb_world, terrain, false);
 	_has_stepped_up = info.stepped_up;
 	return info.motion;
 }
@@ -959,26 +977,108 @@ BoxMoveInfo VoxelBoxMover::move_box(
 		const Transform3D &terrain_transform,
 		const VoxelMesher &mesher
 ) {
-	const BoxMoveInfo info =
-			calculate_move(pos_world, motion_world, aabb_world, terrain_data, terrain_transform, mesher, true);
+	const BoxMoverTerrain terrain(terrain_data, terrain_transform, mesher);
+	const BoxMoveInfo info = calculate_move(pos_world, motion_world, aabb_world, terrain, true);
 	_has_stepped_up = info.stepped_up;
 	return info;
+}
+
+void VoxelBoxMover::move_boxes(
+		const PackedVector3Array positions_world,
+		const PackedVector3Array motions_world,
+		const PackedVector3Array boxes_world,
+		const VoxelData &terrain_data,
+		const Transform3D &terrain_transform,
+		const VoxelMesher &mesher,
+		VoxelBoxMoveBatch &batch
+) {
+	ZN_PROFILE_SCOPE();
+
+	_has_stepped_up = false;
+
+	// Take the arrays out of the batch until they are complete. If a generator runs a script during a move, that script
+	// can use the batch, and must not get arrays that still change. If there is an error, the batch stays empty.
+	VoxelBoxMoveBatch::Arrays arrays;
+	std::swap(arrays, batch.arrays);
+
+	const Span<const Vector3> positions = to_span(positions_world);
+	const Span<const Vector3> motions = to_span(motions_world);
+	const Span<const Vector3> boxes = to_span(boxes_world);
+	const size_t box_count = positions.size();
+
+	if (motions.size() != box_count) {
+		ZN_PRINT_ERROR(format("Can't move boxes: there are {} positions, but {} motions", box_count, motions.size()));
+		return;
+	}
+	if (boxes.size() != 2 && boxes.size() != 2 * box_count) {
+		ZN_PRINT_ERROR(
+				format("Can't move boxes: expected 2 vectors for all boxes or 2 for each of the {} boxes, found {}",
+					   box_count,
+					   boxes.size())
+		);
+		return;
+	}
+	// 0 if all boxes are the same
+	const size_t box_stride = boxes.size() == 2 ? 0 : 2;
+
+	arrays.resize(box_count);
+
+	// Getting these copies the arrays if a script still holds them
+	Vector3 *out_motions = arrays.motions.ptrw();
+	int32_t *out_flags = arrays.flags.ptrw();
+	float *out_climbed_heights = arrays.climbed_heights.ptrw();
+	int32_t *out_ground_voxels = arrays.ground_voxels.ptrw();
+	Vector3 *out_ground_positions = arrays.ground_positions.ptrw();
+
+	const BoxMoverTerrain terrain(terrain_data, terrain_transform, mesher);
+	bool any_stepped_up = false;
+
+	for (size_t i = 0; i < box_count; ++i) {
+		const AABB box(boxes[i * box_stride], boxes[i * box_stride + 1]);
+
+		// Each box locks the voxels it needs on its own. A lock for all of them would cover everything in between.
+		const BoxMoveInfo info = calculate_move(positions[i], motions[i], box, terrain, true);
+
+		int32_t flags = info.blocked_sides;
+		if (info.on_ground) {
+			flags |= VoxelBoxMoveBatch::FLAG_ON_GROUND;
+		}
+		if ((info.blocked_sides & VoxelBoxMoveResult::SIDE_POSITIVE_Y) != 0) {
+			flags |= VoxelBoxMoveBatch::FLAG_ON_CEILING;
+		}
+		if (info.stepped_up) {
+			flags |= VoxelBoxMoveBatch::FLAG_CLIMBED;
+			any_stepped_up = true;
+		}
+		if (info.area_loaded) {
+			flags |= VoxelBoxMoveBatch::FLAG_AREA_LOADED;
+		}
+
+		out_motions[i] = info.motion;
+		out_flags[i] = flags;
+		out_climbed_heights[i] = static_cast<float>(info.climbed_height);
+		for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+			out_ground_voxels[i * 3 + axis] = info.ground_voxel[axis];
+		}
+		out_ground_positions[i] = info.ground_position;
+	}
+
+	std::swap(arrays, batch.arrays);
+	_has_stepped_up = any_stepped_up;
 }
 
 BoxMoveInfo VoxelBoxMover::calculate_move(
 		const Vector3 pos_world,
 		const Vector3 motion_world,
 		const AABB aabb_world,
-		const VoxelData &terrain_data,
-		const Transform3D &terrain_transform,
-		const VoxelMesher &mesher,
+		const BoxMoverTerrain &terrain,
 		const bool with_details
 ) const {
 	ZN_PROFILE_SCOPE();
 
 	// Transform to local in case the volume is transformed
-	const Transform3D to_world = terrain_transform;
-	const Transform3D to_local = to_world.affine_inverse();
+	const Transform3D &to_world = terrain.to_world;
+	const Transform3D &to_local = terrain.to_local;
 
 	const Vector3 input_motion = to_local.basis.xform(motion_world);
 	const AABB aabb = Transform3D(to_local.basis, Vector3()).xform(aabb_world);
@@ -1016,8 +1116,7 @@ BoxMoveInfo VoxelBoxMover::calculate_move(
 	// Collect potential collisions with the terrain (broad phase)
 	// TODO If motion is really big, we may want something more optimal or reject it
 	BoxMoveInfo info;
-	info.area_loaded =
-			collect_boxes(terrain_data, mesher, expanded_box, origin, _collision_mask, with_details, buffers);
+	info.area_loaded = collect_boxes(terrain, expanded_box, origin, _collision_mask, with_details, buffers);
 
 	const SlideResult slided = slide(box, input_motion, to_span(potential_boxes), margin, buffers.colliding_boxes);
 	Vector3 final_motion = slided.motion;
@@ -1110,16 +1209,15 @@ bool VoxelBoxMover::intersects(
 		const VoxelMesher &mesher
 ) const {
 	// Transform to local in case the volume is transformed
-	const Transform3D to_world = terrain_transform;
-	const Transform3D to_local = to_world.affine_inverse();
-	const AABB aabb = to_local.xform(aabb_world);
+	const BoxMoverTerrain terrain(terrain_data, terrain_transform, mesher);
+	const AABB aabb = terrain.to_local.xform(aabb_world);
 
 	ScopedBuffers scoped_buffers;
 	Buffers &buffers = scoped_buffers.buffers;
 	StdVector<AABB> &potential_boxes = buffers.potential_boxes;
 
 	// Collect potential collisions with the terrain (broad phase)
-	collect_boxes(terrain_data, mesher, aabb, Vector3i(), _collision_mask, false, buffers);
+	collect_boxes(terrain, aabb, Vector3i(), _collision_mask, false, buffers);
 
 	return zylann::voxel::intersects(to_span(potential_boxes), aabb);
 }
@@ -1174,6 +1272,40 @@ Vector3 VoxelBoxMover::_b_move_box(
 	return result->info.motion;
 }
 
+void VoxelBoxMover::_b_move_boxes(
+		PackedVector3Array p_positions,
+		PackedVector3Array p_motions,
+		PackedVector3Array p_boxes,
+		Object *p_terrain_node,
+		Ref<VoxelBoxMoveBatch> p_batch
+) {
+	// If the boxes can't be moved, nothing of the last call must be left
+	_has_stepped_up = false;
+	ERR_FAIL_COND(p_batch.is_null());
+
+	const VoxelNode *terrain = Object::cast_to<VoxelNode>(p_terrain_node);
+	// The mesher is required to know how collisions should be processed
+	Ref<VoxelMesher> mesher;
+	if (terrain != nullptr) {
+		mesher = terrain->get_mesher();
+	}
+	if (mesher.is_null()) {
+		p_batch->clear();
+	}
+	ERR_FAIL_COND_MSG(terrain == nullptr, "Can't move boxes without a voxel terrain");
+	ERR_FAIL_COND_MSG(mesher.is_null(), "Can't move boxes in a terrain without a mesher");
+
+	move_boxes(
+			p_positions,
+			p_motions,
+			p_boxes,
+			terrain->get_storage(),
+			terrain->get_global_transform(),
+			**mesher,
+			**p_batch
+	);
+}
+
 bool VoxelBoxMover::_b_intersects(AABB p_aabb, Object *p_terrain_node) const {
 	ERR_FAIL_COND_V(p_terrain_node == nullptr, false);
 	VoxelNode *terrain = Object::cast_to<VoxelNode>(p_terrain_node);
@@ -1190,6 +1322,9 @@ void VoxelBoxMover::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_motion", "pos", "motion", "aabb", "terrain"), &VoxelBoxMover::_b_get_motion);
 	ClassDB::bind_method(
 			D_METHOD("move_box", "pos", "motion", "aabb", "terrain", "result"), &VoxelBoxMover::_b_move_box
+	);
+	ClassDB::bind_method(
+			D_METHOD("move_boxes", "positions", "motions", "boxes", "terrain", "batch"), &VoxelBoxMover::_b_move_boxes
 	);
 	ClassDB::bind_method(D_METHOD("intersects", "aabb", "terrain"), &VoxelBoxMover::_b_intersects);
 
