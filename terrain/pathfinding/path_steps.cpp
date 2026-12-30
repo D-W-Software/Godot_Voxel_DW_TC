@@ -187,8 +187,9 @@ uint64_t PathSteps::find_lowest_factor() const {
 			ground_cost = math::min(ground_cost, info.cost);
 		}
 		if ((info.flags & FLAG_CLIMBABLE) != 0) {
-			// Either at the feet, or below them
-			ground_cost = math::min(ground_cost, math::min(info.cost, INFO_COST_ONE));
+			// If it is below the feet. If it is at the feet, there is no cost of ground, but the body touches it, so
+			// the factor is not lower either.
+			ground_cost = math::min(ground_cost, info.cost);
 		}
 		if ((info.flags & FLAG_LIQUID) != 0) {
 			ground_cost = math::min(ground_cost, INFO_COST_ONE);

@@ -382,7 +382,9 @@ void test_path_search_order() {
 	fill_floor(world);
 	Searcher s;
 	const Vector3 from(-9.5, 0, 0.5);
-	for (const Vector3 to : { Vector3(8.5, 0, 0.5), Vector3(-9.5, 0, 12.5), Vector3(5.5, 0, -14.5) }) {
+	// There are many equal ways to the last two
+	for (const Vector3 to :
+		 { Vector3(8.5, 0, 0.5), Vector3(-9.5, 0, 12.5), Vector3(5.5, 0, -14.5), Vector3(8.5, 0, 7.5) }) {
 		const PathResult result = s.find(world, from, to);
 		ZN_TEST_ASSERT(result.status == PathResult::STATUS_FOUND);
 		// Only what is on the way
@@ -397,6 +399,12 @@ void test_path_search_order() {
 		ZN_TEST_ASSERT(point.cell.position.z >= 0);
 	}
 	ZN_TEST_ASSERT(is_positive);
+
+	// Two equal ends of a partial way: inside of a wall, with a place on both sides that is just as near
+	world.fill(Box3i(Vector3i(-8, 0, 0), Vector3i(3, 2, 1)), CUBE);
+	const PathResult wall_result = s.find(world, from, Vector3(-6.5, 0, 0.5));
+	ZN_TEST_ASSERT(wall_result.status == PathResult::STATUS_PARTIAL);
+	ZN_TEST_ASSERT(wall_result.points.back().cell.position == Vector3i(-7, 0, 1));
 
 	// The start is the target
 	const PathResult same_result = s.find(world, from, from);
@@ -1078,6 +1086,118 @@ void test_path_search_random_worlds() {
 	for (const unsigned int count : action_counts) {
 		ZN_TEST_ASSERT(count > 100);
 	}
+}
+
+// The direct way is on expensive ground, and a longer one is cheaper. There is a case for each reason why steps can be
+// cheap. If the estimate ignored one of them, the search would only find the direct way.
+void test_path_search_cheap_voxels() {
+	struct Case {
+		int feet_id;
+		int ground_id;
+		float cost;
+		// Around the direct way
+		int direct_feet_id;
+		float direct_ground_cost;
+		float agent_height;
+	};
+	const Case cases[] = {
+		{ AIR, ROAD, 0.1f, AIR, 0.16f, 1.8f }, //
+		{ DOOR, CUBE, 0.1f, AIR, 0.16f, 1.8f }, //
+		{ LADDER, CUBE, 0.1f, AIR, 0.16f, 1.8f }, //
+		{ AIR, LADDER, 0.1f, AIR, 0.16f, 1.8f }, //
+		// The costs of both are multiplied
+		{ DOOR, LADDER, 0.3f, DOOR, 0.5f, 1.8f }, //
+		{ LADDER, AIR, 5.f, AIR, 8.f, 1.8f }, //
+		{ WATER, AIR, 5.f, AIR, 8.f, 1.8f }, //
+		// Low enough to have its head in the water, because air is never cheap
+		{ WATER, AIR, 0.1f, AIR, 0.16f, 1.f } //
+	};
+	for (const Case &c : cases) {
+		TestLibrary library;
+		for (TestVoxel &voxel : library.voxels) {
+			voxel.cost = c.cost > 1 ? 50 : 1;
+		}
+		library.voxels[AIR].cost = 1;
+		library.voxels[MUD].cost = c.direct_ground_cost;
+		for (const int id : { c.feet_id, c.ground_id }) {
+			if (id != AIR && id != CUBE) {
+				library.voxels[id].cost = c.cost;
+			}
+		}
+		library.update();
+
+		TestWorld world(library, SMALL_BLOCK_BOX);
+		// Agents only swim at the surface
+		const int feet_layers = c.feet_id == WATER ? 1 : 2;
+		world.fill(Box3i(Vector3i(-14, 0, -8), Vector3i(28, feet_layers, 16)), c.feet_id);
+		world.fill(Box3i(Vector3i(-14, -1, -8), Vector3i(28, 1, 16)), c.ground_id);
+		world.fill(Box3i(Vector3i(-14, 0, -3), Vector3i(28, 2, 7)), c.direct_feet_id);
+		world.fill(Box3i(Vector3i(-14, -1, -3), Vector3i(28, 1, 7)), MUD);
+
+		Searcher s;
+		s.settings.agent.height = c.agent_height;
+		s.settings.agent.can_climb = true;
+		s.settings.agent.can_swim = true;
+		s.settings.agent.can_pass_closed = true;
+		const PathResult result = s.find(world, Vector3(-9.5, 0, 0.5), Vector3(10.5, 0, 0.5));
+		ZN_TEST_ASSERT(result.status == PathResult::STATUS_FOUND);
+		bool is_direct = true;
+		for (const PathResult::Point &point : result.points) {
+			is_direct = is_direct && std::abs(point.cell.position.z) <= 3;
+		}
+		ZN_TEST_ASSERT(!is_direct);
+		Flood flood;
+		flood.run(world, s.settings.agent, result.points[0].cell.position);
+		ZN_TEST_ASSERT(flood.find(result.points.back().cell.position)->cost == result.cost);
+	}
+}
+
+// Ways with costs that differ by a thousandth. An estimate that is only that much too high would find the wrong one.
+void test_path_search_similar_costs() {
+	TestLibrary library;
+	// The cost for the test agent is 1.000694. Only diagonal steps get more expensive by that.
+	library.voxels[PLANT].group = OTHER_GROUP;
+	library.voxels[PLANT].cost = 1.018f;
+	library.voxels[MUD].cost = 1.001f;
+	// Not used, and must not make the estimate lower
+	library.voxels[OTHER_CUBE].cost = 2;
+	library.update();
+	Searcher s;
+	s.settings.agent.group_costs[OTHER_GROUP] = 983;
+	Flood flood;
+	RandomPCG rng;
+	rng.seed(1001);
+	unsigned int found_count = 0;
+
+	for (unsigned int world_index = 0; world_index < 20; ++world_index) {
+		TestWorld world(library, SMALL_BLOCK_BOX);
+		fill_floor(world);
+		Box3i(Vector3i(-8, 0, -8), Vector3i(16, 1, 16)).for_each_cell([&world, &rng](const Vector3i pos) {
+			const unsigned int number = rng.rand(10);
+			if (number < 2) {
+				world.fill(Box3i(pos, Vector3i(1, 2, 1)), CUBE);
+			} else if (number < 6) {
+				world.set(pos, PLANT);
+			}
+			if (rng.rand(4) == 0) {
+				world.set(pos - Vector3i(0, 1, 0), MUD);
+			}
+		});
+		const Vector3i start(-9, 0, static_cast<int>(rng.rand(16)) - 8);
+		flood.run(world, s.settings.agent, start);
+		for (unsigned int i = 0; i < 20; ++i) {
+			const Vector3i target(static_cast<int>(rng.rand(16)) - 8, 0, static_cast<int>(rng.rand(16)) - 8);
+			const Flood::Cell *cell = flood.find(target);
+			if (cell == nullptr) {
+				continue;
+			}
+			const Vector3 half(0.5, 0, 0.5);
+			const PathResult result = s.find(world, to_vec3(start) + half, to_vec3(target) + half);
+			ZN_TEST_ASSERT(result.status == PathResult::STATUS_FOUND && result.cost == cell->cost);
+			++found_count;
+		}
+	}
+	ZN_TEST_ASSERT(found_count > 200);
 }
 
 // Changes voxels outside of the boxes that are said to contain everything that matters

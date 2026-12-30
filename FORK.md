@@ -327,9 +327,9 @@ is the same after loading. It prints errors on purpose. CI runs it. To run it:
 
 `project/tests/pathfinder.gd` uses `VoxelPathfinder` from a script: settings of agents with limits, saving and damaged
 data, a terrain and table saved in a scene, a terrain, table, agent, mesher or library that is missing or freed, every
-status that a script can get, changes of the table and the library between searches, four threads that search at once,
-and the examples of the class references. The character of one example walks along whole paths with `VoxelBoxMover`. It
-prints errors on purpose. CI runs it. To run it:
+status that a script can get, changes of the table and the library between searches, four threads that search at once, a
+generator that searches while it generates blocks, and the examples of the class references. The character of one example
+walks along whole paths with `VoxelBoxMover`. It prints errors on purpose. CI runs it. To run it:
 
 ```sh
 "<godot.exe>" --headless --path project -s res://tests/pathfinder.gd   # prints "Pathfinder test passed", exit code 0

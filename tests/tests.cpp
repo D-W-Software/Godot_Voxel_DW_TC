@@ -543,6 +543,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_path_search_keeps_buffers);
 	VOXEL_TEST(test_path_search_far_away);
 	VOXEL_TEST(test_path_search_random_worlds);
+	VOXEL_TEST(test_path_search_cheap_voxels);
+	VOXEL_TEST(test_path_search_similar_costs);
 	VOXEL_TEST(test_path_search_boxes);
 	VOXEL_TEST(test_path_search_bench);
 	VOXEL_TEST(test_path_steps_examples);

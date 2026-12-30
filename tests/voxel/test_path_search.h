@@ -11,6 +11,8 @@ void test_path_search_cancel();
 void test_path_search_keeps_buffers();
 void test_path_search_far_away();
 void test_path_search_random_worlds();
+void test_path_search_cheap_voxels();
+void test_path_search_similar_costs();
 void test_path_search_boxes();
 void test_path_search_bench();
 
