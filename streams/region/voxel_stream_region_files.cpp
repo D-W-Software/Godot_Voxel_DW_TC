@@ -196,7 +196,7 @@ bool VoxelStreamRegionFiles::_save_block(const VoxelBuffer &voxel_buffer, const 
 		// If it's not loaded, always try to load meta file first if it exists already,
 		// because we could want to save blocks without reading any
 		FileResult load_res = load_meta();
-		if (load_res != FILE_OK && load_res != FILE_CANT_OPEN) {
+		if (load_res != FILE_OK && load_res != FILE_DOES_NOT_EXIST) {
 			// The file is present but there is a problem with it
 			String meta_path = _directory_path.path_join(META_FILE_NAME);
 			ERR_PRINT(String("Could not read {0}: error {1}")
@@ -378,7 +378,8 @@ zylann::godot::FileResult VoxelStreamRegionFiles::load_meta() {
 		VoxelFileLockerRead file_rlock(meta_path_utf8.get_data());
 		Ref<FileAccess> f = open_file(meta_path, FileAccess::READ, err);
 		if (f.is_null()) {
-			return FILE_CANT_OPEN;
+			// Fork patch: tell both apart, because a file that exists must not be replaced
+			return file_exists(meta_path) ? FILE_CANT_OPEN : FILE_DOES_NOT_EXIST;
 		}
 		json_string = get_as_text(**f);
 	}
@@ -927,9 +928,14 @@ void VoxelStreamRegionFiles::convert_files(Dictionary d) {
 		ERR_FAIL_COND_MSG(!check_meta(meta), "Invalid setting");
 
 		if (!_meta_loaded) {
-			if (load_meta() != zylann::godot::FILE_OK) {
+			const zylann::godot::FileResult load_res = load_meta();
+			if (load_res == zylann::godot::FILE_DOES_NOT_EXIST) {
 				// New stream, nothing to convert
 				_meta = meta;
+
+			} else if (load_res != zylann::godot::FILE_OK) {
+				ERR_PRINT(String("Can't convert region files, because {0} could not be read: {1}")
+								  .format(varray(META_FILE_NAME, zylann::godot::to_string(load_res))));
 
 			} else {
 				// Just opened existing stream

@@ -930,4 +930,49 @@ void test_voxel_stream_region_files_failed_metadata() {
 	ZN_TEST_ASSERT(load_stream_value(**open_test_stream(directory), Vector3i()) == 1);
 }
 
+// Metadata that can't be read must not be replaced when a block is saved, or when the settings are changed
+void test_voxel_stream_region_files_failed_opening_of_metadata() {
+	if (!FileOpenBlocker::is_supported()) {
+		ZN_PRINT_WARNING("Skipping a test of metadata of region files, this user can open every file");
+		return;
+	}
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String directory = test_dir.get_path();
+	const String meta_path = directory.path_join("meta.vxrm");
+	const Vector3i position(9, 0, 0);
+	{
+		Ref<VoxelStreamRegionFiles> stream;
+		stream.instantiate();
+		// Not the default, so using new metadata would look for blocks at wrong places
+		stream->set_region_size_po2(3);
+		stream->set_directory(directory);
+		ZN_TEST_ASSERT(save_stream_value(**stream, position, 1));
+		ZN_TEST_ASSERT(stream->flush());
+	}
+	const PackedByteArray data = read_file(meta_path);
+
+	Ref<VoxelStreamRegionFiles> stream;
+	{
+		FileOpenBlocker blocker(meta_path, true);
+		stream = open_test_stream(directory);
+		ZN_TEST_ASSERT(!save_stream_value(**stream, position + Vector3i(1, 0, 0), 2));
+
+		Dictionary settings;
+		settings["block_size_po2"] = 4;
+		settings["region_size_po2"] = 5;
+		settings["sector_size"] = 1024;
+		stream->convert_files(settings);
+		ZN_TEST_ASSERT(stream->get_region_size_po2() != 5);
+	}
+	ZN_TEST_ASSERT(read_file(meta_path) == data);
+
+	ZN_TEST_ASSERT(save_stream_value(**stream, position + Vector3i(1, 0, 0), 2));
+	ZN_TEST_ASSERT(stream->flush());
+	stream = open_test_stream(directory);
+	ZN_TEST_ASSERT(stream->get_region_size_po2() == 3);
+	ZN_TEST_ASSERT(load_stream_value(**stream, position) == 1);
+	ZN_TEST_ASSERT(load_stream_value(**stream, position + Vector3i(1, 0, 0)) == 2);
+}
+
 } // namespace zylann::voxel::tests
