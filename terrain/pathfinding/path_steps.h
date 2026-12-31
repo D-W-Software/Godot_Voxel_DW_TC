@@ -306,6 +306,8 @@ private:
 	PathAgent _agent;
 	int32_t _width = 0;
 	int32_t _height = 0;
+	// How far above the feet a walked step depends on voxels
+	int32_t _checked_height = 0;
 	int32_t _max_step_up = 0;
 	int32_t _max_drop = 0;
 	// The agent never gets higher than that above where a step begins

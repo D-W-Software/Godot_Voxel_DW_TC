@@ -127,6 +127,8 @@ void PathSteps::set_agent(const PathAgent &agent) {
 	// Even, so that the agent is exactly in the middle of its columns
 	_width = to_units(clamp_length(agent.width, PathAgent::MIN_SIZE, PathAgent::MAX_WIDTH) * 0.5f) * 2;
 	_height = to_units(clamp_length(agent.height, PathAgent::MIN_SIZE, PathAgent::MAX_HEIGHT));
+	// The voxel above the feet tells if they are at the surface of a liquid, even if the agent is too low to touch it
+	_checked_height = _agent.can_swim ? math::max(_height, VOXEL_SIZE + 1) : _height;
 	_max_step_up = to_units(clamp_length(agent.max_step_up, 0, PathAgent::MAX_STEP_UP));
 	_max_drop = to_units(clamp_length(agent.max_drop, 0, PathAgent::MAX_DROP));
 	_max_rise = math::max(_max_step_up, VOXEL_SIZE);
@@ -1173,13 +1175,7 @@ unsigned int PathSteps::get_steps(const PathCell &cell, FixedArray<PathStep, MAX
 		step.max_layer = static_cast<int16_t>(max_layer);
 		if (is_walking) {
 			step.min_layer = static_cast<int16_t>(min_layer + floor_to_layer(target.min_height) - 1);
-			step.max_layer = static_cast<int16_t>(min_layer + floor_to_layer(target.max_height + _height - 1));
-			if (has_any_flag(get_swept_columns(direction), FLAG_LIQUID)) {
-				// The voxel above the feet tells if this is the surface, even if the agent is too low to touch it
-				step.max_layer = math::max(
-						step.max_layer, static_cast<int16_t>(min_layer + floor_to_layer(target.max_height) + 1)
-				);
-			}
+			step.max_layer = static_cast<int16_t>(min_layer + floor_to_layer(target.max_height + _checked_height - 1));
 			if (target.height > start) {
 				step.action = PathStep::ACTION_STEP_UP;
 			} else if (start - target.height > _max_step_up) {
