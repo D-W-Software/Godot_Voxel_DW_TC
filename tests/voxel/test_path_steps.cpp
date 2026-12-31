@@ -1989,6 +1989,49 @@ void test_path_steps_liquid_at_corner() {
 	}
 }
 
+// Same if everything else is a slab, where steps are found in a quicker way that knows no liquids. It must not be taken
+// if one of the corners has a liquid, even if the target and the way there have none.
+void test_path_steps_liquid_at_corner_of_slabs() {
+	StepExample e;
+	const Vector3i lower(0, 0, 0);
+	// All directions are quick without a liquid. Three of them have the column of the corner.
+	static constexpr unsigned int DIRECTION_COUNT = 8;
+	static constexpr unsigned int DIRECTIONS_AT_CORNER = 3;
+
+	for (const int height : { 1, 2, 3 }) {
+		const Vector3i upper(1, height, -1);
+		const auto reset = [&e, height]() {
+			e.reset();
+			for (int y = 0; y < height; ++y) {
+				e.set(Vector3i(1, y, -1), CUBE);
+			}
+			e.agent.width = 0.6f;
+			e.agent.height = 2.9f;
+			e.agent.max_step_up = static_cast<float>(height);
+			e.agent.can_swim = true;
+		};
+		const auto check = [&e, lower, upper](const bool expected, const unsigned int expected_quick_steps) {
+			const unsigned int quick_steps_before = e.steps.testing_get_quick_step_count();
+			const PathStep up = e.get_step(lower, upper.x, upper.z);
+			const PathStep down = e.get_step(upper, lower.x, lower.z);
+			ZN_TEST_ASSERT((up.cell.holds != 0) == expected);
+			ZN_TEST_ASSERT((down.cell.holds != 0) == expected);
+			ZN_TEST_ASSERT(!expected || (up.cell.position == upper && down.cell.position == lower));
+			ZN_TEST_ASSERT(e.steps.testing_get_quick_step_count() - quick_steps_before == 2 * expected_quick_steps);
+		};
+
+		reset();
+		check(true, DIRECTION_COUNT);
+		for (const Vector3i corner : { Vector3i(1, 0, 0), Vector3i(0, 0, -1) }) {
+			for (int y = 0; y <= height; ++y) {
+				reset();
+				e.set(corner + Vector3i(0, y, 0), WATER);
+				check(y == 0, DIRECTION_COUNT - DIRECTIONS_AT_CORNER);
+			}
+		}
+	}
+}
+
 // Diagonal steps past a box that the agent only touches with an edge while it falls beside it
 void test_path_steps_short_touch() {
 	StepExample e;
