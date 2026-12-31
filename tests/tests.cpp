@@ -69,6 +69,7 @@
 #endif
 
 #ifdef VOXEL_ENABLE_SQLITE
+#include "voxel/test_sqlite_database_copy.h"
 #include "voxel/test_stream_sqlite.h"
 #endif
 
@@ -553,6 +554,23 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_sqlite_flush_block_failure);
 	VOXEL_TEST(test_voxel_stream_sqlite_change_path_after_flush_failure);
 	VOXEL_TEST(test_voxel_stream_sqlite_no_database_path);
+	VOXEL_TEST(test_sqlite_database_copy_cached_blocks);
+	VOXEL_TEST(test_sqlite_database_copy_between_saves);
+	VOXEL_TEST(test_sqlite_database_copy_while_loads_wait);
+	VOXEL_TEST(test_sqlite_database_copy_invalid_paths);
+	VOXEL_TEST(test_sqlite_database_copy_to_itself);
+	VOXEL_TEST(test_sqlite_database_copy_of_missing_database);
+	VOXEL_TEST(test_sqlite_database_copy_while_locked);
+	VOXEL_TEST(test_sqlite_database_copy_to_full_disk);
+	VOXEL_TEST(test_sqlite_database_copy_with_io_errors);
+	VOXEL_TEST(test_sqlite_database_copy_failed_replacement);
+	VOXEL_TEST(test_sqlite_database_copy_beside_files_of_earlier_copy);
+	VOXEL_TEST(test_sqlite_database_copy_of_write_ahead_log);
+	VOXEL_TEST(test_sqlite_database_copy_while_another_connection_writes);
+	VOXEL_TEST(test_sqlite_database_copy_after_changing_path);
+	VOXEL_TEST(test_sqlite_database_copy_after_releasing_stream);
+	VOXEL_TEST(test_sqlite_database_copy_twice_at_once);
+	VOXEL_TEST(test_sqlite_database_copy_task_never_run);
 	VOXEL_TEST(test_voxel_stream_cache_erase_blocks);
 #ifdef VOXEL_ENABLE_INSTANCER
 	VOXEL_TEST(test_voxel_stream_sqlite_instances_kept_when_saving_voxels);

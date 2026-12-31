@@ -45,6 +45,9 @@ private:
 #endif
 };
 
+// Gives an existing file a second name. Returns false if the file system does not support it.
+bool create_hard_link(const String &existing_path, const String &link_path);
+
 } // namespace zylann::voxel::tests
 
 #endif // VOXEL_TESTS_FILE_WRITE_BLOCKER_H

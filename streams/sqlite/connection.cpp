@@ -983,6 +983,43 @@ bool Connection::migrate_from_v0_to_v1() {
 	return true;
 }
 
+bool Connection::copy_to_new_file(const char *fpath) {
+	ZN_PROFILE_SCOPE();
+	ZN_ASSERT_RETURN_V(_db != nullptr, false);
+
+	sqlite3 *dst_db = nullptr;
+	int rc = sqlite3_open_v2(fpath, &dst_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+	if (rc == SQLITE_OK) {
+		sqlite3_busy_timeout(dst_db, TRANSACTION_BUSY_TIMEOUT_MS);
+		// The file is deleted if anything fails, so nothing ever has to be rolled back
+		rc = sqlite3_exec(dst_db, "PRAGMA journal_mode=OFF", nullptr, nullptr, nullptr);
+	}
+	if (rc == SQLITE_OK) {
+		sqlite3_backup *backup = sqlite3_backup_init(dst_db, "main", _db, "main");
+		if (backup == nullptr) {
+			rc = sqlite3_errcode(dst_db);
+		} else {
+			// All pages in one step, so it is one read transaction. Between several steps others could write, and
+			// copying would begin again each time.
+			const int step_rc = sqlite3_backup_step(backup, -1);
+			rc = sqlite3_backup_finish(backup);
+			if (rc == SQLITE_OK && step_rc != SQLITE_DONE) {
+				// `sqlite3_backup_finish` does not report that a database was locked
+				rc = step_rc;
+			}
+		}
+	}
+	const int close_rc = sqlite3_close(dst_db);
+	if (rc == SQLITE_OK) {
+		rc = close_rc;
+	}
+	if (rc != SQLITE_OK) {
+		ZN_PRINT_ERROR(format("Could not copy the database to \"{}\": {}", fpath, sqlite3_errstr(rc)));
+		return false;
+	}
+	return true;
+}
+
 bool Connection::migrate_to_next_version() {
 	switch (_meta.version) {
 		case VERSION_V0:

@@ -17,6 +17,10 @@
 #include "../util/profiling.h"
 #include "../util/string/format.h"
 
+#ifdef VOXEL_ENABLE_SQLITE
+#include "../streams/sqlite/copy_database_task.h"
+#endif
+
 namespace zylann::voxel {
 
 VoxelEngine *g_voxel_engine = nullptr;
@@ -457,6 +461,9 @@ VoxelEngine::Stats VoxelEngine::get_stats() const {
 	s.meshing_tasks = MeshBlockTask::debug_get_running_count();
 	s.streaming_tasks = LoadBlockDataTask::debug_get_running_count() + SaveBlockDataTask::debug_get_running_count() +
 			FlushStreamTask::debug_get_running_count();
+#ifdef VOXEL_ENABLE_SQLITE
+	s.streaming_tasks += CopyDatabaseTask::debug_get_running_count();
+#endif
 	s.main_thread_tasks = _time_spread_task_runner.get_pending_count() + _progressive_task_runner.get_pending_count();
 #ifdef VOXEL_ENABLE_GPU
 	s.gpu_tasks = _gpu_task_runner.get_pending_task_count();

@@ -277,7 +277,10 @@ def get_sources(env, is_editor_build):
         sources += ["streams/sqlite/*.cpp"]
         
         if tests_enabled:
-            sources += ["tests/voxel/test_stream_sqlite.cpp"]
+            sources += [
+                "tests/voxel/test_sqlite_database_copy.cpp",
+                "tests/voxel/test_stream_sqlite.cpp",
+            ]
     
     if instancer_enabled:
         env.Append(CPPDEFINES={"VOXEL_ENABLE_INSTANCER": 1})

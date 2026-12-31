@@ -87,6 +87,26 @@ How safe the data is then depends on the stream:
 
 Blocks that could not be saved stay in memory, and calling `save_modified_blocks()` again tries to save them again. See [VoxelSaveCompletionTracker](api/VoxelSaveCompletionTracker.md) for what to do when saving failed.
 
+### Making backups
+
+Don't copy the file of a [VoxelStreamSQLite](api/VoxelStreamSQLite.md) with file functions while it is in use: the copy can be damaged, or miss the latest changes. [copy_database()](api/VoxelStreamSQLite.md#i_copy_database) makes a complete copy while the terrain keeps running. It has what the stream got so far, so save the edits of the terrain first:
+
+```gdscript
+func back_up_world(terrain: VoxelNode, path: String) -> bool:
+    # `save_world` is the function above
+    if not await save_world(terrain):
+        return false
+    var stream: VoxelStreamSQLite = terrain.stream
+    var tracker := stream.copy_database(path)
+    while not tracker.is_complete():
+        await get_tree().process_frame
+    return not tracker.has_failed()
+```
+
+An earlier backup with the same path is only replaced when the new one is complete, so it is still there if copying fails. Loading and saving pause while the copy is made. To go back to a backup, use its path as the `database_path` of a new stream. That stream then saves into it, so if you want to keep the backup, copy it first.
+
+[VoxelStreamRegionFiles](api/VoxelStreamRegionFiles.md) has no such method. Close the stream before you copy its folder.
+
 ### When blocks can't be read
 
 Reading a block can fail, for example because another program locks the file, or because the file is damaged. The stream then returns `RESULT_ERROR`, which is not the same as `RESULT_BLOCK_NOT_FOUND`: there might be a block, but nobody knows what is in it. If the terrain generated it, or showed it as empty, an edit would be saved over the real one.

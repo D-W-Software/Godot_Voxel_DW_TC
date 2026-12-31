@@ -1,11 +1,17 @@
 #include "voxel_stream_sqlite.h"
+#include "../../engine/voxel_engine.h"
+#include "../../util/godot/classes/directory.h"
 #include "../../util/godot/classes/project_settings.h"
 #include "../../util/godot/core/string.h"
 #include "../../util/profiling.h"
 #include "../../util/string/format.h"
 #include "../../util/string/std_string.h"
+#include "../../util/tasks/async_dependency_tracker.h"
 #include "../compressed_data.h"
+#include "../voxel_save_completion_tracker.h"
 #include "connection.h"
+#include "copy_database_task.h"
+#include "database_copy.h"
 
 #ifdef ZN_GODOT
 #include "../../util/godot/core/class_db.h"
@@ -952,6 +958,85 @@ bool VoxelStreamSQLite::copy_blocks_to_other_sqlite_stream(Ref<VoxelStreamSQLite
 	return success;
 }
 
+Ref<VoxelSaveCompletionTracker> VoxelStreamSQLite::copy_database(String path) {
+	std::shared_ptr<AsyncDependencyTracker> tracker = make_shared_instance<AsyncDependencyTracker>(1);
+	Ref<VoxelSaveCompletionTracker> completion_tracker = VoxelSaveCompletionTracker::create(tracker, nullptr);
+
+	StdString database_path;
+	{
+		MutexLock lock(_connection_mutex);
+		database_path = _globalized_connection_path;
+	}
+
+	// Godot functions are not used in the task, because `ProjectSettings` and the working directory can change
+	const String globalized_path = ProjectSettings::get_singleton()->globalize_path(path);
+	StdString target_path;
+
+	bool valid = false;
+	if (path.is_empty()) {
+		ZN_PRINT_ERROR("Could not copy the database, the path of the copy is empty.");
+	} else if (database_path.empty()) {
+		ZN_PRINT_ERROR("Could not copy the database, the stream has no database path.");
+	} else {
+		target_path = get_full_database_path(zylann::godot::to_std_string(globalized_path));
+		const String full_path = zylann::godot::to_godot(target_path);
+		if (target_path.empty() || globalized_path.get_file().is_empty() ||
+			!zylann::godot::directory_exists(full_path.get_base_dir()) || zylann::godot::directory_exists(full_path)) {
+			ZN_PRINT_ERROR(
+					format("Could not copy the database to \"{}\", that is not a file in an existing directory.",
+						   zylann::godot::to_std_string(path))
+			);
+		} else {
+			valid = check_copy_target(database_path, target_path);
+		}
+	}
+
+	if (!valid) {
+		tracker->set_failed();
+		tracker->post_complete();
+		return completion_tracker;
+	}
+
+	VoxelEngine::get_singleton().push_async_io_task(
+			ZN_NEW(CopyDatabaseTask(Ref<VoxelStreamSQLite>(this), database_path, target_path, tracker))
+	);
+	return completion_tracker;
+}
+
+bool VoxelStreamSQLite::copy_database_now(const StdString &database_path, const StdString &target_path) {
+	ZN_PROFILE_SCOPE();
+
+	// Opening a connection would create an empty database, which would then replace an earlier copy
+	if (_cache.get_indicative_block_count() == 0 && !database_file_exists(database_path)) {
+		ZN_PRINT_ERROR(format("Could not copy the database, \"{}\" does not exist.", database_path));
+		return false;
+	}
+
+	const ConnectionResult con_res = get_connection();
+	if (con_res.connection == nullptr) {
+		ZN_PRINT_ERROR(format("Could not copy the database, \"{}\" can't be opened.", database_path));
+		return false;
+	}
+	sqlite::Connection *con = con_res.connection;
+	ScopeRecycle con_scope(this, con);
+	{
+		// Keeps the path from changing during the flush: blocks for the new database could get into the previous one.
+		// If it changes later, this connection still belongs to the database we have to copy.
+		MutexLock lock(_connection_mutex);
+		if (_globalized_connection_path != database_path || database_path != con->get_opened_file_path()) {
+			ZN_PRINT_ERROR("Could not copy the database, the database path of the stream has changed.");
+			return false;
+		}
+		if (_cache.get_indicative_block_count() > 0 && !flush_cache_to_connection(con)) {
+			ZN_PRINT_ERROR("Could not copy the database, cached blocks could not be written into it.");
+			con_scope.broken = !recover_after_failed_transaction(*con);
+			return false;
+		}
+	}
+
+	return sqlite::copy_database(*con, target_path);
+}
+
 void VoxelStreamSQLite::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_database_path", "path"), &VoxelStreamSQLite::set_database_path);
 	ClassDB::bind_method(D_METHOD("get_database_path"), &VoxelStreamSQLite::get_database_path);
@@ -965,6 +1050,8 @@ void VoxelStreamSQLite::_bind_methods() {
 	ClassDB::bind_method(
 			D_METHOD("get_preferred_coordinate_format"), &VoxelStreamSQLite::get_preferred_coordinate_format
 	);
+
+	ClassDB::bind_method(D_METHOD("copy_database", "path"), &VoxelStreamSQLite::copy_database);
 
 	BIND_ENUM_CONSTANT(COORDINATE_FORMAT_INT64_X16_Y16_Z16_L16);
 	BIND_ENUM_CONSTANT(COORDINATE_FORMAT_INT64_X19_Y19_Z19_L7);

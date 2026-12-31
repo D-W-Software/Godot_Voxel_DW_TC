@@ -105,6 +105,12 @@ public:
 
 	void migrate_to_latest_version();
 
+	// Fork patch: writes everything that is committed in the database into a new file, as it is at one moment. Other
+	// connections can read meanwhile, but have to wait to commit, unless the database uses a write-ahead log (what is
+	// in that log is copied too). No transaction must be active. If this returns false, the new file is not usable and
+	// has to be deleted.
+	bool copy_to_new_file(const char *fpath);
+
 private:
 	int load_version();
 	// Returns false if the database could not be read, or is not valid. The version is -1 if there is no metadata yet.

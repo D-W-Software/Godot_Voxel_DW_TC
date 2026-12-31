@@ -69,6 +69,16 @@ bool FileOpenBlocker::is_supported() {
 	return true;
 }
 
+bool create_hard_link(const String &existing_path, const String &link_path) {
+	const Char16String existing_utf16 = existing_path.utf16();
+	const Char16String link_utf16 = link_path.utf16();
+	return CreateHardLinkW(
+				   reinterpret_cast<LPCWSTR>(link_utf16.get_data()),
+				   reinterpret_cast<LPCWSTR>(existing_utf16.get_data()),
+				   nullptr
+		   ) != 0;
+}
+
 #else
 
 FileWriteBlocker::FileWriteBlocker(const String & /* path */, const uint64_t begin, const uint64_t /* size */) {
@@ -101,6 +111,10 @@ FileOpenBlocker::~FileOpenBlocker() {
 
 bool FileOpenBlocker::is_supported() {
 	return geteuid() != 0;
+}
+
+bool create_hard_link(const String &existing_path, const String &link_path) {
+	return link(existing_path.utf8().get_data(), link_path.utf8().get_data()) == 0;
 }
 
 #endif

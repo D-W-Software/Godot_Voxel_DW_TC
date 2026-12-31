@@ -21,6 +21,8 @@ public:
 		s_refused_write_count = 0;
 		s_locks_until_failure = -1;
 		s_reads_until_failure = -1;
+		s_writes_until_failure = -1;
+		s_syncs_until_failure = -1;
 		s_reads_until_callback = -1;
 		s_page_reads_until_callback = -1;
 		// Everything but opening files goes directly to the default one
@@ -59,6 +61,24 @@ public:
 	// Tells if the read given to `fail_read_after` was requested. No read fails after this.
 	bool stop_failing_reads() {
 		return s_reads_until_failure.exchange(-1) < 0;
+	}
+
+	// Same for writes
+	void fail_write_after(const int succeeding_writes) {
+		s_writes_until_failure = succeeding_writes;
+	}
+
+	bool stop_failing_writes() {
+		return s_writes_until_failure.exchange(-1) < 0;
+	}
+
+	// Same for making sure that written data is really on the disk
+	void fail_sync_after(const int succeeding_syncs) {
+		s_syncs_until_failure = succeeding_syncs;
+	}
+
+	bool stop_failing_syncs() {
+		return s_syncs_until_failure.exchange(-1) < 0;
 	}
 
 	// Calls the function once before a connection starts reading, after it did that the given number of times. The
@@ -118,10 +138,18 @@ private:
 					++s_refused_write_count;
 					return SQLITE_FULL;
 				}
+				if (s_writes_until_failure >= 0 && s_writes_until_failure-- == 0) {
+					return SQLITE_IOERR_WRITE;
+				}
 				return get_base(f)->pMethods->xWrite(get_base(f), data, size, offset);
 			},
 			[](sqlite3_file *f, sqlite3_int64 size) { return get_base(f)->pMethods->xTruncate(get_base(f), size); },
-			[](sqlite3_file *f, int sync_flags) { return get_base(f)->pMethods->xSync(get_base(f), sync_flags); },
+			[](sqlite3_file *f, int sync_flags) {
+				if (s_syncs_until_failure >= 0 && s_syncs_until_failure-- == 0) {
+					return SQLITE_IOERR_FSYNC;
+				}
+				return get_base(f)->pMethods->xSync(get_base(f), sync_flags);
+			},
 			[](sqlite3_file *f, sqlite3_int64 *size) { return get_base(f)->pMethods->xFileSize(get_base(f), size); },
 			[](sqlite3_file *f, int lock) {
 				if (lock == SQLITE_LOCK_SHARED && s_reads_until_callback >= 0 && s_reads_until_callback-- == 0) {
@@ -168,6 +196,9 @@ private:
 	static inline std::atomic_int s_locks_until_failure = { -1 };
 	// Negative if no read has to fail
 	static inline std::atomic_int s_reads_until_failure = { -1 };
+	// Negative if no write or sync has to fail
+	static inline std::atomic_int s_writes_until_failure = { -1 };
+	static inline std::atomic_int s_syncs_until_failure = { -1 };
 	// Negative if nothing has to be called
 	static inline std::atomic_int s_reads_until_callback = { -1 };
 	static inline std::atomic_int s_page_reads_until_callback = { -1 };

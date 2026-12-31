@@ -66,6 +66,8 @@ expected_errors=(
 	"ERROR: Could not open database at path "
 	"ERROR: VoxelStreamSQLite: failed to begin transaction, blocks were not loaded"
 	"ERROR: VoxelStreamSQLite: failed to read all blocks"
+	# test_sqlite_database_copy_*
+	"ERROR: Could not copy the database"
 	# test_region_file_failed_*, test_region_file_truncated, test_voxel_stream_region_files_failed_*
 	'ERROR: Condition "!repair()" is true. Returning: ERR_FILE_CANT_WRITE'
 	'ERROR: Condition "!get_current_sector_index(block_info, sector_index)" is true.'
