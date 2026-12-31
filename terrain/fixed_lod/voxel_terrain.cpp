@@ -2407,7 +2407,7 @@ void request_block_load(
 } // namespace
 
 // Fork patch: requests again the blocks that the stream could not read, after a while
-void VoxelTerrain::process_unreadable_blocks(const bool can_load_blocks) {
+void VoxelTerrain::process_unreadable_blocks() {
 	const uint64_t now = Time::get_singleton()->get_ticks_msec();
 	_unreadable_blocks_report.process(now);
 
@@ -2417,15 +2417,14 @@ void VoxelTerrain::process_unreadable_blocks(const bool can_load_blocks) {
 	_unreadable_blocks.remove_unneeded([this](const Vector3i bpos) { //
 		return _loading_blocks.find(bpos) != _loading_blocks.end();
 	});
-	if (can_load_blocks) {
-		_unreadable_blocks.process_due_blocks(now, [this](const Vector3i bpos) {
-			LoadingBlock &loading_block = _loading_blocks.find(bpos)->second;
-			if (!loading_block.load_request_pending) {
-				loading_block.load_request_pending = true;
-				_blocks_pending_load.push_back(bpos);
-			}
-		});
-	}
+	// While loading is off, these requests wait in `_blocks_pending_load`, like others
+	_unreadable_blocks.process_due_blocks(now, [this](const Vector3i bpos) {
+		LoadingBlock &loading_block = _loading_blocks.find(bpos)->second;
+		if (!loading_block.load_request_pending) {
+			loading_block.load_request_pending = true;
+			_blocks_pending_load.push_back(bpos);
+		}
+	});
 }
 
 void VoxelTerrain::send_data_load_requests() {
@@ -2955,7 +2954,7 @@ void VoxelTerrain::process_viewers() {
 		task_scheduler.flush();
 	}
 
-	process_unreadable_blocks(can_load_blocks);
+	process_unreadable_blocks();
 
 	// It's possible the user didn't set a stream yet, or it is turned off
 	if (can_load_blocks) {

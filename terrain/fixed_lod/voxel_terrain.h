@@ -324,7 +324,7 @@ private:
 
 	void save_all_modified_blocks(bool with_copy, std::shared_ptr<AsyncDependencyTracker> tracker) override;
 	void get_viewer_pos_and_direction(Vector3 &out_pos, Vector3 &out_direction) const;
-	void process_unreadable_blocks(const bool can_load_blocks);
+	void process_unreadable_blocks();
 	void send_data_load_requests();
 	void queue_failed_saves();
 	void consume_block_data_save_requests(

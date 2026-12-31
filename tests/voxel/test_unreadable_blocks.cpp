@@ -27,6 +27,7 @@
 #include "../../util/testing/test_directory.h"
 #include "../../util/testing/test_macros.h"
 #include "../../util/thread/mutex.h"
+#include "../../util/thread/semaphore.h"
 #include "../../util/thread/thread.h"
 #include "sqlite_file_simulator.h"
 
@@ -205,6 +206,22 @@ public:
 		_saves_failing = failing;
 	}
 
+	// From now on, attempts to read a failing block start, but only end once `allow_failure` was called for them. The
+	// stream can't read other blocks meanwhile.
+	void hold_failures() {
+		MutexLock mlock(_mutex);
+		_failures_held = true;
+	}
+
+	void allow_failure() {
+		_allowed_failures.post();
+	}
+
+	bool is_holding_failure() const {
+		MutexLock mlock(_mutex);
+		return _is_holding_failure;
+	}
+
 	void repair() {
 		MutexLock mlock(_mutex);
 		_failing_blocks.clear();
@@ -250,11 +267,21 @@ private:
 	// Returns false if the block can't be read
 	bool begin_read(VoxelQueryData &q) {
 		const Block block{ q.position_in_blocks, q.lod_index };
-		MutexLock mlock(_mutex);
-		_reads.push_back(Read{ block, get_time_msec() });
-		if (!_all_failing &&
-			std::find(_failing_blocks.begin(), _failing_blocks.end(), block) == _failing_blocks.end()) {
-			return true;
+		bool held;
+		{
+			MutexLock mlock(_mutex);
+			_reads.push_back(Read{ block, get_time_msec() });
+			if (!_all_failing &&
+				std::find(_failing_blocks.begin(), _failing_blocks.end(), block) == _failing_blocks.end()) {
+				return true;
+			}
+			held = _failures_held;
+			_is_holding_failure = held;
+		}
+		if (held) {
+			_allowed_failures.wait();
+			MutexLock mlock(_mutex);
+			_is_holding_failure = false;
 		}
 		// What is in the buffer must not matter
 		q.voxel_buffer.set_voxel(1, EDIT_POSITION, CHANNEL);
@@ -266,6 +293,9 @@ private:
 	StdVector<Read> _reads;
 	bool _all_failing = false;
 	bool _saves_failing = false;
+	bool _failures_held = false;
+	bool _is_holding_failure = false;
+	Semaphore _allowed_failures;
 	mutable Mutex _mutex;
 };
 
@@ -360,6 +390,15 @@ public:
 	void process_until_time(const uint64_t time) {
 		wait_until([time]() { return get_time_msec() >= time; });
 		wait_for_io();
+	}
+
+	// Time passes, but the terrain doesn't update
+	void wait_without_updates(const uint64_t duration) {
+		const uint64_t end_time = get_time_msec() + duration;
+		while (get_time_msec() < end_time) {
+			VoxelEngine::get_singleton().process();
+			Thread::sleep_usec(1000);
+		}
 	}
 
 	void wait_for_io() {
@@ -484,6 +523,12 @@ public:
 		return stats.get("unreadable_blocks", 0);
 	}
 
+	// Answers to requests that the terrain ignored. The one with LODs only counts those of the last `process`.
+	int get_dropped_load_count() const {
+		const Dictionary stats = _terrain->call("get_statistics");
+		return stats["dropped_block_loads"];
+	}
+
 	void check_saved_values(const int first_value) const {
 		for (int i = 0; i < BLOCK_COUNT; ++i) {
 			ZN_TEST_ASSERT(get_voxel(get_block_position(i), 0, EDIT_POSITION) == first_value + i);
@@ -496,6 +541,10 @@ public:
 
 	VoxelNode &get_terrain() {
 		return *_terrain;
+	}
+
+	VoxelTerrain &get_fixed_terrain() {
+		return *_fixed_terrain;
 	}
 
 	VoxelLodTerrain &get_lod_terrain() {
@@ -854,11 +903,13 @@ void test_terrain_unreadable_block_outside_new_bounds() {
 		Tester tester(tree, stream, type, 4);
 		tester.wait_until([&]() { return tester.get_unreadable_block_count() == 1; });
 
+		// The block has to be read again in the same update that finds the new bounds
+		tester.wait_without_updates(UnreadableBlocks::FIRST_DELAY_MSEC);
+		const unsigned int read_count = stream->get_read_times(bpos, lod_index).size();
 		tester.set_bounds(2);
 		tester.wait_until([&]() { return tester.get_unreadable_block_count() == 0; });
 		tester.wait_for_all_blocks();
 		tester.wait_for_io();
-		const unsigned int read_count = stream->get_read_times(bpos, lod_index).size();
 		tester.process_until_time(get_time_msec() + 2 * UnreadableBlocks::FIRST_DELAY_MSEC);
 		ZN_TEST_ASSERT(stream->get_read_times(bpos, lod_index).size() == read_count);
 
@@ -926,6 +977,105 @@ void test_terrain_unreadable_block_waiting_to_be_saved() {
 		tester.save();
 		ZN_TEST_ASSERT(get_saved_voxel(**stream, bpos, 0, EDIT_POSITION) == 100);
 	});
+}
+
+// A viewer leaves and comes back while the block is being read again. What the older request gives must not count as the
+// answer to the newer one.
+void test_voxel_lod_terrain_late_answer_about_unreadable_block() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const Vector3i bpos = Tester::get_block_position(5);
+	Ref<UnreliableStream> stream = create_stream();
+	stream->set_block_failing(bpos, 0);
+
+	// Only clipbox streaming cancels requests
+	Tester tester(*tree, stream, LOD_CLIPBOX);
+	tester.wait_for_blocks_except(bpos);
+	tester.wait_for_block(Vector3i(), 1);
+	stream->hold_failures();
+	tester.wait_until([&]() { return stream->is_holding_failure(); });
+	const unsigned int read_count = stream->get_read_times(bpos, 0).size();
+
+	tester.leave();
+	tester.wait_until([&]() { return tester.get_unreadable_block_count() == 0; });
+	tester.come_back();
+
+	// The older request ends. The newer one can't, because its failure is held too.
+	stream->allow_failure();
+	tester.wait_until([&]() {
+		return tester.get_dropped_load_count() > 0 || tester.get_unreadable_block_count() > 0;
+	});
+	ZN_TEST_ASSERT(tester.get_unreadable_block_count() == 0);
+
+	// The newer one ends
+	stream->allow_failure();
+	tester.wait_until([&]() { return tester.get_unreadable_block_count() == 1; });
+	ZN_TEST_ASSERT(stream->get_read_times(bpos, 0).size() == read_count + 1);
+
+	stream->repair();
+	// In case that the next attempt began before
+	stream->allow_failure();
+	tester.wait_for_all_blocks();
+	tester.check_saved_values(10);
+}
+
+// As with blocks received from a server
+void test_voxel_terrain_unreadable_block_set_directly() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const Vector3i bpos = Tester::get_block_position(4);
+	Ref<UnreliableStream> stream = create_stream();
+	stream->set_block_failing(bpos, 0);
+
+	Tester tester(*tree, stream, FIXED_LOD);
+	tester.wait_for_blocks_except(bpos);
+	tester.wait_until([&]() { return tester.get_unreadable_block_count() == 1; });
+
+	std::shared_ptr<VoxelBuffer> voxels = create_block(100);
+	ZN_TEST_ASSERT(tester.get_fixed_terrain().try_set_block_data(bpos, voxels));
+	ZN_TEST_ASSERT(tester.get_unreadable_block_count() == 0);
+	ZN_TEST_ASSERT(tester.is_editable(bpos));
+
+	// It is not read anymore
+	tester.wait_for_io();
+	const unsigned int read_count = stream->get_read_times(bpos, 0).size();
+	tester.process_until_time(get_time_msec() + 2 * UnreadableBlocks::FIRST_DELAY_MSEC);
+	ZN_TEST_ASSERT(stream->get_read_times(bpos, 0).size() == read_count);
+	ZN_TEST_ASSERT(tester.get_unreadable_block_count() == 0);
+	ZN_TEST_ASSERT(tester.get_voxel(bpos, 0, EDIT_POSITION) == 100);
+}
+
+void test_voxel_terrain_unreadable_block_while_loading_is_off() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const Vector3i bpos = Tester::get_block_position(4);
+	Ref<UnreliableStream> stream = create_stream();
+	stream->set_block_failing(bpos, 0);
+
+	Tester tester(*tree, stream, FIXED_LOD);
+	tester.wait_for_blocks_except(bpos);
+	tester.wait_until([&]() { return tester.get_unreadable_block_count() == 1; });
+
+	tester.get_fixed_terrain().set_automatic_loading_enabled(false);
+	tester.wait_for_io();
+	stream->repair();
+	const unsigned int read_count = stream->get_read_times(bpos, 0).size();
+	tester.process_until_time(get_time_msec() + 3 * UnreadableBlocks::FIRST_DELAY_MSEC);
+	ZN_TEST_ASSERT(stream->get_read_times(bpos, 0).size() == read_count);
+	ZN_TEST_ASSERT(!tester.has_block(bpos, 0));
+
+	tester.get_fixed_terrain().set_automatic_loading_enabled(true);
+	tester.wait_for_all_blocks();
+	tester.wait_for_io();
+	tester.check_saved_values(10);
+	ZN_TEST_ASSERT(tester.get_unreadable_block_count() == 0);
+	ZN_TEST_ASSERT(stream->get_read_times(bpos, 0).size() == read_count + 1);
 }
 
 // Light of a block waits for the blocks above it to load, but not forever
