@@ -8,6 +8,7 @@
 #include "../util/profiling.h"
 #include "../util/string/format.h"
 #include "../util/tasks/async_dependency_tracker.h"
+#include "flush_stream_task.h"
 #include <atomic>
 
 namespace zylann::voxel {
@@ -131,16 +132,11 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 
 	if (_save_voxels) {
 		if (_voxels == nullptr) {
+			// Fork patch: not returning, so trackers complete and the stream still gets flushed
 			_save_failed = true;
-			_stream_dependency->save_tracker->end_save({ _position, _lod, _save_instances }, _save_id, false);
-			if (_tracker != nullptr) {
-				_tracker->abort();
-			}
 			ZN_PRINT_ERROR("Voxels to save shouldn't be null");
-			return;
-		}
 
-		if (should_write(**stream)) {
+		} else if (should_write(**stream)) {
 			VoxelBuffer voxels_copy(VoxelBuffer::ALLOCATOR_POOL);
 			// Note, we are not locking voxels here. This is supposed to be done at the time this task is scheduled.
 			// If this is not a copy, it means the map it came from is getting unloaded anyways.
@@ -191,8 +187,11 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 #endif
 
 	// Before completing the tracker, so they agree
+	StdVector<std::shared_ptr<AsyncDependencyTracker>> trackers_to_flush;
 	if (!_is_generator_output) {
-		_stream_dependency->save_tracker->end_save({ _position, _lod, _save_instances }, _save_id, !_save_failed);
+		trackers_to_flush = _stream_dependency->save_tracker->end_save(
+				{ _position, _lod, _save_instances }, _save_id, !_save_failed
+		);
 	}
 
 	if (_tracker != nullptr) {
@@ -206,6 +205,12 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 			}
 		}
 		_tracker->post_complete();
+	}
+
+	// Fork patch: this was the last save these trackers waited for. Flushing here instead of in another task, because
+	// other I/O tasks could run before it, and waiting for all tasks can miss a task that is added by the last one.
+	for (const std::shared_ptr<AsyncDependencyTracker> &tracker : trackers_to_flush) {
+		flush_stream_and_complete(**stream, *tracker);
 	}
 
 	_has_run = true;

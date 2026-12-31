@@ -556,6 +556,12 @@ bool VoxelStreamSQLite::flush_cache() {
 }
 
 bool VoxelStreamSQLite::flush() {
+	if (_cache.get_indicative_block_count() == 0) {
+		// Fork patch: blocks only leave the cache once they are committed, so all of them are written. Terrains flush
+		// at each save, also if nothing changed. This must not create a database, wait for one that is locked, or fail
+		// if there is none.
+		return true;
+	}
 	if (!flush_cache()) {
 		ZN_PRINT_ERROR("VoxelStreamSQLite: flush did not complete");
 		return false;

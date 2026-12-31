@@ -7,6 +7,7 @@
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../meshers/transvoxel/voxel_mesher_transvoxel.h"
 #include "../../storage/voxel_buffer_gd.h"
+#include "../../streams/flush_stream_task.h"
 #include "../../streams/load_all_blocks_data_task.h"
 #include "../../util/containers/container_funcs.h"
 #include "../../util/containers/std_unordered_set.h"
@@ -2758,7 +2759,7 @@ void VoxelLodTerrain::save_all_modified_blocks(bool with_copy, std::shared_ptr<A
 
 #ifdef VOXEL_ENABLE_INSTANCER
 		if (_instancer != nullptr && stream->supports_instance_blocks()) {
-			_instancer->save_all_modified_blocks(task_scheduler, tracker, true);
+			_instancer->save_all_modified_blocks(task_scheduler, nullptr, false);
 		}
 #endif
 	}
@@ -2770,15 +2771,15 @@ void VoxelLodTerrain::save_all_modified_blocks(bool with_copy, std::shared_ptr<A
 			to_span(blocks_to_save),
 			_streaming_dependency,
 			task_scheduler,
-			tracker,
-			// Require all data we just gathered to be written to disk if the stream uses a cache. So if the
-			// game crashes or gets killed after all tasks are done, data won't be lost.
-			true
+			nullptr,
+			false
 	);
 
-	if (tracker != nullptr) {
-		// Using buffered count instead of `_blocks_to_save` because it can also contain tasks from VoxelInstancer
-		tracker->set_count(task_scheduler.get_io_count());
+	if (tracker != nullptr && stream.is_valid()) {
+		// Fork patch: also tracks saves that were already pending, for example of blocks that unloaded. Then requires
+		// all data to be written to disk if the stream uses a cache. So if the game crashes or gets killed after all
+		// tasks are done, data won't be lost.
+		track_saves_and_flush(_streaming_dependency, tracker, task_scheduler);
 	}
 
 	// Schedule all tasks

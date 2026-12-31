@@ -249,10 +249,11 @@ public:
 		_terrain->call("save_block", Vector3i());
 	}
 
-	Ref<VoxelSaveCompletionTracker> save_modified_blocks_with_tracker(const int expected_tasks) {
+	Ref<VoxelSaveCompletionTracker> save_modified_blocks_with_tracker(const int expected_saves) {
 		Ref<VoxelSaveCompletionTracker> tracker = _terrain->call("save_modified_blocks");
 		ZN_TEST_ASSERT(tracker.is_valid());
-		ZN_TEST_ASSERT(tracker->get_total_tasks() == expected_tasks);
+		// The additional task is the flush
+		ZN_TEST_ASSERT(tracker->get_total_tasks() == expected_saves + 1);
 		return tracker;
 	}
 
@@ -260,8 +261,8 @@ public:
 		wait_until([&tracker]() { return tracker.is_complete(); });
 	}
 
-	Ref<VoxelSaveCompletionTracker> save_modified_blocks_and_wait(const int expected_tasks = 1) {
-		Ref<VoxelSaveCompletionTracker> tracker = save_modified_blocks_with_tracker(expected_tasks);
+	Ref<VoxelSaveCompletionTracker> save_modified_blocks_and_wait(const int expected_saves = 1) {
+		Ref<VoxelSaveCompletionTracker> tracker = save_modified_blocks_with_tracker(expected_saves);
 		wait_for_tracker(**tracker);
 		return tracker;
 	}
@@ -420,13 +421,14 @@ public:
 		VoxelEngine::get_singleton().process();
 	}
 
-	void edit_and_save(const int value) {
+	void edit_and_save(const int value, const int expected_saves) {
 		Ref<VoxelTool> tool = _terrain->get_voxel_tool();
 		tool->set_channel(CHANNEL);
 		tool->set_voxel(EDIT_POSITION, value);
 		Ref<VoxelSaveCompletionTracker> tracker = _terrain->call("save_modified_blocks");
 		ZN_TEST_ASSERT(tracker.is_valid());
-		ZN_TEST_ASSERT(tracker->get_total_tasks() == 1);
+		// The additional task is the flush
+		ZN_TEST_ASSERT(tracker->get_total_tasks() == expected_saves + 1);
 	}
 
 private:
@@ -1100,7 +1102,8 @@ void test_voxel_lod_terrain_older_save_does_not_overwrite_newer() {
 	tester.block_io();
 	const int last_version = 5;
 	for (int version = 1; version <= last_version; ++version) {
-		tester.edit_and_save(version);
+		// The previous ones are still pending, so they are tracked too
+		tester.edit_and_save(version, version);
 	}
 	tester.release_io();
 	tester.wait_for_io();
