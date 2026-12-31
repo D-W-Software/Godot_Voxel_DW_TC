@@ -584,7 +584,10 @@ public:
 				[&block_count, first_value](const Vector3i bpos, const VoxelDataBlock &block) {
 					const int i = bpos.x + bpos.y * 2 + bpos.z * 4;
 					ZN_TEST_ASSERT(block.has_voxels());
-					ZN_TEST_ASSERT(block.get_voxels_const().get_voxel(EDIT_POSITION, CHANNEL) == first_value + i);
+					ZN_TEST_ASSERT(
+							block.get_voxels_const().get_voxel(EDIT_POSITION, CHANNEL) ==
+							static_cast<uint64_t>(first_value + i)
+					);
 					++block_count;
 				},
 				0
