@@ -693,6 +693,33 @@ the cause is not known.
 A single `get_motion` became 1.5 to 2.6% slower when `move_boxes` was added (6 runs of each build, alternating), and 7% for
 the 3 x 3 x 3 box in the air (1668 to 1556 moves per millisecond). That is 8 to 43 ns per move.
 
+### Save benchmark
+
+`project/tests/save_bench.gd` edits one voxel in each of 2048 blocks, calls `save_modified_blocks()` and measures the
+time of the call and of all frames until its tracker completes, at 60 frames per second, several times. The first save of
+the process is reported on its own, because its memory was never used before. It checks no times. Run it with a release
+build, as described in "Blocky meshing benchmark", in several processes, with nothing else using the processor. Each
+takes about 10 s:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/save_bench.gd -- --saves 5   # prints "Save benchmark finished", exit code 0
+```
+
+`--light` turns light on and places light sources, `--lods` uses `VoxelLodTerrain` with smooth voxels, and
+`--region-files` saves to region files instead of a database.
+
+Windows, MSVC, Ryzen 7 5800X, Godot 4.7.2, headless, SQLite, 8 processes of each kind, alternating (2026-12-31). Another
+program was running. Median in ms, with the lowest and highest value in parentheses. There are no instances.
+
+| | Saves | Longest frame, first save | Longest frame, 5 later saves | The call, later saves | Until the tracker completes, later saves |
+|---|---|---|---|---|---|
+| `VoxelTerrain`, light off | 2048 | 7.3 (6.5-8.1) | 2.8 (2.6-3.2) | 2.7 (2.6-3.2) | 118 (102-134) |
+| `VoxelTerrain`, light on | 2048 | 14.4 (13.9-14.9) | 6.2 (5.9-6.6) | 6.1 (5.8-6.5) | 118 (117-136) |
+| `VoxelLodTerrain` | 2344 | 8.1 (7.8-8.2) | 3.5 (3.2-3.9) | 3.5 (3.1-3.8) | 169 (151-202) |
+
+The longest frame is always the one with the call, which copies the blocks on the main thread. `VoxelLodTerrain` also
+saves 296 blocks of the other LODs, which the edits change too.
+
 ### Light texture benchmark
 
 `project/tests/light_texture_bench.gd` compares ways to upload voxel light around the camera to a texture, with
