@@ -63,7 +63,7 @@ func _run() -> void:
 	var idle_frames: Array[float] = []
 	var totals: Array[float] = []
 	var first_frame := 0.0
-	# The first save takes longer, because the memory for so many blocks was never used before
+	# The first save takes longer, probably because the memory for so many blocks was never used before
 	for n in _save_count + 1:
 		_edit(n)
 		if not await _wait_until_settled():

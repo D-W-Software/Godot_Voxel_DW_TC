@@ -697,7 +697,7 @@ the 3 x 3 x 3 box in the air (1668 to 1556 moves per millisecond). That is 8 to 
 
 `project/tests/save_bench.gd` edits one voxel in each of 2048 blocks, calls `save_modified_blocks()` and measures the
 time of the call and of all frames until its tracker completes, at 60 frames per second, several times. The first save of
-the process is reported on its own, because its memory was never used before. It checks no times. Run it with a release
+the process is reported on its own: it takes longer, probably because its memory was never used before. It checks no times. Run it with a release
 build, as described in "Blocky meshing benchmark", in several processes, with nothing else using the processor. Each
 takes about 10 s:
 
