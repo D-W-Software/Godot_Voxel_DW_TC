@@ -46,8 +46,7 @@ unsigned int PathSearchQueue::begin_tasks(const unsigned int max_task_count) {
 	if (_task_count >= max_task_count) {
 		return 0;
 	}
-	const unsigned int count =
-			std::min(max_task_count - _task_count, static_cast<unsigned int>(_waiting.size()));
+	const unsigned int count = std::min(max_task_count - _task_count, static_cast<unsigned int>(_waiting.size()));
 	_task_count += count;
 	return count;
 }
@@ -194,9 +193,7 @@ void PathSearchTask::run(ThreadedTaskContext &ctx) {
 		if (_search == nullptr) {
 			_search = make_unique_instance<PathSearch>();
 		}
-		_search->start(
-				*_request->voxel_data, _request->path_voxels, *_request->settings, _request->from, _request->to
-		);
+		_search->start(*_request->voxel_data, _request->path_voxels, *_request->settings, _request->from, _request->to);
 	}
 
 	for (unsigned int i = 0; i < CHECKS_PER_RUN && _search->is_running(); ++i) {
