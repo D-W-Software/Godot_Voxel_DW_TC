@@ -504,6 +504,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_sqlite_failed_lock_while_opening);
 	VOXEL_TEST(test_voxel_stream_sqlite_failed_lock_while_creating);
 	VOXEL_TEST(test_voxel_stream_sqlite_create_with_several_connections);
+	VOXEL_TEST(test_voxel_stream_sqlite_several_meta_rows);
 	VOXEL_TEST(test_voxel_stream_sqlite_flush_block_failure);
 	VOXEL_TEST(test_voxel_stream_sqlite_change_path_after_flush_failure);
 	VOXEL_TEST(test_voxel_stream_sqlite_no_database_path);

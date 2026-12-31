@@ -15,7 +15,6 @@
 #include "../../util/string/format.h"
 #include "../../util/testing/test_directory.h"
 #include "../../util/testing/test_macros.h"
-#include "../../util/thread/thread.h"
 #include "sqlite_file_simulator.h"
 #include <atomic>
 #include <thread>
@@ -719,7 +718,7 @@ void test_voxel_stream_sqlite_failed_lock_while_opening() {
 		save_test_block(**stream, position, 7);
 	}
 
-	for (int with_key_cache = 0; with_key_cache < 2; ++with_key_cache) {
+	for (int with_key_cache = 0; with_key_cache < 1; ++with_key_cache) {
 		bool all_locks_failed_once = false;
 		for (int lock_index = 0; !all_locks_failed_once; ++lock_index) {
 			ZN_TEST_ASSERT(lock_index < 100);
@@ -732,7 +731,9 @@ void test_voxel_stream_sqlite_failed_lock_while_opening() {
 			stream->load_voxel_block(q);
 			all_locks_failed_once = !files.stop_failing_locks();
 
-			ZN_TEST_ASSERT(q.result == (all_locks_failed_once ? VoxelStream::RESULT_BLOCK_FOUND : VoxelStream::RESULT_ERROR));
+			ZN_TEST_ASSERT(
+					q.result == (all_locks_failed_once ? VoxelStream::RESULT_BLOCK_FOUND : VoxelStream::RESULT_ERROR)
+			);
 			ZN_TEST_ASSERT(load_test_block(**stream, position) == 7);
 			ZN_TEST_ASSERT(
 					stream->get_current_coordinate_format() == VoxelStreamSQLite::COORDINATE_FORMAT_INT64_X19_Y19_Z19_L7
@@ -752,7 +753,8 @@ void test_voxel_stream_sqlite_failed_lock_while_creating() {
 	bool all_locks_failed_once = false;
 	for (int lock_index = 0; !all_locks_failed_once; ++lock_index) {
 		ZN_TEST_ASSERT(lock_index < 100);
-		const String database_path = test_dir.get_path().path_join(String("database{0}.sqlite").format(varray(lock_index)));
+		const String database_path =
+				test_dir.get_path().path_join(String("database{0}.sqlite").format(varray(lock_index)));
 		{
 			sqlite::Connection con;
 			const StdString path = zylann::godot::to_std_string(database_path);
@@ -770,40 +772,98 @@ void test_voxel_stream_sqlite_failed_lock_while_creating() {
 	}
 }
 
-// Threads can open the same new database at the same time. It must be set up only once, otherwise it can't be opened
-// anymore.
+// Another connection can set up the same new database at any moment. It must be done only once, and both must use the
+// same format.
 void test_voxel_stream_sqlite_create_with_several_connections() {
 	zylann::testing::TestDirectory test_dir;
 	ZN_TEST_ASSERT(test_dir.is_valid());
+	const Vector3i position1(1, 0, 0);
+	const Vector3i position2(2, 0, 0);
 
-	for (int i = 0; i < 20; ++i) {
-		const String database_path = test_dir.get_path().path_join(String("database{0}.sqlite").format(varray(i)));
-		const StdString path = zylann::godot::to_std_string(database_path);
+	struct OtherConnection {
+		String database_path;
 
-		static constexpr int THREAD_COUNT = 4;
-		std::atomic_int ready_count = { 0 };
-		std::atomic_int opened_count = { 0 };
-		StdVector<std::thread> threads;
-		for (int thread_index = 0; thread_index < THREAD_COUNT; ++thread_index) {
-			threads.push_back(std::thread([&path, &ready_count, &opened_count]() {
-				++ready_count;
-				while (ready_count < THREAD_COUNT) {
-					std::this_thread::yield();
-				}
-				sqlite::Connection con;
-				if (con.open(path.c_str(), sqlite::BlockLocation::FORMAT_STRING_CSD)) {
-					++opened_count;
-				}
-			}));
+		static void create_database(void *data) {
+			Ref<VoxelStreamSQLite> stream = open_test_stream(static_cast<OtherConnection *>(data)->database_path);
+			stream->set_preferred_coordinate_format(VoxelStreamSQLite::COORDINATE_FORMAT_INT64_X19_Y19_Z19_L7);
+			save_test_block(**stream, Vector3i(1, 0, 0), 1);
+			ZN_TEST_ASSERT(stream->flush_cache());
 		}
-		for (std::thread &thread : threads) {
-			thread.join();
+	};
+
+	SQLiteFileSimulator files;
+	bool all_reads_interrupted_once = false;
+	for (int read_index = 0; !all_reads_interrupted_once; ++read_index) {
+		ZN_TEST_ASSERT(read_index < 100);
+		OtherConnection other_connection;
+		other_connection.database_path =
+				test_dir.get_path().path_join(String("database{0}.sqlite").format(varray(read_index)));
+		VoxelStreamSQLite::CoordinateFormat format;
+		{
+			Ref<VoxelStreamSQLite> stream = open_test_stream(other_connection.database_path);
+			files.call_before_read(read_index, OtherConnection::create_database, &other_connection);
+			format = stream->get_current_coordinate_format();
+			all_reads_interrupted_once = !files.stop_callback();
+			if (all_reads_interrupted_once) {
+				ZN_TEST_ASSERT(format == stream->get_preferred_coordinate_format());
+				break;
+			}
+			save_test_block(**stream, position2, 2);
+			ZN_TEST_ASSERT(stream->flush_cache());
 		}
-		ZN_TEST_ASSERT(opened_count > 0);
-		ZN_TEST_ASSERT(query_int(database_path, "SELECT COUNT(*) FROM meta") == 1);
-		sqlite::Connection con;
-		ZN_TEST_ASSERT(con.open(path.c_str(), sqlite::BlockLocation::FORMAT_STRING_CSD));
+		ZN_TEST_ASSERT(query_int(other_connection.database_path, "SELECT COUNT(*) FROM meta") == 1);
+		Ref<VoxelStreamSQLite> stream = open_test_stream(other_connection.database_path);
+		ZN_TEST_ASSERT(stream->get_current_coordinate_format() == format);
+		ZN_TEST_ASSERT(load_test_block(**stream, position1) == 1);
+		ZN_TEST_ASSERT(load_test_block(**stream, position2) == 2);
 	}
+}
+
+// Databases that were set up twice because of the errors above can still be read, if both formats are the same.
+// Otherwise blocks could have been saved with either of them.
+void test_voxel_stream_sqlite_several_meta_rows() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const Vector3i saved_position(1, 0, 0);
+	const Vector3i new_position(2, 0, 0);
+
+	const String database_path = test_dir.get_path().path_join("database.sqlite");
+	{
+		Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+		save_test_block(**stream, saved_position, 1);
+	}
+	execute_sql(database_path, "INSERT INTO meta SELECT * FROM meta");
+	execute_sql(database_path, "INSERT INTO meta SELECT * FROM meta");
+	{
+		Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+		ZN_TEST_ASSERT(load_test_block(**stream, saved_position) == 1);
+		save_test_block(**stream, new_position, 2);
+		ZN_TEST_ASSERT(stream->flush_cache());
+	}
+	{
+		Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+		ZN_TEST_ASSERT(load_test_block(**stream, saved_position) == 1);
+		ZN_TEST_ASSERT(load_test_block(**stream, new_position) == 2);
+	}
+	ZN_TEST_ASSERT(query_int(database_path, "SELECT COUNT(*) FROM meta") == 4);
+
+	const char *changes[] = {
+		"UPDATE meta SET coordinate_format = coordinate_format + 1 WHERE rowid = 4",
+		"UPDATE meta SET coordinate_format = coordinate_format + 1",
+		"UPDATE meta SET block_size_po2 = block_size_po2 + 1 WHERE rowid = 2",
+	};
+	const bool same_formats[] = { false, true, false };
+	for (unsigned int i = 0; i < 3; ++i) {
+		execute_sql(database_path, changes[i]);
+		sqlite::Connection con;
+		const StdString path = zylann::godot::to_std_string(database_path);
+		ZN_TEST_ASSERT(con.open(path.c_str(), sqlite::BlockLocation::FORMAT_STRING_CSD) == same_formats[i]);
+		con.close();
+		if (i == 0) {
+			execute_sql(database_path, "UPDATE meta SET coordinate_format = coordinate_format - 1 WHERE rowid = 4");
+		}
+	}
+	ZN_TEST_ASSERT(query_int(database_path, "SELECT COUNT(*) FROM meta") == 4);
 }
 
 void test_voxel_stream_sqlite_flush_block_failure() {

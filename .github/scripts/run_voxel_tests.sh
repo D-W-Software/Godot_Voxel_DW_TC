@@ -53,6 +53,14 @@ expected_errors=(
 	"ERROR: VoxelStreamSQLite: failed to commit flush transaction, keeping cached blocks"
 	"ERROR: VoxelStreamSQLite: some blocks could not be written, keeping them in the cache"
 	"ERROR: VoxelStreamSQLite: failed to save cached data to the previous database before changing the path"
+	# test_voxel_stream_sqlite_failed_lock_while_opening, test_voxel_stream_sqlite_failed_lock_while_creating
+	"ERROR: disk I/O error"
+	"ERROR: Failed to create table: disk I/O error"
+	"ERROR: Could not set up database at path "
+	"ERROR: cannot commit - no transaction is active"
+	"ERROR: VoxelStreamSQLite: failed to end read transaction, recovering the connection"
+	# test_voxel_stream_sqlite_several_meta_rows
+	"ERROR: The metadata of the database has several rows with different formats"
 	# test_voxel_terrain_failed_flush_is_reported
 	"ERROR: VoxelStreamSQLite: flush did not complete"
 	# test_voxel_terrain_save_again_after_failed_flush

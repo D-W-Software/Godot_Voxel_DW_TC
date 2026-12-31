@@ -102,8 +102,10 @@ public:
 
 private:
 	int load_version();
-	Meta load_meta();
-	void save_meta(Meta meta);
+	// Returns false if the database could not be read, or is not valid. The version is -1 if there is no metadata yet.
+	bool load_meta(Meta &out_meta);
+	// Does nothing if the database has metadata already. Returns false if it could not be written.
+	bool save_meta(Meta meta);
 	bool migrate_to_next_version();
 	bool migrate_from_v0_to_v1();
 

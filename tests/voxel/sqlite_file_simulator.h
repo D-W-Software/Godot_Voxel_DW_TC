@@ -20,6 +20,7 @@ public:
 		s_is_full = false;
 		s_refused_write_count = 0;
 		s_locks_until_failure = -1;
+		s_reads_until_callback = -1;
 		// Everything but opening files goes directly to the default one
 		_vfs = *s_base_vfs;
 		_vfs.pNext = nullptr;
@@ -46,6 +47,19 @@ public:
 	// until the timeout of the connection.
 	void fail_lock_after(const int succeeding_locks) {
 		s_locks_until_failure = succeeding_locks;
+	}
+
+	// Calls the function once before a connection starts reading, after it did that the given number of times. The
+	// connection has no lock then, so the function can use the database with another one.
+	void call_before_read(const int previous_reads, void (*callback)(void *), void *callback_data) {
+		s_callback = callback;
+		s_callback_data = callback_data;
+		s_reads_until_callback = previous_reads;
+	}
+
+	// Tells if the function given to `call_before_read` was called. It won't be called after this.
+	bool stop_callback() {
+		return s_reads_until_callback.exchange(-1) < 0;
 	}
 
 	// Tells if the lock given to `fail_lock_after` was requested. No lock fails after this.
@@ -82,6 +96,9 @@ private:
 			[](sqlite3_file *f, int sync_flags) { return get_base(f)->pMethods->xSync(get_base(f), sync_flags); },
 			[](sqlite3_file *f, sqlite3_int64 *size) { return get_base(f)->pMethods->xFileSize(get_base(f), size); },
 			[](sqlite3_file *f, int lock) {
+				if (lock == SQLITE_LOCK_SHARED && s_reads_until_callback >= 0 && s_reads_until_callback-- == 0) {
+					s_callback(s_callback_data);
+				}
 				if (s_locks_until_failure >= 0 && s_locks_until_failure-- == 0) {
 					return SQLITE_IOERR_LOCK;
 				}
@@ -116,6 +133,10 @@ private:
 	static inline std::atomic_uint32_t s_refused_write_count = { 0 };
 	// Negative if no lock has to fail
 	static inline std::atomic_int s_locks_until_failure = { -1 };
+	// Negative if nothing has to be called
+	static inline std::atomic_int s_reads_until_callback = { -1 };
+	static inline void (*s_callback)(void *) = nullptr;
+	static inline void *s_callback_data = nullptr;
 };
 
 // Holds a lock on the database, so other connections can't even read it. Those wait until their timeout.
