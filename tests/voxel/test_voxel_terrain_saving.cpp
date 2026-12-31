@@ -564,7 +564,6 @@ public:
 		return *_terrain;
 	}
 
-
 	// The terrain must not have copies of blocks that are saved. If it had, blocks would not come from the stream.
 	// Changes all blocks in the stream.
 	void check_no_copy_is_left(VoxelStream &stream) {
