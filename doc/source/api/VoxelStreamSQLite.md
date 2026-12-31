@@ -89,7 +89,7 @@ If copying fails, an error is printed, [VoxelSaveCompletionTracker.has_failed](V
 
 Once the cause is gone, call this method again.
 
-Loading and saving wait while the copy is made, but frames go on. It takes longer the larger the database is: roughly a quarter of a second for 100 MB on an NVMe SSD, and longer on slower drives. If blocks of the cache have to be written first, reading or changing [database_path](VoxelStreamSQLite.md#i_database_path) can wait for that. Don't call [VoxelStream.flush](VoxelStream.md#i_flush) or [VoxelStream.try_flush](VoxelStream.md#i_try_flush) meanwhile: they may have to wait too, and can fail, but no block is lost. The database is copied as it is, so if it is damaged, the copy is too.
+Loading and saving wait while the copy is made, but frames go on. It takes longer the larger the database is: roughly 0.3 seconds for 100 MB on an NVMe SSD, but it can be several seconds if the drive is slow or busy. If blocks of the cache have to be written first, reading or changing [database_path](VoxelStreamSQLite.md#i_database_path) can wait for that. Don't call [VoxelStream.flush](VoxelStream.md#i_flush) or [VoxelStream.try_flush](VoxelStream.md#i_try_flush) meanwhile: they may have to wait too, and can fail, but no block is lost. The database is copied as it is, so if it is damaged, the copy is too.
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_is_key_cache_enabled"></span> **is_key_cache_enabled**( ) 
 
