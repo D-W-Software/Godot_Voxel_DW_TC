@@ -495,16 +495,26 @@ void test_path_search_queue_threads_short() {
 
 	unsigned int added_count = 0;
 	unsigned int finished_count = 0;
-	while (finished_count < REQUEST_COUNT) {
+	for (unsigned int step = 0; finished_count < REQUEST_COUNT; ++step) {
 		// With one at a time, tasks end while the next ones begin. With more, they take requests at the same time.
-		const unsigned int max_pending_count = added_count % 2000 < 1000 ? 1 : 8;
+		const bool is_one_at_a_time = added_count % 2000 < 1000;
+		const unsigned int max_pending_count = is_one_at_a_time ? 1 : 8;
 		if (added_count < REQUEST_COUNT && t.queue->get_pending_count() < max_pending_count) {
 			// There is no place to start in the air
 			t.add(Vector3(0.5, 10, 0.5), Vector3(0.5, 0, 0.5));
 			++added_count;
 		}
-		// There is no such request, but this looks at all of them
-		ZN_TEST_ASSERT(!t.queue->cancel(0));
+		if (!is_one_at_a_time) {
+			// There is no such request, but this looks at all of them
+			ZN_TEST_ASSERT(!t.queue->cancel(0));
+			if (step % 4 == 0 && t.queue->cancel(t.last_id)) {
+				++finished_count;
+			}
+			if (step % 4 == 2) {
+				t.queue->end_all();
+			}
+			t.queue->clean_up();
+		}
 		if (t.queue->pop_finished() != nullptr) {
 			++finished_count;
 		}
