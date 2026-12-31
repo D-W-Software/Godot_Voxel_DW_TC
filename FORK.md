@@ -369,6 +369,23 @@ random timing more often, `--seed=N` changes the random numbers. CI runs it:
 "<godot.exe>" --headless --path project -s res://tests/path_search.gd   # prints "Path search test passed", exit code 0
 ```
 
+### Path search demo
+
+`project/examples/path_search/path_search.tscn` shows 50 agents of three sizes that search paths with `VoxelPathfinder` and
+walk along them with `VoxelBoxMover`, in a small world with everything a `VoxelPathTable` can describe. The top of
+`path_search.gd` tells what clicks do. With `--check` it checks itself for 5000 steps: a gap in a wall is closed, also
+between a search and its result, a closed room is opened, and voxels are put in the way of agents. Each agent must reach
+at least 5 targets, find another way when it has to, never get stuck and never touch what it must not. It waits for
+results that take more than 30 steps, so it does not depend on the speed of the computer. `--seed=N` gives the agents
+other targets, `--threads=N` sets the number of voxel threads. `project/tests/path_search_demo.gd` first runs the example of
+`doc/source/navigation.md`, then this check. CI runs it:
+
+```sh
+"<godot.exe>" --path project res://examples/path_search/path_search.tscn   # opens a window
+"<godot.exe>" --headless --path project res://examples/path_search/path_search.tscn -- --check   # prints "Path search demo check passed", exit code 0
+"<godot.exe>" --headless --path project -s res://tests/path_search_demo.gd -- --check   # with the example of the manual
+```
+
 ### Path requests benchmark
 
 `project/tests/path_search_bench.gd` uses the generator of the terrain benchmark, without rendering. It measures 50
@@ -823,4 +840,5 @@ One line per patch: what, why, and whether it should go upstream.
 - `terrain/pathfinding/path_voxel_reader.*`, `terrain/pathfinding/path_steps.*`, `storage/voxel_data.*` (`get_voxels_in_box`), `common.py`, `tests/voxel/test_path_steps.*`: C++ code that tells where an agent of any size can stand, and which steps lead from there. `PathVoxelReader` copies the blocks of a terrain when they are first needed, with one short lock for each. For blocks that come from the generator, `get_voxels_in_box` has an optional buffer to generate them as a whole. `PathSteps` has the rules for standing, walking, climbing, swimming and costs, described at the top of `path_steps.cpp`. It only calculates with whole numbers, so results are the same everywhere. The tests compare it with a slow reference in random worlds, and move a box along each step with `VoxelBoxMover`. If the box mover changes, these tests tell if the steps can still be walked. `PathSearch` uses it. It is not exposed to scripts. Upstream: maybe.
 - `terrain/pathfinding/path_search.*`, `terrain/pathfinding/voxel_pathfinder.*`, `terrain/pathfinding/voxel_path_agent.*`, `terrain/pathfinding/voxel_path_result.*`, `terrain/pathfinding/path_cost_conversion.h`, `terrain/pathfinding/path_steps.*`, `common.py`, `register_types.cpp`, `config.py`, `misc/fuzzer_config.txt`, `doc/classes/`, `tests/voxel/test_path_search.*`, `project/tests/pathfinder.gd`: `VoxelPathfinder.find_path` gives the cheapest path between two points of a `VoxelTerrain` for a `VoxelPathAgent` of any size, or the path to the nearest place it can reach, as a `VoxelPathResult`. `PathSearch` is an A* search without nodes, described at the top of `path_search.cpp`. It only calculates with whole numbers, can run in parts, has limits for visited cells, distances and blocks, and keeps its buffers for the next search unless they are larger than 8 MB. Results tell which voxels they depend on. The tests compare it with a search that visits everything, in random worlds. Refusing group 0 also refuses voxels without settings, air included. Models with a mesh are open until they get collision boxes or a kind. Upstream: maybe.
 - `terrain/pathfinding/path_search_queue.*`, `terrain/pathfinding/voxel_pathfinder.*`, `constants/voxel_string_names.*`, `common.py`, `doc/classes/VoxelPathfinder.xml`, `tests/voxel/test_path_search_queue.*`, `project/tests/path_search.gd`, `project/tests/path_search_bench.gd`: `VoxelPathfinder.request_path` searches in the threads of `VoxelEngine`, with priorities, and the signal `path_completed` gives the results on the main thread, a few per frame. Each pathfinder has its own `PathSearchQueue`, which it shares with its tasks. They take the most important request, or the oldest one every eighth time, and let other tasks run after each 1000 cells. Requests of a terrain that is freed or gets another stream or generator end with `STATUS_CANCELLED`, and freeing it does not wait for them. The runner of the threads is not changed. Upstream: maybe.
+- Path search demo (`project/examples/path_search/`, `doc/source/navigation.md`, `project/README.md`, `project/tests/path_search_demo.gd`, CI test job): a scene with 50 agents of three sizes that find their ways through a small world while it is edited, and a section of the manual about `VoxelPathfinder`: an example, kinds of voxels, limits, paths after edits and servers. Upstream: maybe, with the path search.
 - `meshers/blocky/blocky_baked_library.h`, `tests/voxel/test_blocky_baked_library.*`: baking a `VoxelBlockyLibrary` again gives the same models as baking a new one. Before, a model could keep what the one with the same ID had: a removed model still got random ticks and stopped `VoxelBoxMover`, a model that replaced a fluid was still a fluid, one that replaced a cube still had full sides, which hid what is behind it with occlusion culling, and cut sides could have the shape of older neighbors. Lists of vertices and boxes keep their memory. Bug fix: send upstream.
