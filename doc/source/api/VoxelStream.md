@@ -57,9 +57,13 @@ Generated blocks never replace blocks that are already in the stream. To be sure
 
 Forces cached data to be saved to the filesystem. Some streams might use a cache to improve performance of frequent I/Os.
 
+Terrains do this after saving when [VoxelNode.save_modified_blocks](VoxelNode.md#i_save_modified_blocks) is called, so there is usually no need to call it. The tracker it returns tells when it is done and if it worked.
+
 This should not be called frequently if performance is a concern. May be used if you require all data to be written now. Note that implementations should already do this automatically when the resource is destroyed or their configuration changes. Some implementations may do nothing if they have no cache.
 
-Note that terrains save asynchronously, so flushing might not always fulfill your goal if saving tasks are still queued and haven't called into [VoxelStream](VoxelStream.md) yet. See [VoxelTerrain.save_modified_blocks](VoxelTerrain.md#i_save_modified_blocks) or [VoxelLodTerrain.save_modified_blocks](VoxelLodTerrain.md#i_save_modified_blocks).
+Note that terrains save asynchronously, so flushing might not always fulfill your goal if saving tasks are still queued and haven't called into [VoxelStream](VoxelStream.md) yet. See [VoxelNode.save_modified_blocks](VoxelNode.md#i_save_modified_blocks).
+
+What is flushed is safe if the process gets killed. [VoxelStreamSQLite](VoxelStreamSQLite.md) commits it as a transaction and waits until the operating system tells that it is on the disk. [VoxelStreamRegionFiles](VoxelStreamRegionFiles.md) only hands it to the operating system, so it can still be lost if the computer crashes or loses power.
 
 Use [try_flush](VoxelStream.md#i_try_flush) to know if it worked.
 
@@ -89,6 +93,6 @@ Same as [flush](VoxelStream.md#i_flush), but returns `false` if some data could 
 
 Returns `true` if there was nothing to write, which is always the case of streams that have no cache. It does not tell if earlier saves failed, see [VoxelSaveCompletionTracker.has_failed](VoxelSaveCompletionTracker.md#i_has_failed).
 
-With [VoxelStreamRegionFiles](VoxelStreamRegionFiles.md), not every error of the filesystem is detected.
+With [VoxelStreamRegionFiles](VoxelStreamRegionFiles.md), not every error of the filesystem is detected, for example when the disk is full.
 
-_Generated on Dec 29, 2026_
+_Generated on Dec 31, 2026_

@@ -105,12 +105,16 @@ You can keep it in a member variable to avoid creating one again, as long as the
 
 Requests saving of all modified voxels. Saving is asynchronous and will complete some time in the future. If the game quits, the engine will ensure saving tasks get completed before the application shuts down.
 
-Use the returned tracker object to know when saving has completed. However, saves occurring after calling this method won't be tracked by this object.
+Use the returned tracker object to know when saving has completed. It also waits for saves of this terrain that were already pending, for example because blocks unloaded as the viewer moved around, and then for one flush of the stream, even if nothing was modified. However, saves occurring after calling this method won't be tracked by this object. Output of the generator (see [VoxelStream.save_generator_output](VoxelStream.md#i_save_generator_output)) is not tracked either, because it can be generated again.
 
-Note that blocks getting unloaded as the viewer moves around can also trigger saving tasks, independently from this function. Additionally, this will only have an effect if the stream setup on this terrain supports saving.
+The flush writes everything the stream has cached, but if several terrains use the same stream, call this for each of them.
+
+Copying the modified blocks happens on the main thread during the call, so it takes longer the more blocks are modified. Writing them doesn't.
+
+This will only have an effect if the stream setup on this terrain supports saving.
 
 Instances of a [VoxelInstancer](VoxelInstancer.md) that are still loading are not saved, and the tracker completes without them. The stream keeps the ones it has. Edits of the terrain around them take effect once they are loaded, and are saved the next time. The same goes for instances that the stream can't read at the moment, for example because another program locks its file. Loading them is tried again until it works. Until then, items that can't be read have no instances there, not even generated ones.
 
 Saving can fail. [VoxelTerrain](VoxelTerrain.md) keeps voxels that could not be saved in memory, [VoxelInstancer](VoxelInstancer.md) does the same with instances, and calling this method again tries to save them again. It does not try by itself. They are lost if the terrain is freed or gets another [stream](VoxelNode.md#i_stream), but not when it reloads with the same one, for example because [generator](VoxelNode.md#i_generator) changes. See [VoxelSaveCompletionTracker](VoxelSaveCompletionTracker.md) for how to check that everything is written before quitting.
 
-_Generated on Dec 30, 2026_
+_Generated on Dec 31, 2026_

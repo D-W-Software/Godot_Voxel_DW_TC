@@ -2087,8 +2087,8 @@ void test_voxel_terrain_save_again_after_failed_flush() {
 	}
 }
 
-// The stream also writes its cache when it gets full. If that fails, the save that filled it still succeeds, because the
-// block stays in the cache. Trackers must tell that it is not in the file.
+// The stream also writes its cache when it gets full. If that fails, the save that filled it still succeeds, because
+// the block stays in the cache. Trackers must tell that it is not in the file.
 void test_voxel_terrain_save_after_failed_automatic_flush() {
 	SceneTree *tree = get_scene_tree();
 	if (tree == nullptr) {

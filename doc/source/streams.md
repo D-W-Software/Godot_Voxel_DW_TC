@@ -64,7 +64,26 @@ However, this approach has consequences you usually don't encounter in more "cla
 
 If you save and quit a "world" for example, saving will remain happening in the background for a little while, even after you destroy the terrain node. The file won't contain the changes for a moment. To handle this, you may wait for all tasks to finish, maybe displaying a waiting screen in the meantime.
 
-Check the documentation of [save_modified_blocks()](api/VoxelTerrain.md#i_save_modified_blocks) for more details. Saving can also fail, for example when the disk is full or the file is locked: see [VoxelSaveCompletionTracker](api/VoxelSaveCompletionTracker.md) for how to check that everything is written before quitting.
+[save_modified_blocks()](api/VoxelNode.md#i_save_modified_blocks) returns a [VoxelSaveCompletionTracker](api/VoxelSaveCompletionTracker.md) that tells when everything is written: the modified blocks, blocks that unloaded before and were still waiting to be saved, instances, and what the stream has in its cache. Saving can also fail, for example when the disk is full or the file is locked, so check that too:
+
+```gdscript
+func save_world(terrain: VoxelNode) -> bool:
+    var tracker := terrain.save_modified_blocks()
+    while not tracker.is_complete():
+        await get_tree().process_frame
+    return not tracker.has_failed()
+```
+
+Edits done after the call are not included. If several terrains use the same stream, do this for each of them.
+
+How safe the data is then depends on the stream:
+
+| | The game crashes or gets killed | The computer crashes or loses power | Errors when writing |
+|---|---|---|---|
+| [VoxelStreamSQLite](api/VoxelStreamSQLite.md) | Safe | Safe, as far as the disk keeps what it reported as written | Reported by `has_failed()` |
+| [VoxelStreamRegionFiles](api/VoxelStreamRegionFiles.md) | Safe | Recent saves can be lost or incomplete, because the operating system may not have written them to the disk yet | Not all are noticed, for example when the disk is full |
+
+See [VoxelSaveCompletionTracker](api/VoxelSaveCompletionTracker.md) for what to do when saving failed.
 
 ### Switching saves
 
