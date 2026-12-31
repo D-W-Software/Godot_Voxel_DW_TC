@@ -5,6 +5,7 @@
 #include "../util/containers/std_vector.h"
 #include "../util/math/vector3i.h"
 #include "../util/thread/mutex.h"
+#include <atomic>
 #include <cstdint>
 #include <memory>
 
@@ -53,6 +54,12 @@ public:
 	// Returns false if no save is pending. Then no save will end the group, so the caller must schedule the flush.
 	bool add_group(std::shared_ptr<AsyncDependencyTracker> tracker);
 
+	// Tells if a group waits for the given pending save. Does not lock, because the task runner asks this for each save
+	// every time it sorts its tasks, while other threads wait for it.
+	bool is_awaited(const uint64_t save_id) const {
+		return save_id <= _last_awaited_save_id;
+	}
+
 	bool has_failures() const;
 
 	// Tells if the given save failed and no newer one was scheduled since. If so, its data can be saved again.
@@ -90,6 +97,9 @@ private:
 
 	StdVector<Group> _groups;
 	uint64_t _last_save_id = 0;
+	// Groups include all saves that are pending when they are added, so a pending save is in a group if its ID is not
+	// higher than this one. Never decreases.
+	std::atomic_uint64_t _last_awaited_save_id = { 0 };
 	unsigned int _pending_count = 0;
 	BinaryMutex _mutex;
 };

@@ -315,6 +315,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_terrain_refused_blocks_do_not_overwrite_newer);
 	VOXEL_TEST(test_voxel_terrain_older_save_does_not_overwrite_refused_block);
 	VOXEL_TEST(test_voxel_terrain_refused_blocks_do_not_go_to_another_stream);
+	VOXEL_TEST(test_voxel_terrain_save_while_loading_goes_on);
+	VOXEL_TEST(test_voxel_terrain_reload_while_urgent_save_waits);
+	VOXEL_TEST(test_save_task_priority);
 #ifdef VOXEL_ENABLE_INSTANCER
 	VOXEL_TEST(test_older_instances_save_does_not_overwrite_newer);
 #endif
@@ -464,6 +467,10 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_threaded_task_runner_debug_names);
 	VOXEL_TEST(test_threaded_task_runner_wake_up);
 	VOXEL_TEST(test_threaded_task_runner_failed_thread_start);
+	VOXEL_TEST(test_threaded_task_runner_urgent_tasks);
+	VOXEL_TEST(test_threaded_task_runner_urgent_tasks_after_maximum_priority);
+	VOXEL_TEST(test_threaded_task_runner_urgent_serial_tasks);
+	VOXEL_TEST(test_threaded_task_runner_order_without_urgent_tasks);
 	VOXEL_TEST(test_task_priority_values);
 #ifdef VOXEL_ENABLE_MESH_SDF
 	VOXEL_TEST(test_voxel_mesh_sdf_issue463);

@@ -1,6 +1,7 @@
 #ifndef VOXEL_LOAD_INSTANCE_BLOCK_TASK_H
 #define VOXEL_LOAD_INSTANCE_BLOCK_TASK_H
 
+#include "../../constants/voxel_constants.h"
 #include "../../generators/voxel_generator.h"
 #include "../../streams/voxel_stream.h"
 #include "../../util/godot/core/array.h"
@@ -45,6 +46,16 @@ public:
 	}
 
 	void run(ThreadedTaskContext &ctx) override;
+
+	// Fork patch: before other loads, as with the default priority, but not before saves that a tracker waits for
+	TaskPriority get_priority() override {
+		return TaskPriority(
+				TaskPriority::BAND_MAX,
+				TaskPriority::BAND_MAX,
+				TaskPriority::BAND_MAX,
+				constants::TASK_PRIORITY_BAND3_DEFAULT
+		);
+	}
 
 private:
 	std::shared_ptr<InstancerTaskOutputQueue> _output_queue;

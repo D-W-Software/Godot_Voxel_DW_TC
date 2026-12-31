@@ -219,7 +219,9 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 TaskPriority SaveBlockDataTask::get_priority() {
 	TaskPriority p;
 	p.band2 = constants::TASK_PRIORITY_SAVE_BAND2;
-	p.band3 = constants::TASK_PRIORITY_BAND3_DEFAULT;
+	// Fork patch: otherwise a tracker could wait for as long as blocks are loading
+	const bool is_urgent = !_is_generator_output && _stream_dependency->save_tracker->is_awaited(_save_id);
+	p.band3 = is_urgent ? constants::TASK_PRIORITY_BAND3_URGENT : constants::TASK_PRIORITY_BAND3_DEFAULT;
 	return p;
 }
 

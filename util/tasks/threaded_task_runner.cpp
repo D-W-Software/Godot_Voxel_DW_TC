@@ -3,6 +3,7 @@
 #include "../godot/classes/time.h"
 #include "../profiling.h"
 #include "../string/format.h"
+#include <algorithm>
 
 namespace zylann {
 
@@ -177,6 +178,20 @@ void ThreadedTaskRunner::thread_func_static(void *p_data) {
 	pool.thread_func(data);
 }
 
+size_t ThreadedTaskRunner::count_urgent_tasks(Span<const TaskItem> sorted_tasks) {
+	size_t count = 0;
+	while (count < sorted_tasks.size() &&
+		   sorted_tasks[sorted_tasks.size() - 1 - count].cached_priority.band3 >= TaskPriority::BAND3_URGENT_MIN) {
+		++count;
+	}
+	// Many tasks have the maximum priority only because they don't tell any. They come after urgent ones in the list, but
+	// alone they are no reason to change the order.
+	if (count > 0 && sorted_tasks[sorted_tasks.size() - count].cached_priority == TaskPriority::max()) {
+		return 0;
+	}
+	return count;
+}
+
 void ThreadedTaskRunner::thread_func(ThreadData &data) {
 	data.debug_state = STATE_RUNNING;
 
@@ -217,10 +232,20 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 				// Move tasks from the staging queue.
 				// Lock with minimal risk of blocking the main thread, it should be very short.
 				if (_staged_tasks_mutex.try_lock()) {
+					const size_t previous_task_count = _tasks.size();
 					append_array(_tasks, _staged_tasks);
 					_staged_tasks.clear();
 					_staged_tasks_mutex.unlock();
 					staged_tasks_checked = true;
+
+					if (_urgent_task_count > 0 && _tasks.size() > previous_task_count) {
+						// Added tasks must not run before urgent ones
+						std::rotate(
+								_tasks.begin() + (previous_task_count - _urgent_task_count),
+								_tasks.begin() + previous_task_count,
+								_tasks.end()
+						);
+					}
 				}
 
 				// Pick best tasks from the prioritized queue
@@ -259,6 +284,7 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 						};
 						SortArray<TaskItem, TaskComparator> sorter;
 						sorter.sort(_tasks.data(), _tasks.size());
+						_urgent_task_count = count_urgent_tasks(to_span_const(_tasks));
 
 						_last_priority_update_time_ms = Time::get_singleton()->get_ticks_msec();
 					}
@@ -275,6 +301,9 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 							continue;
 						}
 
+						if (i >= _tasks.size() - _urgent_task_count) {
+							--_urgent_task_count;
+						}
 						tasks.push_back(item);
 						// We don't just pop the last item because of serial task handling. But ordered removal should
 						// be fast enough since serial tasks aren't common.

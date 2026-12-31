@@ -8,6 +8,9 @@ namespace zylann {
 // Represents the priorirty of a task, which can be compared quickly to another.
 struct TaskPriority {
 	static const uint8_t BAND_MAX = 255;
+	// Fork patch: tasks with at least this value in band3 are urgent. `ThreadedTaskRunner` also runs them before tasks that
+	// were added after it last sorted them.
+	static const uint8_t BAND3_URGENT_MIN = 128;
 
 	union {
 		struct {

@@ -104,6 +104,7 @@ bool BlockSaveTracker::add_group(std::shared_ptr<AsyncDependencyTracker> tracker
 		return false;
 	}
 	_groups.push_back(Group{ tracker, _last_save_id, _pending_count, {} });
+	_last_awaited_save_id = _last_save_id;
 	return true;
 }
 

@@ -11,7 +11,9 @@
 #include "../../storage/voxel_format_gd.h"
 #include "../../storage/voxel_light.h"
 #include "../../streams/block_save_tracker.h"
+#include "../../streams/flush_stream_task.h"
 #include "../../streams/instance_data.h"
+#include "../../streams/load_block_data_task.h"
 #include "../../streams/region/voxel_stream_region_files.h"
 #include "../../streams/save_block_data_task.h"
 #include "../../streams/voxel_stream_memory.h"
@@ -32,6 +34,11 @@
 #include "../../util/thread/mutex.h"
 #include "../../util/thread/thread.h"
 #include <atomic>
+#include <limits>
+
+#ifdef VOXEL_ENABLE_INSTANCER
+#include "../../terrain/instancing/load_instance_block_task.h"
+#endif
 
 #ifdef VOXEL_ENABLE_SQLITE
 #include "../../streams/sqlite/block_location.h"
@@ -95,6 +102,11 @@ public:
 	// No task of any kind will run until `release_threads` and `release_io` are called
 	void block_all_threads() {
 		block_io();
+		block_other_threads();
+	}
+
+	// To be called while an I/O task blocks its thread. After it ends, only one thread runs tasks.
+	void block_other_threads() {
 		ZN_TEST_ASSERT(_thread_blocker == nullptr);
 		_thread_blocker = make_shared_instance<BlockerTask::State>();
 		// I/O tasks run in the same threads, so one of them is already blocked
@@ -562,6 +574,21 @@ public:
 
 	VoxelNode &get_terrain() {
 		return *_terrain;
+	}
+
+	// Blocks edited with `edit`
+	void check_loaded_blocks(const int first_value) {
+		int block_count = 0;
+		_terrain->get_storage().for_each_block_at_lod_r(
+				[&block_count, first_value](const Vector3i bpos, const VoxelDataBlock &block) {
+					const int i = bpos.x + bpos.y * 2 + bpos.z * 4;
+					ZN_TEST_ASSERT(block.has_voxels());
+					ZN_TEST_ASSERT(block.get_voxels_const().get_voxel(EDIT_POSITION, CHANNEL) == first_value + i);
+					++block_count;
+				},
+				0
+		);
+		ZN_TEST_ASSERT(block_count == BLOCK_COUNT);
 	}
 
 	// The terrain must not have copies of blocks that are saved. If it had, blocks would not come from the stream.
@@ -1963,6 +1990,307 @@ void test_voxel_terrain_refused_blocks_do_not_go_to_another_stream() {
 		ZN_TEST_ASSERT(!tracker->has_failed());
 		other_stream->check_calls(0, 1);
 	}
+}
+
+namespace {
+
+// Loads blocks for as long as it exists. Each load adds the next one before it ends, so one is always waiting. They are
+// not blocks of the tested terrain, but use the same tasks and wait in the same queue.
+class EndlessLoads {
+public:
+	EndlessLoads() {
+		_stream_dependency = make_shared_instance<StreamingDependency>();
+		_stream_dependency->stream = Ref<VoxelStream>(memnew(LoadingStream(*this)));
+		_voxel_data = make_shared_instance<VoxelData>();
+		add_load();
+	}
+
+	~EndlessLoads() {
+		_stopped = true;
+		_held = false;
+		wait_until_true(_ended);
+	}
+
+	// Returns once a load runs that won't end before `release` is called. The next load is added after that.
+	void hold() {
+		_held = true;
+		wait_until_true(_is_holding);
+	}
+
+	void release() {
+		_held = false;
+	}
+
+	// Waits until the runner sorted its tasks at least once, and many blocks loaded after that. Only processes the engine,
+	// so terrains don't add tasks meanwhile.
+	void wait_for_more() {
+		wait_until_increased(_sort_count, 2);
+		wait_until_increased(_count, 100);
+	}
+
+private:
+	class LoadTask : public LoadBlockDataTask {
+	public:
+		LoadTask(EndlessLoads &loads, const PriorityDependency &priority_dependency) :
+				LoadBlockDataTask(
+						VolumeID(),
+						Vector3i(),
+						0,
+						1 << constants::DEFAULT_BLOCK_SIZE_PO2,
+						false,
+						loads._stream_dependency,
+						priority_dependency,
+						false,
+						false,
+						loads._voxel_data,
+						TaskCancellationToken()
+				),
+				_loads(loads) {}
+
+		// The runner only asks when it sorts
+		TaskPriority get_priority() override {
+			++_loads._sort_count;
+			return LoadBlockDataTask::get_priority();
+		}
+
+	private:
+		EndlessLoads &_loads;
+	};
+
+	class LoadingStream : public VoxelStream {
+	public:
+		LoadingStream(EndlessLoads &loads) : _loads(loads) {}
+
+		void load_voxel_block(VoxelQueryData &q) override {
+			_loads.on_load();
+			q.result = RESULT_BLOCK_FOUND;
+		}
+
+	private:
+		EndlessLoads &_loads;
+	};
+
+	void on_load() {
+		++_count;
+		while (_held) {
+			_is_holding = true;
+			Thread::sleep_usec(100);
+		}
+		_is_holding = false;
+		if (_stopped) {
+			_ended = true;
+		} else {
+			add_load();
+		}
+	}
+
+	void add_load() {
+		PriorityDependency priority_dependency;
+		priority_dependency.shared = VoxelEngine::get_singleton().get_shared_viewers_data_from_default_world();
+		priority_dependency.drop_distance_squared = std::numeric_limits<float>::max();
+		VoxelEngine::get_singleton().push_async_io_task(ZN_NEW(LoadTask(*this, priority_dependency)));
+	}
+
+	static void wait_until_true(const std::atomic_bool &value) {
+		for (unsigned int i = 0; i < 10'000 && !value; ++i) {
+			Thread::sleep_usec(1000);
+		}
+		ZN_TEST_ASSERT(value);
+	}
+
+	static void wait_until_increased(const std::atomic_uint32_t &value, const unsigned int amount) {
+		const unsigned int begin = value;
+		for (unsigned int i = 0; i < 10'000 && value - begin < amount; ++i) {
+			VoxelEngine::get_singleton().process();
+			Thread::sleep_usec(1000);
+		}
+		ZN_TEST_ASSERT(value - begin >= amount);
+	}
+
+	std::shared_ptr<StreamingDependency> _stream_dependency;
+	std::shared_ptr<VoxelData> _voxel_data;
+	std::atomic_uint32_t _count = { 0 };
+	std::atomic_uint32_t _sort_count = { 0 };
+	std::atomic_bool _held = { false };
+	std::atomic_bool _is_holding = { false };
+	std::atomic_bool _stopped = { false };
+	std::atomic_bool _ended = { false };
+};
+
+} // namespace
+
+// Loads have a higher priority than saves, and one is always waiting. The saves that a tracker waits for run anyway.
+void test_voxel_terrain_save_while_loading_goes_on() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	enum Variant { BLOCKS_ARE_LOADED, SAVES_ARE_WAITING, NOTHING_TO_SAVE, VARIANT_COUNT };
+
+	for (int type = 0; type < SaveTester::TERRAIN_TYPE_COUNT; ++type) {
+		for (int variant = 0; variant < VARIANT_COUNT; ++variant) {
+			Ref<RecordingStream> stream;
+			stream.instantiate();
+			SaveTester tester(*tree, stream, SaveTester::TerrainType(type));
+			tester.wait_for_io();
+			int expected_saves = 0;
+			if (variant != NOTHING_TO_SAVE) {
+				tester.edit(0, SaveTester::BLOCK_COUNT, 1);
+				expected_saves = SaveTester::BLOCK_COUNT + tester.get_additional_save_count();
+			}
+			stream->clear_calls();
+
+			// Loads run in one thread only. When there are more, some saves can get in between: threads that look for a
+			// task skip the waiting load while another one runs, and can find a save just when that ends.
+			EndlessLoads loads;
+			loads.hold();
+			if (variant == SAVES_ARE_WAITING) {
+				tester.unload_blocks();
+				tester.block_other_threads();
+				// The runner sorts these saves behind the loads. No tracker waits for them, so they stay there.
+				loads.release();
+				loads.wait_for_more();
+				loads.hold();
+				stream->check_calls(0, 0);
+				tester.release_threads();
+			}
+			// The next load is added after the saves and the flush, so it is in front of them
+			Ref<VoxelSaveCompletionTracker> tracker = tester.save(expected_saves);
+			tester.block_other_threads();
+			loads.release();
+
+			tester.wait_for_tracker(**tracker);
+			ZN_TEST_ASSERT(!tracker->has_failed());
+			stream->check_calls(expected_saves, 1);
+			if (variant != NOTHING_TO_SAVE) {
+				check_saved_blocks(**stream, 0, SaveTester::BLOCK_COUNT, 1);
+			}
+			// Loading goes on
+			loads.wait_for_more();
+			tester.release_threads();
+		}
+	}
+}
+
+// The order of tasks is different when a tracker waits for some of them. That must not bring back an older version.
+void test_voxel_terrain_reload_while_urgent_save_waits() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (int type = 0; type < SaveTester::TERRAIN_TYPE_COUNT; ++type) {
+		Ref<RecordingStream> stream;
+		stream.instantiate();
+		SaveTester tester(*tree, stream, SaveTester::TerrainType(type));
+		tester.wait_for_io();
+
+		EndlessLoads loads;
+		loads.hold();
+		// Two versions of each block wait, and loading them again gives the last one
+		for (int first_value = 10; first_value <= 20; first_value += 10) {
+			tester.edit(0, SaveTester::BLOCK_COUNT, first_value);
+			tester.unload_blocks();
+			tester.load_blocks();
+			tester.check_loaded_blocks(first_value);
+		}
+		tester.unload_blocks();
+
+		// Now the saves are urgent
+		const int saves_per_version = SaveTester::BLOCK_COUNT + tester.get_additional_save_count();
+		Ref<VoxelSaveCompletionTracker> tracker = tester.save(2 * saves_per_version);
+		tester.load_blocks();
+		tester.check_loaded_blocks(20);
+		// This version is not part of the group
+		tester.edit(0, SaveTester::BLOCK_COUNT, 30);
+		tester.unload_blocks();
+		tester.load_blocks();
+		tester.check_loaded_blocks(30);
+		tester.unload_blocks();
+
+		loads.release();
+		tester.wait_for_tracker(**tracker);
+		ZN_TEST_ASSERT(!tracker->has_failed());
+		tester.load_blocks();
+		tester.check_loaded_blocks(30);
+
+		tracker = tester.get_terrain().call("save_modified_blocks");
+		tester.wait_for_tracker(**tracker);
+		check_saved_blocks(**stream, 0, SaveTester::BLOCK_COUNT, 30);
+		tester.unload_blocks();
+		tester.load_blocks();
+		tester.check_loaded_blocks(30);
+	}
+}
+
+// Only what a tracker waits for is urgent
+void test_save_task_priority() {
+	std::shared_ptr<StreamingDependency> dependency = make_shared_instance<StreamingDependency>();
+	dependency->stream = Ref<VoxelStream>(memnew(VoxelStreamMemory));
+
+	struct L {
+		static UniquePtr<SaveBlockDataTask> create(
+				std::shared_ptr<StreamingDependency> dependency,
+				const bool is_generator_output
+		) {
+			return make_unique_instance<SaveBlockDataTask>(
+					VolumeID(), Vector3i(), 0, create_block(1), dependency, nullptr, false, is_generator_output
+			);
+		}
+
+		static bool is_urgent(IThreadedTask &task) {
+			return task.get_priority().band3 >= TaskPriority::BAND3_URGENT_MIN;
+		}
+	};
+
+	UniquePtr<SaveBlockDataTask> save_1 = L::create(dependency, false);
+	UniquePtr<SaveBlockDataTask> save_2 = L::create(dependency, false);
+	UniquePtr<SaveBlockDataTask> generator_output = L::create(dependency, true);
+	const TaskPriority normal_priority = save_1->get_priority();
+	ZN_TEST_ASSERT(!L::is_urgent(*save_1));
+	ZN_TEST_ASSERT(!L::is_urgent(*save_2));
+	ZN_TEST_ASSERT(!L::is_urgent(*generator_output));
+
+	std::shared_ptr<AsyncDependencyTracker> tracker = make_shared_instance<AsyncDependencyTracker>();
+	ZN_TEST_ASSERT(dependency->save_tracker->add_group(tracker));
+	UniquePtr<SaveBlockDataTask> later_save = L::create(dependency, false);
+	ZN_TEST_ASSERT(L::is_urgent(*save_1));
+	ZN_TEST_ASSERT(L::is_urgent(*save_2));
+	ZN_TEST_ASSERT(!L::is_urgent(*generator_output));
+	ZN_TEST_ASSERT(later_save->get_priority() == normal_priority);
+
+	// Another terrain
+	std::shared_ptr<StreamingDependency> other_dependency = make_shared_instance<StreamingDependency>();
+	other_dependency->stream = dependency->stream;
+	UniquePtr<SaveBlockDataTask> other_save = L::create(other_dependency, false);
+	ZN_TEST_ASSERT(!L::is_urgent(*other_save));
+
+	FlushStreamTask flush(dependency, tracker);
+	ZN_TEST_ASSERT(L::is_urgent(flush));
+
+#ifdef VOXEL_ENABLE_INSTANCER
+	// Runs before other loads, but not before urgent saves
+	LoadInstanceChunkTask load_instances(
+			make_shared_instance<InstancerTaskOutputQueue>(),
+			dependency->stream,
+			Ref<VoxelGenerator>(),
+			nullptr,
+			Ref<VoxelInstanceLibrary>(),
+			Array(),
+			0,
+			0,
+			Vector3i(),
+			0,
+			16,
+			16,
+			UP_MODE_POSITIVE_Y,
+			0,
+			StdVector<uint16_t>()
+	);
+	ZN_TEST_ASSERT(!L::is_urgent(load_instances));
+	ZN_TEST_ASSERT(
+			load_instances.get_priority() > TaskPriority(255, 255, constants::TASK_PRIORITY_LOAD_BAND2, constants::TASK_PRIORITY_BAND3_DEFAULT)
+	);
+#endif
 }
 
 #ifdef VOXEL_ENABLE_INSTANCER

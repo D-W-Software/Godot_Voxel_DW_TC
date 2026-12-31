@@ -12,6 +12,7 @@
 #include "../../util/string/format.h"
 #include "../../util/tasks/threaded_task_runner.h"
 #include "../../util/testing/test_macros.h"
+#include "../../util/thread/mutex.h"
 #include "../../util/thread/semaphore.h"
 #include "../../util/thread/thread.h"
 
@@ -495,6 +496,239 @@ void test_threaded_task_runner_failed_thread_start() {
 		L::wait_for_all_tasks(runner);
 		ZN_TEST_ASSERT(run_count == task_count);
 		ZN_TEST_ASSERT(L::dequeue_tasks(runner) == task_count);
+	}
+}
+
+namespace {
+
+// Runs tasks that write their name into a string, and controls when the runner sorts them
+class OrderTester {
+public:
+	// Tasks with the same gate wait in `run` until it opens
+	struct Gate {
+		std::atomic_uint32_t arrived_count = { 0 };
+		std::atomic_bool open = { false };
+	};
+
+	struct Task : public IThreadedTask {
+		OrderTester *tester = nullptr;
+		char name = 0;
+		TaskPriority priority;
+		std::atomic_bool cancelled = { false };
+		std::shared_ptr<Gate> gate;
+		// These are added when this task runs, before it ends
+		StdVector<Task *> next_serial_tasks;
+
+		void run(ThreadedTaskContext &ctx) override {
+			tester->log(name);
+			for (Task *task : next_serial_tasks) {
+				tester->add(task, true);
+			}
+			if (gate != nullptr) {
+				++gate->arrived_count;
+				while (!gate->open) {
+					Thread::sleep_usec(100);
+				}
+			}
+		}
+
+		TaskPriority get_priority() override {
+			return priority;
+		}
+
+		bool is_cancelled() override {
+			return cancelled;
+		}
+	};
+
+	OrderTester(const unsigned int thread_count) {
+		_runner.set_thread_count(thread_count);
+		// Occupies the serial group until `sort_and_wait`. The runner has only one task to choose from here.
+		_first_gate = make_shared_instance<Gate>();
+		add(create('.', TaskPriority(), _first_gate), true);
+		wait_for_arrivals(*_first_gate, 1);
+	}
+
+	Task *create(const char name, const TaskPriority priority, std::shared_ptr<Gate> gate = nullptr) {
+		Task *task = ZN_NEW(Task);
+		task->tester = this;
+		task->name = name;
+		task->priority = priority;
+		task->gate = gate;
+		return task;
+	}
+
+	void add(Task *task, const bool serial) {
+		++_added_count;
+		_runner.enqueue(task, serial);
+	}
+
+	// Lets the runner sort all tasks added so far, then never again. Returns when a task has arrived at `gate`, so that
+	// task must be one that runs first. All threads must be waiting at a gate.
+	void sort_and_wait(Gate &gate) {
+		// The threads don't read the period while they wait
+		_runner.set_priority_update_period(0);
+		wait_for_next_tick();
+		_first_gate->open = true;
+		wait_for_arrivals(gate, 1);
+		_runner.set_priority_update_period(0xffffffff);
+	}
+
+	static void wait_for_arrivals(const Gate &gate, const unsigned int count) {
+		for (unsigned int i = 0; i < MAX_WAIT_MSEC && gate.arrived_count < count; ++i) {
+			Thread::sleep_usec(1000);
+		}
+		ZN_TEST_ASSERT(gate.arrived_count == count);
+	}
+
+	unsigned int get_log_size() {
+		MutexLock mlock(_mutex);
+		return _log.size();
+	}
+
+	// Waits for all tasks, and returns the names of those that ran in order
+	StdString finish() {
+		unsigned int completed_count = 0;
+		for (unsigned int i = 0; i < MAX_WAIT_MSEC && completed_count < _added_count; ++i) {
+			_runner.dequeue_completed_tasks([&completed_count](IThreadedTask *task) {
+				ZN_DELETE(task);
+				++completed_count;
+			});
+			Thread::sleep_usec(1000);
+		}
+		ZN_TEST_ASSERT(completed_count == _added_count);
+		MutexLock mlock(_mutex);
+		return _log;
+	}
+
+private:
+	static constexpr unsigned int MAX_WAIT_MSEC = 10'000;
+
+	static void wait_for_next_tick() {
+		const uint64_t begin = Time::get_singleton()->get_ticks_msec();
+		while (Time::get_singleton()->get_ticks_msec() == begin) {
+			Thread::sleep_usec(100);
+		}
+	}
+
+	void log(const char name) {
+		MutexLock mlock(_mutex);
+		_log += name;
+	}
+
+	ThreadedTaskRunner _runner;
+	std::shared_ptr<Gate> _first_gate;
+	std::atomic_uint32_t _added_count = { 0 };
+	StdString _log;
+	Mutex _mutex;
+};
+
+const uint8_t URGENT = TaskPriority::BAND3_URGENT_MIN;
+const uint8_t NOT_URGENT = URGENT - 1;
+
+} // namespace
+
+// Tasks added between two sorts must not run before urgent ones that the last sort has found
+void test_threaded_task_runner_urgent_tasks() {
+	OrderTester tester(1);
+	std::shared_ptr<OrderTester::Gate> gate = make_shared_instance<OrderTester::Gate>();
+
+	// Added before the others, so without a sort they would run last
+	OrderTester::Task *urgent_1 = tester.create('1', TaskPriority(1, 0, 0, URGENT));
+	OrderTester::Task *urgent_2 = tester.create('2', TaskPriority(2, 0, 0, URGENT));
+	// Also when an urgent task adds them
+	urgent_2->next_serial_tasks.push_back(tester.create('z', TaskPriority(0, 0, 0, NOT_URGENT)));
+	OrderTester::Task *cancelled = tester.create('X', TaskPriority(3, 0, 0, URGENT));
+	cancelled->cancelled = true;
+	tester.add(urgent_1, true);
+	tester.add(cancelled, true);
+	tester.add(urgent_2, true);
+	tester.add(tester.create('3', TaskPriority(3, 0, 0, URGENT), gate), true);
+	tester.add(tester.create('a', TaskPriority(1, 255, 255, NOT_URGENT)), true);
+	tester.add(tester.create('b', TaskPriority(2, 255, 255, NOT_URGENT)), true);
+	tester.sort_and_wait(*gate);
+
+	tester.add(tester.create('x', TaskPriority(0, 0, 0, NOT_URGENT)), true);
+	// Not known to be urgent before the next sort
+	tester.add(tester.create('y', TaskPriority(0, 0, 0, URGENT)), true);
+	gate->open = true;
+
+	const StdString order = tester.finish();
+	ZN_TEST_ASSERT(order == ".321zyxba");
+}
+
+// The highest priority is the one of tasks that don't tell any. They still run before urgent ones.
+void test_threaded_task_runner_urgent_tasks_after_maximum_priority() {
+	OrderTester tester(1);
+	std::shared_ptr<OrderTester::Gate> gate = make_shared_instance<OrderTester::Gate>();
+
+	tester.add(tester.create('1', TaskPriority(1, 0, 0, URGENT)), true);
+	tester.add(tester.create('M', TaskPriority::max(), gate), true);
+	tester.add(tester.create('M', TaskPriority::max(), gate), true);
+	tester.add(tester.create('a', TaskPriority(1, 0, 0, NOT_URGENT)), true);
+	tester.sort_and_wait(*gate);
+
+	tester.add(tester.create('x', TaskPriority(0, 0, 0, NOT_URGENT)), true);
+	gate->open = true;
+
+	const StdString order = tester.finish();
+	ZN_TEST_ASSERT(order == ".MM1xa");
+}
+
+// Another thread takes a task that is not urgent, because the urgent ones have to wait for their serial group
+void test_threaded_task_runner_urgent_serial_tasks() {
+	OrderTester tester(2);
+	std::shared_ptr<OrderTester::Gate> thread_gate = make_shared_instance<OrderTester::Gate>();
+	std::shared_ptr<OrderTester::Gate> gate = make_shared_instance<OrderTester::Gate>();
+	std::shared_ptr<OrderTester::Gate> parallel_gate = make_shared_instance<OrderTester::Gate>();
+
+	// Occupies the second thread
+	tester.add(tester.create(',', TaskPriority(), thread_gate), false);
+	OrderTester::wait_for_arrivals(*thread_gate, 1);
+
+	tester.add(tester.create('1', TaskPriority(1, 0, 0, URGENT)), true);
+	tester.add(tester.create('2', TaskPriority(2, 0, 0, URGENT)), true);
+	tester.add(tester.create('3', TaskPriority(3, 0, 0, URGENT), gate), true);
+	OrderTester::Task *parallel = tester.create('p', TaskPriority(0, 0, 0, NOT_URGENT), parallel_gate);
+	parallel->next_serial_tasks.push_back(tester.create('x', TaskPriority(0, 0, 0, NOT_URGENT)));
+	tester.add(parallel, false);
+	tester.sort_and_wait(*gate);
+
+	thread_gate->open = true;
+	OrderTester::wait_for_arrivals(*parallel_gate, 1);
+	// The first thread runs all others
+	gate->open = true;
+	for (unsigned int i = 0; i < 10'000 && tester.get_log_size() < 7; ++i) {
+		Thread::sleep_usec(1000);
+	}
+	parallel_gate->open = true;
+
+	const StdString order = tester.finish();
+	ZN_TEST_ASSERT(order == ".,3p21x");
+}
+
+// Must be the same as before there were urgent tasks: what was added after the last sort runs first, the newest first.
+void test_threaded_task_runner_order_without_urgent_tasks() {
+	for (int with_maximum_priority = 0; with_maximum_priority < 2; ++with_maximum_priority) {
+		OrderTester tester(1);
+		std::shared_ptr<OrderTester::Gate> gate = make_shared_instance<OrderTester::Gate>();
+		const TaskPriority highest = with_maximum_priority ? TaskPriority::max() : TaskPriority(255, 255, 255, NOT_URGENT);
+
+		tester.add(tester.create('M', highest, gate), true);
+		tester.add(tester.create('a', TaskPriority(1, 0, 0, NOT_URGENT)), true);
+		tester.add(tester.create('c', TaskPriority(3, 0, 0, NOT_URGENT)), true);
+		OrderTester::Task *task_b = tester.create('b', TaskPriority(2, 0, 0, NOT_URGENT));
+		task_b->next_serial_tasks.push_back(tester.create('z', TaskPriority()));
+		tester.add(task_b, true);
+		tester.add(tester.create('M', highest, gate), true);
+		tester.sort_and_wait(*gate);
+
+		tester.add(tester.create('x', TaskPriority(0, 0, 0, NOT_URGENT)), true);
+		tester.add(tester.create('y', TaskPriority()), true);
+		gate->open = true;
+
+		const StdString order = tester.finish();
+		ZN_TEST_ASSERT(order == ".MyxMcbza");
 	}
 }
 

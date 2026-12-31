@@ -40,7 +40,8 @@ void FlushStreamTask::run(ThreadedTaskContext &ctx) {
 TaskPriority FlushStreamTask::get_priority() {
 	TaskPriority p;
 	p.band2 = constants::TASK_PRIORITY_SAVE_BAND2;
-	p.band3 = constants::TASK_PRIORITY_BAND3_DEFAULT;
+	// A tracker waits for it
+	p.band3 = constants::TASK_PRIORITY_BAND3_URGENT;
 	return p;
 }
 

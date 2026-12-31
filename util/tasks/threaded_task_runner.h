@@ -135,6 +135,7 @@ private:
 
 	static void thread_func_static(void *p_data);
 	void thread_func(ThreadData &data);
+	static size_t count_urgent_tasks(Span<const TaskItem> sorted_tasks);
 
 	void create_thread(ThreadData &d, uint32_t i);
 	void destroy_all_threads();
@@ -157,6 +158,9 @@ private:
 	// so we can't use a simple queue or sort at insertion. Every available thread has to find it and potentially update
 	// it every once in a while.
 	StdVector<TaskItem> _tasks;
+	// Fork patch: how many tasks at the end of `_tasks` the last sort found to be urgent, without those that ran since.
+	// Tasks added later are inserted before them. Also guarded with `_tasks_mutex`.
+	size_t _urgent_task_count = 0;
 	Mutex _tasks_mutex;
 	Semaphore _tasks_semaphore;
 
