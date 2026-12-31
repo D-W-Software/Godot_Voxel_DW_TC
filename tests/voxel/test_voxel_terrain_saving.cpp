@@ -2021,8 +2021,8 @@ public:
 		_held = false;
 	}
 
-	// Waits until the runner sorted its tasks at least once, and many blocks loaded after that. Only processes the engine,
-	// so terrains don't add tasks meanwhile.
+	// Waits until the runner sorted its tasks at least once, and many blocks loaded after that. Only processes the
+	// engine, so terrains don't add tasks meanwhile.
 	void wait_for_more() {
 		wait_until_increased(_sort_count, 2);
 		wait_until_increased(_count, 100);
@@ -2288,7 +2288,8 @@ void test_save_task_priority() {
 	);
 	ZN_TEST_ASSERT(!L::is_urgent(load_instances));
 	ZN_TEST_ASSERT(
-			load_instances.get_priority() > TaskPriority(255, 255, constants::TASK_PRIORITY_LOAD_BAND2, constants::TASK_PRIORITY_BAND3_DEFAULT)
+			load_instances.get_priority() >
+			TaskPriority(255, 255, constants::TASK_PRIORITY_LOAD_BAND2, constants::TASK_PRIORITY_BAND3_DEFAULT)
 	);
 #endif
 }

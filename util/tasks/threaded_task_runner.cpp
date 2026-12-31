@@ -184,8 +184,8 @@ size_t ThreadedTaskRunner::count_urgent_tasks(Span<const TaskItem> sorted_tasks)
 		   sorted_tasks[sorted_tasks.size() - 1 - count].cached_priority.band3 >= TaskPriority::BAND3_URGENT_MIN) {
 		++count;
 	}
-	// Many tasks have the maximum priority only because they don't tell any. They come after urgent ones in the list, but
-	// alone they are no reason to change the order.
+	// Many tasks have the maximum priority only because they don't tell any. They come after urgent ones in the list,
+	// but alone they are no reason to change the order.
 	if (count > 0 && sorted_tasks[sorted_tasks.size() - count].cached_priority == TaskPriority::max()) {
 		return 0;
 	}

@@ -563,13 +563,18 @@ public:
 		_runner.enqueue(task, serial);
 	}
 
-	// Lets the runner sort all tasks added so far, then never again. Returns when a task has arrived at `gate`, so that
-	// task must be one that runs first. All threads must be waiting at a gate.
+	// Lets the runner sort all tasks added so far, then not again until the next call. Returns when a task has arrived
+	// at `gate`, so that task must be one that runs first. All threads must be waiting at a gate.
 	void sort_and_wait(Gate &gate) {
+		sort_and_wait(*_first_gate, gate);
+	}
+
+	// The same after the first time, when the thread that will sort waits at `previous_gate`
+	void sort_and_wait(Gate &previous_gate, Gate &gate) {
 		// The threads don't read the period while they wait
 		_runner.set_priority_update_period(0);
 		wait_for_next_tick();
-		_first_gate->open = true;
+		previous_gate.open = true;
 		wait_for_arrivals(gate, 1);
 		_runner.set_priority_update_period(0xffffffff);
 	}
@@ -657,6 +662,28 @@ void test_threaded_task_runner_urgent_tasks() {
 	ZN_TEST_ASSERT(order == ".321zyxba");
 }
 
+// Urgent tasks are counted each time the runner sorts, also when some of the last time are still waiting
+void test_threaded_task_runner_urgent_tasks_sorted_again() {
+	OrderTester tester(1);
+	std::shared_ptr<OrderTester::Gate> gate_1 = make_shared_instance<OrderTester::Gate>();
+	std::shared_ptr<OrderTester::Gate> gate_2 = make_shared_instance<OrderTester::Gate>();
+
+	tester.add(tester.create('1', TaskPriority(1, 0, 0, URGENT)), true);
+	tester.add(tester.create('2', TaskPriority(2, 0, 0, URGENT), gate_2), true);
+	tester.add(tester.create('3', TaskPriority(3, 0, 0, URGENT), gate_1), true);
+	tester.add(tester.create('a', TaskPriority(1, 0, 0, NOT_URGENT)), true);
+	tester.sort_and_wait(*gate_1);
+
+	tester.add(tester.create('x', TaskPriority(0, 0, 0, NOT_URGENT)), true);
+	tester.sort_and_wait(*gate_1, *gate_2);
+
+	tester.add(tester.create('y', TaskPriority(0, 0, 0, NOT_URGENT)), true);
+	gate_2->open = true;
+
+	const StdString order = tester.finish();
+	ZN_TEST_ASSERT(order == ".321yax");
+}
+
 // The highest priority is the one of tasks that don't tell any. They still run before urgent ones.
 void test_threaded_task_runner_urgent_tasks_after_maximum_priority() {
 	OrderTester tester(1);
@@ -712,7 +739,8 @@ void test_threaded_task_runner_order_without_urgent_tasks() {
 	for (int with_maximum_priority = 0; with_maximum_priority < 2; ++with_maximum_priority) {
 		OrderTester tester(1);
 		std::shared_ptr<OrderTester::Gate> gate = make_shared_instance<OrderTester::Gate>();
-		const TaskPriority highest = with_maximum_priority ? TaskPriority::max() : TaskPriority(255, 255, 255, NOT_URGENT);
+		const TaskPriority highest =
+				with_maximum_priority ? TaskPriority::max() : TaskPriority(255, 255, 255, NOT_URGENT);
 
 		tester.add(tester.create('M', highest, gate), true);
 		tester.add(tester.create('a', TaskPriority(1, 0, 0, NOT_URGENT)), true);
