@@ -587,7 +587,7 @@ VoxelStreamRegionFiles::CachedRegion *VoxelStreamRegionFiles::open_region(
 	cached_region = ZN_NEW(CachedRegion);
 
 	// Configure format because we might have to create the file, and some old file versions don't embed format
-	bool valid_format;
+	bool valid_format = false;
 	{
 		RegionFormat format;
 		format.block_size_po2 = _meta.block_size_po2;
@@ -1069,9 +1069,9 @@ void VoxelStreamRegionFiles::set_sector_size(int p_sector_size) {
 }
 
 void VoxelStreamRegionFiles::convert_files(Dictionary d) {
-	int block_size_po2;
-	int region_size_po2;
-	int sector_size;
+	int block_size_po2 = 0;
+	int region_size_po2 = 0;
+	int sector_size = 0;
 	if (!get_setting(d, "block_size_po2", MIN_BLOCK_SIZE_PO2, MAX_BLOCK_SIZE_PO2, block_size_po2) ||
 		!get_setting(d, "region_size_po2", MIN_REGION_SIZE_PO2, MAX_REGION_SIZE_PO2, region_size_po2) ||
 		!get_setting(d, "sector_size", MIN_SECTOR_SIZE, MAX_SECTOR_SIZE, sector_size)) {
