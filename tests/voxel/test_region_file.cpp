@@ -935,11 +935,14 @@ void test_voxel_stream_region_files_failed_metadata() {
 	const String directory = test_dir.get_path();
 	Ref<VoxelStreamRegionFiles> stream = open_test_stream(directory);
 	{
-		FileWriteBlocker blocker(directory.path_join("meta.vxrm"), 0, FileWriteBlocker::TO_END, true);
+		FileWriteBlocker blocker(directory.path_join("meta.vxrm"), 0);
 		// Only once, because the incomplete file is removed, and on Windows another one can be written
 		ZN_TEST_ASSERT(!save_stream_value(**stream, Vector3i(), 1));
 	}
 	ZN_TEST_ASSERT(!FileAccess::file_exists(directory.path_join("meta.vxrm")));
+	// Versions without that check left an empty file
+	write_file(directory.path_join("meta.vxrm"), PackedByteArray());
+	ZN_TEST_ASSERT(load_stream_value(**stream, Vector3i()) == -1);
 	ZN_TEST_ASSERT(save_stream_value(**stream, Vector3i(), 1));
 	ZN_TEST_ASSERT(stream->flush());
 	ZN_TEST_ASSERT(load_stream_value(**open_test_stream(directory), Vector3i()) == 1);

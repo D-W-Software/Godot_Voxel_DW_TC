@@ -20,13 +20,8 @@ namespace zylann::voxel::tests {
 
 #ifdef _WIN32
 
-FileWriteBlocker::FileWriteBlocker(
-		const String &path,
-		const uint64_t begin,
-		const uint64_t size,
-		const bool deny_reading
-) {
-	const DWORD share_mode = FILE_SHARE_WRITE | FILE_SHARE_DELETE | (deny_reading ? 0 : FILE_SHARE_READ);
+FileWriteBlocker::FileWriteBlocker(const String &path, const uint64_t begin, const uint64_t size) {
+	const DWORD share_mode = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 	const Char16String path_utf16 = path.utf16();
 	_handle = CreateFileW(
 			reinterpret_cast<LPCWSTR>(path_utf16.get_data()),
@@ -76,12 +71,7 @@ bool FileOpenBlocker::is_supported() {
 
 #else
 
-FileWriteBlocker::FileWriteBlocker(
-		const String & /* path */,
-		const uint64_t begin,
-		const uint64_t /* size */,
-		const bool /* deny_reading */
-) {
+FileWriteBlocker::FileWriteBlocker(const String & /* path */, const uint64_t begin, const uint64_t /* size */) {
 	// This also applies to log files of the engine. Lines that it prints meanwhile can be missing there.
 	rlimit limit;
 	ZN_TEST_ASSERT(getrlimit(RLIMIT_FSIZE, &limit) == 0);

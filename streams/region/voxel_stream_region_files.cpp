@@ -392,6 +392,10 @@ zylann::godot::FileResult VoxelStreamRegionFiles::load_meta() {
 			// Fork patch: tell both apart, because a file that exists must not be replaced
 			return file_exists(meta_path) ? FILE_CANT_OPEN : FILE_DOES_NOT_EXIST;
 		}
+		if (f->get_length() == 0) {
+			// Creating this file failed, for example because the disk was full. There is nothing to lose in it.
+			return FILE_DOES_NOT_EXIST;
+		}
 		json_string = get_as_text(**f);
 	}
 

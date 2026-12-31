@@ -16,13 +16,7 @@ class FileWriteBlocker {
 public:
 	static constexpr uint64_t TO_END = uint64_t(1) << 40;
 
-	// With `deny_reading`, the file can't be opened for reading either on Windows
-	FileWriteBlocker(
-			const String &path,
-			const uint64_t begin,
-			const uint64_t size = TO_END,
-			const bool deny_reading = false
-	);
+	FileWriteBlocker(const String &path, const uint64_t begin, const uint64_t size = TO_END);
 	~FileWriteBlocker();
 
 private:
