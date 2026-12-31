@@ -111,6 +111,8 @@ public:
 			unsigned int lod;
 		};
 		StdVector<Block> blocks;
+		// Fork patch: streams set `RESULT_ERROR` if saved blocks could not be read. There are no blocks then.
+		ResultCode result = RESULT_BLOCK_FOUND;
 	};
 
 	virtual bool supports_loading_all_blocks() const {

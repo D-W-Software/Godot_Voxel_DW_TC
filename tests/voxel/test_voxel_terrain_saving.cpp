@@ -33,6 +33,7 @@
 #include "../../util/testing/test_macros.h"
 #include "../../util/thread/mutex.h"
 #include "../../util/thread/thread.h"
+#include "sqlite_file_simulator.h"
 #include <atomic>
 #include <limits>
 
@@ -2415,95 +2416,6 @@ private:
 	sqlite::Connection _connection;
 };
 
-// While this exists, new SQLite connections use a file system that can be told to be full. Connections must be closed
-// before this is destroyed.
-class FullDiskSimulator {
-public:
-	FullDiskSimulator() {
-		s_base_vfs = sqlite3_vfs_find(nullptr);
-		ZN_TEST_ASSERT(s_base_vfs != nullptr);
-		s_is_full = false;
-		s_refused_write_count = 0;
-		// Everything but opening files goes directly to the default one
-		_vfs = *s_base_vfs;
-		_vfs.pNext = nullptr;
-		_vfs.zName = "voxel_test_full_disk";
-		_vfs.szOsFile = sizeof(File) + s_base_vfs->szOsFile;
-		_vfs.xOpen = open;
-		ZN_TEST_ASSERT(sqlite3_vfs_register(&_vfs, 1) == SQLITE_OK);
-	}
-
-	~FullDiskSimulator() {
-		sqlite3_vfs_unregister(&_vfs);
-		ZN_TEST_ASSERT(sqlite3_vfs_register(s_base_vfs, 1) == SQLITE_OK);
-	}
-
-	void set_full(const bool full) {
-		s_is_full = full;
-	}
-
-	unsigned int get_refused_write_count() const {
-		return s_refused_write_count;
-	}
-
-private:
-	// SQLite allocates the size told by `szOsFile`. The file of the default file system comes right after this.
-	struct alignas(8) File {
-		sqlite3_file base;
-	};
-
-	static sqlite3_file *get_base(sqlite3_file *file) {
-		return reinterpret_cast<sqlite3_file *>(reinterpret_cast<File *>(file) + 1);
-	}
-
-	static int open(sqlite3_vfs *vfs, sqlite3_filename name, sqlite3_file *file, int flags, int *out_flags) {
-		// Version 1 has no shared memory and no memory mapping. Those are not used with the default journal.
-		static const sqlite3_io_methods s_methods = {
-			1, // iVersion
-			[](sqlite3_file *f) { return get_base(f)->pMethods->xClose(get_base(f)); },
-			[](sqlite3_file *f, void *data, int size, sqlite3_int64 offset) {
-				return get_base(f)->pMethods->xRead(get_base(f), data, size, offset);
-			},
-			[](sqlite3_file *f, const void *data, int size, sqlite3_int64 offset) {
-				if (s_is_full) {
-					++s_refused_write_count;
-					return SQLITE_FULL;
-				}
-				return get_base(f)->pMethods->xWrite(get_base(f), data, size, offset);
-			},
-			[](sqlite3_file *f, sqlite3_int64 size) { return get_base(f)->pMethods->xTruncate(get_base(f), size); },
-			[](sqlite3_file *f, int sync_flags) { return get_base(f)->pMethods->xSync(get_base(f), sync_flags); },
-			[](sqlite3_file *f, sqlite3_int64 *size) { return get_base(f)->pMethods->xFileSize(get_base(f), size); },
-			[](sqlite3_file *f, int lock) { return get_base(f)->pMethods->xLock(get_base(f), lock); },
-			[](sqlite3_file *f, int lock) { return get_base(f)->pMethods->xUnlock(get_base(f), lock); },
-			[](sqlite3_file *f, int *result) { return get_base(f)->pMethods->xCheckReservedLock(get_base(f), result); },
-			[](sqlite3_file *f, int op, void *arg) {
-				return get_base(f)->pMethods->xFileControl(get_base(f), op, arg);
-			},
-			[](sqlite3_file *f) { return get_base(f)->pMethods->xSectorSize(get_base(f)); },
-			[](sqlite3_file *f) { return get_base(f)->pMethods->xDeviceCharacteristics(get_base(f)); },
-			// Version 2 and 3
-			nullptr,
-			nullptr,
-			nullptr,
-			nullptr,
-			nullptr,
-			nullptr
-		};
-		sqlite3_file *base_file = get_base(file);
-		base_file->pMethods = nullptr;
-		const int result = s_base_vfs->xOpen(s_base_vfs, name, base_file, flags, out_flags);
-		// SQLite closes the file if it has methods, even if opening it failed
-		file->pMethods = base_file->pMethods == nullptr ? nullptr : &s_methods;
-		return result;
-	}
-
-	sqlite3_vfs _vfs;
-	static inline sqlite3_vfs *s_base_vfs = nullptr;
-	static inline std::atomic_bool s_is_full = { false };
-	static inline std::atomic_uint32_t s_refused_write_count = { 0 };
-};
-
 } // namespace
 
 // Blocks that unloaded before the call are only known by their pending saves
@@ -2691,7 +2603,7 @@ void test_voxel_terrain_save_again_after_failed_flush() {
 		for (int full_disk = 0; full_disk < 2; ++full_disk) {
 			zylann::testing::TestDirectory test_dir;
 			// First, so connections are closed before it is destroyed
-			FullDiskSimulator disk;
+			SQLiteFileSimulator disk;
 			Database database(test_dir);
 			SaveTester tester(*tree, database.stream, SaveTester::TerrainType(type));
 			const int save_count = SaveTester::BLOCK_COUNT + tester.get_additional_save_count();
@@ -2729,6 +2641,118 @@ void test_voxel_terrain_save_again_after_failed_flush() {
 	}
 }
 
+namespace {
+
+// Terrain with a single LOD that loads all blocks at once. Does not wait for them.
+class FullLoadTester : public IOTester {
+public:
+	FullLoadTester(SceneTree &tree, Ref<VoxelStream> stream) {
+		_terrain = memnew(VoxelLodTerrain);
+		_terrain->set_lod_count(1);
+		_terrain->set_voxel_bounds(Box3i(Vector3i(), Vector3iUtil::create(4 << constants::DEFAULT_BLOCK_SIZE_PO2)));
+		_terrain->set_generator(Ref<VoxelGenerator>(memnew(AirGenerator)));
+		_terrain->set_full_load_mode_enabled(true);
+		_terrain->set_stream(stream);
+		tree.get_root()->add_child(_terrain);
+	}
+
+	~FullLoadTester() override {
+		_terrain->get_parent()->remove_child(_terrain);
+		memdelete(_terrain);
+	}
+
+	void process() override {
+		_terrain->notification(Node::NOTIFICATION_PROCESS);
+		VoxelEngine::get_singleton().process();
+	}
+
+	VoxelLodTerrain &get_terrain() {
+		return *_terrain;
+	}
+
+	static Vector3i get_voxel_position(const Vector3i bpos) {
+		return bpos * (1 << constants::DEFAULT_BLOCK_SIZE_PO2) + EDIT_POSITION;
+	}
+
+	void edit(const Vector3i bpos, const int value) {
+		Ref<VoxelTool> tool = _terrain->get_voxel_tool();
+		tool->set_channel(CHANNEL);
+		tool->set_voxel(get_voxel_position(bpos), value);
+	}
+
+	int get_voxel(const Vector3i bpos) const {
+		return _terrain->get_storage().get_voxel(get_voxel_position(bpos), CHANNEL, VoxelSingleValue{ 0 }).i;
+	}
+
+	Ref<VoxelSaveCompletionTracker> save() {
+		Ref<VoxelSaveCompletionTracker> tracker = _terrain->call("save_modified_blocks");
+		ZN_TEST_ASSERT(tracker.is_valid());
+		wait_until([&tracker]() { return tracker->is_complete(); });
+		return tracker;
+	}
+
+private:
+	VoxelLodTerrain *_terrain = nullptr;
+};
+
+void save_block(VoxelStream &stream, const Vector3i bpos, const int value) {
+	std::shared_ptr<VoxelBuffer> voxels = create_block(value);
+	VoxelStream::VoxelQueryData q{ *voxels, bpos, 0, VoxelStream::RESULT_ERROR };
+	stream.save_voxel_block(q);
+	ZN_TEST_ASSERT(q.result == VoxelStream::RESULT_BLOCK_FOUND);
+}
+
+} // namespace
+
+// If the database can't be read, a terrain in full load mode must not show generated blocks that can be edited,
+// because they would be saved over the ones that were not loaded.
+void test_voxel_lod_terrain_full_load_of_locked_database() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const Vector3i saved_position(0, 0, 0);
+	const Vector3i cached_position(1, 0, 0);
+	const Vector3i empty_position(2, 0, 0);
+
+	zylann::testing::TestDirectory test_dir;
+	Database database(test_dir);
+	save_block(**database.stream, saved_position, 1);
+	save_block(**database.stream, cached_position, 2);
+	ZN_TEST_ASSERT(database.stream->flush());
+	save_block(**database.stream, cached_position, 3);
+
+	UniquePtr<SQLiteExclusiveLock> lock = make_unique_instance<SQLiteExclusiveLock>(database.path);
+	FullLoadTester tester(*tree, database.stream);
+	tester.wait_for_io();
+	tester.process();
+
+	VoxelData &data = tester.get_terrain().get_storage();
+	ZN_TEST_ASSERT(!data.is_full_load_completed());
+	for (const Vector3i bpos : { saved_position, cached_position, empty_position }) {
+		ZN_TEST_ASSERT(!data.is_area_loaded(Box3i(FullLoadTester::get_voxel_position(bpos), Vector3i(1, 1, 1))));
+		tester.edit(bpos, 50);
+		ZN_TEST_ASSERT(!data.has_block(bpos, 0));
+	}
+	// Nothing to write except what was in the cache already
+	ZN_TEST_ASSERT(tester.save()->get_total_tasks() == 1);
+
+	lock.reset();
+	tester.get_terrain().restart_stream();
+	tester.wait_for_io();
+	tester.process();
+	ZN_TEST_ASSERT(data.is_full_load_completed());
+	ZN_TEST_ASSERT(tester.get_voxel(saved_position) == 1);
+	ZN_TEST_ASSERT(tester.get_voxel(cached_position) == 3);
+	ZN_TEST_ASSERT(tester.get_voxel(empty_position) == 0);
+
+	tester.edit(empty_position, 4);
+	ZN_TEST_ASSERT(!tester.save()->has_failed());
+	ZN_TEST_ASSERT(get_saved_voxel(**database.reader, saved_position) == 1);
+	ZN_TEST_ASSERT(get_saved_voxel(**database.reader, cached_position) == 3);
+	ZN_TEST_ASSERT(get_saved_voxel(**database.reader, empty_position) == 4);
+}
+
 // The stream also writes its cache when it gets full. If that fails, the save that filled it still succeeds, because
 // the block stays in the cache. Trackers must tell that it is not in the file.
 void test_voxel_terrain_save_after_failed_automatic_flush() {
@@ -2743,7 +2767,7 @@ void test_voxel_terrain_save_after_failed_automatic_flush() {
 		for (int unloaded = 0; unloaded < 2; ++unloaded) {
 			zylann::testing::TestDirectory test_dir;
 			// First, so connections are closed before it is destroyed
-			FullDiskSimulator disk;
+			SQLiteFileSimulator disk;
 			Database database(test_dir);
 			SaveTester tester(*tree, database.stream, SaveTester::TerrainType(type));
 			const int save_count = SaveTester::BLOCK_COUNT + tester.get_additional_save_count();

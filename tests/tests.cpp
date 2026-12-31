@@ -330,6 +330,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_sqlite_flush_without_cached_blocks);
 	VOXEL_TEST(test_voxel_terrain_save_again_after_failed_flush);
 	VOXEL_TEST(test_voxel_terrain_save_after_failed_automatic_flush);
+	VOXEL_TEST(test_voxel_lod_terrain_full_load_of_locked_database);
 #endif
 	VOXEL_TEST(test_encode_weights_packed_u16);
 	VOXEL_TEST(test_copy_3d_region_zxy);
@@ -496,6 +497,13 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_sqlite_transaction_recovery);
 	VOXEL_TEST(test_voxel_stream_sqlite_flush_failure);
 	VOXEL_TEST(test_voxel_stream_sqlite_load_all_cached_blocks);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_while_write_locked);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_while_read_locked);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_without_path);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_while_flushing);
+	VOXEL_TEST(test_voxel_stream_sqlite_failed_lock_while_opening);
+	VOXEL_TEST(test_voxel_stream_sqlite_failed_lock_while_creating);
+	VOXEL_TEST(test_voxel_stream_sqlite_create_with_several_connections);
 	VOXEL_TEST(test_voxel_stream_sqlite_flush_block_failure);
 	VOXEL_TEST(test_voxel_stream_sqlite_change_path_after_flush_failure);
 	VOXEL_TEST(test_voxel_stream_sqlite_no_database_path);
@@ -505,6 +513,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_sqlite_save_empty_instances);
 	VOXEL_TEST(test_voxel_stream_sqlite_instances_after_flush_failure);
 	VOXEL_TEST(test_voxel_stream_sqlite_damaged_instances);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_cached_instances);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_with_damaged_instances);
 	VOXEL_TEST(test_voxel_stream_sqlite_locked_while_loading_instances);
 	VOXEL_TEST(test_voxel_stream_sqlite_too_many_instances);
 #endif

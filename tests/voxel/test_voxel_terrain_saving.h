@@ -51,6 +51,7 @@ void test_voxel_terrains_save_to_the_same_stream();
 void test_voxel_stream_sqlite_flush_without_cached_blocks();
 void test_voxel_terrain_save_again_after_failed_flush();
 void test_voxel_terrain_save_after_failed_automatic_flush();
+void test_voxel_lod_terrain_full_load_of_locked_database();
 #endif
 
 } // namespace zylann::voxel::tests
