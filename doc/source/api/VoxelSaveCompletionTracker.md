@@ -6,7 +6,7 @@ Object returned by some asynchronous functions to track progress and completion.
 
 ## Description: 
 
-Returned by [VoxelNode.save_modified_blocks](VoxelNode.md#i_save_modified_blocks). It tracks all blocks of the terrain and instances of its [VoxelInstancer](VoxelInstancer.md) that had to be saved at the time of the call, including those of blocks that unloaded before and were still waiting to be saved. After them, it tracks one flush of the stream (see [VoxelStream.flush](VoxelStream.md#i_flush)), which happens even if nothing was modified. To know if everything is written, for example before quitting, stop editing the terrain, call the method, wait for the tracker, then check [has_failed](VoxelSaveCompletionTracker.md#i_has_failed):
+Returned by [VoxelStreamSQLite.copy_database](VoxelStreamSQLite.md#i_copy_database), where it tracks one task that makes the copy, and by [VoxelNode.save_modified_blocks](VoxelNode.md#i_save_modified_blocks), which the rest of this page is about. There, it tracks all blocks of the terrain and instances of its [VoxelInstancer](VoxelInstancer.md) that had to be saved at the time of the call, including those of blocks that unloaded before and were still waiting to be saved. After them, it tracks one flush of the stream (see [VoxelStream.flush](VoxelStream.md#i_flush)), which happens even if nothing was modified. To know if everything is written, for example before quitting, stop editing the terrain, call the method, wait for the tracker, then check [has_failed](VoxelSaveCompletionTracker.md#i_has_failed):
 
 ```
 func save_world(terrain: VoxelNode) -> bool:
@@ -67,7 +67,7 @@ Not all streams can tell that a block was not saved: [VoxelStreamSQLite](VoxelSt
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_is_aborted"></span> **is_aborted**( ) 
 
-Always returns `false` for trackers of [VoxelNode.save_modified_blocks](VoxelNode.md#i_save_modified_blocks): they complete even if something could not be saved, see [has_failed](VoxelSaveCompletionTracker.md#i_has_failed).
+Always returns `false` for trackers of [VoxelNode.save_modified_blocks](VoxelNode.md#i_save_modified_blocks): they complete even if something could not be saved, see [has_failed](VoxelSaveCompletionTracker.md#i_has_failed). The same goes for [VoxelStreamSQLite.copy_database](VoxelStreamSQLite.md#i_copy_database), unless the engine shuts down before the copy begins.
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_is_complete"></span> **is_complete**( ) 
 
