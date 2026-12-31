@@ -36,7 +36,7 @@
 				- The copy can't be written, for example because the disk is full.
 				- An earlier copy at [code]path[/code] is in use, or was not closed properly, so there is a file with the same name and [code]-journal[/code] or [code]-wal[/code] at the end. Systems other than Windows do not always notice that the earlier copy is in use, so close it first.
 				Once the cause is gone, call this method again.
-				Loading and saving wait while the copy is made, which takes longer the larger the database is. Don't call [method VoxelStream.flush] or [method VoxelStream.try_flush] meanwhile: they may have to wait too, and can fail, but no block is lost. The database is copied as it is, so if it is damaged, the copy is too.
+				Loading and saving wait while the copy is made, but frames go on. It takes longer the larger the database is: roughly a quarter of a second for 100 MB on an NVMe SSD, and longer on slower drives. If blocks of the cache have to be written first, reading or changing [member database_path] can wait for that. Don't call [method VoxelStream.flush] or [method VoxelStream.try_flush] meanwhile: they may have to wait too, and can fail, but no block is lost. The database is copied as it is, so if it is damaged, the copy is too.
 			</description>
 		</method>
 		<method name="is_key_cache_enabled" qualifiers="const">
