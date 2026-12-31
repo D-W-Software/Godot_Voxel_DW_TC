@@ -227,7 +227,8 @@ bool VoxelStreamRegionFiles::_save_block(const VoxelBuffer &voxel_buffer, const 
 
 	CachedRegion *cache = open_region(region_pos, lod, true);
 	ERR_FAIL_COND_V_MSG(cache == nullptr, false, "Could not save region file data");
-	ERR_FAIL_COND_V(cache->region.save_block(block_rpos, voxel_buffer, _compression_mode) != OK, false);
+	const Error save_error = cache->region.save_block(block_rpos, voxel_buffer, _compression_mode);
+	ERR_FAIL_COND_V_MSG(save_error != OK, false, "Could not save block to region file");
 	return true;
 }
 
@@ -318,6 +319,16 @@ zylann::godot::FileResult VoxelStreamRegionFiles::save_meta() {
 	}
 
 	f->store_string(json_string);
+	f.unref();
+
+	// Fork patch: check that it arrived. An incomplete file would keep the next save from trying again.
+	f = open_file(meta_path, FileAccess::READ, err);
+	if (f.is_null() || get_as_text(**f) != json_string) {
+		f.unref();
+		DirAccess::remove_absolute(meta_path);
+		ERR_PRINT(String("Could not write {0}").format(varray(meta_path)));
+		return FILE_CANT_OPEN;
+	}
 
 	_meta_saved = true;
 	_meta_loaded = true;
@@ -428,13 +439,17 @@ Vector3i VoxelStreamRegionFiles::get_region_position_from_blocks(const Vector3i 
 	return block_position >> _meta.region_size_po2;
 }
 
-void VoxelStreamRegionFiles::close_all_regions() {
+bool VoxelStreamRegionFiles::close_all_regions() {
+	bool success = true;
 	for (unsigned int i = 0; i < _region_cache.size(); ++i) {
 		CachedRegion *cache = _region_cache[i];
-		close_region(cache);
+		if (!close_region(cache)) {
+			success = false;
+		}
 		ZN_DELETE(cache);
 	}
 	_region_cache.clear();
+	return success;
 }
 
 String VoxelStreamRegionFiles::get_region_file_path(const Vector3i &region_pos, unsigned int lod) const {
@@ -474,7 +489,9 @@ VoxelStreamRegionFiles::CachedRegion *VoxelStreamRegionFiles::open_region(
 		return cached_region;
 	}
 
-	while (_region_cache.size() > _max_open_regions - 1) {
+	// Fork patch: those that can't be written stay open, so try each only once
+	for (size_t attempts = _region_cache.size(); attempts > 0 && _region_cache.size() > _max_open_regions - 1;
+		 --attempts) {
 		close_oldest_region();
 	}
 	// Not in cache, we'll have to open or create it
@@ -540,8 +557,13 @@ VoxelStreamRegionFiles::CachedRegion *VoxelStreamRegionFiles::open_region(
 }
 
 // TODO Get rid of to simplify?
-void VoxelStreamRegionFiles::close_region(CachedRegion *region) {
-	region->region.close();
+bool VoxelStreamRegionFiles::close_region(CachedRegion *region) {
+	// This prints an error if it fails
+	if (region->region.close() != OK) {
+		_closing_failed = true;
+		return false;
+	}
+	return true;
 }
 
 void VoxelStreamRegionFiles::close_oldest_region() {
@@ -565,6 +587,12 @@ void VoxelStreamRegionFiles::close_oldest_region() {
 	}
 
 	CachedRegion *region = _region_cache[oldest_index];
+	if (!region->region.flush()) {
+		// Fork patch: only this instance knows where its blocks are. Keep it, so they can be found, and a later flush
+		// can write it. Try others first the next time.
+		region->last_opened = now;
+		return;
+	}
 	_region_cache.erase(_region_cache.begin() + oldest_index);
 
 	close_region(region);
@@ -600,7 +628,7 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 	ERR_FAIL_COND(!_meta_saved);
 	ERR_FAIL_COND(!_meta_loaded);
 
-	close_all_regions();
+	ERR_FAIL_COND_MSG(!close_all_regions(), "Can't convert region files, because not all of them could be written");
 
 	Ref<VoxelStreamRegionFiles> old_stream;
 	old_stream.instantiate();
@@ -920,7 +948,8 @@ void VoxelStreamRegionFiles::convert_files(Dictionary d) {
 bool VoxelStreamRegionFiles::flush() {
 	ZN_PROFILE_SCOPE();
 	MutexLock lock(_mutex);
-	bool success = true;
+	bool success = !_closing_failed;
+	_closing_failed = false;
 	for (CachedRegion *cr : _region_cache) {
 		if (!cr->region.flush()) {
 			success = false;

@@ -73,10 +73,10 @@ private:
 	zylann::godot::FileResult load_meta();
 	Vector3i get_block_position_from_voxels(const Vector3i &origin_in_voxels) const;
 	Vector3i get_region_position_from_blocks(const Vector3i &block_position) const;
-	void close_all_regions();
+	bool close_all_regions();
 	String get_region_file_path(const Vector3i &region_pos, unsigned int lod) const;
 	CachedRegion *open_region(const Vector3i region_pos, unsigned int lod, bool create_if_not_found);
-	void close_region(CachedRegion *cache);
+	bool close_region(CachedRegion *cache);
 	CachedRegion *get_region_from_cache(const Vector3i pos, int lod) const;
 	void close_oldest_region();
 
@@ -132,6 +132,8 @@ private:
 	bool _meta_loaded = false;
 	bool _meta_saved = false;
 	StdVector<CachedRegion *> _region_cache;
+	// Fork patch: a region could not be written when it was closed, and `flush` did not tell it yet
+	bool _closing_failed = false;
 	// TODO Add memory caches to increase capacity.
 	unsigned int _max_open_regions = MIN(8, FOPEN_MAX);
 

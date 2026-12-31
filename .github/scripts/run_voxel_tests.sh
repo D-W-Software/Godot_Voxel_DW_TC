@@ -66,6 +66,22 @@ expected_errors=(
 	"ERROR: Could not open database at path "
 	"ERROR: VoxelStreamSQLite: failed to begin transaction, blocks were not loaded"
 	"ERROR: VoxelStreamSQLite: failed to read all blocks"
+	# test_region_file_failed_*, test_region_file_truncated, test_voxel_stream_region_files_failed_*
+	'ERROR: Condition "!repair()" is true. Returning: ERR_FILE_CANT_WRITE'
+	'ERROR: Condition "!get_current_sector_index(block_info, sector_index)" is true.'
+	'ERROR: Condition "err != FILE_OK" is true. Returning: false'
+	'ERROR: Condition "!migrate_from_v2_to_v3(f, _header.format)" is true. Returning: false'
+	'ERROR: Condition "migrate_to_latest(f) == false" is true. Returning: ERR_UNAVAILABLE'
+	'ERROR: Condition "_migration_failed || !reopen_after_error()" is true. Returning: ERR_FILE_CANT_READ'
+	'ERROR: Condition "size_to_read > remaining_file_size" is true. Returning: false'
+	'ERROR: Condition "read_size != size_to_read" is true. Returning: false'
+	'ERROR: Condition "!res" is true. Returning: false'
+	'ERROR: Assertion failed: "src.size() > 0" is false.'
+	"ERROR: LUT "
+	"ERROR: Failed to read block "
+	"ERROR: Could not write region file "
+	"ERROR: Could not write the header of new region file "
+	"ERROR: Could not write zylann_testing_dir/"
 	# test_voxel_lod_terrain_full_load_of_locked_database
 	"ERROR: Could not load all blocks of a terrain."
 	# test_voxel_stream_sqlite_several_meta_rows

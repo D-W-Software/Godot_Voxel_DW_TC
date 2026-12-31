@@ -189,6 +189,7 @@ def get_sources(env, is_editor_build):
             "tests/*.cpp",
             "tests/util/*.cpp",
 
+            "tests/voxel/file_write_blocker.cpp",
             "tests/voxel/old_box_mover.cpp",
             "tests/voxel/test_block_serializer.cpp",
             "tests/voxel/test_blocky_baked_library.cpp",

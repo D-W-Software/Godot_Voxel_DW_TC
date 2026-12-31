@@ -1,5 +1,6 @@
 #include "region_file.h"
 #include "../../streams/voxel_block_serializer.h"
+#include "../../util/godot/classes/directory.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/string.h"
 #include "../../util/io/log.h"
@@ -7,6 +8,7 @@
 #include "../../util/string/format.h"
 #include "file_utils.h"
 #include <algorithm>
+#include <cstring>
 
 namespace zylann::voxel {
 
@@ -109,12 +111,43 @@ bool save_header(
 			)
 	);
 
+	if (f.get_error() != OK) {
+		return false;
+	}
+
 #ifdef DEBUG_ENABLED
 	const size_t blocks_begin_offset = f.get_position();
 	CRASH_COND(blocks_begin_offset != get_header_size_v3(format));
 #endif
 
 	return true;
+}
+
+// Tells if the file ends before the blocks begin. Only for the current version, and empty files.
+bool is_header_incomplete(FileAccess &f) {
+	const uint64_t length = f.get_length();
+	if (length < MAGIC_AND_VERSION_SIZE) {
+		return length == 0;
+	}
+	FixedArray<uint8_t, MAGIC_AND_VERSION_SIZE + FIXED_HEADER_DATA_SIZE> data;
+	fill(data, uint8_t(0));
+	f.seek(0);
+	const uint64_t read_size = zylann::godot::get_buffer(f, to_span(data));
+	f.seek(0);
+	if (memcmp(data.data(), FORMAT_REGION_MAGIC, 4) != 0 || data[4] != FORMAT_VERSION) {
+		return false;
+	}
+	if (length < data.size()) {
+		return true;
+	}
+	if (read_size != data.size()) {
+		// Could not be read
+		return false;
+	}
+	RegionFormat format;
+	format.region_size = Vector3i(data[6], data[7], data[8]);
+	format.has_palette = data[data.size() - 1] == 0xff;
+	return length < get_header_size_v3(format);
 }
 
 bool load_header(
@@ -207,6 +240,11 @@ Error RegionFile::open(const String &fpath, bool create_if_not_found) {
 	// Open existing file for read and write permissions. This should not create the file if it doesn't exist.
 	// Note, there is no read-only mode supported, because there was no need for it yet.
 	Ref<FileAccess> f = zylann::godot::open_file(fpath, FileAccess::READ_WRITE, file_error);
+	if (file_error == OK && create_if_not_found && is_header_incomplete(**f)) {
+		// Fork patch: creating this file failed in the middle. It can't have blocks yet, so start again.
+		f.unref();
+		file_error = ERR_FILE_UNRECOGNIZED;
+	}
 	if (file_error != OK) {
 		if (create_if_not_found) {
 			CRASH_COND(f.is_valid());
@@ -227,7 +265,13 @@ Error RegionFile::open(const String &fpath, bool create_if_not_found) {
 			}
 
 			_header.version = FORMAT_VERSION;
-			ERR_FAIL_COND_V(save_header(**f) == false, ERR_FILE_CANT_WRITE);
+			if (!save_header(**f)) {
+				// An incomplete file would look like a damaged one
+				f.unref();
+				DirAccess::remove_absolute(fpath);
+				ZN_PRINT_ERROR(format("Could not write the header of new region file {}", fpath));
+				return ERR_FILE_CANT_WRITE;
+			}
 
 		} else {
 			return file_error;
@@ -281,6 +325,7 @@ Error RegionFile::open(const String &fpath, bool create_if_not_found) {
 
 #ifdef DEBUG_ENABLED
 	debug_check();
+	_handle_has_error = _file_access->get_error() != OK;
 #endif
 
 	return OK;
@@ -290,16 +335,19 @@ Error RegionFile::close() {
 	ZN_PROFILE_SCOPE();
 	Error err = OK;
 	if (_file_access.is_valid()) {
-		if (_header_modified) {
-			if (!save_header(**_file_access)) {
-				// TODO Need to do a big pass on these errors codes so we can return meaningful ones...
-				// Godot codes are quite limited
-				err = ERR_FILE_CANT_WRITE;
-			}
+		if (!flush()) {
+			// TODO Need to do a big pass on these errors codes so we can return meaningful ones...
+			// Godot codes are quite limited
+			err = ERR_FILE_CANT_WRITE;
 		}
 		_file_access.unref();
 	}
 	_sectors.clear();
+	_header_modified = false;
+	_handle_has_error = false;
+	_migration_failed = false;
+	_sector_removal = SectorRemoval();
+	_unusable_blocks.clear();
 	return err;
 }
 
@@ -311,11 +359,59 @@ bool RegionFile::flush() {
 	if (!_file_access.is_valid()) {
 		return true;
 	}
-	if (_header_modified) {
-		ZN_ASSERT_RETURN_V(save_header(**_file_access), false);
+	// Blocks were already flushed when they were saved
+	if (!repair() || (_header_modified && !save_header(**_file_access))) {
+		ZN_PRINT_ERROR(format("Could not write region file {}", _file_path));
+		return false;
 	}
-	_file_access->flush();
 	return true;
+}
+
+bool RegionFile::repair() {
+	if (_migration_failed) {
+		return false;
+	}
+	if (!reopen_after_error()) {
+		return false;
+	}
+	if (_sector_removal.active && !continue_sector_removal()) {
+		return false;
+	}
+	while (_unusable_blocks.size() > 0) {
+		const Vector3i position = _unusable_blocks.back();
+		const RegionBlockInfo block_info = _header.blocks[get_block_index_in_header(position)];
+		// It is already 0 if the removal was started before
+		if (block_info.data != 0 && !remove_sectors_from_block(position, block_info.get_sector_count())) {
+			return false;
+		}
+		_unusable_blocks.pop_back();
+	}
+	return true;
+}
+
+bool RegionFile::reopen_after_error() {
+	if (!_handle_has_error) {
+		return true;
+	}
+	Error file_error;
+	Ref<FileAccess> f = zylann::godot::open_file(_file_path, FileAccess::READ_WRITE, file_error);
+	if (file_error != OK) {
+		return false;
+	}
+	// Closing the previous one can write what it still has in memory. That is only data of sectors that are not in use,
+	// or that are written again.
+	_file_access = f;
+	_handle_has_error = false;
+	return true;
+}
+
+bool RegionFile::is_block_unusable(const Vector3i position) const {
+	for (const Vector3i unusable_position : _unusable_blocks) {
+		if (unusable_position == position) {
+			return true;
+		}
+	}
+	return false;
 }
 
 bool RegionFile::set_format(const RegionFormat &format) {
@@ -344,6 +440,7 @@ bool RegionFile::is_valid_block_position(const Vector3 position) const {
 
 Error RegionFile::load_block(const Vector3i position, VoxelBuffer &out_block) {
 	ERR_FAIL_COND_V(_file_access.is_null(), ERR_FILE_CANT_READ);
+	ERR_FAIL_COND_V(_migration_failed || !reopen_after_error(), ERR_FILE_CANT_READ);
 	FileAccess &f = **_file_access;
 
 	ERR_FAIL_COND_V(!is_valid_block_position(position), ERR_INVALID_PARAMETER);
@@ -351,7 +448,7 @@ Error RegionFile::load_block(const Vector3i position, VoxelBuffer &out_block) {
 	ERR_FAIL_COND_V(lut_index >= _header.blocks.size(), ERR_INVALID_PARAMETER);
 	const RegionBlockInfo &block_info = _header.blocks[lut_index];
 
-	if (block_info.data == 0) {
+	if (block_info.data == 0 || is_block_unusable(position)) {
 		return ERR_DOES_NOT_EXIST;
 	}
 
@@ -361,19 +458,18 @@ Error RegionFile::load_block(const Vector3i position, VoxelBuffer &out_block) {
 		out_block.set_channel_depth(channel_index, _header.format.channel_depths[channel_index]);
 	}
 
-	const unsigned int sector_index = block_info.get_sector_index();
+	uint32_t sector_index;
+	ERR_FAIL_COND_V(!get_current_sector_index(block_info, sector_index), ERR_FILE_CANT_READ);
 	const unsigned int block_begin = _blocks_begin_offset + sector_index * _header.format.sector_size;
 
 	f.seek(block_begin);
 
 	unsigned int block_data_size = f.get_32();
-	CRASH_COND(f.eof_reached());
-
-	ERR_FAIL_COND_V_MSG(
-			!BlockSerializer::decompress_and_deserialize(f, block_data_size, out_block),
-			ERR_PARSE_ERROR,
-			String("Failed to read block {0}").format(varray(position))
-	);
+	const bool has_block_data = f.get_error() == OK;
+	const bool success = has_block_data && BlockSerializer::decompress_and_deserialize(f, block_data_size, out_block);
+	// Otherwise the next save would fail because of this error
+	_handle_has_error = f.get_error() != OK;
+	ERR_FAIL_COND_V_MSG(!success, ERR_PARSE_ERROR, String("Failed to read block {0}").format(varray(position)));
 
 	return OK;
 }
@@ -387,6 +483,7 @@ Error RegionFile::save_block(
 	ERR_FAIL_COND_V(!is_valid_block_position(position), ERR_INVALID_PARAMETER);
 
 	ERR_FAIL_COND_V(_file_access.is_null(), ERR_FILE_CANT_WRITE);
+	ERR_FAIL_COND_V(!repair(), ERR_FILE_CANT_WRITE);
 	FileAccess &f = **_file_access;
 
 	// We should be allowed to migrate before write operations
@@ -412,6 +509,10 @@ Error RegionFile::save_block(
 		f.store_32(res.data.size());
 		const unsigned int written_size = sizeof(uint32_t) + res.data.size();
 		zylann::godot::store_buffer(f, to_span(res.data));
+		if (f.get_error() != OK) {
+			_handle_has_error = true;
+			return ERR_FILE_CANT_WRITE;
+		}
 
 		const unsigned int end_pos = f.get_position();
 		CRASH_COND_MSG(
@@ -420,6 +521,12 @@ Error RegionFile::save_block(
 						.format(varray(written_size, block_offset, end_pos))
 		);
 		pad_to_sector_size(f);
+		if (!zylann::godot::flush_and_check(
+					f, block_offset + get_sector_count_from_bytes(written_size) * _header.format.sector_size
+			)) {
+			_handle_has_error = true;
+			return ERR_FILE_CANT_WRITE;
+		}
 
 		block_info.set_sector_index((block_offset - _blocks_begin_offset) / _header.format.sector_size);
 		block_info.set_sector_count(get_sector_count_from_bytes(written_size));
@@ -452,8 +559,10 @@ Error RegionFile::save_block(
 
 			if (new_sector_count < old_sector_count) {
 				// The block now uses less sectors, we can compact others.
-				remove_sectors_from_block(position, old_sector_count - new_sector_count);
-				_header_modified = true;
+				if (!remove_sectors_from_block(position, old_sector_count - new_sector_count)) {
+					_unusable_blocks.push_back(position);
+					return ERR_FILE_CANT_WRITE;
+				}
 			}
 
 			const size_t block_offset = _blocks_begin_offset + old_sector_index * _header.format.sector_size;
@@ -462,8 +571,11 @@ Error RegionFile::save_block(
 			f.store_32(data.size());
 			zylann::godot::store_buffer(f, to_span(data));
 
-			const size_t end_pos = f.get_position();
-			CRASH_COND(written_size != (end_pos - block_offset));
+			if (f.get_error() != OK || !zylann::godot::flush_and_check(f, block_offset + written_size)) {
+				_handle_has_error = true;
+				_unusable_blocks.push_back(position);
+				return ERR_FILE_CANT_WRITE;
+			}
 
 		} else {
 			// The block now uses more sectors, we have to move others.
@@ -472,18 +584,29 @@ Error RegionFile::save_block(
 			// TODO Prefer doing an end swap kind of thing?
 
 			// This also shifts the rest of the file so the freed sectors may get re-occupied.
-			remove_sectors_from_block(position, old_sector_count);
+			if (!remove_sectors_from_block(position, old_sector_count)) {
+				_unusable_blocks.push_back(position);
+				return ERR_FILE_CANT_WRITE;
+			}
 
 			const size_t block_offset = _blocks_begin_offset + _sectors.size() * _header.format.sector_size;
 			f.seek(block_offset);
 
 			f.store_32(data.size());
 			zylann::godot::store_buffer(f, to_span(data));
+			if (f.get_error() != OK) {
+				_handle_has_error = true;
+				return ERR_FILE_CANT_WRITE;
+			}
 
 			const size_t end_pos = f.get_position();
 			CRASH_COND(written_size != (end_pos - block_offset));
 
 			pad_to_sector_size(f);
+			if (!zylann::godot::flush_and_check(f, block_offset + new_sector_count * _header.format.sector_size)) {
+				_handle_has_error = true;
+				return ERR_FILE_CANT_WRITE;
+			}
 
 			block_info.set_sector_index(_sectors.size());
 			for (int i = 0; i < new_sector_count; ++i) {
@@ -513,15 +636,46 @@ void RegionFile::pad_to_sector_size(FileAccess &f) {
 	}
 }
 
-void RegionFile::remove_sectors_from_block(Vector3i block_pos, unsigned int p_sector_count) {
-	ZN_PROFILE_SCOPE();
-
+bool RegionFile::remove_sectors_from_block(Vector3i block_pos, unsigned int p_sector_count) {
 	// Removes sectors from a block, starting from the last ones.
 	// So if a block has 5 sectors and we remove 2, the first 3 will be preserved.
 	// Then all following sectors are moved earlier in the file to fill the gap.
 
 	CRASH_COND(_file_access.is_null());
 	CRASH_COND(p_sector_count <= 0);
+	CRASH_COND(_sector_removal.active);
+
+	const RegionBlockInfo block_info = _header.blocks[get_block_index_in_header(block_pos)];
+
+	_sector_removal.active = true;
+	_sector_removal.block_position = block_pos;
+	_sector_removal.sector_count = p_sector_count;
+	_sector_removal.next_sector = block_info.get_sector_index() + block_info.get_sector_count();
+
+	return continue_sector_removal();
+}
+
+// Where a block is while sectors are being moved. Returns false if only a part of it was moved.
+bool RegionFile::get_current_sector_index(const RegionBlockInfo &block_info, uint32_t &out_index) const {
+	const uint32_t sector_index = block_info.get_sector_index();
+	out_index = sector_index;
+	if (!_sector_removal.active || sector_index >= _sector_removal.next_sector) {
+		return true;
+	}
+	const RegionBlockInfo removal_block_info =
+			_header.blocks[get_block_index_in_header(_sector_removal.block_position)];
+	if (sector_index <= removal_block_info.get_sector_index()) {
+		return true;
+	}
+	out_index = sector_index - _sector_removal.sector_count;
+	return sector_index + block_info.get_sector_count() <= _sector_removal.next_sector;
+}
+
+bool RegionFile::continue_sector_removal() {
+	ZN_PROFILE_SCOPE();
+
+	const Vector3i block_pos = _sector_removal.block_position;
+	const unsigned int p_sector_count = _sector_removal.sector_count;
 
 	FileAccess &f = **_file_access;
 	const unsigned int sector_size = _header.format.sector_size;
@@ -531,8 +685,8 @@ void RegionFile::remove_sectors_from_block(Vector3i block_pos, unsigned int p_se
 	CRASH_COND(block_index >= _header.blocks.size());
 	RegionBlockInfo &block_info = _header.blocks[block_index];
 
-	unsigned int src_offset =
-			_blocks_begin_offset + (block_info.get_sector_index() + block_info.get_sector_count()) * sector_size;
+	const unsigned int begin_offset = _blocks_begin_offset + _sector_removal.next_sector * sector_size;
+	unsigned int src_offset = begin_offset;
 
 	unsigned int dst_offset = src_offset - p_sector_count * sector_size;
 
@@ -550,13 +704,34 @@ void RegionFile::remove_sectors_from_block(Vector3i block_pos, unsigned int p_se
 	while (src_offset < old_end_offset) {
 		f.seek(src_offset);
 		const size_t read_bytes = zylann::godot::get_buffer(f, to_span(temp));
-		CRASH_COND(read_bytes != sector_size); // Corrupted file
+		if (read_bytes != sector_size && f.eof_reached()) {
+			// The end of the file is missing, so there is nothing to lose
+			std::fill(temp.begin() + read_bytes, temp.end(), 0);
+			// Reaching the end hides other errors
+			f.seek(0);
+			f.get_8();
+		}
+		if (f.get_error() != OK) {
+			// This can also be the error of the previous write. If it failed, its sector is still at the old place.
+			if (src_offset != begin_offset) {
+				--_sector_removal.next_sector;
+			}
+			_handle_has_error = true;
+			return false;
+		}
 
 		f.seek(dst_offset);
 		zylann::godot::store_buffer(f, to_span(temp));
 
 		src_offset += sector_size;
 		dst_offset += sector_size;
+		++_sector_removal.next_sector;
+	}
+
+	if (src_offset != begin_offset && !zylann::godot::flush_and_check(f, dst_offset)) {
+		--_sector_removal.next_sector;
+		_handle_has_error = true;
+		return false;
 	}
 
 	// TODO We need to truncate the end of the file since we effectively shortened it,
@@ -587,6 +762,10 @@ void RegionFile::remove_sectors_from_block(Vector3i block_pos, unsigned int p_se
 			}
 		}
 	}
+
+	_sector_removal.active = false;
+	_header_modified = true;
+	return true;
 }
 
 bool RegionFile::save_header(FileAccess &f) {
@@ -594,8 +773,13 @@ bool RegionFile::save_header(FileAccess &f) {
 	if (_header.version != FORMAT_VERSION) {
 		ERR_FAIL_COND_V(migrate_to_latest(f) == false, false);
 	}
-	ERR_FAIL_COND_V(!zylann::voxel::save_header(f, _header.version, _header.format, _header.blocks), false);
-	_blocks_begin_offset = f.get_position();
+	const uint32_t header_size = get_header_size_v3(_header.format);
+	if (!zylann::voxel::save_header(f, _header.version, _header.format, _header.blocks) ||
+		!zylann::godot::flush_and_check(f, header_size)) {
+		_handle_has_error = true;
+		return false;
+	}
+	_blocks_begin_offset = header_size;
 	_header_modified = false;
 	return true;
 }
@@ -616,10 +800,18 @@ bool RegionFile::migrate_from_v2_to_v3(FileAccess &f, RegionFormat &format) {
 	const unsigned int extra_bytes_needed = new_header_size - old_header_size;
 
 	f.seek(MAGIC_AND_VERSION_SIZE);
-	zylann::godot::insert_bytes(f, extra_bytes_needed);
+	const Error insert_error = zylann::godot::insert_bytes(f, extra_bytes_needed);
+	if (insert_error != OK) {
+		_handle_has_error = true;
+		_migration_failed = insert_error != ERR_FILE_CANT_WRITE;
+		return false;
+	}
 
 	// Set version because otherwise `save_header` will attempt to migrate again causing stack-overflow
 	_header.version = FORMAT_VERSION;
+	// If the header can't be written now, it must be later
+	_blocks_begin_offset = get_header_size_v3(format);
+	_header_modified = true;
 
 	return save_header(f);
 }
@@ -677,13 +869,13 @@ bool RegionFile::has_block(Vector3i position) const {
 	ERR_FAIL_COND_V(!is_open(), false);
 	ERR_FAIL_COND_V(!is_valid_block_position(position), false);
 	const unsigned int bi = get_block_index_in_header(position);
-	return _header.blocks[bi].data != 0;
+	return _header.blocks[bi].data != 0 && !is_block_unusable(position);
 }
 
 bool RegionFile::has_block(unsigned int index) const {
 	ERR_FAIL_COND_V(!is_open(), false);
 	CRASH_COND(index >= _header.blocks.size());
-	return _header.blocks[index].data != 0;
+	return _header.blocks[index].data != 0 && !is_block_unusable(get_block_position_from_index(index));
 }
 
 // Checks to detect some corruption signs in the file

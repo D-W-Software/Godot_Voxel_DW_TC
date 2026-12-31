@@ -1,11 +1,18 @@
 #include "test_region_file.h"
 #include "../../streams/region/region_file.h"
 #include "../../streams/region/voxel_stream_region_files.h"
+#include "../../streams/voxel_block_serializer.h"
 #include "../../util/containers/std_unordered_map.h"
+#include "../../util/godot/classes/directory.h"
+#include "../../util/godot/classes/file_access.h"
+#include "../../util/godot/core/array.h"
 #include "../../util/godot/core/random_pcg.h"
+#include "../../util/godot/core/string.h"
+#include "../../util/godot/file_utils.h"
 #include "../../util/string/format.h"
 #include "../../util/testing/test_directory.h"
 #include "../../util/testing/test_macros.h"
+#include "file_write_blocker.h"
 #include "test_util.h"
 
 namespace zylann::voxel::tests {
@@ -327,6 +334,532 @@ void test_voxel_stream_region_files_lods() {
 			ZN_TEST_ASSERT(q.voxel_buffer.equals(expected_block.voxels));
 		}
 	}
+}
+
+namespace {
+
+const uint32_t TEST_SECTOR_SIZE = 512;
+const Vector3i SMALL_REGION_SIZE(4, 4, 4);
+
+RegionFormat make_test_region_format(const Vector3i region_size) {
+	RegionFormat format;
+	format.block_size_po2 = 3;
+	format.region_size = region_size;
+	const VoxelBuffer default_voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	for (unsigned int i = 0; i < format.channel_depths.size(); ++i) {
+		format.channel_depths[i] = default_voxels.get_channel_depth(i);
+	}
+	format.channel_depths[0] = VoxelBuffer::DEPTH_16_BIT;
+	format.sector_size = TEST_SECTOR_SIZE;
+	return format;
+}
+
+uint32_t get_test_header_size(const Vector3i region_size) {
+	return 20 + Vector3iUtil::get_volume_u64(region_size) * sizeof(uint32_t);
+}
+
+// Makes a block that takes 1 to 3 sectors
+void make_test_block(VoxelBuffer &voxels, const unsigned int sector_count, const int seed) {
+	ZN_TEST_ASSERT(sector_count >= 1 && sector_count <= 3);
+	RandomPCG rng;
+	rng.seed(seed);
+	voxels.create(Vector3iUtil::create(8));
+	voxels.set_channel_depth(0, VoxelBuffer::DEPTH_16_BIT);
+	// Random values can't be compressed
+	unsigned int random_count = (TEST_SECTOR_SIZE * (sector_count - 1) + 100) / sizeof(uint16_t);
+	for (int z = 0; z < 8; ++z) {
+		for (int x = 0; x < 8; ++x) {
+			for (int y = 0; y < 8; ++y) {
+				voxels.set_voxel(random_count > 0 ? rng.rand() % 65536 : seed, x, y, z, 0);
+				random_count -= random_count > 0 ? 1 : 0;
+			}
+		}
+	}
+	BlockSerializer::SerializeResult result =
+			BlockSerializer::serialize_and_compress(voxels, CompressedData::COMPRESSION_LZ4);
+	ZN_TEST_ASSERT(result.success);
+	ZN_TEST_ASSERT((result.data.size() + 4 - 1) / TEST_SECTOR_SIZE + 1 == sector_count);
+}
+
+Error save_test_block(RegionFile &region, const Vector3i position, const unsigned int sector_count, const int seed) {
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	make_test_block(voxels, sector_count, seed);
+	return region.save_block(position, voxels, CompressedData::COMPRESSION_LZ4);
+}
+
+// If the block can be loaded, it must be the right one
+Error load_test_block(RegionFile &region, const Vector3i position, const unsigned int sector_count, const int seed) {
+	VoxelBuffer loaded_voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	loaded_voxels.create(Vector3iUtil::create(8));
+	const Error error = region.load_block(position, loaded_voxels);
+	if (error == OK) {
+		VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+		make_test_block(voxels, sector_count, seed);
+		ZN_TEST_ASSERT(loaded_voxels.equals(voxels));
+	}
+	return error;
+}
+
+void open_test_region(RegionFile &region, const String &path, const Vector3i region_size, const bool create) {
+	ZN_TEST_ASSERT(region.set_format(make_test_region_format(region_size)));
+	ZN_TEST_ASSERT(region.open(path, create) == OK);
+}
+
+PackedByteArray read_file(const String &path) {
+	return FileAccess::get_file_as_bytes(path);
+}
+
+void write_file(const String &path, const PackedByteArray &data) {
+	Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
+	ZN_TEST_ASSERT(f.is_valid());
+	f->store_buffer(data);
+}
+
+struct RegionTestBlock {
+	Vector3i position;
+	unsigned int sector_count;
+	int seed;
+};
+
+// Saves a block while one of the sectors can't be written. Returns false if saving worked anyway.
+bool test_region_file_failed_write(
+		const String &path,
+		const PackedByteArray &original_data,
+		Span<const RegionTestBlock> blocks,
+		const RegionTestBlock new_block,
+		const unsigned int blocked_sector,
+		const uint64_t blocked_size,
+		const bool save_again
+) {
+	write_file(path, original_data);
+	RegionFile region;
+	open_test_region(region, path, SMALL_REGION_SIZE, false);
+
+	bool saved;
+	{
+		FileWriteBlocker blocker(
+				path, get_test_header_size(SMALL_REGION_SIZE) + blocked_sector * TEST_SECTOR_SIZE, blocked_size
+		);
+		saved = save_test_block(region, new_block.position, new_block.sector_count, new_block.seed) == OK;
+		// It can also be tried again too early
+		for (int i = 0; i < 2 && !saved; ++i) {
+			ZN_TEST_ASSERT(!region.has_block(new_block.position));
+			ZN_TEST_ASSERT(
+					load_test_block(region, new_block.position, new_block.sector_count, new_block.seed) ==
+					ERR_DOES_NOT_EXIST
+			);
+			for (const RegionTestBlock &block : blocks) {
+				if (block.position != new_block.position) {
+					// It may be unreadable at the moment, but it must not count as missing
+					ZN_TEST_ASSERT(region.has_block(block.position));
+					ZN_TEST_ASSERT(
+							load_test_block(region, block.position, block.sector_count, block.seed) !=
+							ERR_DOES_NOT_EXIST
+					);
+				}
+			}
+			ZN_TEST_ASSERT(save_test_block(region, new_block.position, new_block.sector_count, new_block.seed) != OK);
+		}
+	}
+
+	if (save_again && !saved) {
+		ZN_TEST_ASSERT(save_test_block(region, new_block.position, new_block.sector_count, new_block.seed) == OK);
+	}
+	ZN_TEST_ASSERT(region.flush());
+
+	// With the same instance, and like after starting the program again
+	RegionFile region2;
+	open_test_region(region2, path, SMALL_REGION_SIZE, false);
+	for (RegionFile *r : { &region, &region2 }) {
+		for (const RegionTestBlock &block : blocks) {
+			if (block.position != new_block.position) {
+				ZN_TEST_ASSERT(load_test_block(*r, block.position, block.sector_count, block.seed) == OK);
+			}
+		}
+		ZN_TEST_ASSERT(
+				load_test_block(*r, new_block.position, new_block.sector_count, new_block.seed) ==
+				(saved || save_again ? OK : ERR_DOES_NOT_EXIST)
+		);
+		ZN_TEST_ASSERT(r->close() == OK);
+	}
+	return saved;
+}
+
+int load_stream_value(VoxelStreamRegionFiles &stream, const Vector3i position) {
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	voxels.create(Vector3iUtil::create(16));
+	VoxelStream::VoxelQueryData q{ voxels, position, 0, VoxelStream::RESULT_ERROR };
+	stream.load_voxel_block(q);
+	ZN_TEST_ASSERT(q.result != VoxelStream::RESULT_ERROR);
+	return q.result == VoxelStream::RESULT_BLOCK_NOT_FOUND ? -1 : voxels.get_voxel(Vector3i(1, 2, 3), 0);
+}
+
+bool save_stream_value(VoxelStreamRegionFiles &stream, const Vector3i position, const int value) {
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	voxels.create(Vector3iUtil::create(16));
+	voxels.set_voxel(value, Vector3i(1, 2, 3), 0);
+	VoxelStream::VoxelQueryData q{ voxels, position, 0, VoxelStream::RESULT_BLOCK_FOUND };
+	stream.save_voxel_block(q);
+	return q.result == VoxelStream::RESULT_BLOCK_FOUND;
+}
+
+Ref<VoxelStreamRegionFiles> open_test_stream(const String &directory) {
+	Ref<VoxelStreamRegionFiles> stream;
+	stream.instantiate();
+	stream->set_directory(directory);
+	return stream;
+}
+
+// More than the stream keeps open
+const int TEST_REGION_COUNT = 12;
+
+// First block of a region
+Vector3i get_region_test_position(const int region_index) {
+	return Vector3i(region_index * 16, 0, 0);
+}
+
+String get_region_test_path(const String &directory, const int region_index) {
+	return directory.path_join(String("regions/lod0/r.{0}.0.0.vxr").format(varray(region_index)));
+}
+
+} // namespace
+
+// Whichever sector can't be written while saving a block, the save must tell it, no other block may be lost, and saving
+// must work once the sector can be written.
+void test_region_file_failed_writes() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String path = test_dir.get_path().path_join("test.vxr");
+
+	const RegionTestBlock blocks[] = {
+		{ Vector3i(0, 0, 0), 1, 1 }, //
+		{ Vector3i(1, 0, 0), 2, 2 }, //
+		{ Vector3i(2, 0, 0), 3, 3 }, //
+		{ Vector3i(3, 0, 0), 1, 4 }, //
+		{ Vector3i(0, 1, 0), 3, 5 }, //
+		{ Vector3i(1, 1, 0), 2, 6 } //
+	};
+	unsigned int sector_count = 0;
+	{
+		RegionFile region;
+		open_test_region(region, path, SMALL_REGION_SIZE, true);
+		for (const RegionTestBlock &block : blocks) {
+			ZN_TEST_ASSERT(save_test_block(region, block.position, block.sector_count, block.seed) == OK);
+			sector_count += block.sector_count;
+		}
+		ZN_TEST_ASSERT(region.close() == OK);
+	}
+	const PackedByteArray original_data = read_file(path);
+
+	const RegionTestBlock new_blocks[] = { // New block
+										   { Vector3i(2, 2, 2), 3, 10 },
+										   // Same size, in the middle and at the end
+										   { Vector3i(1, 0, 0), 2, 11 },
+										   { Vector3i(1, 1, 0), 2, 12 },
+										   // Smaller
+										   { Vector3i(2, 0, 0), 1, 13 },
+										   { Vector3i(1, 1, 0), 1, 14 },
+										   // Larger
+										   { Vector3i(0, 0, 0), 2, 15 },
+										   { Vector3i(1, 0, 0), 3, 16 },
+										   { Vector3i(1, 1, 0), 3, 17 }
+	};
+	for (const RegionTestBlock &new_block : new_blocks) {
+		unsigned int failure_count = 0;
+		for (unsigned int blocked_sector = 0; blocked_sector < sector_count + 3; ++blocked_sector) {
+			for (const uint64_t blocked_size : { uint64_t(TEST_SECTOR_SIZE), FileWriteBlocker::TO_END }) {
+				for (const bool save_again : { false, true }) {
+					if (!test_region_file_failed_write(
+								path,
+								original_data,
+								Span<const RegionTestBlock>(blocks, std::size(blocks)),
+								new_block,
+								blocked_sector,
+								blocked_size,
+								save_again
+						)) {
+						++failure_count;
+					}
+				}
+			}
+		}
+		ZN_TEST_ASSERT(failure_count > 0);
+	}
+}
+
+// The header is only written when flushing or closing, so these must tell if it failed
+void test_region_file_failed_header() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String path = test_dir.get_path().path_join("test.vxr");
+	const Vector3i region_size(16, 16, 16);
+	const Vector3i position(1, 2, 3);
+
+	// The error comes at once if more is written than the buffer of the handle can store, otherwise only later
+	for (const uint64_t blocked_begin : { 0, 4096, 16000 }) {
+		RegionFile region;
+		open_test_region(region, path, region_size, true);
+		ZN_TEST_ASSERT(region.flush());
+		ZN_TEST_ASSERT(save_test_block(region, position, 2, 1) == OK);
+		{
+			FileWriteBlocker blocker(path, blocked_begin, 100);
+			ZN_TEST_ASSERT(!region.flush());
+			ZN_TEST_ASSERT(!region.flush());
+			ZN_TEST_ASSERT(region.has_block(position));
+		}
+		ZN_TEST_ASSERT(region.flush());
+		RegionFile region2;
+		open_test_region(region2, path, region_size, false);
+		ZN_TEST_ASSERT(load_test_block(region2, position, 2, 1) == OK);
+		ZN_TEST_ASSERT(region2.close() == OK);
+
+		ZN_TEST_ASSERT(save_test_block(region, Vector3i(), 1, 2) == OK);
+		{
+			FileWriteBlocker blocker(path, blocked_begin, 100);
+			ZN_TEST_ASSERT(region.close() != OK);
+		}
+		ZN_TEST_ASSERT(DirAccess::remove_absolute(path) == OK);
+	}
+}
+
+// If a new region file could not be completed, the next attempt must not find a damaged one
+void test_region_file_failed_creation() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String path = test_dir.get_path().path_join("test.vxr");
+	const Vector3i region_size(16, 16, 16);
+
+	for (const uint64_t blocked_begin : { 0, 10, 5000, 16000 }) {
+		RegionFile region;
+		ZN_TEST_ASSERT(region.set_format(make_test_region_format(region_size)));
+		{
+			FileWriteBlocker blocker(path, blocked_begin);
+			ZN_TEST_ASSERT(region.open(path, true) != OK);
+			ZN_TEST_ASSERT(!region.is_open());
+		}
+		ZN_TEST_ASSERT(!FileAccess::file_exists(path));
+		ZN_TEST_ASSERT(region.open(path, true) == OK);
+		ZN_TEST_ASSERT(save_test_block(region, Vector3i(), 1, 1) == OK);
+		ZN_TEST_ASSERT(region.close() == OK);
+		RegionFile region2;
+		open_test_region(region2, path, region_size, false);
+		ZN_TEST_ASSERT(load_test_block(region2, Vector3i(), 1, 1) == OK);
+		ZN_TEST_ASSERT(region2.close() == OK);
+		ZN_TEST_ASSERT(DirAccess::remove_absolute(path) == OK);
+	}
+
+	// Incomplete files from before, or if the program ended meanwhile
+	PackedByteArray data;
+	{
+		RegionFile region;
+		open_test_region(region, path, region_size, true);
+		ZN_TEST_ASSERT(region.close() == OK);
+		data = read_file(path);
+		ZN_TEST_ASSERT(uint32_t(data.size()) == get_test_header_size(region_size));
+	}
+	for (const int size : { 0, 5, 19, 4096, int(data.size()) - 1 }) {
+		write_file(path, data.slice(0, size));
+		RegionFile region;
+		open_test_region(region, path, region_size, true);
+		ZN_TEST_ASSERT(save_test_block(region, Vector3i(), 1, 1) == OK);
+		ZN_TEST_ASSERT(load_test_block(region, Vector3i(), 1, 1) == OK);
+		ZN_TEST_ASSERT(region.close() == OK);
+	}
+
+	// A smaller file is not an incomplete one if it has another format
+	{
+		ZN_TEST_ASSERT(DirAccess::remove_absolute(path) == OK);
+		RegionFile region;
+		open_test_region(region, path, Vector3i(2, 2, 2), true);
+		ZN_TEST_ASSERT(save_test_block(region, Vector3i(), 1, 1) == OK);
+		ZN_TEST_ASSERT(region.close() == OK);
+	}
+	{
+		RegionFile region;
+		open_test_region(region, path, region_size, true);
+		ZN_TEST_ASSERT(region.get_format().region_size == Vector3i(2, 2, 2));
+		ZN_TEST_ASSERT(load_test_block(region, Vector3i(), 1, 1) == OK);
+	}
+}
+
+// Files that end too early must not crash, and blocks can still be saved in them
+void test_region_file_truncated() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String path = test_dir.get_path().path_join("test.vxr");
+	const uint32_t header_size = get_test_header_size(SMALL_REGION_SIZE);
+	PackedByteArray data;
+	{
+		RegionFile region;
+		open_test_region(region, path, SMALL_REGION_SIZE, true);
+		for (int i = 0; i < 3; ++i) {
+			ZN_TEST_ASSERT(save_test_block(region, Vector3i(i, 0, 0), 2, i) == OK);
+		}
+		ZN_TEST_ASSERT(region.close() == OK);
+		data = read_file(path);
+	}
+
+	{
+		Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ_WRITE);
+		ZN_TEST_ASSERT(f.is_valid());
+		ZN_TEST_ASSERT(zylann::godot::flush_and_check(**f, data.size()));
+		ZN_TEST_ASSERT(!zylann::godot::flush_and_check(**f, data.size() + 1));
+	}
+
+	// In the last block, where it begins, and before
+	for (const uint32_t sectors_size : { TEST_SECTOR_SIZE * 5, TEST_SECTOR_SIZE * 4, TEST_SECTOR_SIZE * 4 - 700 }) {
+		write_file(path, data.slice(0, header_size + sectors_size));
+		RegionFile region;
+		open_test_region(region, path, SMALL_REGION_SIZE, false);
+		ZN_TEST_ASSERT(load_test_block(region, Vector3i(0, 0, 0), 2, 0) == OK);
+		const Error error = load_test_block(region, Vector3i(2, 0, 0), 2, 2);
+		ZN_TEST_ASSERT(error != OK && error != ERR_DOES_NOT_EXIST);
+		// This moves the others
+		ZN_TEST_ASSERT(save_test_block(region, Vector3i(0, 0, 0), 3, 10) == OK);
+		ZN_TEST_ASSERT(load_test_block(region, Vector3i(0, 0, 0), 3, 10) == OK);
+		ZN_TEST_ASSERT(load_test_block(region, Vector3i(2, 0, 0), 2, 2) != OK);
+		ZN_TEST_ASSERT(save_test_block(region, Vector3i(2, 0, 0), 2, 12) == OK);
+		ZN_TEST_ASSERT(load_test_block(region, Vector3i(2, 0, 0), 2, 12) == OK);
+		ZN_TEST_ASSERT(region.close() == OK);
+	}
+}
+
+// Files of version 2 are converted when something is saved, which makes them longer
+void test_region_file_failed_migration() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String path = test_dir.get_path().path_join("test.vxr");
+	PackedByteArray data;
+	{
+		RegionFile region;
+		open_test_region(region, path, SMALL_REGION_SIZE, true);
+		for (int i = 0; i < 3; ++i) {
+			ZN_TEST_ASSERT(save_test_block(region, Vector3i(i, 0, 0), 2, i) == OK);
+		}
+		ZN_TEST_ASSERT(region.close() == OK);
+		// It has no format, but is the same otherwise
+		const PackedByteArray new_data = read_file(path);
+		data = new_data.slice(0, 5);
+		data.set(4, 2);
+		data.append_array(new_data.slice(20));
+	}
+
+	for (const bool can_save : { false, true }) {
+		write_file(path, data);
+		RegionFile region;
+		open_test_region(region, path, SMALL_REGION_SIZE, false);
+		if (!can_save) {
+			FileWriteBlocker blocker(path, data.size());
+			for (int i = 0; i < 2; ++i) {
+				ZN_TEST_ASSERT(save_test_block(region, Vector3i(3, 0, 0), 1, 3) != OK);
+				ZN_TEST_ASSERT(load_test_block(region, Vector3i(0, 0, 0), 2, 0) != ERR_DOES_NOT_EXIST);
+				ZN_TEST_ASSERT(!region.has_block(Vector3i(3, 0, 0)));
+			}
+		}
+		// Nothing was moved
+		ZN_TEST_ASSERT(load_test_block(region, Vector3i(0, 0, 0), 2, 0) == OK);
+		ZN_TEST_ASSERT(region.flush());
+		ZN_TEST_ASSERT(save_test_block(region, Vector3i(3, 0, 0), 1, 3) == OK);
+		ZN_TEST_ASSERT(region.close() == OK);
+		RegionFile region2;
+		open_test_region(region2, path, SMALL_REGION_SIZE, false);
+		for (int i = 0; i < 4; ++i) {
+			ZN_TEST_ASSERT(load_test_block(region2, Vector3i(i, 0, 0), i == 3 ? 1 : 2, i) == OK);
+		}
+		ZN_TEST_ASSERT(region2.close() == OK);
+	}
+
+	// If the header at the beginning can't be written, or moving blocks fails, blocks must not be taken from wrong
+	// places
+	for (const uint64_t blocked_begin : { 0, 1000 }) {
+		write_file(path, data);
+		RegionFile region;
+		open_test_region(region, path, SMALL_REGION_SIZE, false);
+		{
+			FileWriteBlocker blocker(path, blocked_begin, 1);
+			ZN_TEST_ASSERT(save_test_block(region, Vector3i(3, 0, 0), 1, 3) != OK);
+		}
+		for (int i = 0; i < 3; ++i) {
+			ZN_TEST_ASSERT(load_test_block(region, Vector3i(i, 0, 0), 2, i) != ERR_DOES_NOT_EXIST);
+		}
+		region.close();
+	}
+}
+
+// The stream closes the region that was opened first when there are too many
+void test_voxel_stream_region_files_close_oldest() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	Ref<VoxelStreamRegionFiles> stream = open_test_stream(test_dir.get_path());
+	for (int i = 0; i < TEST_REGION_COUNT; ++i) {
+		ZN_TEST_ASSERT(save_stream_value(**stream, get_region_test_position(i), i + 1));
+	}
+	// Those that are closed have their header, so others can find their block
+	unsigned int closed_count = 0;
+	for (int i = 0; i < TEST_REGION_COUNT; ++i) {
+		Ref<VoxelStreamRegionFiles> stream2 = open_test_stream(test_dir.get_path());
+		if (load_stream_value(**stream2, get_region_test_position(i)) == i + 1) {
+			ZN_TEST_ASSERT(closed_count == uint32_t(i));
+			++closed_count;
+		}
+	}
+	ZN_TEST_ASSERT(closed_count > 0 && closed_count < TEST_REGION_COUNT);
+}
+
+// If a region can't be written when it has to be closed, its blocks must still be found, and `flush` tells it
+void test_voxel_stream_region_files_failed_closing() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String directory = test_dir.get_path().path_join("a");
+	{
+		Ref<VoxelStreamRegionFiles> stream = open_test_stream(directory);
+		for (int i = 0; i < TEST_REGION_COUNT; ++i) {
+			ZN_TEST_ASSERT(save_stream_value(**stream, get_region_test_position(i), i + 1));
+		}
+		ZN_TEST_ASSERT(stream->flush());
+	}
+
+	const Vector3i new_position = get_region_test_position(0) + Vector3i(1, 0, 0);
+	Ref<VoxelStreamRegionFiles> stream = open_test_stream(directory);
+	ZN_TEST_ASSERT(save_stream_value(**stream, new_position, 100));
+	{
+		FileWriteBlocker blocker(get_region_test_path(directory, 0), 8192, 100);
+		for (int repeat = 0; repeat < 2; ++repeat) {
+			for (int i = 1; i < TEST_REGION_COUNT; ++i) {
+				ZN_TEST_ASSERT(load_stream_value(**stream, get_region_test_position(i)) == i + 1);
+			}
+		}
+		ZN_TEST_ASSERT(load_stream_value(**stream, new_position) == 100);
+		ZN_TEST_ASSERT(!stream->flush());
+	}
+	ZN_TEST_ASSERT(stream->flush());
+	ZN_TEST_ASSERT(load_stream_value(**open_test_stream(directory), new_position) == 100);
+
+	// With another directory, there is no way back, so only the next flush can tell it
+	ZN_TEST_ASSERT(save_stream_value(**stream, new_position + Vector3i(1, 0, 0), 101));
+	{
+		FileWriteBlocker blocker(get_region_test_path(directory, 0), 8192, 100);
+		stream->set_directory(test_dir.get_path().path_join("b"));
+	}
+	ZN_TEST_ASSERT(!stream->flush());
+	ZN_TEST_ASSERT(stream->flush());
+}
+
+// If the metadata of the stream could not be written, saving a block must fail, and work later
+void test_voxel_stream_region_files_failed_metadata() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String directory = test_dir.get_path();
+	Ref<VoxelStreamRegionFiles> stream = open_test_stream(directory);
+	{
+		FileWriteBlocker blocker(directory.path_join("meta.vxrm"), 0, FileWriteBlocker::TO_END, true);
+		// Only once, because the incomplete file is removed, and on Windows another one can be written
+		ZN_TEST_ASSERT(!save_stream_value(**stream, Vector3i(), 1));
+	}
+	ZN_TEST_ASSERT(!FileAccess::file_exists(directory.path_join("meta.vxrm")));
+	ZN_TEST_ASSERT(save_stream_value(**stream, Vector3i(), 1));
+	ZN_TEST_ASSERT(stream->flush());
+	ZN_TEST_ASSERT(load_stream_value(**open_test_stream(directory), Vector3i()) == 1);
 }
 
 } // namespace zylann::voxel::tests

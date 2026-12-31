@@ -40,7 +40,7 @@ Error check_directory_created(const String &p_directory_path) {
 // Makes the file bigger to move the half from the current position further,
 // so that it makes room for the specified amount of bytes.
 // The new allocated "free" bytes have undefined values, which may be later overwritten by the caller anyways.
-void insert_bytes(FileAccess &f, size_t count, size_t temp_chunk_size) {
+Error insert_bytes(FileAccess &f, size_t count, size_t temp_chunk_size) {
 	CRASH_COND(temp_chunk_size == 0);
 
 	const size_t prev_file_len = f.get_length();
@@ -50,6 +50,9 @@ void insert_bytes(FileAccess &f, size_t count, size_t temp_chunk_size) {
 	f.seek(prev_file_len);
 	for (size_t i = 0; i < count; ++i) {
 		f.store_8(0);
+	}
+	if (!flush_and_check(f, prev_file_len + count)) {
+		return ERR_FILE_CANT_WRITE;
 	}
 
 	const size_t initial_bytes_to_move = prev_file_len - insert_pos;
@@ -67,12 +70,23 @@ void insert_bytes(FileAccess &f, size_t count, size_t temp_chunk_size) {
 		temp.resize(chunk_size);
 		f.seek(src_pos);
 		const size_t read_size = get_buffer(f, to_span(temp));
-		CRASH_COND(read_size != temp.size());
+		if (read_size != temp.size() || f.get_error() != OK) {
+			return ERR_FILE_CORRUPT;
+		}
 		f.seek(dst_pos);
 		store_buffer(f, to_span(temp));
 		bytes_to_move -= temp.size();
 		CRASH_COND(bytes_to_move >= initial_bytes_to_move);
 	}
+	return flush_and_check(f, prev_file_len + count) ? OK : ERR_FILE_CORRUPT;
+}
+
+bool flush_and_check(FileAccess &f, const uint64_t expected_length) {
+	f.flush();
+	// Godot only looks for errors when something is read or written, and nothing happens if that has no size
+	f.seek(0);
+	f.get_8();
+	return f.get_error() == OK && f.get_length() >= expected_length;
 }
 
 } // namespace zylann::godot

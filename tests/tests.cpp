@@ -400,6 +400,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_region_file);
 	VOXEL_TEST(test_voxel_stream_region_files);
 	VOXEL_TEST(test_voxel_stream_region_files_lods);
+	VOXEL_TEST(test_region_file_failed_writes);
+	VOXEL_TEST(test_region_file_failed_header);
+	VOXEL_TEST(test_region_file_failed_creation);
+	VOXEL_TEST(test_region_file_truncated);
+	VOXEL_TEST(test_region_file_failed_migration);
+	VOXEL_TEST(test_voxel_stream_region_files_close_oldest);
+	VOXEL_TEST(test_voxel_stream_region_files_failed_closing);
+	VOXEL_TEST(test_voxel_stream_region_files_failed_metadata);
 #ifdef VOXEL_ENABLE_FAST_NOISE_2
 	VOXEL_TEST(test_fast_noise_2_basic);
 	VOXEL_TEST(test_fast_noise_2_empty_encoded_node_tree);
