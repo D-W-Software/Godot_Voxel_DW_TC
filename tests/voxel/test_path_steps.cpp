@@ -729,8 +729,8 @@ public:
 					return false;
 				}
 			}
-			// They don't stop a fall either. What it bumps into must have lifted it before it gets over one, and one that
-			// is only touched by less than the margin is not reached yet.
+			// They don't stop a fall either. What it bumps into must have lifted it before it gets over one, and one
+			// that is only touched by less than the margin is not reached yet.
 			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
 				if (is_solid(i) && !way_boxes[i].carries && contacts[i] == 2 && way_boxes[i].max[1] > ground &&
 					way_boxes[i].min[1] < feet + height) {
@@ -1897,7 +1897,8 @@ void test_path_steps_beside_closed() {
 			Walker walker(e.world, reference);
 			Vector3 position;
 			for (int i = 0; i < WALK_COUNT; ++i) {
-				const char *error = walker.walk(walker.get_position(origin, 0), walker.get_position(target, 0), position);
+				const char *error =
+						walker.walk(walker.get_position(origin, 0), walker.get_position(target, 0), position);
 				if (error != nullptr) {
 					print_line(format("Walk {}: {} at {}", i, error, position));
 				}
