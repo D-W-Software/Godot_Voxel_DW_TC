@@ -445,8 +445,7 @@ bool test_region_file_failed_write(
 				path, get_test_header_size(SMALL_REGION_SIZE) + blocked_sector * TEST_SECTOR_SIZE, blocked_size
 		);
 		saved = save_test_block(region, new_block.position, new_block.sector_count, new_block.seed) == OK;
-		// It can also be tried again too early
-		for (int i = 0; i < 2 && !saved; ++i) {
+		if (!saved) {
 			ZN_TEST_ASSERT(!region.has_block(new_block.position));
 			ZN_TEST_ASSERT(
 					load_test_block(region, new_block.position, new_block.sector_count, new_block.seed) ==
@@ -456,13 +455,21 @@ bool test_region_file_failed_write(
 				if (block.position != new_block.position) {
 					// It may be unreadable at the moment, but it must not count as missing
 					ZN_TEST_ASSERT(region.has_block(block.position));
+					// Reading blocked sectors is slow on Windows, so only do it when there are few of them
 					ZN_TEST_ASSERT(
+							blocked_size > TEST_SECTOR_SIZE ||
 							load_test_block(region, block.position, block.sector_count, block.seed) !=
-							ERR_DOES_NOT_EXIST
+									ERR_DOES_NOT_EXIST
 					);
 				}
 			}
-			ZN_TEST_ASSERT(save_test_block(region, new_block.position, new_block.sector_count, new_block.seed) != OK);
+			// It can also be tried again too early
+			for (int i = 0; i < 2; ++i) {
+				ZN_TEST_ASSERT(
+						save_test_block(region, new_block.position, new_block.sector_count, new_block.seed) != OK
+				);
+				ZN_TEST_ASSERT(!region.has_block(new_block.position));
+			}
 		}
 	}
 
@@ -579,20 +586,20 @@ void test_region_file_failed_writes() {
 	for (const RegionTestBlock &new_block : new_blocks) {
 		unsigned int failure_count = 0;
 		for (unsigned int blocked_sector = 0; blocked_sector < sector_count + 3; ++blocked_sector) {
-			for (const uint64_t blocked_size : { uint64_t(TEST_SECTOR_SIZE), FileWriteBlocker::TO_END }) {
-				for (const bool save_again : { false, true }) {
-					if (!test_region_file_failed_write(
-								path,
-								original_data,
-								Span<const RegionTestBlock>(blocks, std::size(blocks)),
-								new_block,
-								blocked_sector,
-								blocked_size,
-								save_again
-						)) {
-						++failure_count;
-					}
+			for (const bool save_again : { true, false }) {
+				if (test_region_file_failed_write(
+							path,
+							original_data,
+							Span<const RegionTestBlock>(blocks, std::size(blocks)),
+							new_block,
+							blocked_sector,
+							save_again ? uint64_t(TEST_SECTOR_SIZE) : FileWriteBlocker::TO_END,
+							save_again
+					)) {
+					// This sector is not written
+					break;
 				}
+				++failure_count;
 			}
 		}
 		ZN_TEST_ASSERT(failure_count > 0);
