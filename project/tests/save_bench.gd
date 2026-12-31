@@ -20,6 +20,11 @@ const TIMEOUT_FRAMES := 20000
 ## With --loading, for the other terrain
 const LOADING_DISTANCE := 320
 const LOADS_BEFORE_SAVE := 2000
+## Tasks are sorted every 200 ms, the first time when loading begins. After this time, the next sort comes while the saves
+## are waiting. Without it, they are done before.
+const LOADING_USEC_BEFORE_SAVE := 150000
+## Shorter times between two loads don't count as a pause
+const MIN_PAUSE_USEC := 1000
 
 
 ## Its blocks are empty. Remembers when each was loaded.
@@ -110,6 +115,7 @@ func _run() -> void:
 	var idle_frames: Array[float] = []
 	var totals: Array[float] = []
 	var pauses: Array[float] = []
+	var longest_pauses: Array[float] = []
 	var first_frame := 0.0
 	# The first save takes longer, probably because the memory for so many blocks was never used before
 	for n in _save_count + 1:
@@ -125,10 +131,13 @@ func _run() -> void:
 			longest_idle = maxi(longest_idle, await _next_frame())
 		if _with_loading:
 			_loading_stream.clear_times()
-			_loading_terrain.restart_stream()
+			_loading_terrain.stream = null
+			_loading_terrain.stream = _loading_stream
+			var loading_start := Time.get_ticks_usec()
 			for f in TIMEOUT_FRAMES:
 				await _next_frame()
-				if _loading_stream.get_times().size() >= LOADS_BEFORE_SAVE:
+				if (_loading_stream.get_times().size() >= LOADS_BEFORE_SAVE
+						and Time.get_ticks_usec() - loading_start >= LOADING_USEC_BEFORE_SAVE):
 					break
 
 		var start := Time.get_ticks_usec()
@@ -152,14 +161,16 @@ func _run() -> void:
 			if not await _wait_until_settled():
 				_fail("loading did not end")
 				return
-			var pause := _get_longest_pause(start, start + total)
-			if pause.is_empty():
+			var pause := _get_pauses(start, start + total)
+			print("loading: %d blocks before the call, %d while saving, %d after, paused for %.1f ms in total, at most %.1f ms at once, %.1f ms before the call" % [
+				pause.before, pause.during, pause.after, pause.total / 1000.0, pause.longest / 1000.0,
+				pause.longest_before / 1000.0])
+			if pause.after == 0:
 				_fail("loading ended before saving did")
 				return
-			print("loading: %d blocks before the call, %d while saving, %d after, longest pause %.1f ms, before the call %.1f ms" % [
-				pause.before, pause.during, pause.after, pause.longest / 1000.0, pause.longest_before / 1000.0])
 			if n > 0:
-				pauses.append(pause.longest / 1000.0)
+				pauses.append(pause.total / 1000.0)
+				longest_pauses.append(pause.longest / 1000.0)
 		print("%s %d: %d tasks, call %.2f ms, its frame %.2f ms, longest other frame %.2f ms, complete after %.0f ms, longest frame before %.2f ms" % [
 			"first save" if n == 0 else "save", n, tracker.get_total_tasks(), call_time / 1000.0, call_frame / 1000.0,
 			longest_other / 1000.0, total / 1000.0, longest_idle / 1000.0])
@@ -174,7 +185,8 @@ func _run() -> void:
 	print("RESULT first save: longest frame %.2f; others: call %s, longest frame %s, complete after %s, longest frame before %s (ms, median and range)" % [
 		first_frame, _summary(calls), _summary(frames), _summary(totals), _summary(idle_frames)])
 	if _with_loading:
-		print("RESULT longest pause of loading: %s (ms, median and range)" % _summary(pauses))
+		print("RESULT loading paused in total: %s, at most at once: %s (ms, median and range)" % [
+			_summary(pauses), _summary(longest_pauses)])
 		_loading_terrain.free()
 	_terrain.free()
 	_remove_directory(DIRECTORY)
@@ -194,10 +206,10 @@ func _let_saves_fail() -> bool:
 	return tracker.is_complete() and tracker.has_failed()
 
 
-## Returns the longest time between two loads that overlaps with the given time, and how many blocks loaded before, during
-## and after it. Returns nothing if no block loaded after it.
-func _get_longest_pause(begin: int, end: int) -> Dictionary:
-	var result := {before = 0, during = 0, after = 0, longest = 0, longest_before = 0}
+## Returns for how long no block loaded, in total and at once, in pauses that overlap with the given time, and how many
+## blocks loaded before, during and after it.
+func _get_pauses(begin: int, end: int) -> Dictionary:
+	var result := {before = 0, during = 0, after = 0, total = 0, longest = 0, longest_before = 0}
 	var previous := -1
 	for time in _loading_stream.get_times():
 		if previous != -1:
@@ -205,9 +217,11 @@ func _get_longest_pause(begin: int, end: int) -> Dictionary:
 				result.longest_before = maxi(result.longest_before, time - previous)
 			elif previous < end:
 				result.longest = maxi(result.longest, time - previous)
+				if time - previous >= MIN_PAUSE_USEC:
+					result.total += time - previous
 		result["before" if time <= begin else ("during" if time < end else "after")] += 1
 		previous = time
-	return result if result.after > 0 else {}
+	return result
 
 
 func _fail(what: String) -> void:
