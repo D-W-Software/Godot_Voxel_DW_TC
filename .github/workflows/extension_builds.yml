@@ -351,6 +351,14 @@ jobs:
           # Fork addition: failed saves are reported, and instances that are not saved are kept (see FORK.md).
           bash .github/scripts/run_scene_test.sh failed_saves 300 "Failed saves test passed"
 
+      - name: Check that everything is written when a save is complete
+        shell: bash
+        run: |
+          # Fork addition: save_modified_blocks includes instances of blocks that unloaded before (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --no-errors save_unloaded_instances 300 "Save unloaded instances test passed"
+          # Fork addition: edits survive a process killed once the tracker is complete (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --no-errors save_then_kill 600 "Save then kill test passed"
+
       - name: Check the example of the box mover
         shell: bash
         run: |
