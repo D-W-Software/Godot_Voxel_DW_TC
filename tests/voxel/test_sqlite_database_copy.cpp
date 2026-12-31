@@ -372,6 +372,8 @@ void test_sqlite_database_copy_between_saves() {
 		Ref<VoxelSaveCompletionTracker> copy_tracker;
 		// Last version of each block that was saved before the copy was made
 		StdVector<int> copied_values;
+		// Last version of each block that was saved
+		StdVector<int> last_values;
 		std::atomic_int remaining_count = { 0 };
 	};
 
@@ -391,6 +393,7 @@ void test_sqlite_database_copy_between_saves() {
 			// I/O tasks run one after another, so the copy was either complete before this task began, or it is made
 			// after this task
 			MutexLock lock(_saves->mutex);
+			_saves->last_values[_index] = _value;
 			if (_saves->copy_tracker.is_null() || !_saves->copy_tracker->is_complete()) {
 				_saves->copied_values[_index] = _value;
 			}
@@ -446,6 +449,7 @@ void test_sqlite_database_copy_between_saves() {
 		save_block(**stream, Vector3i(i, 0, 0), 1000 + i);
 		saves->copied_values.push_back(1000 + i);
 	}
+	saves->last_values = saves->copied_values;
 	{
 		IOBlocker blocker;
 		push_saves(2000);
@@ -458,6 +462,7 @@ void test_sqlite_database_copy_between_saves() {
 
 	// Again while saves are running, without holding them. No task runs now, so this needs no lock.
 	saves->copy_tracker.unref();
+	saves->copied_values = saves->last_values;
 	push_saves(4000);
 	push_saves(5000);
 	wait_until([&]() { return saves->remaining_count < 2 * BLOCK_COUNT - 10; });
@@ -996,6 +1001,8 @@ void test_sqlite_database_copy_task_never_run() {
 	stream.instantiate();
 	CopyDatabaseTask *task = ZN_NEW(CopyDatabaseTask(stream, "a", "b", tracker));
 	ZN_TEST_ASSERT(CopyDatabaseTask::debug_get_running_count() == 1);
+	// Loads that wait at the same time never have this priority
+	ZN_TEST_ASSERT(task->get_priority().band3 >= TaskPriority::BAND3_URGENT_MIN);
 	ZN_DELETE(task);
 	ZN_TEST_ASSERT(CopyDatabaseTask::debug_get_running_count() == 0);
 	ZN_TEST_ASSERT(tracker->is_aborted());
