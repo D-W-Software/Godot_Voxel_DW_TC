@@ -660,7 +660,7 @@ void test_region_file_failed_creation() {
 			ZN_TEST_ASSERT(region.open(path, true) != OK);
 			ZN_TEST_ASSERT(!region.is_open());
 		}
-		ZN_TEST_ASSERT(!FileAccess::file_exists(path));
+		ZN_TEST_ASSERT(!zylann::godot::file_exists(path));
 		ZN_TEST_ASSERT(region.open(path, true) == OK);
 		ZN_TEST_ASSERT(save_test_block(region, Vector3i(), 1, 1) == OK);
 		ZN_TEST_ASSERT(region.close() == OK);
@@ -1008,7 +1008,7 @@ void test_voxel_stream_region_files_failed_metadata() {
 		// Only once, because the incomplete file is removed, and on Windows another one can be written
 		ZN_TEST_ASSERT(!save_stream_value(**stream, Vector3i(), 1));
 	}
-	ZN_TEST_ASSERT(!FileAccess::file_exists(directory.path_join("meta.vxrm")));
+	ZN_TEST_ASSERT(!zylann::godot::file_exists(directory.path_join("meta.vxrm")));
 	// Versions without that check left an empty file
 	write_file(directory.path_join("meta.vxrm"), PackedByteArray());
 	ZN_TEST_ASSERT(load_stream_value(**stream, Vector3i()) == -1);
