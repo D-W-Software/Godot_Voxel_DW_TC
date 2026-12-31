@@ -63,7 +63,7 @@ Returns `true` if some of the tracked blocks could not be saved, if the stream c
 
 Also returns `true` as long as any other block of the terrain is not saved because its last save failed, for example when it was unloaded earlier. This ends when the block is saved again, which each call of [VoxelNode.save_modified_blocks](VoxelNode.md#i_save_modified_blocks) tries. Saves in progress don't count as failures, and neither does output of the generator that could not be saved (see [VoxelStream.save_generator_output](VoxelStream.md#i_save_generator_output)), because it can be generated again. Assigning another stream to the terrain starts over, while trackers created before still tell about the previous stream.
 
-Not all streams can tell that a block was not saved: [VoxelStreamSQLite](VoxelStreamSQLite.md) does and [VoxelStreamScript](VoxelStreamScript.md) does not. [VoxelStreamRegionFiles](VoxelStreamRegionFiles.md) tells some errors, for example that a file can't be opened, but does not notice all errors when writing: if the disk is full, this can return `false` although data is missing. If the stream does not support instances, those of a [VoxelInstancer](VoxelInstancer.md) are not saved, but this is not reported as a failure.
+Not all streams can tell that a block was not saved: [VoxelStreamSQLite](VoxelStreamSQLite.md) and [VoxelStreamRegionFiles](VoxelStreamRegionFiles.md) do, for example when the disk is full, and [VoxelStreamScript](VoxelStreamScript.md) does not. If the stream does not support instances, those of a [VoxelInstancer](VoxelInstancer.md) are not saved, but this is not reported as a failure.
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_is_aborted"></span> **is_aborted**( ) 
 

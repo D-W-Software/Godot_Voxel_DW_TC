@@ -10,6 +10,10 @@ Loads and saves blocks to the filesystem, in multiple region files indexed by wo
 
 Region files are not thread-safe. Because of this, internal mutexing may often constrain the use by one thread only.
 
+If a block could not be written, saving it fails, and the terrain keeps it in memory, see [VoxelSaveCompletionTracker.has_failed](VoxelSaveCompletionTracker.md#i_has_failed). If that block was saved before, its previous version can be lost, because it is overwritten in place. So let the player free some space and save again before quitting. Other blocks are not affected.
+
+A file that exists but can't be opened or is damaged is never replaced. Loading and saving its blocks fails with an error.
+
 ## Properties: 
 
 

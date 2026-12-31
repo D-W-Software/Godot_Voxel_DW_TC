@@ -93,6 +93,6 @@ Same as [flush](VoxelStream.md#i_flush), but returns `false` if some data could 
 
 Returns `true` if there was nothing to write, which is always the case of streams that have no cache. It does not tell if earlier saves failed, see [VoxelSaveCompletionTracker.has_failed](VoxelSaveCompletionTracker.md#i_has_failed).
 
-With [VoxelStreamRegionFiles](VoxelStreamRegionFiles.md), not every error of the filesystem is detected, for example when the disk is full.
+[VoxelStreamRegionFiles](VoxelStreamRegionFiles.md) writes blocks when they are saved, and here only where they are in the files. If this returns `false`, blocks saved since the last successful call can still be loaded from this stream, but they can be missing or damaged for another one, or after a restart.
 
 _Generated on Dec 31, 2026_

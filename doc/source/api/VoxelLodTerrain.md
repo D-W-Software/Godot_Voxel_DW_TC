@@ -203,6 +203,8 @@ If enabled, data streaming will be turned off, and all voxel data will be loaded
 
 This removes several constraints, such as being able to edit anywhere and allowing distant normalmaps to include edited regions. This comes at the expense of more memory usage. However, only edited regions use memory, so in practice it can be good enough.
 
+Nothing can be edited until all blocks are loaded, which [VoxelTool.is_area_editable](VoxelTool.md#i_is_area_editable) tells. If the stream cannot read them (for example because another program locked the database of a [VoxelStreamSQLite](VoxelStreamSQLite.md)), an error is printed, no block is loaded, and the terrain stays empty and cannot be edited. Otherwise it would generate blocks that were saved before, and edits would be saved over them. The terrain does not try again by itself. To do it from a script, set [VoxelNode.stream](VoxelNode.md#i_stream) to `null`, and then to the same stream again. Blocks that are still waiting in the memory of the stream are not lost by this.
+
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_generate_collisions"></span> **generate_collisions** = true
 
 If enabled, chunked colliders will be generated from meshes.
@@ -480,4 +482,4 @@ Converts a voxel position into a data block position for a specific LOD index.
 
 Converts a voxel position into a mesh block position for a specific LOD index.
 
-_Generated on Dec 29, 2026_
+_Generated on Dec 31, 2026_
