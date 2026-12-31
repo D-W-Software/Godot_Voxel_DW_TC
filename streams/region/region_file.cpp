@@ -167,6 +167,8 @@ bool load_header(
 	ERR_FAIL_COND_V(strcmp(magic.data(), FORMAT_REGION_MAGIC) != 0, false);
 
 	const uint8_t version = f.get_8();
+	// Fork patch: otherwise blocks would be looked up at wrong places, and count as missing
+	ERR_FAIL_COND_V_MSG(version > FORMAT_VERSION, false, "Region file has a newer version");
 
 	if (version == FORMAT_VERSION) {
 		out_format.block_size_po2 = f.get_8();

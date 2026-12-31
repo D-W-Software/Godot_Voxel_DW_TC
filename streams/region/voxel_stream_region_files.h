@@ -75,7 +75,14 @@ private:
 	Vector3i get_region_position_from_blocks(const Vector3i &block_position) const;
 	bool close_all_regions();
 	String get_region_file_path(const Vector3i &region_pos, unsigned int lod) const;
-	CachedRegion *open_region(const Vector3i region_pos, unsigned int lod, bool create_if_not_found);
+	// Returns null if it fails. `out_error` is `ERR_FILE_NOT_FOUND` then if the region has no file, which is not
+	// printed.
+	CachedRegion *open_region(
+			const Vector3i region_pos,
+			unsigned int lod,
+			bool create_if_not_found,
+			Error *out_error = nullptr
+	);
 	bool close_region(CachedRegion *cache);
 	CachedRegion *get_region_from_cache(const Vector3i pos, int lod) const;
 	void close_oldest_region();

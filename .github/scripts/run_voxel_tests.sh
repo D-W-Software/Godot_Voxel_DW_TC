@@ -85,6 +85,14 @@ expected_errors=(
 	# test_voxel_stream_region_files_failed_opening_of_metadata
 	"ERROR: Could not read zylann_testing_dir/"
 	"ERROR: Can't convert region files, because meta.vxrm could not be read: Can't open"
+	# test_voxel_stream_region_files_failed_loading
+	'ERROR: Condition "strcmp(magic.data(), FORMAT_REGION_MAGIC) != 0" is true. Returning: false'
+	'ERROR: Condition "!zylann::voxel::load_header(f, _header.version, _header.format, _header.blocks)" is true.'
+	"ERROR: Region file has a newer version"
+	"ERROR: Region file has unexpected format"
+	"ERROR: Could not open or create region file zylann_testing_dir/"
+	"ERROR: Could not save region file data"
+	"ERROR: Error when parsing zylann_testing_dir/meta.vxrm: "
 	# test_voxel_lod_terrain_full_load_of_locked_database
 	"ERROR: Could not load all blocks of a terrain."
 	# test_voxel_stream_sqlite_several_meta_rows

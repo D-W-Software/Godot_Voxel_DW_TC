@@ -143,10 +143,17 @@ VoxelStreamRegionFiles::EmergeResult VoxelStreamRegionFiles::_load_block(
 		// It pretty much tries to open the file for every chunk, fails and then returns "OK_FALLBACK", but the
 		// repeated IO is wasting time
 		const zylann::godot::FileResult load_res = load_meta();
-		if (load_res != zylann::godot::FILE_OK) {
+		if (load_res == zylann::godot::FILE_DOES_NOT_EXIST) {
 			// No block was ever saved
 			return EMERGE_OK_FALLBACK;
 		}
+		// Fork patch: there can be blocks, so they must not count as missing
+		ERR_FAIL_COND_V_MSG(
+				load_res != zylann::godot::FILE_OK,
+				EMERGE_FAILED,
+				String("Could not read {0}: error {1}")
+						.format(varray(_directory_path.path_join(META_FILE_NAME), zylann::godot::to_string(load_res)))
+		);
 	}
 
 	const Vector3i block_size = Vector3iUtil::create(1 << _meta.block_size_po2);
@@ -164,8 +171,12 @@ VoxelStreamRegionFiles::EmergeResult VoxelStreamRegionFiles::_load_block(
 
 	const Vector3i region_pos = get_region_position_from_blocks(block_pos);
 
-	CachedRegion *cache = open_region(region_pos, lod, false);
-	if (cache == nullptr || !cache->file_exists) {
+	Error open_error = OK;
+	CachedRegion *cache = open_region(region_pos, lod, false, &open_error);
+	if (cache == nullptr) {
+		return open_error == ERR_FILE_NOT_FOUND ? EMERGE_OK_FALLBACK : EMERGE_FAILED;
+	}
+	if (!cache->file_exists) {
 		return EMERGE_OK_FALLBACK;
 	}
 
@@ -479,9 +490,13 @@ VoxelStreamRegionFiles::CachedRegion *VoxelStreamRegionFiles::get_region_from_ca
 VoxelStreamRegionFiles::CachedRegion *VoxelStreamRegionFiles::open_region(
 		const Vector3i region_pos,
 		unsigned int lod,
-		bool create_if_not_found
+		bool create_if_not_found,
+		Error *out_error
 ) {
 	ZN_PROFILE_SCOPE();
+	if (out_error != nullptr) {
+		*out_error = ERR_FILE_CANT_OPEN;
+	}
 	ERR_FAIL_COND_V(!_meta_loaded, nullptr);
 	ZN_ASSERT_RETURN_V(lod < constants::MAX_LOD, nullptr);
 
@@ -525,7 +540,10 @@ VoxelStreamRegionFiles::CachedRegion *VoxelStreamRegionFiles::open_region(
 
 	if (err != OK) {
 		ZN_DELETE(cached_region);
-		if (create_if_not_found) {
+		if (out_error != nullptr) {
+			*out_error = err;
+		}
+		if (create_if_not_found || err != ERR_FILE_NOT_FOUND) {
 			// Could not create it apparently
 			ERR_PRINT(String("Could not open or create region file {0}, error: {1}").format(varray(fpath, err)));
 			return nullptr;

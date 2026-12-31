@@ -410,6 +410,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_region_files_failed_closing);
 	VOXEL_TEST(test_voxel_stream_region_files_failed_metadata);
 	VOXEL_TEST(test_voxel_stream_region_files_failed_opening_of_metadata);
+	VOXEL_TEST(test_voxel_stream_region_files_failed_loading);
 #ifdef VOXEL_ENABLE_FAST_NOISE_2
 	VOXEL_TEST(test_fast_noise_2_basic);
 	VOXEL_TEST(test_fast_noise_2_empty_encoded_node_tree);

@@ -489,6 +489,14 @@ bool test_region_file_failed_write(
 	return saved;
 }
 
+VoxelStream::ResultCode get_stream_load_result(VoxelStreamRegionFiles &stream, const Vector3i position) {
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	voxels.create(Vector3iUtil::create(16));
+	VoxelStream::VoxelQueryData q{ voxels, position, 0, VoxelStream::RESULT_BLOCK_FOUND };
+	stream.load_voxel_block(q);
+	return q.result;
+}
+
 int load_stream_value(VoxelStreamRegionFiles &stream, const Vector3i position) {
 	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
 	voxels.create(Vector3iUtil::create(16));
@@ -973,6 +981,76 @@ void test_voxel_stream_region_files_failed_opening_of_metadata() {
 	ZN_TEST_ASSERT(stream->get_region_size_po2() == 3);
 	ZN_TEST_ASSERT(load_stream_value(**stream, position) == 1);
 	ZN_TEST_ASSERT(load_stream_value(**stream, position + Vector3i(1, 0, 0)) == 2);
+}
+
+// Only blocks that were never saved count as missing. If a file can't be read, loading them must fail, otherwise they
+// would be generated again.
+void test_voxel_stream_region_files_failed_loading() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String directory = test_dir.get_path();
+	const String region_path = get_region_test_path(directory, 0);
+	const String meta_path = directory.path_join("meta.vxrm");
+	const Vector3i position(1, 0, 0);
+
+	ZN_TEST_ASSERT(
+			get_stream_load_result(**open_test_stream(directory), position) == VoxelStream::RESULT_BLOCK_NOT_FOUND
+	);
+	{
+		Ref<VoxelStreamRegionFiles> stream = open_test_stream(directory);
+		ZN_TEST_ASSERT(save_stream_value(**stream, position, 1));
+		ZN_TEST_ASSERT(stream->flush());
+		// Other block, other region
+		ZN_TEST_ASSERT(get_stream_load_result(**stream, Vector3i()) == VoxelStream::RESULT_BLOCK_NOT_FOUND);
+		ZN_TEST_ASSERT(
+				get_stream_load_result(**stream, get_region_test_position(1)) == VoxelStream::RESULT_BLOCK_NOT_FOUND
+		);
+	}
+
+	if (FileOpenBlocker::is_supported()) {
+		for (const String &path : { region_path, meta_path }) {
+			Ref<VoxelStreamRegionFiles> stream;
+			{
+				FileOpenBlocker blocker(path, false);
+				stream = open_test_stream(directory);
+				ZN_TEST_ASSERT(get_stream_load_result(**stream, position) == VoxelStream::RESULT_ERROR);
+				ZN_TEST_ASSERT(!save_stream_value(**stream, position, 2));
+			}
+			ZN_TEST_ASSERT(load_stream_value(**stream, position) == 1);
+		}
+	}
+
+	const PackedByteArray region_data = read_file(region_path);
+	const PackedByteArray meta_data = read_file(meta_path);
+
+	// Damaged headers: not a region file, unknown version, and another size of regions
+	const int offsets[] = { 0, 4, 6 };
+	for (const int offset : offsets) {
+		PackedByteArray damaged_data = region_data;
+		damaged_data.set(offset, 8);
+		write_file(region_path, damaged_data);
+		Ref<VoxelStreamRegionFiles> stream = open_test_stream(directory);
+		ZN_TEST_ASSERT(get_stream_load_result(**stream, position) == VoxelStream::RESULT_ERROR);
+		ZN_TEST_ASSERT(!save_stream_value(**stream, position, 2));
+		ZN_TEST_ASSERT(read_file(region_path) == damaged_data);
+	}
+	// Blocks begin after the header, so there can't be any in this file
+	write_file(region_path, region_data.slice(0, 100));
+	ZN_TEST_ASSERT(
+			get_stream_load_result(**open_test_stream(directory), position) == VoxelStream::RESULT_BLOCK_NOT_FOUND
+	);
+	write_file(region_path, region_data);
+
+	const PackedByteArray damaged_meta_data = meta_data.slice(0, meta_data.size() / 2);
+	write_file(meta_path, damaged_meta_data);
+	{
+		Ref<VoxelStreamRegionFiles> stream = open_test_stream(directory);
+		ZN_TEST_ASSERT(get_stream_load_result(**stream, position) == VoxelStream::RESULT_ERROR);
+		ZN_TEST_ASSERT(!save_stream_value(**stream, position, 2));
+		ZN_TEST_ASSERT(read_file(meta_path) == damaged_meta_data);
+	}
+	write_file(meta_path, meta_data);
+	ZN_TEST_ASSERT(load_stream_value(**open_test_stream(directory), position) == 1);
 }
 
 } // namespace zylann::voxel::tests
