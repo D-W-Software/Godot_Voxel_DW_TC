@@ -39,7 +39,7 @@
 				Copying the modified blocks happens on the main thread during the call, so it takes longer the more blocks are modified. Writing them doesn't.
 				This will only have an effect if the stream setup on this terrain supports saving.
 				Instances of a [VoxelInstancer] that are still loading are not saved, and the tracker completes without them. The stream keeps the ones it has. Edits of the terrain around them take effect once they are loaded, and are saved the next time. The same goes for instances that the stream can't read at the moment, for example because another program locks its file. Loading them is tried again until it works. Until then, items that can't be read have no instances there, not even generated ones.
-				Saving can fail. [VoxelTerrain] keeps voxels that could not be saved in memory, [VoxelInstancer] does the same with instances, and calling this method again tries to save them again. It does not try by itself. They are lost if the terrain is freed or gets another [member stream], but not when it reloads with the same one, for example because [member generator] changes. See [VoxelSaveCompletionTracker] for how to check that everything is written before quitting.
+				Saving can fail. The terrain keeps voxels that could not be saved in memory, [VoxelInstancer] does the same with instances, and calling this method again tries to save them again. They are not saved again without this call, unless they are modified again. They are lost if the terrain is freed or gets another [member stream], but not when it reloads with the same one, for example because [member generator] changes. See [VoxelSaveCompletionTracker] for how to check that everything is written before quitting.
 			</description>
 		</method>
 	</methods>

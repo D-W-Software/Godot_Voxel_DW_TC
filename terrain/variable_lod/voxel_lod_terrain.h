@@ -20,6 +20,7 @@
 
 namespace zylann::voxel {
 
+class BufferedTaskScheduler;
 class VoxelTool;
 class VoxelStream;
 class VoxelSaveCompletionTracker;
@@ -339,6 +340,7 @@ private:
 	void _set_lod_count(int p_lod_count);
 	void update_voxel_bounds();
 	void restore_saving_blocks();
+	void save_refused_blocks_again(BufferedTaskScheduler &task_scheduler);
 	void set_mesh_block_visual_active(VoxelMeshBlockVLT &block, bool active, bool with_fading, unsigned int lod_index);
 
 	void _on_stream_params_changed();

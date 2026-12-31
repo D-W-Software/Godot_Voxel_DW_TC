@@ -83,11 +83,11 @@ How safe the data is then depends on the stream:
 | [VoxelStreamSQLite](api/VoxelStreamSQLite.md) | Safe | Safe, as far as the disk keeps what it reported as written | Reported by `has_failed()` |
 | [VoxelStreamRegionFiles](api/VoxelStreamRegionFiles.md) | Safe | Recent saves can be lost or incomplete, because the operating system may not have written them to the disk yet | Not all are noticed, for example when the disk is full |
 
-See [VoxelSaveCompletionTracker](api/VoxelSaveCompletionTracker.md) for what to do when saving failed.
+Blocks that could not be saved stay in memory, and calling `save_modified_blocks()` again tries to save them again. See [VoxelSaveCompletionTracker](api/VoxelSaveCompletionTracker.md) for what to do when saving failed.
 
 ### Switching saves
 
-Another caveat is that changes you do to a stream resource at runtime can be potentially mistaken. For example, let's say you play on a terrain, you save, and want to load another terrain. You could change the path property of your stream to point to another save file/directory, and start a new session. But because saving is asynchronous, saving/loading tasks could still be pending in different threads while you do this. That can cause saves meant for the previous file to end up in the next one. This includes blocks that could not be saved, which `VoxelTerrain` keeps as long as it has the same stream, to save them later.
+Another caveat is that changes you do to a stream resource at runtime can be potentially mistaken. For example, let's say you play on a terrain, you save, and want to load another terrain. You could change the path property of your stream to point to another save file/directory, and start a new session. But because saving is asynchronous, saving/loading tasks could still be pending in different threads while you do this. That can cause saves meant for the previous file to end up in the next one. This includes blocks that could not be saved, which terrains keep as long as they have the same stream, to save them later.
 
 A simple solution to avoid this, is to create a different stream instance, and let the old one finish off as all its asynchronous tasks complete. This guarantees that a new session can't possibly be bothered by asynchronous tasks of the previous.
 

@@ -310,6 +310,11 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_terrain_generator_output_does_not_change_failures);
 	VOXEL_TEST(test_voxel_terrain_save_without_voxels_fails);
 	VOXEL_TEST(test_voxel_lod_terrain_older_save_does_not_overwrite_newer);
+	VOXEL_TEST(test_voxel_terrain_saves_refused_blocks_again);
+	VOXEL_TEST(test_voxel_lod_terrain_saves_refused_lod_again);
+	VOXEL_TEST(test_voxel_terrain_refused_blocks_do_not_overwrite_newer);
+	VOXEL_TEST(test_voxel_terrain_older_save_does_not_overwrite_refused_block);
+	VOXEL_TEST(test_voxel_terrain_refused_blocks_do_not_go_to_another_stream);
 #ifdef VOXEL_ENABLE_INSTANCER
 	VOXEL_TEST(test_older_instances_save_does_not_overwrite_newer);
 #endif

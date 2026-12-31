@@ -18,9 +18,8 @@
 		What is written then is safe if the game crashes or its process gets killed. If the computer itself crashes or loses power, [VoxelStreamSQLite] still has it, as far as the disk keeps what it reported as written, but [VoxelStreamRegionFiles] can lose it, because the operating system may not have written it to the disk yet. Other streams decide themselves what they do when saving, see [method VoxelStream.flush].
 		If this returns [code]false[/code], some changes are not written, so the game can tell the player instead of quitting. What calling it again can do depends on what failed:
 		- Data that the stream accepted but could not flush, for example because another program locks the file, stays in the cache of the stream. Calling it again tries to write it again.
-		- Voxels of a [VoxelTerrain] and instances of a [VoxelInstancer] that the stream did not accept are kept in memory. Calling it again tries to save them again, which works once the cause is gone, for example when there is space on the disk again.
-		- Voxels of a [VoxelLodTerrain] that the stream did not accept are not saved again until they are modified again. Calling it again does not help, and keeps returning [code]false[/code].
-		So don't repeat it until it works: let the player choose to quit anyway.
+		- Voxels of the terrain and instances of its [VoxelInstancer] that the stream did not accept are kept in memory, also if their block unloads. Calling it again tries to save them again, which works once the cause is gone, for example when there is space on the disk again.
+		The cause may never go away, so don't repeat it until it works: let the player choose to quit anyway.
 		This does not tell about instances of a [VoxelInstancer] that are still loading, or that the stream can't read at the moment. If the terrain was edited around them, the stream keeps the ones it has, also those that lost their ground.
 	</description>
 	<tutorials>
@@ -42,7 +41,7 @@
 			<return type="bool" />
 			<description>
 				Returns [code]true[/code] if some of the tracked blocks could not be saved, if the stream could not be flushed after saving them, or if the terrain has no stream. Check it once [method is_complete] returns [code]true[/code]. A block that could not be saved doesn't count if a newer version of it, tracked too, was saved.
-				Also returns [code]true[/code] as long as any other block of the terrain is not saved because its last save failed, for example when it was unloaded earlier. This ends when the block is saved again: [VoxelTerrain] does it for voxels and [VoxelInstancer] for instances each time [method VoxelNode.save_modified_blocks] is called, while voxels of a [VoxelLodTerrain] have to be modified again first. Saves in progress don't count as failures, and neither does output of the generator that could not be saved (see [member VoxelStream.save_generator_output]), because it can be generated again. Assigning another stream to the terrain starts over, while trackers created before still tell about the previous stream.
+				Also returns [code]true[/code] as long as any other block of the terrain is not saved because its last save failed, for example when it was unloaded earlier. This ends when the block is saved again, which each call of [method VoxelNode.save_modified_blocks] tries. Saves in progress don't count as failures, and neither does output of the generator that could not be saved (see [member VoxelStream.save_generator_output]), because it can be generated again. Assigning another stream to the terrain starts over, while trackers created before still tell about the previous stream.
 				Not all streams can tell that a block was not saved: [VoxelStreamSQLite] does and [VoxelStreamScript] does not. [VoxelStreamRegionFiles] tells some errors, for example that a file can't be opened, but does not notice all errors when writing: if the disk is full, this can return [code]false[/code] although data is missing. If the stream does not support instances, those of a [VoxelInstancer] are not saved, but this is not reported as a failure.
 			</description>
 		</method>

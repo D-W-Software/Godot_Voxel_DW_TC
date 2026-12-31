@@ -5,7 +5,8 @@ extends SceneTree
 ## longer. Checks no times, but exits with 1 if saving fails.
 ##   godot --headless --path project -s res://tests/save_bench.gd -- [options]
 ## Options: --lods (VoxelLodTerrain with smooth voxels instead of VoxelTerrain with blocky ones), --light (light sources
-## in all blocks, only without --lods), --region-files (instead of an SQLite database), --saves N (7)
+## in all blocks, only without --lods), --region-files (instead of an SQLite database), --refused (measures the call that
+## saves all blocks again after the database refused them, prints errors about it), --saves N (7)
 
 const BLOCK_SIZE := 16
 const SIZE := Vector3i(256, 128, 256)
@@ -19,6 +20,7 @@ const TIMEOUT_FRAMES := 20000
 var _with_lods := false
 var _with_light := false
 var _with_region_files := false
+var _with_refused_blocks := false
 var _save_count := 7
 var _terrain: VoxelNode
 var _frame_start_usec := 0
@@ -39,6 +41,8 @@ func _run() -> void:
 				_with_light = true
 			"--region-files":
 				_with_region_files = true
+			"--refused":
+				_with_refused_blocks = true
 			"--saves":
 				i += 1
 				_save_count = int(args[i])
@@ -46,6 +50,10 @@ func _run() -> void:
 				_fail("unknown option " + args[i])
 				return
 		i += 1
+
+	if _with_refused_blocks and _with_region_files:
+		_fail("--refused needs a database")
+		return
 
 	Engine.max_fps = 0
 	_remove_directory(DIRECTORY)
@@ -68,6 +76,9 @@ func _run() -> void:
 		_edit(n)
 		if not await _wait_until_settled():
 			_fail("the terrain did not settle after edits")
+			return
+		if _with_refused_blocks and not await _let_saves_fail():
+			_fail("blocks were not refused")
 			return
 		var longest_idle := 0
 		for f in SETTLE_FRAMES:
@@ -107,6 +118,18 @@ func _run() -> void:
 	_remove_directory(DIRECTORY)
 	print("Save benchmark finished")
 	quit(0)
+
+
+## Saves all modified blocks while there is no database. Returns false if that worked.
+func _let_saves_fail() -> bool:
+	var stream: VoxelStreamSQLite = _terrain.stream
+	var path := stream.database_path
+	stream.database_path = ""
+	var tracker := _terrain.save_modified_blocks()
+	if not await _wait_until_settled():
+		return false
+	stream.database_path = path
+	return tracker.is_complete() and tracker.has_failed()
 
 
 func _fail(what: String) -> void:

@@ -2740,6 +2740,36 @@ VoxelData &VoxelLodTerrain::get_storage() const {
 	return *_data;
 }
 
+// Fork patch: requests saving again the blocks of which the last save failed. The update task must not be running.
+// Call this after requesting saves of modified blocks: older versions of them don't count as failed anymore then, so
+// they are not saved again.
+void VoxelLodTerrain::save_refused_blocks_again(BufferedTaskScheduler &task_scheduler) {
+	const BlockSaveTracker &save_tracker = *_streaming_dependency->save_tracker;
+	if (!save_tracker.has_failures()) {
+		return;
+	}
+	StdVector<VoxelData::BlockToSave> blocks_to_save;
+	// All LODs, because the LOD count can have been higher when these blocks were modified
+	for (unsigned int lod_index = 0; lod_index < _update_data->state.lods.size(); ++lod_index) {
+		VoxelLodTerrainUpdateData::Lod &lod = _update_data->state.lods[lod_index];
+		MutexLock mlock(lod.unloaded_saving_blocks_mutex);
+		for (auto it = lod.unloaded_saving_blocks.begin(); it != lod.unloaded_saving_blocks.end(); ++it) {
+			if (save_tracker.is_failed({ it->first, uint8_t(lod_index), false }, it->second.save_id)) {
+				blocks_to_save.push_back(VoxelData::BlockToSave{ it->second.voxels, it->first, lod_index });
+			}
+		}
+	}
+	VoxelLodTerrainUpdateTask::send_block_save_requests(
+			_volume_id,
+			_update_data->state,
+			to_span(blocks_to_save),
+			_streaming_dependency,
+			task_scheduler,
+			nullptr,
+			false
+	);
+}
+
 void VoxelLodTerrain::save_all_modified_blocks(bool with_copy, std::shared_ptr<AsyncDependencyTracker> tracker) {
 	ZN_PROFILE_SCOPE();
 
@@ -2774,6 +2804,9 @@ void VoxelLodTerrain::save_all_modified_blocks(bool with_copy, std::shared_ptr<A
 			nullptr,
 			false
 	);
+	if (stream.is_valid()) {
+		save_refused_blocks_again(task_scheduler);
+	}
 
 	if (tracker != nullptr && stream.is_valid()) {
 		// Fork patch: also tracks saves that were already pending, for example of blocks that unloaded. Then requires

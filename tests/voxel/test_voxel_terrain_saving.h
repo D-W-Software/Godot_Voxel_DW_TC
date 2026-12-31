@@ -31,6 +31,11 @@ void test_voxel_terrain_generator_output_does_not_overwrite_edit();
 void test_voxel_terrain_generator_output_does_not_change_failures();
 void test_voxel_terrain_save_without_voxels_fails();
 void test_voxel_lod_terrain_older_save_does_not_overwrite_newer();
+void test_voxel_terrain_saves_refused_blocks_again();
+void test_voxel_lod_terrain_saves_refused_lod_again();
+void test_voxel_terrain_refused_blocks_do_not_overwrite_newer();
+void test_voxel_terrain_older_save_does_not_overwrite_refused_block();
+void test_voxel_terrain_refused_blocks_do_not_go_to_another_stream();
 #ifdef VOXEL_ENABLE_INSTANCER
 void test_older_instances_save_does_not_overwrite_newer();
 #endif

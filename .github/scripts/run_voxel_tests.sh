@@ -92,7 +92,7 @@ expected_errors=(
 	"ERROR: Invalid cube side"
 	# test_voxel_terrain_failed_save_keeps_edit
 	'ERROR: Condition "_directory_path.is_empty()" is true.'
-	"ERROR: Could not save block (0, 0, 0)"
+	"ERROR: Could not save block ("
 	# test_voxel_terrain_save_without_voxels_fails
 	"ERROR: Voxels to save shouldn't be null"
 	# test_box_mover_batch_box_count

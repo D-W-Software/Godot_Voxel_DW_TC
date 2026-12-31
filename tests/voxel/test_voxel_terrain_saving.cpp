@@ -564,6 +564,39 @@ public:
 		return *_terrain;
 	}
 
+
+	// The terrain must not have copies of blocks that are saved. If it had, blocks would not come from the stream.
+	// Changes all blocks in the stream.
+	void check_no_copy_is_left(VoxelStream &stream) {
+		wait_for_io();
+		unload_blocks();
+		static constexpr int other_value = 200;
+		for (int i = 0; i < BLOCK_COUNT; ++i) {
+			std::shared_ptr<VoxelBuffer> voxels = create_block(other_value);
+			VoxelStream::VoxelQueryData q{ *voxels, get_block_position(i), 0, VoxelStream::RESULT_ERROR };
+			stream.save_voxel_block(q);
+		}
+		if (_type == VARIABLE_LOD) {
+			std::shared_ptr<VoxelBuffer> voxels = create_block(other_value);
+			VoxelStream::VoxelQueryData q{ *voxels, Vector3i(), 1, VoxelStream::RESULT_ERROR };
+			stream.save_voxel_block(q);
+		}
+		load_blocks();
+		const unsigned int lod_count = _type == VARIABLE_LOD ? 2 : 1;
+		for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+			int block_count = 0;
+			_terrain->get_storage().for_each_block_at_lod_r(
+					[&block_count](const Vector3i bpos, const VoxelDataBlock &block) {
+						ZN_TEST_ASSERT(block.has_voxels());
+						ZN_TEST_ASSERT(block.get_voxels_const().get_voxel(EDIT_POSITION, CHANNEL) == other_value);
+						++block_count;
+					},
+					lod_index
+			);
+			ZN_TEST_ASSERT(block_count == (lod_index == 0 ? BLOCK_COUNT : 1));
+		}
+	}
+
 private:
 	void move_viewer(const Vector3 position) {
 		VoxelEngine &engine = VoxelEngine::get_singleton();
@@ -600,7 +633,18 @@ public:
 
 	void save_voxel_blocks(Span<VoxelQueryData> p_blocks) override {
 		record(CALL_SAVE);
-		VoxelStreamMemory::save_voxel_blocks(p_blocks);
+		for (VoxelQueryData &q : p_blocks) {
+			if ((_refused_lods & (1 << q.lod_index)) != 0) {
+				q.result = RESULT_ERROR;
+			} else {
+				VoxelStreamMemory::save_voxel_blocks(Span<VoxelQueryData>(&q, 1));
+			}
+		}
+	}
+
+	// Saves of blocks of these LODs fail, one bit each
+	void set_refused_lods(const uint32_t lods_mask) {
+		_refused_lods = lods_mask;
 	}
 
 	bool flush() override {
@@ -647,16 +691,22 @@ private:
 	const Thread::ID _main_thread_id = Thread::get_caller_id();
 	std::atomic_bool _called_by_main_thread = { false };
 	bool _test_is_reading = false;
+	std::atomic_uint32_t _refused_lods = { 0 };
 	StdVector<CallType> _calls;
 	Mutex _calls_mutex;
 };
 
-int get_saved_voxel(VoxelStream &stream, const Vector3i bpos = Vector3i()) {
+int get_saved_voxel(
+		VoxelStream &stream,
+		const Vector3i bpos = Vector3i(),
+		const uint8_t lod_index = 0,
+		const Vector3i position_in_block = EDIT_POSITION
+) {
 	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
 	voxels.create(Vector3iUtil::create(1 << constants::DEFAULT_BLOCK_SIZE_PO2));
-	VoxelStream::VoxelQueryData q{ voxels, bpos, 0, VoxelStream::RESULT_ERROR };
+	VoxelStream::VoxelQueryData q{ voxels, bpos, lod_index, VoxelStream::RESULT_ERROR };
 	stream.load_voxel_block(q);
-	return q.result == VoxelStream::RESULT_BLOCK_FOUND ? voxels.get_voxel(EDIT_POSITION, CHANNEL) : -1;
+	return q.result == VoxelStream::RESULT_BLOCK_FOUND ? voxels.get_voxel(position_in_block, CHANNEL) : -1;
 }
 
 // Blocks edited with `SaveTester::edit`
@@ -1666,6 +1716,254 @@ void test_voxel_lod_terrain_older_save_does_not_overwrite_newer() {
 	tester.release_io();
 	tester.wait_for_io();
 	ZN_TEST_ASSERT(get_saved_voxel(**stream) == last_version);
+}
+
+namespace {
+const uint32_t ALL_LODS = 0xffffffff;
+}
+
+// Blocks refused by the stream are saved by the next call, without another edit
+void test_voxel_terrain_saves_refused_blocks_again() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (int type = 0; type < SaveTester::TERRAIN_TYPE_COUNT; ++type) {
+		// The second time, blocks unload before the first call
+		for (const bool unload : { false, true }) {
+			Ref<RecordingStream> stream;
+			stream.instantiate();
+			SaveTester tester(*tree, stream, SaveTester::TerrainType(type));
+			const int save_count = SaveTester::BLOCK_COUNT + tester.get_additional_save_count();
+
+			stream->set_refused_lods(ALL_LODS);
+			tester.edit(0, SaveTester::BLOCK_COUNT, 1);
+			if (unload) {
+				tester.unload_blocks();
+				tester.wait_for_io();
+			}
+			Ref<VoxelSaveCompletionTracker> tracker = tester.save(save_count);
+			tester.wait_for_tracker(**tracker);
+			ZN_TEST_ASSERT(tracker->has_failed());
+
+			// Refused again
+			tester.wait_for_io();
+			tracker = tester.save(save_count);
+			tester.wait_for_tracker(**tracker);
+			ZN_TEST_ASSERT(tracker->has_failed());
+
+			// Not by itself
+			tester.wait_for_io();
+			stream->set_refused_lods(0);
+			stream->clear_calls();
+			for (int i = 0; i < 10; ++i) {
+				tester.process();
+			}
+			tester.wait_for_io();
+			stream->check_calls(0, 0);
+
+			tester.block_io();
+			tracker = tester.save(save_count);
+			ZN_TEST_ASSERT(!tracker->has_failed());
+			// These are pending now, so they are not requested twice
+			Ref<VoxelSaveCompletionTracker> tracker2 = tester.save(save_count);
+			tester.release_io();
+			tester.wait_for_tracker(**tracker);
+			tester.wait_for_tracker(**tracker2);
+			ZN_TEST_ASSERT(!tracker->has_failed());
+			ZN_TEST_ASSERT(!tracker2->has_failed());
+			stream->check_calls(save_count, 2);
+			check_saved_blocks(**stream, 0, SaveTester::BLOCK_COUNT, 1);
+
+			tracker = tester.save(0);
+			tester.wait_for_tracker(**tracker);
+			ZN_TEST_ASSERT(!tracker->has_failed());
+			tester.check_no_copy_is_left(**stream);
+		}
+	}
+}
+
+// Only the block of LOD 1 is refused
+void test_voxel_lod_terrain_saves_refused_lod_again() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	enum Variant { LOADED, UNLOADED, LOD_COUNT_REDUCED, RESTARTED, VARIANT_COUNT };
+	// LODs get one voxel out of two
+	const Vector3i edit_position(2, 4, 6);
+
+	for (int variant = 0; variant < VARIANT_COUNT; ++variant) {
+		Ref<RecordingStream> stream;
+		stream.instantiate();
+		SaveTester tester(*tree, stream, SaveTester::VARIABLE_LOD);
+		VoxelLodTerrain *terrain = Object::cast_to<VoxelLodTerrain>(&tester.get_terrain());
+
+		stream->set_refused_lods(1 << 1);
+		Ref<VoxelTool> tool = terrain->get_voxel_tool();
+		tool->set_channel(CHANNEL);
+		tool->set_voxel(edit_position, 5);
+		if (variant == UNLOADED) {
+			tester.unload_blocks();
+			tester.wait_for_io();
+		}
+		// If it unloaded, the block of LOD 0 is saved already
+		Ref<VoxelSaveCompletionTracker> tracker = tester.save(variant == UNLOADED ? 1 : 2);
+		tester.wait_for_tracker(**tracker);
+		ZN_TEST_ASSERT(tracker->has_failed());
+		ZN_TEST_ASSERT(get_saved_voxel(**stream, Vector3i(), 0, edit_position) == 5);
+		ZN_TEST_ASSERT(get_saved_voxel(**stream, Vector3i(), 1, edit_position / 2) == -1);
+
+		if (variant == LOD_COUNT_REDUCED) {
+			terrain->set_lod_count(1);
+		} else if (variant == RESTARTED) {
+			terrain->restart_stream();
+		}
+
+		tester.wait_for_io();
+		stream->set_refused_lods(0);
+		tracker = tester.save(1);
+		tester.wait_for_tracker(**tracker);
+		ZN_TEST_ASSERT(!tracker->has_failed());
+		ZN_TEST_ASSERT(get_saved_voxel(**stream, Vector3i(), 1, edit_position / 2) == 5);
+
+		if (variant == LOD_COUNT_REDUCED) {
+			tester.wait_for_io();
+			terrain->set_lod_count(2);
+		}
+		tester.load_blocks();
+		tester.check_no_copy_is_left(**stream);
+	}
+}
+
+// Refused blocks can have newer edits. Old copies must not overwrite them, nor be saved in addition to them.
+void test_voxel_terrain_refused_blocks_do_not_overwrite_newer() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	enum Variant {
+		// The newer edits are saved by the call
+		MODIFIED,
+		// The same, but blocks unloaded and loaded again after the failure
+		RELOADED,
+		// Saves of the newer edits are pending when the call is made
+		PENDING,
+		// The same, because blocks unloaded
+		UNLOADED,
+		VARIANT_COUNT
+	};
+	const int edited_again_count = 3;
+
+	for (int type = 0; type < SaveTester::TERRAIN_TYPE_COUNT; ++type) {
+		for (int variant = 0; variant < VARIANT_COUNT; ++variant) {
+			Ref<RecordingStream> stream;
+			stream.instantiate();
+			SaveTester tester(*tree, stream, SaveTester::TerrainType(type));
+			const int save_count = SaveTester::BLOCK_COUNT + tester.get_additional_save_count();
+
+			stream->set_refused_lods(ALL_LODS);
+			tester.edit(0, SaveTester::BLOCK_COUNT, 1);
+			Ref<VoxelSaveCompletionTracker> tracker = tester.save(save_count);
+			tester.wait_for_tracker(**tracker);
+			ZN_TEST_ASSERT(tracker->has_failed());
+			tester.wait_for_io();
+			if (variant == RELOADED) {
+				tester.unload_blocks();
+				tester.load_blocks();
+			}
+
+			stream->set_refused_lods(0);
+			stream->clear_calls();
+			tester.block_io();
+			tester.edit(0, edited_again_count, 100);
+			if (variant == PENDING) {
+				tester.save(save_count);
+			} else if (variant == UNLOADED) {
+				tester.unload_blocks();
+			}
+			tracker = tester.save(save_count);
+			tester.release_io();
+			tester.wait_for_tracker(**tracker);
+			ZN_TEST_ASSERT(!tracker->has_failed());
+
+			// Each block once
+			stream->check_calls(save_count, variant == PENDING ? 2 : 1);
+			check_saved_blocks(**stream, 0, edited_again_count, 100);
+			check_saved_blocks(**stream, edited_again_count, SaveTester::BLOCK_COUNT, 1);
+			tester.load_blocks();
+			tester.check_no_copy_is_left(**stream);
+		}
+	}
+}
+
+// A save older than the refused one runs after that one was done again
+void test_voxel_terrain_older_save_does_not_overwrite_refused_block() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (int type = 0; type < SaveTester::TERRAIN_TYPE_COUNT; ++type) {
+		Ref<RecordingStream> stream;
+		stream.instantiate();
+		SaveTester tester(*tree, stream, SaveTester::TerrainType(type));
+		const int save_count = 1 + tester.get_additional_save_count();
+
+		// Not scheduled yet
+		SaveBlockDataTask *older_save = ZN_NEW(SaveBlockDataTask(
+				tester.get_terrain().get_volume_id(),
+				Vector3i(),
+				0,
+				create_block(50),
+				tester.get_terrain().get_streaming_dependency(),
+				nullptr,
+				false
+		));
+		stream->set_refused_lods(ALL_LODS);
+		tester.edit(0, 1, 1);
+		tester.save(save_count + 1);
+		tester.wait_for_io(1);
+
+		stream->set_refused_lods(0);
+		Ref<VoxelSaveCompletionTracker> tracker = tester.save(save_count + 1);
+		tester.wait_for_io(1);
+		ZN_TEST_ASSERT(get_saved_voxel(**stream) == 1);
+		ZN_TEST_ASSERT(!tracker->is_complete());
+		VoxelEngine::get_singleton().push_async_io_task(older_save);
+		tester.wait_for_tracker(**tracker);
+		ZN_TEST_ASSERT(!tracker->has_failed());
+		ZN_TEST_ASSERT(get_saved_voxel(**stream) == 1);
+	}
+}
+
+void test_voxel_terrain_refused_blocks_do_not_go_to_another_stream() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (int type = 0; type < SaveTester::TERRAIN_TYPE_COUNT; ++type) {
+		Ref<RecordingStream> stream;
+		stream.instantiate();
+		SaveTester tester(*tree, stream, SaveTester::TerrainType(type));
+
+		stream->set_refused_lods(ALL_LODS);
+		tester.edit(0, SaveTester::BLOCK_COUNT, 1);
+		Ref<VoxelSaveCompletionTracker> tracker =
+				tester.save(SaveTester::BLOCK_COUNT + tester.get_additional_save_count());
+		tester.wait_for_tracker(**tracker);
+		ZN_TEST_ASSERT(tracker->has_failed());
+
+		Ref<RecordingStream> other_stream;
+		other_stream.instantiate();
+		tester.get_terrain().set_stream(other_stream);
+		tester.load_blocks();
+		tester.wait_for_io();
+		other_stream->clear_calls();
+		tracker = tester.save(0);
+		tester.wait_for_tracker(**tracker);
+		ZN_TEST_ASSERT(!tracker->has_failed());
+		other_stream->check_calls(0, 1);
+	}
 }
 
 #ifdef VOXEL_ENABLE_INSTANCER
