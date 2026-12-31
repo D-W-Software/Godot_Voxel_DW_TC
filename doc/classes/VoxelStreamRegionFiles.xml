@@ -16,6 +16,10 @@
 			<return type="void" />
 			<param index="0" name="new_settings" type="Dictionary" />
 			<description>
+				Changes settings of a save that already has blocks, by writing all of them into new files. This can take a long time. Don't use it while a terrain uses the stream.
+				[code]new_settings[/code] must contain [code]block_size_po2[/code], [code]region_size_po2[/code] and [code]sector_size[/code], see the properties with these names.
+				The files from before are not deleted: their directory is renamed by adding [code]_old[/code] (and a number, if that exists already).
+				Blocks that can't be read are left out of the new files, so they count as never saved. Blocks that can't be saved are left out too. An error is then printed with the numbers of region files and blocks that could not be read, and of blocks that could not be saved. In this case, keep the old directory.
 			</description>
 		</method>
 		<method name="get_region_size" qualifiers="const">

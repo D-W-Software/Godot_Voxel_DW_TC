@@ -32,9 +32,9 @@ Return                                                                        | 
 
 enum **ResultCode**: 
 
-- <span id="i_RESULT_ERROR"></span>**RESULT_ERROR** = **0** --- An error occurred when loading the block. The request will be aborted.
+- <span id="i_RESULT_ERROR"></span>**RESULT_ERROR** = **0** --- An error occurred when loading the block, so it is not known what the stream has. Terrains keep the block unloaded, so it can't be edited and saved over the one of the stream, and read it again after a while. See [VoxelTerrain.get_statistics](VoxelTerrain.md#i_get_statistics) and [VoxelLodTerrain.get_statistics](VoxelLodTerrain.md#i_get_statistics).
 - <span id="i_RESULT_BLOCK_FOUND"></span>**RESULT_BLOCK_FOUND** = **2** --- The block was found.
-- <span id="i_RESULT_BLOCK_NOT_FOUND"></span>**RESULT_BLOCK_NOT_FOUND** = **1** --- The block was not found. The requester may fallback on using the generator, if any.
+- <span id="i_RESULT_BLOCK_NOT_FOUND"></span>**RESULT_BLOCK_NOT_FOUND** = **1** --- The block was never saved. The requester may fallback on using the generator, if any. It must not be used for errors: the generated block can be edited, and then replaces the one of the stream.
 
 
 ## Property Descriptions
@@ -80,6 +80,8 @@ Use [try_flush](VoxelStream.md#i_try_flush) to know if it worked.
 `out_buffer`: Block of voxels to load. Must be a pre-created instance (not null).
 
 `block_position`: Position of the block in block coordinates within the specified LOD.
+
+Check the result before using `out_buffer`: only with [RESULT_BLOCK_FOUND](VoxelStream.md#i_RESULT_BLOCK_FOUND) it contains the block.
 
 ### [void](#)<span id="i_save_voxel_block"></span> **save_voxel_block**( [VoxelBuffer](VoxelBuffer.md) buffer, [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) block_position, [int](https://docs.godotengine.org/en/stable/classes/class_int.html) lod_index ) 
 

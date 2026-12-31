@@ -87,6 +87,28 @@ How safe the data is then depends on the stream:
 
 Blocks that could not be saved stay in memory, and calling `save_modified_blocks()` again tries to save them again. See [VoxelSaveCompletionTracker](api/VoxelSaveCompletionTracker.md) for what to do when saving failed.
 
+### When blocks can't be read
+
+Reading a block can fail, for example because another program locks the file, or because the file is damaged. The stream then returns `RESULT_ERROR`, which is not the same as `RESULT_BLOCK_NOT_FOUND`: there might be a block, but nobody knows what is in it. If the terrain generated it, or showed it as empty, an edit would be saved over the real one.
+
+So the terrain keeps such blocks unloaded. They can't be edited ([VoxelTool.is_area_editable()](api/VoxelTool.md#i_is_area_editable) returns `false`), and multiplayer clients don't get them. The terrain reads them again after half a second, then waits longer after each failure, up to 5 seconds, as long as a viewer needs them. Once reading works, they appear with their saved voxels. Other blocks load and save as usual in the meantime.
+
+You can tell the player when this happens:
+
+```gdscript
+func _on_timer_timeout():
+    # How many blocks viewers need, but the stream could not read
+    if terrain.get_statistics()["unreadable_blocks"] > 0:
+        show_warning("Parts of the world can't be read")
+```
+
+A damaged block stays unreadable, and leaves a hole. How large it is depends on the terrain, see `get_statistics` of [VoxelTerrain](api/VoxelTerrain.md#i_get_statistics) and [VoxelLodTerrain](api/VoxelLodTerrain.md#i_get_statistics).
+
+If you write your own stream with [VoxelStreamScript](api/VoxelStreamScript.md), return `RESULT_BLOCK_NOT_FOUND` only for blocks that were never saved, and `RESULT_ERROR` for everything that goes wrong.
+
+If [VoxelLodTerrain](api/VoxelLodTerrain.md) loads everything at once (`full_load_mode_enabled`), it can't be edited at all when the save can't be read.
+
+
 ### Switching saves
 
 Another caveat is that changes you do to a stream resource at runtime can be potentially mistaken. For example, let's say you play on a terrain, you save, and want to load another terrain. You could change the path property of your stream to point to another save file/directory, and start a new session. But because saving is asynchronous, saving/loading tasks could still be pending in different threads while you do this. That can cause saves meant for the previous file to end up in the next one. This includes blocks that could not be saved, which terrains keep as long as they have the same stream, to save them later.

@@ -58,7 +58,13 @@ After the directory changes, terrains using the stream can still keep blocks tha
 
 ### [void](#)<span id="i_convert_files"></span> **convert_files**( [Dictionary](https://docs.godotengine.org/en/stable/classes/class_dictionary.html) new_settings ) 
 
-*(This method has no documentation)*
+Changes settings of a save that already has blocks, by writing all of them into new files. This can take a long time. Don't use it while a terrain uses the stream.
+
+`new_settings` must contain `block_size_po2`, `region_size_po2` and `sector_size`, see the properties with these names.
+
+The files from before are not deleted: their directory is renamed by adding `_old` (and a number, if that exists already).
+
+Blocks that can't be read are left out of the new files, so they count as never saved. Blocks that can't be saved are left out too. An error is then printed with the numbers of region files and blocks that could not be read, and of blocks that could not be saved. In this case, keep the old directory.
 
 ### [Vector3](https://docs.godotengine.org/en/stable/classes/class_vector3.html)<span id="i_get_region_size"></span> **get_region_size**( ) 
 

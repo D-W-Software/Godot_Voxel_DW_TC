@@ -73,9 +73,13 @@
 					"light_queued_blocks": int,
 					"light_unlit_blocks": int,
 					"light_tasks_running": int,
-					"meshed_blocks": int
+					"meshed_blocks": int,
+					"unreadable_blocks": int
 				}
 				[/codeblock]
+				[code]unreadable_blocks[/code] is how many blocks viewers currently need, but the stream failed to read. If it stays above 0, the save is locked for a long time or damaged.
+				If the stream can't read a block ([constant VoxelStream.RESULT_ERROR]), for example because another program locks the file, the block stays unloaded. It is not generated, can't be edited and is not saved, so what the stream has is not replaced. The terrain reads it again after 0.5 seconds, and waits longer after each failure, up to 5 seconds. It stops when no viewer needs the block anymore. An error with the number of blocks that can't be read is printed at most every 5 seconds, and only if there are new ones. Streams can print their own error at each attempt.
+				A damaged block stays unreadable, so it never loads. Everything else keeps loading and saving. Meshes are made from a block and all blocks around it, so there is no new mesh (and no collision) in a cube of 3x3x3 blocks with the damaged one in the middle (or in the nearest 2x2x2 mesh blocks, if [member mesh_block_size] is 32). The light of blocks below is computed as if nothing was missing.
 				[code]time_occlusion_culling[/code] is the time spent by [member occlusion_culling_enabled] in the last process call, in microseconds, [code]occlusion_culling_cells[/code] the size of the area it covers, in mesh blocks (with or without a mesh), and [code]occlusion_culled_blocks[/code] how many mesh blocks with a mesh it hides (counted by this call); [code]occlusion_culled_shadow_blocks[/code] is how many of those still cast shadows (see [member occlusion_culling_keep_shadows]).
 				With [member light_enabled]: [code]time_process_light[/code] is the main-thread time of lighting in the last process call (microseconds); [code]light_tasks[/code], [code]light_task_usec_total[/code], [code]light_task_usec_max[/code] and [code]light_blocks_lit[/code] count the finished lighting tasks, their time on voxel threads and the blocks they lit since the terrain started; [code]light_queued_blocks[/code] is how many blocks and edited boxes wait for a lighting task, [code]light_unlit_blocks[/code] how many loaded blocks are not lit yet (they are not meshed until they are) and [code]light_tasks_running[/code] how many lighting tasks are running. [code]meshed_blocks[/code] is how many mesh blocks have a mesh (counted by this call).
 			</description>

@@ -449,10 +449,25 @@ The returned dictionary has the following structure:
 	"dropped_block_loads": int,
 	"dropped_block_meshs": int,
 	"updated_blocks": int,
-	"blocked_lods": int
+	"blocked_lods": int,
+	"unreadable_blocks": int
 }
 ```
 Times are in microseconds.
+
+`unreadable_blocks` is how many blocks viewers currently need, but the stream failed to read, in all LODs. If it stays above 0, the save is locked for a long time or damaged.
+
+If the stream can't read a block ([VoxelStream.RESULT_ERROR](VoxelStream.md#i_RESULT_ERROR)), for example because another program locks the file, the block stays unloaded. It is not generated, can't be edited and is not saved, so what the stream has is not replaced. The terrain reads it again after 0.5 seconds, and waits longer after each failure, up to 5 seconds. It stops when no viewer needs the block anymore. An error with the number of blocks that can't be read is printed at most every 5 seconds, and only if there are new ones. Streams can print their own error at each attempt.
+
+A damaged block stays unreadable, so it never loads. Everything else keeps loading and saving, with these limits:
+
+- Meshes that need the block, which includes meshes next to it, are missing. A lower level of detail is shown there instead.
+
+- There is none below the last LOD. With the octree streaming system, higher levels of detail only load after it, so if one of its blocks can't be read, nothing is shown in the whole area of the octrees that need it.
+
+- Lower levels of detail are updated from edited blocks. If the block to update is not loaded, an error is printed, and the edit is only visible from nearby until the area is edited again after that block was loaded.
+
+This is about blocks that are loaded around viewers. If [full_load_mode_enabled](VoxelLodTerrain.md#i_full_load_mode_enabled) is on, see there.
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_is_area_meshed"></span> **is_area_meshed**( [AABB](https://docs.godotengine.org/en/stable/classes/class_aabb.html) area_in_voxels, [int](https://docs.godotengine.org/en/stable/classes/class_int.html) lod_index ) 
 

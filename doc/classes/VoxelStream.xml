@@ -37,6 +37,7 @@
 			<description>
 				[code]out_buffer[/code]: Block of voxels to load. Must be a pre-created instance (not null).
 				[code]block_position[/code]: Position of the block in block coordinates within the specified LOD.
+				Check the result before using [code]out_buffer[/code]: only with [constant RESULT_BLOCK_FOUND] it contains the block.
 			</description>
 		</method>
 		<method name="save_voxel_block">
@@ -70,13 +71,13 @@
 	</members>
 	<constants>
 		<constant name="RESULT_ERROR" value="0" enum="ResultCode">
-			An error occurred when loading the block. The request will be aborted.
+			An error occurred when loading the block, so it is not known what the stream has. Terrains keep the block unloaded, so it can't be edited and saved over the one of the stream, and read it again after a while. See [method VoxelTerrain.get_statistics] and [method VoxelLodTerrain.get_statistics].
 		</constant>
 		<constant name="RESULT_BLOCK_FOUND" value="2" enum="ResultCode">
 			The block was found.
 		</constant>
 		<constant name="RESULT_BLOCK_NOT_FOUND" value="1" enum="ResultCode">
-			The block was not found. The requester may fallback on using the generator, if any.
+			The block was never saved. The requester may fallback on using the generator, if any. It must not be used for errors: the generated block can be edited, and then replaces the one of the stream.
 		</constant>
 	</constants>
 </class>
