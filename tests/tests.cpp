@@ -294,6 +294,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_terrain_unreadable_block_outside_new_bounds);
 	VOXEL_TEST(test_terrain_unreadable_block_lod_count_change);
 	VOXEL_TEST(test_terrain_unreadable_block_waiting_to_be_saved);
+	VOXEL_TEST(test_voxel_terrain_light_below_unreadable_block);
 #ifdef VOXEL_ENABLE_SQLITE
 	VOXEL_TEST(test_terrain_locked_database);
 #endif

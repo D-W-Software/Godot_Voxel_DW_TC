@@ -327,6 +327,12 @@ jobs:
           # Fork addition: saved instances and edits are not lost when the stream fails for some time (see FORK.md).
           bash .github/scripts/run_scene_test.sh instance_read_errors 900 "Instance read errors test passed"
 
+      - name: Check blocks that can't be read
+        shell: bash
+        run: |
+          # Fork addition: blocks that the stream fails to read stay unloaded until they are read (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --expect-script-error "Out of bounds get index" unreadable_blocks 300 "Unreadable blocks test passed"
+
       - name: Check instances removed in an area
         shell: bash
         run: |

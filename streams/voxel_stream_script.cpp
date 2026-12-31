@@ -35,6 +35,10 @@ void VoxelStreamScript::load_voxel_block(VoxelStream::VoxelQueryData &query_data
 	} else {
 		// The function wasn't found or failed?
 		WARN_PRINT_ONCE("VoxelStreamScript::_load_voxel_block is unimplemented!");
+		// Fork patch: a script that never loads has nothing that could be replaced by mistake
+		if (!GDVIRTUAL_IS_OVERRIDDEN(_load_voxel_block)) {
+			query_data.result = RESULT_BLOCK_NOT_FOUND;
+		}
 	}
 }
 

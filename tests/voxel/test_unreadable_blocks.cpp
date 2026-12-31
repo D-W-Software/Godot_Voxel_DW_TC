@@ -2,9 +2,14 @@
 #include "../../edition/voxel_tool.h"
 #include "../../engine/voxel_engine.h"
 #include "../../generators/voxel_generator.h"
+#include "../../meshers/blocky/voxel_blocky_library.h"
+#include "../../meshers/blocky/voxel_blocky_model_cube.h"
+#include "../../meshers/blocky/voxel_blocky_model_empty.h"
+#include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../meshers/cubes/voxel_mesher_cubes.h"
 #include "../../storage/voxel_buffer.h"
 #include "../../storage/voxel_data.h"
+#include "../../storage/voxel_light.h"
 #include "../../streams/load_block_data_task.h"
 #include "../../streams/voxel_stream_memory.h"
 #include "../../terrain/fixed_lod/voxel_terrain.h"
@@ -282,12 +287,18 @@ class Tester {
 public:
 	static constexpr int BLOCK_COUNT = 8;
 
-	Tester(SceneTree &tree, Ref<VoxelStream> stream, const TerrainType type, const int size_x_in_blocks = 2) :
+	// Lighting is enabled if there is a mesher
+	Tester(SceneTree &tree,
+		   Ref<VoxelStream> stream,
+		   const TerrainType type,
+		   const int size_x_in_blocks = 2,
+		   Ref<VoxelMesher> mesher = Ref<VoxelMesher>()) :
 			_type(type) {
 		const Box3i bounds = get_bounds(size_x_in_blocks);
 		if (type == FIXED_LOD) {
 			_fixed_terrain = memnew(VoxelTerrain);
 			_fixed_terrain->set_bounds(bounds);
+			_fixed_terrain->set_light_enabled(mesher.is_valid());
 			_terrain = _fixed_terrain;
 		} else {
 			_lod_terrain = memnew(VoxelLodTerrain);
@@ -300,8 +311,9 @@ public:
 			_terrain = _lod_terrain;
 		}
 		// With octrees, blocks of the first LOD only load once those of the second one have a mesh
-		Ref<VoxelMesherCubes> mesher;
-		mesher.instantiate();
+		if (mesher.is_null()) {
+			mesher = Ref<VoxelMesher>(memnew(VoxelMesherCubes));
+		}
 		_terrain->set_mesher(mesher);
 		_terrain->set_generator(Ref<VoxelGenerator>(memnew(AirGenerator)));
 		_terrain->set_stream(stream);
@@ -434,6 +446,29 @@ public:
 		Ref<VoxelTool> tool = _terrain->get_voxel_tool();
 		tool->set_channel(CHANNEL);
 		tool->set_voxel(bpos * BLOCK_SIZE + EDIT_POSITION, value);
+	}
+
+	void wait_for_light() {
+		wait_until([this]() {
+			const Dictionary stats = _terrain->call("get_statistics");
+			return int(stats["light_queued_blocks"]) == 0 && int(stats["light_unlit_blocks"]) == 0 &&
+					int(stats["light_tasks_running"]) == 0;
+		});
+	}
+
+	// Light of all voxels of a block
+	StdVector<uint8_t> get_light(const Vector3i bpos) const {
+		StdVector<uint8_t> values;
+		const Vector3i origin = bpos * BLOCK_SIZE;
+		for (int z = 0; z < BLOCK_SIZE; ++z) {
+			for (int x = 0; x < BLOCK_SIZE; ++x) {
+				for (int y = 0; y < BLOCK_SIZE; ++y) {
+					const light::Levels levels = light::get_levels(_terrain->get_storage(), origin + Vector3i(x, y, z));
+					values.push_back(light::pack(levels.sky, levels.get_block()));
+				}
+			}
+		}
+		return values;
 	}
 
 	void save() {
@@ -891,6 +926,56 @@ void test_terrain_unreadable_block_waiting_to_be_saved() {
 		tester.save();
 		ZN_TEST_ASSERT(get_saved_voxel(**stream, bpos, 0, EDIT_POSITION) == 100);
 	});
+}
+
+// Light of a block waits for the blocks above it to load, but not forever
+void test_voxel_terrain_light_below_unreadable_block() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	Ref<VoxelBlockyLibrary> library;
+	library.instantiate();
+	library->add_model(Ref<VoxelBlockyModel>(memnew(VoxelBlockyModelEmpty)));
+	const int cube_id = library->add_model(Ref<VoxelBlockyModel>(memnew(VoxelBlockyModelCube)));
+	library->bake();
+	Ref<VoxelMesherBlocky> mesher;
+	mesher.instantiate();
+	mesher->set_library(library);
+
+	const Vector3i top_position(0, 1, 0);
+	const Vector3i bottom_position(0, 0, 0);
+	Ref<UnreliableStream> stream(memnew(UnreliableStream));
+	{
+		// A roof
+		std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_DEFAULT);
+		voxels->create(Vector3iUtil::create(BLOCK_SIZE));
+		voxels->fill_area(cube_id, Vector3i(0, 5, 0), Vector3i(BLOCK_SIZE, 6, BLOCK_SIZE), CHANNEL);
+		VoxelStream::VoxelQueryData q{ *voxels, top_position, 0, VoxelStream::RESULT_ERROR };
+		stream->save_voxel_block(q);
+	}
+
+	StdVector<uint8_t> expected_light;
+	{
+		Tester tester(*tree, stream, FIXED_LOD, 2, mesher);
+		tester.wait_for_all_blocks();
+		tester.wait_for_light();
+		expected_light = tester.get_light(bottom_position);
+	}
+
+	stream->set_block_failing(top_position, 0);
+	Tester tester(*tree, stream, FIXED_LOD, 2, mesher);
+	tester.wait_for_blocks_except(top_position);
+	tester.wait_until([&tester]() { return tester.get_unreadable_block_count() == 1; });
+	tester.wait_for_light();
+	ZN_TEST_ASSERT(!tester.has_block(top_position, 0));
+	ZN_TEST_ASSERT(tester.get_light(bottom_position) != expected_light);
+
+	// The light below follows when the block is there
+	stream->repair();
+	tester.wait_for_all_blocks();
+	tester.wait_for_light();
+	ZN_TEST_ASSERT(tester.get_light(bottom_position) == expected_light);
 }
 
 #ifdef VOXEL_ENABLE_SQLITE
