@@ -638,7 +638,8 @@ void test_voxel_terrain_retried_save_does_not_overwrite_newer() {
 		tester.block_io();
 		tester.edit(5);
 		tester.save_modified_blocks_with_tracker(1);
-		tester.save_modified_blocks_with_tracker(0);
+		// Nothing new, but it waits for the pending one too
+		tester.save_modified_blocks_with_tracker(1);
 		tester.release_io();
 		tester.wait_for_io();
 		ZN_TEST_ASSERT(get_saved_voxel(**stream) == 5);
