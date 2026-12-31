@@ -979,8 +979,8 @@ void test_terrain_unreadable_block_waiting_to_be_saved() {
 	});
 }
 
-// A viewer leaves and comes back while the block is being read again. What the older request gives must not count as the
-// answer to the newer one.
+// A viewer leaves and comes back while the block is being read again. What the older request gives must not count as
+// the answer to the newer one.
 void test_voxel_lod_terrain_late_answer_about_unreadable_block() {
 	SceneTree *tree = get_scene_tree();
 	if (tree == nullptr) {
@@ -1004,9 +1004,7 @@ void test_voxel_lod_terrain_late_answer_about_unreadable_block() {
 
 	// The older request ends. The newer one can't, because its failure is held too.
 	stream->allow_failure();
-	tester.wait_until([&]() {
-		return tester.get_dropped_load_count() > 0 || tester.get_unreadable_block_count() > 0;
-	});
+	tester.wait_until([&]() { return tester.get_dropped_load_count() > 0 || tester.get_unreadable_block_count() > 0; });
 	ZN_TEST_ASSERT(tester.get_unreadable_block_count() == 0);
 
 	// The newer one ends
