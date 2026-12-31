@@ -12,6 +12,8 @@
 #else
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace zylann::voxel::tests {
@@ -50,19 +52,43 @@ FileWriteBlocker::~FileWriteBlocker() {
 	CloseHandle(_handle);
 }
 
+FileOpenBlocker::FileOpenBlocker(const String &path, const bool allow_writing) {
+	const Char16String path_utf16 = path.utf16();
+	_handle = CreateFileW(
+			reinterpret_cast<LPCWSTR>(path_utf16.get_data()),
+			GENERIC_READ,
+			allow_writing ? FILE_SHARE_WRITE : 0,
+			nullptr,
+			OPEN_EXISTING,
+			FILE_ATTRIBUTE_NORMAL,
+			nullptr
+	);
+	ZN_TEST_ASSERT(_handle != INVALID_HANDLE_VALUE);
+}
+
+FileOpenBlocker::~FileOpenBlocker() {
+	CloseHandle(_handle);
+}
+
+bool FileOpenBlocker::is_supported() {
+	return true;
+}
+
 #else
 
 FileWriteBlocker::FileWriteBlocker(
-		const String &path,
+		const String & /* path */,
 		const uint64_t begin,
-		const uint64_t size,
-		const bool deny_reading
+		const uint64_t /* size */,
+		const bool /* deny_reading */
 ) {
+	// This also applies to log files of the engine. Lines that it prints meanwhile can be missing there.
 	rlimit limit;
 	ZN_TEST_ASSERT(getrlimit(RLIMIT_FSIZE, &limit) == 0);
 	_previous_limit = limit.rlim_cur;
 	// Otherwise the process would end
 	_previous_signal_handler = signal(SIGXFSZ, SIG_IGN);
+	ZN_TEST_ASSERT(_previous_signal_handler != SIG_ERR);
 	limit.rlim_cur = begin;
 	ZN_TEST_ASSERT(setrlimit(RLIMIT_FSIZE, &limit) == 0);
 }
@@ -73,6 +99,18 @@ FileWriteBlocker::~FileWriteBlocker() {
 	limit.rlim_cur = _previous_limit;
 	ZN_TEST_ASSERT(setrlimit(RLIMIT_FSIZE, &limit) == 0);
 	signal(SIGXFSZ, _previous_signal_handler);
+}
+
+FileOpenBlocker::FileOpenBlocker(const String &path, const bool allow_writing) : _path(path.utf8().get_data()) {
+	ZN_TEST_ASSERT(chmod(_path.c_str(), allow_writing ? S_IWUSR : 0) == 0);
+}
+
+FileOpenBlocker::~FileOpenBlocker() {
+	chmod(_path.c_str(), S_IRUSR | S_IWUSR);
+}
+
+bool FileOpenBlocker::is_supported() {
+	return geteuid() != 0;
 }
 
 #endif

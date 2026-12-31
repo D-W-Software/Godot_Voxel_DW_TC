@@ -1,4 +1,5 @@
 #include "test_region_file.h"
+#include "../../engine/voxel_engine.h"
 #include "../../streams/region/region_file.h"
 #include "../../streams/region/voxel_stream_region_files.h"
 #include "../../streams/voxel_block_serializer.h"
@@ -9,11 +10,14 @@
 #include "../../util/godot/core/random_pcg.h"
 #include "../../util/godot/core/string.h"
 #include "../../util/godot/file_utils.h"
+#include "../../util/io/log.h"
 #include "../../util/string/format.h"
 #include "../../util/testing/test_directory.h"
 #include "../../util/testing/test_macros.h"
+#include "../../util/thread/thread.h"
 #include "file_write_blocker.h"
 #include "test_util.h"
+#include <atomic>
 
 namespace zylann::voxel::tests {
 
@@ -784,6 +788,70 @@ void test_region_file_failed_migration() {
 		}
 		region.close();
 	}
+}
+
+// A region file that can't be opened may have blocks, so it must not be replaced with a new one, even if it can be
+// opened again a moment later
+void test_region_file_failed_opening() {
+	if (!FileOpenBlocker::is_supported()) {
+		ZN_PRINT_WARNING("Skipping test_region_file_failed_opening, this user can open every file");
+		return;
+	}
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String path = test_dir.get_path().path_join("test.vxr");
+	{
+		RegionFile region;
+		open_test_region(region, path, SMALL_REGION_SIZE, true);
+		ZN_TEST_ASSERT(save_test_block(region, Vector3i(), 2, 1) == OK);
+		ZN_TEST_ASSERT(region.close() == OK);
+	}
+	const PackedByteArray data = read_file(path);
+
+	struct Opening {
+		RegionFile region;
+		String path;
+		Error error = OK;
+		std::atomic_bool finished = { false };
+
+		static void run(void *userdata) {
+			Opening &self = *static_cast<Opening *>(userdata);
+			self.error = self.region.open(self.path, true);
+			self.finished = true;
+		}
+	};
+	Opening opening;
+	opening.path = path;
+	ZN_TEST_ASSERT(opening.region.set_format(make_test_region_format(SMALL_REGION_SIZE)));
+	Thread thread;
+	{
+		// To create a file, the directory is locked first. So if that is tried, it goes on after the file can be opened
+		// again.
+		VoxelFileLockerWrite directory_lock(zylann::godot::to_std_string(path.get_base_dir()));
+		FileOpenBlocker blocker(path, false);
+		thread.start(Opening::run, &opening);
+		for (int i = 0; i < 5000 && !opening.finished; ++i) {
+			Thread::sleep_usec(1000);
+		}
+	}
+	thread.wait_to_finish();
+	ZN_TEST_ASSERT(opening.error != OK && opening.error != ERR_FILE_NOT_FOUND);
+	ZN_TEST_ASSERT(!opening.region.is_open());
+	ZN_TEST_ASSERT(read_file(path) == data);
+
+	ZN_TEST_ASSERT(opening.region.open(path, true) == OK);
+	ZN_TEST_ASSERT(load_test_block(opening.region, Vector3i(), 2, 1) == OK);
+	ZN_TEST_ASSERT(save_test_block(opening.region, Vector3i(1, 0, 0), 1, 2) == OK);
+	ZN_TEST_ASSERT(opening.region.close() == OK);
+
+	RegionFile region;
+	open_test_region(region, path, SMALL_REGION_SIZE, false);
+	ZN_TEST_ASSERT(load_test_block(region, Vector3i(), 2, 1) == OK);
+	ZN_TEST_ASSERT(load_test_block(region, Vector3i(1, 0, 0), 1, 2) == OK);
+	ZN_TEST_ASSERT(region.close() == OK);
+
+	ZN_TEST_ASSERT(DirAccess::remove_absolute(path) == OK);
+	ZN_TEST_ASSERT(region.open(path, false) == ERR_FILE_NOT_FOUND);
 }
 
 // The stream closes the region that was opened first when there are too many

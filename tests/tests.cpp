@@ -405,6 +405,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_region_file_failed_creation);
 	VOXEL_TEST(test_region_file_truncated);
 	VOXEL_TEST(test_region_file_failed_migration);
+	VOXEL_TEST(test_region_file_failed_opening);
 	VOXEL_TEST(test_voxel_stream_region_files_close_oldest);
 	VOXEL_TEST(test_voxel_stream_region_files_failed_closing);
 	VOXEL_TEST(test_voxel_stream_region_files_failed_metadata);

@@ -3,6 +3,7 @@
 
 #include "../../util/godot/core/string.h"
 #include <cstdint>
+#include <string>
 
 namespace zylann::voxel::tests {
 
@@ -30,6 +31,23 @@ private:
 #else
 	uint64_t _previous_limit = 0;
 	void (*_previous_signal_handler)(int) = nullptr;
+#endif
+};
+
+// While this exists, an existing file can't be opened for reading, and optionally not for writing either
+class FileOpenBlocker {
+public:
+	FileOpenBlocker(const String &path, const bool allow_writing);
+	~FileOpenBlocker();
+
+	// False if the user may open every file, whatever its permissions are. That can only happen on Linux.
+	static bool is_supported();
+
+private:
+#ifdef _WIN32
+	void *_handle = nullptr;
+#else
+	std::string _path;
 #endif
 };
 

@@ -76,6 +76,8 @@ public:
 	RegionFile();
 	~RegionFile();
 
+	// Returns `ERR_FILE_NOT_FOUND` if there is no such file, or if creating it was not completed. All other errors mean
+	// that there may be blocks in it, and the file is not changed then.
 	Error open(const String &fpath, bool create_if_not_found);
 	Error close();
 	bool is_open() const;

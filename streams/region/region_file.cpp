@@ -240,10 +240,18 @@ Error RegionFile::open(const String &fpath, bool create_if_not_found) {
 	// Open existing file for read and write permissions. This should not create the file if it doesn't exist.
 	// Note, there is no read-only mode supported, because there was no need for it yet.
 	Ref<FileAccess> f = zylann::godot::open_file(fpath, FileAccess::READ_WRITE, file_error);
-	if (file_error == OK && create_if_not_found && is_header_incomplete(**f)) {
-		// Fork patch: creating this file failed in the middle. It can't have blocks yet, so start again.
-		f.unref();
-		file_error = ERR_FILE_UNRECOGNIZED;
+	// Fork patch: creating a file erases what it contains, so only do it if there can't be blocks. A file that could
+	// not be opened may only be in use by another program for a moment.
+	if (file_error == OK) {
+		if (is_header_incomplete(**f)) {
+			// Creating this file failed in the middle
+			f.unref();
+			file_error = ERR_FILE_NOT_FOUND;
+		}
+	} else if (zylann::godot::file_exists(fpath)) {
+		return file_error;
+	} else {
+		file_error = ERR_FILE_NOT_FOUND;
 	}
 	if (file_error != OK) {
 		if (create_if_not_found) {
