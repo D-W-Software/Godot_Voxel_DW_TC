@@ -97,6 +97,10 @@ expected_errors=(
 	"ERROR: Error when parsing zylann_testing_dir/meta.vxrm: "
 	# test_voxel_lod_terrain_full_load_of_locked_database
 	"ERROR: Could not load all blocks of a terrain."
+	# test_unreadable_blocks_report, test_terrain_*
+	"ERROR: Blocks could not be read from the stream: "
+	# test_terrain_always_unreadable_block (edits below a block of the second LOD that is not loaded)
+	"ERROR: Destination block (0, 0, 0) not found when cascading edits on LOD 1"
 	# test_voxel_stream_sqlite_several_meta_rows
 	"ERROR: The metadata of the database has several rows with different formats"
 	# test_voxel_terrain_failed_flush_is_reported

@@ -77,7 +77,13 @@ void LoadBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 	stream->load_voxel_block(voxel_query_data);
 
 	if (voxel_query_data.result == VoxelStream::RESULT_ERROR) {
-		ERR_PRINT("Error loading voxel block");
+		// Fork patch: don't give an empty block, it would be shown, edited and saved over the one of the stream. The
+		// terrain tells the user, because it knows if this block failed before.
+		ZN_PRINT_VERBOSE("Error loading voxel block");
+		_voxels.reset();
+		_read_failed = true;
+		_has_run = true;
+		return;
 
 	} else if (voxel_query_data.result == VoxelStream::RESULT_BLOCK_NOT_FOUND) {
 		if (_generate_cache_data) {
@@ -128,7 +134,8 @@ void LoadBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 		if (instances_query.result == VoxelStream::RESULT_ERROR) {
 			ERR_PRINT("Error loading instance block");
 
-		} else if (voxel_query_data.result == VoxelStream::RESULT_BLOCK_FOUND) {
+			// Fork patch: was checking the result of voxels
+		} else if (instances_query.result == VoxelStream::RESULT_BLOCK_FOUND) {
 			_instances = std::move(instances_query.data);
 		}
 		// If not found, instances will return null,
@@ -170,7 +177,9 @@ void LoadBlockDataTask::apply_result() {
 #endif
 			o.position = _position;
 			o.lod_index = _lod_index;
-			o.dropped = !_has_run;
+			o.dropped = !_has_run || _read_failed;
+			// Fork patch: if the task was cancelled, this is not about the current request of the block
+			o.read_failed = _read_failed && !(_cancellation_token.is_valid() && _cancellation_token.is_cancelled());
 			o.max_lod_hint = _max_lod_hint;
 			o.initial_load = false;
 			o.type = VoxelEngine::BlockDataOutput::TYPE_LOADED;

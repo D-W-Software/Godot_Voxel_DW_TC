@@ -26,6 +26,7 @@
 #include "../../util/godot/classes/scene_tree.h"
 #include "../../util/godot/classes/script.h"
 #include "../../util/godot/classes/shader_material.h"
+#include "../../util/godot/classes/time.h"
 #include "../../util/godot/classes/viewport.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/string.h"
@@ -1215,8 +1216,9 @@ void VoxelTerrain::start_light_tasks() {
 	// Tells if nothing above a block is still to be loaded or lit
 	const auto is_block_above_done = [this](Vector3i bpos) {
 		const Vector3i above = bpos + Vector3i(0, 1, 0);
+		// Blocks that the stream can't read might never load
 		return _light_unlit_blocks.find(above) == _light_unlit_blocks.end() &&
-				_loading_blocks.find(above) == _loading_blocks.end();
+				(_loading_blocks.find(above) == _loading_blocks.end() || _unreadable_blocks.has(above));
 	};
 	const auto has_ready_blocks = [&is_block_above_done](const LightRegionQueue &queue) {
 		return std::find_if(queue.blocks.begin(), queue.blocks.end(), is_block_above_done) != queue.blocks.end();
@@ -1978,6 +1980,8 @@ Dictionary VoxelTerrain::_b_get_statistics() const {
 	d["occlusion_culled_blocks"] = occlusion_culled_blocks;
 	d["occlusion_culled_shadow_blocks"] = occlusion_culled_shadow_blocks;
 
+	// Fork patch
+	d["unreadable_blocks"] = int64_t(_unreadable_blocks.size());
 	d["dropped_block_loads"] = _stats.dropped_block_loads;
 	d["dropped_block_meshs"] = _stats.dropped_block_meshs;
 	d["updated_blocks"] = _stats.updated_blocks;
@@ -2070,6 +2074,7 @@ void VoxelTerrain::stop_streamer() {
 	// VoxelEngine::get_singleton().set_volume_stream(_volume_id, Ref<VoxelStream>());
 	// VoxelEngine::get_singleton().set_volume_generator(_volume_id, Ref<VoxelGenerator>());
 	_loading_blocks.clear();
+	_unreadable_blocks.clear();
 	_blocks_pending_load.clear();
 	_quick_reloading_blocks.clear();
 
@@ -2132,6 +2137,7 @@ void VoxelTerrain::reset_map() {
 	clear_mesh_map();
 
 	_loading_blocks.clear();
+	_unreadable_blocks.clear();
 	_blocks_pending_load.clear();
 	_blocks_pending_update.clear();
 	_blocks_to_save.clear();
@@ -2399,6 +2405,28 @@ void request_block_load(
 }
 
 } // namespace
+
+// Fork patch: requests again the blocks that the stream could not read, after a while
+void VoxelTerrain::process_unreadable_blocks(const bool can_load_blocks) {
+	const uint64_t now = Time::get_singleton()->get_ticks_msec();
+	_unreadable_blocks_report.process(now);
+
+	if (_unreadable_blocks.size() == 0) {
+		return;
+	}
+	_unreadable_blocks.remove_unneeded([this](const Vector3i bpos) { //
+		return _loading_blocks.find(bpos) != _loading_blocks.end();
+	});
+	if (can_load_blocks) {
+		_unreadable_blocks.process_due_blocks(now, [this](const Vector3i bpos) {
+			LoadingBlock &loading_block = _loading_blocks.find(bpos)->second;
+			if (!loading_block.load_request_pending) {
+				loading_block.load_request_pending = true;
+				_blocks_pending_load.push_back(bpos);
+			}
+		});
+	}
+}
 
 void VoxelTerrain::send_data_load_requests() {
 	ZN_PROFILE_SCOPE();
@@ -2927,6 +2955,8 @@ void VoxelTerrain::process_viewers() {
 		task_scheduler.flush();
 	}
 
+	process_unreadable_blocks(can_load_blocks);
+
 	// It's possible the user didn't set a stream yet, or it is turned off
 	if (can_load_blocks) {
 		send_data_load_requests();
@@ -3113,6 +3143,15 @@ void VoxelTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob) {
 
 	const Vector3i block_pos = ob.position;
 
+	// Fork patch: the block stays in `_loading_blocks`, so it is not loaded for anyone
+	if (ob.read_failed) {
+		if (_loading_blocks.find(block_pos) != _loading_blocks.end() &&
+			_unreadable_blocks.add_failure(block_pos, Time::get_singleton()->get_ticks_msec())) {
+			_unreadable_blocks_report.add(block_pos, ob.lod_index);
+		}
+		return;
+	}
+
 	if (ob.dropped) {
 		if (_loading_blocks.find(block_pos) == _loading_blocks.end()) {
 			// We are no longer expecting this block, ignore
@@ -3155,6 +3194,7 @@ void VoxelTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob) {
 
 		// Now we got the block. If we still have to drop it, the cause will be an error.
 		_loading_blocks.erase(loading_block_it);
+		_unreadable_blocks.remove(block_pos);
 	}
 
 	ZN_ASSERT_RETURN(ob.voxels != nullptr);
@@ -3254,6 +3294,7 @@ bool VoxelTerrain::try_set_block_data(Vector3i position, std::shared_ptr<VoxelBu
 
 	// Cancel loading version if any
 	_loading_blocks.erase(position);
+	_unreadable_blocks.remove(position);
 
 	VoxelDataBlock block(voxel_data, 0);
 	// TODO How to set the `edited` flag? Does it matter in use cases for this function?

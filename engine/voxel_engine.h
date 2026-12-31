@@ -105,6 +105,9 @@ public:
 		bool had_voxels;
 		// With TYPE_SAVED, see `SaveBlockDataTask::get_save_id`
 		uint64_t save_id = 0;
+		// Fork patch: with TYPE_LOADED, true if the stream could not read the block. It may have one, so nothing may be
+		// shown or edited in its place. `dropped` is also true and `voxels` is null.
+		bool read_failed = false;
 	};
 
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING

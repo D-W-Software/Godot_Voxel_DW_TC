@@ -7,6 +7,7 @@
 #include "../../util/containers/std_map.h"
 #include "../../util/containers/std_unordered_map.h"
 #include "../../util/containers/std_vector.h"
+#include "../unreadable_blocks.h"
 #include "../voxel_mesh_map.h"
 #include "../voxel_node.h"
 #include "lod_octree.h"
@@ -196,6 +197,9 @@ public:
 	};
 
 	const Stats &get_stats() const;
+
+	// Fork patch: how many blocks viewers need, but the stream could not read
+	unsigned int get_unreadable_block_count() const;
 
 	void restart_stream() override;
 	void remesh_all_blocks() override;
@@ -489,6 +493,8 @@ private:
 #endif
 
 	Stats _stats;
+	// Fork patch
+	UnreadableBlocksReport _unreadable_blocks_report;
 };
 
 } // namespace zylann::voxel

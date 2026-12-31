@@ -11,6 +11,7 @@
 #include "../../util/containers/std_vector.h"
 #include "../../util/safe_ref_count.h"
 #include "../../util/tasks/cancellation_token.h"
+#include "../unreadable_blocks.h"
 #include "../voxel_mesh_map.h"
 #include "lod_octree.h"
 
@@ -207,6 +208,9 @@ struct VoxelLodTerrainUpdateData {
 		// Fork patch: blocks still in `loading_blocks` although their task was dropped for being too far from viewers.
 		// Only used by octree streaming. Protected by `loading_blocks_mutex`.
 		StdVector<Vector3i> dropped_loading_blocks;
+		// Fork patch: blocks of `loading_blocks` that the stream could not read. They stay there until they are read,
+		// except that octrees request them again. Protected by `loading_blocks_mutex`.
+		UnreadableBlocks unreadable_blocks;
 
 		// Blocks waiting to be saved after they got unloaded. This is to allow reloading them properly if a viewer
 		// needs them again before they even got saved. Items in this cache get removed when they are saved. Needs to be

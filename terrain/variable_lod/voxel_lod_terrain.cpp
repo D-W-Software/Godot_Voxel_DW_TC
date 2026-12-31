@@ -789,6 +789,7 @@ void VoxelLodTerrain::stop_streamer() {
 		VoxelLodTerrainUpdateData::Lod &lod = _update_data->state.lods[i];
 		lod.loading_blocks.clear();
 		lod.dropped_loading_blocks.clear();
+		lod.unreadable_blocks.clear();
 
 		lod.quick_reloading_blocks.clear();
 		// Fork patch: `unloaded_saving_blocks` is kept, because the stream might not have these blocks yet
@@ -901,6 +902,7 @@ void VoxelLodTerrain::_set_lod_count(int p_lod_count) {
 		VoxelLodTerrainUpdateData::Lod &lod = _update_data->state.lods[i];
 		lod.loading_blocks.clear();
 		lod.dropped_loading_blocks.clear();
+		lod.unreadable_blocks.clear();
 		lod.quick_reloading_blocks.clear();
 	}
 
@@ -1295,6 +1297,8 @@ void VoxelLodTerrain::process(float delta) {
 
 	_stats.dropped_block_loads = 0;
 	_stats.dropped_block_meshs = 0;
+
+	_unreadable_blocks_report.process(get_ticks_msec());
 
 	if (get_lod_count() == 0) {
 		// If there isn't a LOD 0, there is nothing to load
@@ -1840,6 +1844,15 @@ void VoxelLodTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob
 		}
 	}
 
+	// Fork patch: the block stays in `loading_blocks`, so it is not loaded for anyone. The update task requests it
+	// again later.
+	if (ob.read_failed) {
+		if (_data->is_streaming_enabled() && lod.unreadable_blocks.add_failure(ob.position, get_ticks_msec())) {
+			_unreadable_blocks_report.add(ob.position, ob.lod_index);
+		}
+		return;
+	}
+
 	if (ob.dropped) {
 		// That block was dropped by the data loader thread, but we were still expecting it...
 		// This is most likely caused by the loader not keeping up with the speed at which the player is moving.
@@ -1888,6 +1901,7 @@ void VoxelLodTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob
 		// the threaded update task could request the block again needlessly
 		// TODO In full load mode, this might be unnecessary, since it's not populated
 		lod.loading_blocks.erase(ob.position);
+		lod.unreadable_blocks.remove(ob.position);
 	}
 
 	if (_data->is_streaming_enabled() &&
@@ -2823,6 +2837,15 @@ const VoxelLodTerrain::Stats &VoxelLodTerrain::get_stats() const {
 	return _stats;
 }
 
+unsigned int VoxelLodTerrain::get_unreadable_block_count() const {
+	unsigned int count = 0;
+	for (const VoxelLodTerrainUpdateData::Lod &lod : _update_data->state.lods) {
+		MutexLock mlock(lod.loading_blocks_mutex);
+		count += lod.unreadable_blocks.size();
+	}
+	return count;
+}
+
 Dictionary VoxelLodTerrain::_b_get_statistics() const {
 	Dictionary d;
 
@@ -2841,6 +2864,8 @@ Dictionary VoxelLodTerrain::_b_get_statistics() const {
 	d["time_mesh_requests"] = _stats.time_mesh_requests;
 	d["time_update_task"] = _stats.time_update_task;
 	d["blocked_lods"] = _stats.blocked_lods;
+	// Fork patch
+	d["unreadable_blocks"] = get_unreadable_block_count();
 
 	// Process
 	d["dropped_block_loads"] = _stats.dropped_block_loads;

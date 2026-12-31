@@ -37,6 +37,7 @@
 #include "voxel/test_raycast.h"
 #include "voxel/test_region_file.h"
 #include "voxel/test_storage_funcs.h"
+#include "voxel/test_unreadable_blocks.h"
 #include "voxel/test_voxel_a_star_grid_3d.h"
 #include "voxel/test_voxel_blocky_model_cube.h"
 #include "voxel/test_voxel_buffer.h"
@@ -282,6 +283,20 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_terrain_dropped_mesh_task_with_later_edits);
 	VOXEL_TEST(test_voxel_terrain_mesh_after_reload);
 	VOXEL_TEST(test_voxel_mesh_block_visibility_range);
+	VOXEL_TEST(test_unreadable_blocks_schedule);
+	VOXEL_TEST(test_unreadable_blocks_report);
+	VOXEL_TEST(test_load_block_data_task_results);
+	VOXEL_TEST(test_terrain_unreadable_block);
+	VOXEL_TEST(test_terrain_always_unreadable_block);
+	VOXEL_TEST(test_terrain_all_blocks_unreadable);
+	VOXEL_TEST(test_terrain_unreadable_block_leaves_view);
+	VOXEL_TEST(test_terrain_unreadable_block_stream_change);
+	VOXEL_TEST(test_terrain_unreadable_block_outside_new_bounds);
+	VOXEL_TEST(test_terrain_unreadable_block_lod_count_change);
+	VOXEL_TEST(test_terrain_unreadable_block_waiting_to_be_saved);
+#ifdef VOXEL_ENABLE_SQLITE
+	VOXEL_TEST(test_terrain_locked_database);
+#endif
 	VOXEL_TEST(test_voxel_terrain_older_save_completes_before_reload);
 	VOXEL_TEST(test_voxel_terrain_older_save_does_not_overwrite_newer);
 	VOXEL_TEST(test_voxel_terrain_reload_block_saved_while_loaded);

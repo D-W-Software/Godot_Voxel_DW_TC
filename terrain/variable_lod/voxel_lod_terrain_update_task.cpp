@@ -9,6 +9,7 @@
 #include "../../util/containers/container_funcs.h"
 #include "../../util/dstack.h"
 #include "../../util/godot/classes/engine.h"
+#include "../../util/godot/classes/time.h"
 #include "../../util/math/box3i_areas.h"
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
@@ -314,6 +315,49 @@ void forget_dropped_loading_blocks(
 			lod.loading_blocks.erase(bpos);
 			return true;
 		});
+	}
+}
+
+// Fork patch: prepares new requests of blocks that the stream could not read, after a while. To be called before
+// streaming.
+void process_due_unreadable_blocks(
+		VoxelLodTerrainUpdateData::State &state,
+		const unsigned int lod_count,
+		const VoxelLodTerrainUpdateData::StreamingSystem streaming_system,
+		StdVector<VoxelLodTerrainUpdateData::BlockToLoad> &data_blocks_to_load
+) {
+	const uint64_t now = Time::get_singleton()->get_ticks_msec();
+
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+		MutexLock mlock(lod.loading_blocks_mutex);
+
+		lod.unreadable_blocks.process_due_blocks(now, [&](const Vector3i bpos) {
+			auto it = lod.loading_blocks.find(bpos);
+			if (it == lod.loading_blocks.end()) {
+				return;
+			}
+			if (streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
+				// Octrees request blocks they miss in every update, so they do it now if they still need this one
+				lod.loading_blocks.erase(it);
+			} else {
+				data_blocks_to_load.push_back(
+						VoxelLodTerrainUpdateData::BlockToLoad{
+								VoxelLodTerrainUpdateData::BlockLocation{ bpos, static_cast<uint8_t>(lod_index) },
+								it->second.cancellation_token //
+						}
+				);
+			}
+		});
+	}
+}
+
+// Fork patch: to be called after streaming, which removes loading blocks that are no longer needed
+void forget_unneeded_unreadable_blocks(VoxelLodTerrainUpdateData::State &state, const unsigned int lod_count) {
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+		MutexLock mlock(lod.loading_blocks_mutex);
+		lod.unreadable_blocks.remove_unneeded([&lod](const Vector3i bpos) { return lod.has_loading_block(bpos); });
 	}
 }
 
@@ -1269,6 +1313,8 @@ void VoxelLodTerrainUpdateTask::run_update() {
 
 	StdVector<VoxelData::BlockToSave> *data_blocks_to_save = stream.is_valid() ? &tls_data_blocks_to_save : nullptr;
 
+	const bool can_read_blocks = stream_enabled && data.is_streaming_enabled();
+
 	profiling_clock.restart();
 	if (!data.is_streaming_enabled() && !data.is_full_load_completed()) {
 		// Fork patch: don't do anything until things are loaded, because we'll trigger meshing directly when mesh
@@ -1279,6 +1325,9 @@ void VoxelLodTerrainUpdateTask::run_update() {
 	} else if (settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
 		process_bounds_change(state, settings, data, data_blocks_to_save);
 		forget_dropped_loading_blocks(state, data, _shared_viewers_data, _volume_transform, settings);
+		if (can_read_blocks) {
+			process_due_unreadable_blocks(state, lod_count, settings.streaming_system, data_blocks_to_load);
+		}
 		process_octree_streaming(
 				state,
 				data,
@@ -1291,6 +1340,9 @@ void VoxelLodTerrainUpdateTask::run_update() {
 		);
 	} else {
 		process_bounds_change(state, settings, data, data_blocks_to_save);
+		if (can_read_blocks) {
+			process_due_unreadable_blocks(state, lod_count, settings.streaming_system, data_blocks_to_load);
+		}
 		process_clipbox_streaming(
 				state,
 				data,
@@ -1303,6 +1355,7 @@ void VoxelLodTerrainUpdateTask::run_update() {
 				_meshing_dependency->mesher.is_valid()
 		);
 	}
+	forget_unneeded_unreadable_blocks(state, lod_count);
 	state.stats.time_detect_required_blocks = profiling_clock.restart();
 
 	BufferedTaskScheduler &task_scheduler = BufferedTaskScheduler::get_for_current_thread();
