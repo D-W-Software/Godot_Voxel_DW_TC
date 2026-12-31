@@ -325,8 +325,8 @@ Error RegionFile::open(const String &fpath, bool create_if_not_found) {
 
 #ifdef DEBUG_ENABLED
 	debug_check();
-	_handle_has_error = _file_access->get_error() != OK;
 #endif
+	_handle_has_error = _file_access->get_error() != OK;
 
 	return OK;
 }
