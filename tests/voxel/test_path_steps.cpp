@@ -729,6 +729,14 @@ public:
 					return false;
 				}
 			}
+			// They don't stop a fall either. What it bumps into must have lifted it before it gets over one, and one that
+			// is only touched by less than the margin is not reached yet.
+			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
+				if (is_solid(i) && !way_boxes[i].carries && contacts[i] == 2 && way_boxes[i].max[1] > ground &&
+					way_boxes[i].min[1] < feet + height) {
+					return false;
+				}
+			}
 			const bool is_diagonal = direction.x != 0 && direction.z != 0;
 			// If it bumps into a low and a high box at once, it may first slide a bit along one axis
 			for (unsigned int i = 0; i < way_boxes.size(); ++i) {
@@ -1854,6 +1862,83 @@ void test_path_steps_narrow_gaps() {
 		}
 		ZN_TEST_ASSERT(cells.size() > 20);
 		ZN_TEST_ASSERT(passed == gap.is_passable);
+	}
+}
+
+// While nothing carries the agent, it falls until something does. It must not get into a closed voxel then, which would
+// not stop it. Nothing may be refused only because there is a closed voxel nearby.
+void test_path_steps_beside_closed() {
+	static constexpr int WALK_COUNT = 1000;
+	StepExample e;
+	const Vector3i origin;
+
+	for (const bool along_x : { false, true }) {
+		// As if the step always went along Z
+		const auto turn = [along_x](const Vector3i pos) { return along_x ? Vector3i(pos.z, pos.y, pos.x) : pos; };
+		const Vector3i target = turn(Vector3i(0, 0, 1));
+
+		// The agent stands on the high part of stairs, and falls onto the low part before it reaches a cube
+		const auto reset = [&e, &turn, along_x](const float width) {
+			e.reset();
+			e.world.box.for_each_cell([&e](const Vector3i pos) { e.set(pos, pos.y == -2 ? CUBE : AIR); });
+			e.set(turn(Vector3i(0, -1, 0)), along_x ? STAIRS_NX : STAIRS_NZ);
+			e.set(turn(Vector3i(1, -1, 2)), CUBE);
+			e.agent.width = width;
+			e.agent.max_step_up = 1;
+		};
+		// Tells if there is a step, which then must also work with a box
+		const auto has_step = [&e, origin, target]() {
+			const PathStep step = e.get_step(origin, target.x, target.z);
+			if (step.cell.holds == 0) {
+				return false;
+			}
+			ZN_TEST_ASSERT(is_step(step, target, 0, PathStep::ACTION_WALK, step.cost));
+			const Reference reference(e.world, e.agent);
+			Walker walker(e.world, reference);
+			Vector3 position;
+			for (int i = 0; i < WALK_COUNT; ++i) {
+				const char *error = walker.walk(walker.get_position(origin, 0), walker.get_position(target, 0), position);
+				if (error != nullptr) {
+					print_line(format("Walk {}: {} at {}", i, error, position));
+				}
+				ZN_TEST_ASSERT(error == nullptr);
+			}
+			return true;
+		};
+
+		for (const float width : { 1.5131497f, 1.52f }) {
+			reset(width);
+			ZN_TEST_ASSERT(has_step());
+			// Beside the low part
+			e.set(turn(Vector3i(1, -1, 1)), CLOSED);
+			ZN_TEST_ASSERT(!has_step());
+			e.agent.can_pass_closed = true;
+			ZN_TEST_ASSERT(has_step());
+			ZN_TEST_ASSERT(e.get_step(origin, target.x, target.z).passes_closed);
+
+			// It doesn't fall that deep
+			reset(width);
+			e.set(turn(Vector3i(1, -2, 1)), CLOSED);
+			ZN_TEST_ASSERT(has_step());
+
+			// The cube beside it stops the agent, and then carries it
+			reset(width);
+			e.set(turn(Vector3i(0, -1, 2)), CLOSED);
+			ZN_TEST_ASSERT(has_step());
+		}
+
+		// Wide enough to reach the cube before it falls
+		reset(1.55f);
+		e.set(turn(Vector3i(1, -1, 1)), CLOSED);
+		ZN_TEST_ASSERT(has_step());
+
+		// Closed voxels in even ground
+		reset(2.f);
+		for (int z = 0; z < 3; ++z) {
+			e.set(turn(Vector3i(0, -1, z)), CUBE);
+			e.set(turn(Vector3i(1, -1, z)), CLOSED);
+		}
+		ZN_TEST_ASSERT(has_step());
 	}
 }
 

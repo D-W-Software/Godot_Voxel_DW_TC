@@ -10,6 +10,7 @@ void test_path_steps_examples();
 void test_path_steps_hold();
 void test_path_steps_costs();
 void test_path_steps_narrow_gaps();
+void test_path_steps_beside_closed();
 void test_path_steps_far_away();
 void test_path_steps_keeps_buffers();
 void test_path_steps_box();
