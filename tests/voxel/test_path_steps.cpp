@@ -1687,6 +1687,44 @@ void test_path_steps_hold() {
 		e.set(Vector3i(1, 1, 0), WATER);
 		ZN_TEST_ASSERT(!e.has_step(origin, 1, 1));
 	}
+
+	// Onto a wall, and from there into water on a cube. The step depends on what is above the highest feet.
+	e.reset();
+	e.agent.can_swim = true;
+	e.agent.width = 0.3f;
+	e.agent.height = 0.4f;
+	e.agent.max_step_up = 1;
+	e.set(origin, WALL_Z);
+	e.set(Vector3i(1, 0, 0), CUBE);
+	e.set(Vector3i(1, 1, 0), WATER);
+	const PathStep step_into_water = e.get_step(origin, 1, 0);
+	ZN_TEST_ASSERT(step_into_water.cell.position == Vector3i(1, 1, 0));
+	ZN_TEST_ASSERT(step_into_water.action == PathStep::ACTION_STEP_UP);
+	ZN_TEST_ASSERT(e.steps.get_step_box(e.get_cell(origin), step_into_water).contains(Vector3i(1, 2, 0)));
+	e.set(Vector3i(1, 2, 0), WATER);
+	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+
+	// Diagonal steps that end above the water at a corner. The body leaves the corner before it meets the post, and
+	// climbs from there onto the wall, so only its way tells that it was in the water.
+	for (const float width : { 0.3f, 1.3f }) {
+		for (const float height : { 0.4f, 0.8f, 1.f }) {
+			e.reset();
+			e.agent.can_swim = true;
+			e.agent.width = width;
+			e.agent.height = height;
+			e.agent.max_step_up = 2;
+			const int far = width < 1 ? 1 : 2;
+			const Vector3i corner(far, 0, 0);
+			e.set(Vector3i(far, 0, far), POST);
+			e.set(Vector3i(far, 1, far), WALL_X);
+			e.set(corner, WATER);
+			const PathStep step = e.get_step(origin, 1, 1);
+			ZN_TEST_ASSERT(step.cell.position == Vector3i(1, 2, 1));
+			ZN_TEST_ASSERT(step.action == PathStep::ACTION_STEP_UP);
+			e.set(corner + Vector3i(0, 1, 0), WATER);
+			ZN_TEST_ASSERT(!e.has_step(origin, 1, 1));
+		}
+	}
 }
 
 void test_path_steps_costs() {

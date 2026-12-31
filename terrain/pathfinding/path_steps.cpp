@@ -546,7 +546,8 @@ void PathSteps::find_obstacles(const Direction direction) {
 				unsigned int flags = _infos[column[layer]].flags;
 				if ((flags & FLAG_LIQUID) != 0 && layer + 1 < _window_layers &&
 					_infos[column[layer + 1]].kind == PathVoxels::KIND_LIQUID) {
-					// Below the surface
+					// Below the surface. Matters at corners of diagonal steps that end two layers higher, because
+					// `can_be_in` doesn't look down there.
 					flags |= FLAG_UNTOUCHABLE;
 				}
 				if ((flags & VOXEL_FLAGS) != 0) {
