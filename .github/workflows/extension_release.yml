@@ -1,16 +1,92 @@
 # Generates a GDExtension release package of the plugin.
-# Fork: one commit, built without a cache and without tests, checked and tested in an empty project. Publishes nothing.
-# See "CI and artifacts" in FORK.md.
+# Fork: one commit, built without a cache and without tests, checked and tested in an empty project.
+# On a version tag with a published release, it then attaches the addon to the release and adds its notes to the text.
+# Everywhere else it is a trial that publishes nothing. See "Addon package" and "Releases" in FORK.md.
 
 name: 🚢 Make GDExtension release package
 on:
+  # Uses this file as it is in the tagged commit. The inputs below are empty then.
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      replace_files:
+        description: "On a version tag: replace the files of a release that is complete already"
+        required: false
+        type: boolean
+        default: false
+      notes_for:
+        description: "Version tag, like v0.2.1: build nothing, only update the notes of this release from RELEASE_NOTES.md of the chosen branch"
+        required: false
+        type: string
+        default: ""
 
+# Runs that change the same release wait for each other, trials on branches don't. GitHub keeps only one waiting run: a
+# third one cancels the second.
+concurrency:
+  group: extension-release-${{ inputs.notes_for || (github.ref_type == 'tag' && github.ref_name) || github.run_id }}
+  cancel-in-progress: false
+
+# Only the jobs `publish` and `notes` can write
 permissions:
   contents: read
 
+# Names and texts from outside (tag, inputs, text of the release) reach scripts only as environment variables or files,
+# never with an expression inside `run`: there, they could contain commands.
+
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-22.04
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the release scripts
+        shell: bash
+        run: bash .github/scripts/test_release.sh
+
+      - name: Decide what to do
+        id: plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          NOTES_FOR: ${{ inputs.notes_for }}
+          REPLACE_FILES: ${{ inputs.replace_files }}
+        run: |
+          plan="$(bash .github/scripts/release_plan.sh)"
+          echo "$plan"
+          echo "$plan" >> "$GITHUB_OUTPUT"
+
+      - name: Show the notes
+        if: ${{ steps.plan.outputs.mode == 'trial' }}
+        shell: bash
+        run: |
+          echo "(The text that the release has already stays here.)" > "$RUNNER_TEMP/text"
+          versions="$(bash .github/scripts/release_notes.sh list RELEASE_NOTES.md)"
+          for version in $versions; do
+            bash .github/scripts/release_notes.sh show "$version" RELEASE_NOTES.md "$RUNNER_TEMP/text" > "$RUNNER_TEMP/new_text"
+            { echo "## Trial: text of the release $version"; echo; cat "$RUNNER_TEMP/new_text"; echo; } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      # Not an error yet: the addon is still built and tested, so it can be downloaded. `publish` then fails.
+      - name: Look for the notes
+        if: ${{ steps.plan.outputs.mode == 'release' }}
+        shell: bash
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          bash .github/scripts/release_notes.sh show "$TAG" RELEASE_NOTES.md > /dev/null ||
+            echo "::warning::The notes of $TAG are missing or wrong, so nothing will be published."
+
   build_binaries:
+    needs: [plan]
+    if: ${{ needs.plan.outputs.mode == 'trial' || needs.plan.outputs.mode == 'release' }}
     uses: ./.github/workflows/extension_builds.yml
     # The godot-cpp ref is defined once, in .github/actions/godot-cpp/action.yml.
     with:
@@ -109,3 +185,59 @@ jobs:
         run: |
           (cd package && sha256sum -c GodotVoxelExtension.zip.sha256)
           bash .github/scripts/test_addon.sh package/GodotVoxelExtension.zip ${{ matrix.platform }}.${{ matrix.arch }}
+
+  publish:
+    name: Publish
+    needs: [plan, build_binaries, dist, test]
+    # Without a function like `always()`, a job never runs if one it needs failed, was cancelled or was skipped. Written
+    # out as well, because this job changes a public page.
+    if: >-
+      ${{ needs.plan.outputs.mode == 'release'
+      && needs.plan.result == 'success'
+      && needs.build_binaries.result == 'success'
+      && needs.dist.result == 'success'
+      && needs.test.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Get the addon
+        uses: actions/download-artifact@v4
+        with:
+          name: GodotVoxelExtension
+          path: package
+
+      - name: Attach the addon and its notes to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ github.sha }}
+          # Empty if a release started this
+          REPLACE_FILES: ${{ inputs.replace_files }}
+        run: bash .github/scripts/release_page.sh publish package
+
+  notes:
+    name: Update the notes
+    needs: [plan]
+    if: ${{ needs.plan.outputs.mode == 'notes' && needs.plan.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Update the notes of the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: bash .github/scripts/release_page.sh notes
