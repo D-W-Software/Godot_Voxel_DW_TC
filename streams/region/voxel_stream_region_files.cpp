@@ -559,6 +559,7 @@ void VoxelStreamRegionFiles::close_oldest_region() {
 		const CachedRegion *r = _region_cache[i];
 		const uint64_t time = now - r->last_opened;
 		if (time >= oldest_time) {
+			oldest_time = time;
 			oldest_index = i;
 		}
 	}
