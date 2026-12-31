@@ -31,10 +31,13 @@
 //   This is allowed for heights it could climb, but deeper drops need free space sideways at the upper height, and then
 //   straight down.
 // `VoxelBoxMover` may do either of both, or something between, depending on speed and gravity.
+// Each part takes some time. A box that would carry the agent only for a single moment never does, so the agent can't
+// have left it either: it stays an obstacle.
 // Diagonal steps also need free space at both corners, because the box mover moves along one axis after the other. If
 // it is stopped while falling, it slides away from the diagonal, so nothing may be in the way after a fall. If it meets
 // boxes of different heights at once, it can slide beside the higher one until its next motion, and only climbs that
 // one then. So what carries it must be long enough for that, and no closed voxel may be there, as it would not stop it.
+// It can be at a corner with the feet at the lower end of the step, so a liquid may only be in the voxel of those.
 //
 // From something that holds the agent, or to it if it can't walk there: sideways at the same height, then down. If
 // that is not free, up onto ground that is at most one voxel higher.
@@ -614,7 +617,7 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 				return false;
 			}
 			// The agent came over it and has left it, so it can fall beside it
-			const bool is_left = obstacle.ground_enter_time <= obstacle.ground_leave_time &&
+			const bool is_left = obstacle.ground_enter_time < obstacle.ground_leave_time &&
 					obstacle.ground_leave_time <= begin && obstacle.top <= highest_height;
 			return !is_left;
 		};
@@ -740,7 +743,9 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 		if (!can_be_in(columns, area, upper, upper + _height, lower)) {
 			return false;
 		}
-		// Steps are lower than the agent can climb, so only voxels that can't be touched matter below
+		// Steps are lower than the agent can climb, so only voxels that can't be touched matter below. Its feet can be
+		// as low as `lower` at a corner, and it may only touch liquids in their layer.
+		const int feet_layer = floor_to_layer(lower);
 		const int min_layer = floor_to_layer(lower - 1);
 		for (int z = columns.min_z; z < columns.max_z; ++z) {
 			for (int x = columns.min_x; x < columns.max_x; ++x) {
@@ -748,7 +753,8 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 				for (int layer = min_layer; layer <= floor_to_layer(upper); ++layer) {
 					const unsigned int flags = _infos[column[layer]].flags;
 					if ((flags & FLAG_REFUSED) != 0 ||
-						((flags & FLAG_UNTOUCHABLE) != 0 && (layer + 1) * VOXEL_SIZE > lower)) {
+						((flags & FLAG_UNTOUCHABLE) != 0 && (layer + 1) * VOXEL_SIZE > lower) ||
+						((flags & FLAG_LIQUID) != 0 && layer > feet_layer)) {
 						return false;
 					}
 				}
