@@ -97,6 +97,7 @@ private:
 	};
 
 	static bool check_meta(const Meta &meta);
+	static bool check_new_meta(const Meta &meta);
 	void _convert_files(Meta new_meta);
 
 	// Orders block requests so those querying the same regions get grouped together

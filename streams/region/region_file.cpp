@@ -34,6 +34,8 @@ bool RegionFormat::validate() const {
 	ERR_FAIL_COND_V(region_size.y < 0 || region_size.y >= static_cast<int>(MAX_BLOCKS_ACROSS), false);
 	ERR_FAIL_COND_V(region_size.z < 0 || region_size.z >= static_cast<int>(MAX_BLOCKS_ACROSS), false);
 	ERR_FAIL_COND_V(block_size_po2 <= 0, false);
+	// Fork patch: it is stored in 2 bytes
+	ERR_FAIL_COND_V(sector_size < 1 || sector_size > 0xffff, false);
 
 	// Test worst case limits (this does not include arbitrary metadata, so it can't be 100% accurrate...)
 	size_t bytes_per_block = 0;
@@ -47,6 +49,19 @@ bool RegionFormat::validate() const {
 	ERR_FAIL_COND_V(max_potential_sectors > RegionBlockInfo::MAX_SECTOR_INDEX, false);
 
 	return true;
+}
+
+uint64_t RegionFormat::get_max_sectors_per_block() const {
+	uint64_t voxel_size = 0;
+	for (unsigned int i = 0; i < channel_depths.size(); ++i) {
+		voxel_size += VoxelBuffer::get_depth_byte_count(channel_depths[i]);
+	}
+	// `BlockSerializer` adds the version, the size, the format of each channel and a number at the end
+	const uint64_t data_size = 1 + 3 * 2 + CHANNEL_COUNT + 4 +
+			voxel_size * Vector3iUtil::get_volume_u64(Vector3iUtil::create(1 << block_size_po2));
+	// The most LZ4 can give (`LZ4_COMPRESSBOUND`). Before it are the size, the type of compression, and the size again.
+	const uint64_t max_size = 4 + 1 + 4 + data_size + data_size / 255 + 16;
+	return (max_size - 1) / sector_size + 1;
 }
 
 bool RegionFormat::verify_block(const VoxelBuffer &block) const {
@@ -516,6 +531,7 @@ Error RegionFile::save_block(
 
 		BlockSerializer::SerializeResult res = BlockSerializer::serialize_and_compress(block, compression_mode);
 		ERR_FAIL_COND_V(!res.success, ERR_INVALID_PARAMETER);
+		ERR_FAIL_COND_V(!has_room_for_block(sizeof(uint32_t) + res.data.size()), ERR_INVALID_DATA);
 		f.store_32(res.data.size());
 		const unsigned int written_size = sizeof(uint32_t) + res.data.size();
 		zylann::godot::store_buffer(f, to_span(res.data));
@@ -560,6 +576,7 @@ Error RegionFile::save_block(
 		ERR_FAIL_COND_V(!res.success, ERR_INVALID_PARAMETER);
 		const StdVector<uint8_t> &data = res.data;
 		const size_t written_size = sizeof(uint32_t) + data.size();
+		ERR_FAIL_COND_V(!has_room_for_block(written_size), ERR_INVALID_DATA);
 
 		const int new_sector_count = get_sector_count_from_bytes(written_size);
 		CRASH_COND(new_sector_count < 1);
@@ -868,6 +885,30 @@ Vector3i RegionFile::get_block_position_from_index(uint32_t i) const {
 
 uint32_t RegionFile::get_sector_count_from_bytes(uint32_t size_in_bytes) const {
 	return (size_in_bytes - 1) / _header.format.sector_size + 1;
+}
+
+// Metadata can make blocks larger than `RegionFormat` expects
+bool RegionFile::has_room_for_block(size_t size_in_bytes) const {
+	const uint64_t sector_count = (static_cast<uint64_t>(size_in_bytes) - 1) / _header.format.sector_size + 1;
+	ERR_FAIL_COND_V_MSG(
+			sector_count > RegionBlockInfo::MAX_SECTOR_COUNT,
+			false,
+			String("The block takes {0} bytes, which is more than {1} sectors of {2} bytes")
+					.format(
+							varray(static_cast<int64_t>(size_in_bytes),
+								   static_cast<int64_t>(RegionBlockInfo::MAX_SECTOR_COUNT),
+								   _header.format.sector_size)
+					)
+	);
+	const uint64_t end_sector = _sectors.size() + sector_count;
+	// Offsets in the file have 32 bits
+	ERR_FAIL_COND_V_MSG(
+			end_sector > RegionBlockInfo::MAX_SECTOR_INDEX ||
+					_blocks_begin_offset + end_sector * _header.format.sector_size > 0xffffffff,
+			false,
+			String("Region file {0} is full").format(varray(_file_path))
+	);
+	return true;
 }
 
 unsigned int RegionFile::get_header_block_count() const {

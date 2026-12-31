@@ -18,6 +18,7 @@
 #include "file_write_blocker.h"
 #include "test_util.h"
 #include <atomic>
+#include <limits>
 #include <optional>
 
 namespace zylann::voxel::tests {
@@ -1254,6 +1255,648 @@ void test_voxel_stream_region_files_failed_conversion() {
 			ZN_TEST_ASSERT(load_stream_value(**old_stream, Vector3i(i, 0, 0)) == i + 1);
 		}
 	}
+}
+
+namespace {
+
+const int CONVERSION_TEST_BLOCK_SIZE_PO2 = 3;
+const int CONVERSION_TEST_LOD_COUNT = 3;
+
+struct ConversionTestBlock {
+	Vector3i position;
+	int lod_index;
+};
+
+// Several regions of 4 blocks across, at negative and positive positions. The first blocks are next to each other on
+// both sides of the origin, so larger blocks get several of them, also from different regions.
+const ConversionTestBlock CONVERSION_TEST_BLOCKS[] = {
+	{ Vector3i(-1, -1, -1), 0 }, { Vector3i(-2, -1, -1), 0 }, { Vector3i(-3, -2, -4), 0 }, { Vector3i(-5, -1, -1), 0 },
+	{ Vector3i(0, 0, 0), 0 },	 { Vector3i(1, 0, 0), 0 },	  { Vector3i(0, 1, 1), 0 },	   { Vector3i(3, 3, 3), 0 },
+	{ Vector3i(4, 3, 3), 0 },	 { Vector3i(7, -6, 5), 0 },	  { Vector3i(0, 0, 0), 1 },	   { Vector3i(-1, 2, -5), 1 },
+	{ Vector3i(5, -3, -1), 2 },	 { Vector3i(4, -3, -1), 2 },
+};
+
+bool has_conversion_test_block(const Vector3i position, const int lod_index) {
+	for (const ConversionTestBlock &block : CONVERSION_TEST_BLOCKS) {
+		if (block.position == position && block.lod_index == lod_index) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Not only the default depths, because these also change the default values
+void set_conversion_test_depths(VoxelBuffer &voxels) {
+	voxels.set_channel_depth(VoxelBuffer::CHANNEL_TYPE, VoxelBuffer::DEPTH_16_BIT);
+	voxels.set_channel_depth(VoxelBuffer::CHANNEL_SDF, VoxelBuffer::DEPTH_8_BIT);
+	voxels.set_channel_depth(VoxelBuffer::CHANNEL_DATA5, VoxelBuffer::DEPTH_32_BIT);
+	voxels.set_channel_depth(VoxelBuffer::CHANNEL_DATA6, VoxelBuffer::DEPTH_64_BIT);
+}
+
+uint64_t get_hash(uint64_t v) {
+	v = (v ^ (v >> 30)) * 0xbf58476d1ce4e5b9;
+	v = (v ^ (v >> 27)) * 0x94d049bb133111eb;
+	return v ^ (v >> 31);
+}
+
+uint64_t get_conversion_test_value(const Vector3i voxel_position, const int lod_index, const int channel_index) {
+	const Vector3i block_position = voxel_position >> CONVERSION_TEST_BLOCK_SIZE_PO2;
+	// Some blocks have the same value everywhere in some channels
+	const bool uniform = ((block_position.x + channel_index) & 3) == 0;
+	const Vector3i p = uniform ? block_position : voxel_position;
+	return get_hash(
+			(static_cast<uint64_t>(p.x & 0xffff) << 48) | (static_cast<uint64_t>(p.y & 0xffff) << 32) |
+			(static_cast<uint64_t>(p.z & 0xffff) << 16) | (lod_index << 8) | channel_index
+	);
+}
+
+// What a block must have, whatever its size is. Returns false if no block was saved in its area.
+bool make_conversion_test_block(
+		VoxelBuffer &voxels,
+		const Vector3i position,
+		const int block_size_po2,
+		const int lod_index
+) {
+	set_conversion_test_depths(voxels);
+	// After choosing the depths, so voxels that were never saved have the default values of these depths
+	voxels.create(Vector3iUtil::create(1 << block_size_po2));
+
+	const Vector3i origin = position << block_size_po2;
+	const Vector3i end = origin + voxels.get_size();
+	const Vector3i saved_block_size = Vector3iUtil::create(1 << CONVERSION_TEST_BLOCK_SIZE_PO2);
+	bool found = false;
+
+	for (const ConversionTestBlock &block : CONVERSION_TEST_BLOCKS) {
+		const Vector3i saved_origin = block.position << CONVERSION_TEST_BLOCK_SIZE_PO2;
+		const Vector3i min_position = math::max(origin, saved_origin);
+		const Vector3i max_position = math::min(end, saved_origin + saved_block_size);
+		if (block.lod_index != lod_index || min_position.x >= max_position.x || min_position.y >= max_position.y ||
+			min_position.z >= max_position.z) {
+			continue;
+		}
+		found = true;
+		Vector3i p;
+		for (p.z = min_position.z; p.z < max_position.z; ++p.z) {
+			for (p.x = min_position.x; p.x < max_position.x; ++p.x) {
+				for (p.y = min_position.y; p.y < max_position.y; ++p.y) {
+					for (unsigned int channel_index = 0; channel_index < VoxelBuffer::MAX_CHANNELS; ++channel_index) {
+						const unsigned int bit_count =
+								VoxelBuffer::get_depth_bit_count(voxels.get_channel_depth(channel_index));
+						const uint64_t mask = bit_count == 64 ? ~uint64_t(0) : (uint64_t(1) << bit_count) - 1;
+						voxels.set_voxel(
+								get_conversion_test_value(p, lod_index, channel_index) & mask, p - origin, channel_index
+						);
+					}
+				}
+			}
+		}
+		for (const Vector3i offset : { Vector3i(0, 0, 0), Vector3i(1, 5, 2), Vector3i(7, 7, 7) }) {
+			const Vector3i metadata_position = saved_origin + offset - origin;
+			if (voxels.is_position_valid(metadata_position)) {
+				voxels.get_or_create_voxel_metadata(metadata_position)
+						->set_u64(get_conversion_test_value(saved_origin + offset, lod_index, 100));
+			}
+		}
+	}
+
+	voxels.compress_uniform_channels();
+	return found;
+}
+
+VoxelStream::ResultCode load_buffer(
+		VoxelStreamRegionFiles &stream,
+		VoxelBuffer &voxels,
+		const Vector3i position,
+		const int lod_index = 0
+) {
+	voxels.create(Vector3iUtil::create(1 << stream.get_block_size_po2()));
+	VoxelStream::VoxelQueryData q{ voxels, position, static_cast<uint8_t>(lod_index), VoxelStream::RESULT_ERROR };
+	stream.load_voxel_block(q);
+	return q.result;
+}
+
+bool save_buffer(
+		VoxelStreamRegionFiles &stream,
+		VoxelBuffer &voxels,
+		const Vector3i position,
+		const int lod_index = 0
+) {
+	VoxelStream::VoxelQueryData q{ voxels, position, static_cast<uint8_t>(lod_index), VoxelStream::RESULT_ERROR };
+	stream.save_voxel_block(q);
+	return q.result == VoxelStream::RESULT_BLOCK_FOUND;
+}
+
+void save_conversion_test_blocks(const String &directory) {
+	Ref<VoxelStreamRegionFiles> stream;
+	stream.instantiate();
+	stream->set_block_size_po2(CONVERSION_TEST_BLOCK_SIZE_PO2);
+	stream->set_region_size_po2(2);
+	stream->set_directory(directory);
+	for (const ConversionTestBlock &block : CONVERSION_TEST_BLOCKS) {
+		VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+		ZN_TEST_ASSERT(
+				make_conversion_test_block(voxels, block.position, CONVERSION_TEST_BLOCK_SIZE_PO2, block.lod_index)
+		);
+		ZN_TEST_ASSERT(save_buffer(**stream, voxels, block.position, block.lod_index));
+	}
+	ZN_TEST_ASSERT(stream->flush());
+}
+
+// Compares every voxel in the area of all saved blocks and around it
+void check_conversion_test_blocks(VoxelStreamRegionFiles &stream) {
+	const int block_size_po2 = stream.get_block_size_po2();
+	const Vector3i min_position = Vector3iUtil::create(-8 * 8) >> block_size_po2;
+	const Vector3i max_position = Vector3iUtil::create(8 * 8 - 1) >> block_size_po2;
+	unsigned int found_count = 0;
+
+	for (int lod_index = 0; lod_index < CONVERSION_TEST_LOD_COUNT; ++lod_index) {
+		Vector3i position;
+		for (position.z = min_position.z; position.z <= max_position.z; ++position.z) {
+			for (position.x = min_position.x; position.x <= max_position.x; ++position.x) {
+				for (position.y = min_position.y; position.y <= max_position.y; ++position.y) {
+					// Most small blocks are empty, and all of them would take long
+					if (block_size_po2 <= CONVERSION_TEST_BLOCK_SIZE_PO2) {
+						const Vector3i saved_position = position >> (CONVERSION_TEST_BLOCK_SIZE_PO2 - block_size_po2);
+						if (!has_conversion_test_block(saved_position, lod_index) &&
+							((position.x * 7 + position.y * 3 + position.z) & 63) != 0) {
+							continue;
+						}
+					}
+					VoxelBuffer expected_voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+					const bool expected =
+							make_conversion_test_block(expected_voxels, position, block_size_po2, lod_index);
+					VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+					const VoxelStream::ResultCode result = load_buffer(stream, voxels, position, lod_index);
+					ZN_TEST_ASSERT(
+							result == (expected ? VoxelStream::RESULT_BLOCK_FOUND : VoxelStream::RESULT_BLOCK_NOT_FOUND)
+					);
+					if (expected) {
+						voxels.compress_uniform_channels();
+						ZN_TEST_ASSERT(voxels.equals(expected_voxels));
+						++found_count;
+					}
+				}
+			}
+		}
+	}
+	ZN_TEST_ASSERT(found_count > 0);
+}
+
+// Contents of all files by their path, with an empty value for folders
+void get_directory_contents(const String &directory, const String &relative_path, Dictionary &contents) {
+	Ref<DirAccess> da = zylann::godot::open_directory(directory.path_join(relative_path), nullptr);
+	if (da.is_null()) {
+		return;
+	}
+	da->list_dir_begin();
+	for (String name = da->get_next(); name != ""; name = da->get_next()) {
+		if (name == "." || name == "..") {
+			continue;
+		}
+		const String path = relative_path.path_join(name);
+		if (da->current_is_dir()) {
+			contents[path] = Variant();
+			get_directory_contents(directory, path, contents);
+		} else {
+			contents[path] = read_file(directory.path_join(path));
+		}
+	}
+	da->list_dir_end();
+}
+
+Dictionary get_directory_contents(const String &directory) {
+	Dictionary contents;
+	get_directory_contents(directory, "", contents);
+	return contents;
+}
+
+Dictionary make_region_settings(
+		const Variant &block_size_po2,
+		const Variant &region_size_po2,
+		const Variant &sector_size
+) {
+	Dictionary settings;
+	settings["block_size_po2"] = block_size_po2;
+	settings["region_size_po2"] = region_size_po2;
+	settings["sector_size"] = sector_size;
+	return settings;
+}
+
+bool has_region_settings(
+		const VoxelStreamRegionFiles &stream,
+		const int block_size_po2,
+		const int region_size_po2,
+		const int sector_size
+) {
+	return stream.get_block_size_po2() == block_size_po2 && stream.get_region_size_po2() == region_size_po2 &&
+			stream.get_sector_size() == sector_size;
+}
+
+// Settings that can't work, whatever the depths of the channels are
+StdVector<Dictionary> get_unsupported_region_settings() {
+	StdVector<Dictionary> list;
+	// Some would be valid numbers if they were cut off to 8 or 32 bits
+	for (const int64_t v : { -1, 0, 7, 8, 9, 260 }) {
+		list.push_back(make_region_settings(v, 2, 65535));
+	}
+	for (const int64_t v : { -1, 0, 8, 9, 258 }) {
+		list.push_back(make_region_settings(3, v, 65535));
+	}
+	for (const int64_t v :
+		 { int64_t(-1), int64_t(0), int64_t(1), int64_t(255), int64_t(65536), (int64_t(1) << 32) + 512 }) {
+		list.push_back(make_region_settings(3, 2, v));
+	}
+	list.push_back(make_region_settings(3, 2, std::numeric_limits<double>::quiet_NaN()));
+	list.push_back(make_region_settings(3, 2, 1e30));
+	list.push_back(make_region_settings("3", 2, 512));
+	list.push_back(make_region_settings(3, Variant(), 512));
+	{
+		Dictionary settings = make_region_settings(3, 2, 512);
+		settings.erase("sector_size");
+		list.push_back(settings);
+	}
+	// Each of them is possible, but not together: too many sectors in a block, or in a region
+	list.push_back(make_region_settings(5, 2, 512));
+	list.push_back(make_region_settings(4, 7, 512));
+	list.push_back(make_region_settings(6, 7, 65535));
+	return list;
+}
+
+// Voxels that don't compress, in all channels
+void make_noise(VoxelBuffer &voxels, const int block_size_po2, const uint64_t seed) {
+	voxels.create(Vector3iUtil::create(1 << block_size_po2));
+	uint64_t state = seed;
+	for (unsigned int channel_index = 0; channel_index < VoxelBuffer::MAX_CHANNELS; ++channel_index) {
+		voxels.decompress_channel(channel_index);
+		Span<uint8_t> bytes;
+		ZN_TEST_ASSERT(voxels.get_channel_as_bytes(channel_index, bytes));
+		for (size_t i = 0; i < bytes.size(); ++i) {
+			bytes[i] = get_hash(++state);
+		}
+	}
+}
+
+} // namespace
+
+// Every voxel must be the same after changing the size of blocks, regions or sectors
+void test_voxel_stream_region_files_conversion() {
+	struct Settings {
+		int block_size_po2;
+		int region_size_po2;
+		int sector_size;
+	};
+	const StdVector<Settings> settings_list = {
+		// Smaller blocks
+		{ 2, 2, 512 },
+		{ 1, 4, 256 },
+		// Larger blocks. The last ones have voxels of several regions from before.
+		{ 4, 2, 1024 },
+		{ 5, 1, 4096 },
+		{ 6, 1, 30000 },
+		// Other regions
+		{ 3, 1, 512 },
+		{ 3, 4, 512 },
+		// Other sectors
+		{ 3, 2, 256 },
+		{ 3, 2, 1000 },
+		{ 3, 2, 65535 },
+		// Nothing changes
+		{ 3, 2, 512 },
+	};
+	for (const Settings &settings : settings_list) {
+		zylann::testing::TestDirectory test_dir;
+		ZN_TEST_ASSERT(test_dir.is_valid());
+		const String directory = test_dir.get_path().path_join("a");
+		save_conversion_test_blocks(directory);
+		const Dictionary old_contents = get_directory_contents(directory);
+		// 5 regions with LOD 0, 2 with LOD 1, 1 with LOD 2, their folders and the metadata
+		ZN_TEST_ASSERT(old_contents.size() > 10);
+
+		Ref<VoxelStreamRegionFiles> stream = open_test_stream(directory);
+		check_conversion_test_blocks(**stream);
+		stream->convert_files(
+				make_region_settings(settings.block_size_po2, settings.region_size_po2, settings.sector_size)
+		);
+		for (int i = 0; i < 2; ++i) {
+			ZN_TEST_ASSERT(has_region_settings(
+					**stream, settings.block_size_po2, settings.region_size_po2, settings.sector_size
+			));
+			check_conversion_test_blocks(**stream);
+			ZN_TEST_ASSERT(stream->flush());
+			// Also with what is in the files
+			stream = open_test_stream(directory);
+		}
+		ZN_TEST_ASSERT(get_directory_contents(directory + String("_old")) == old_contents);
+	}
+}
+
+// Converting again must keep all backups, and a file with the name of a backup
+void test_voxel_stream_region_files_repeated_conversion() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String directory = test_dir.get_path().path_join("a");
+	save_conversion_test_blocks(directory);
+	const Dictionary contents = get_directory_contents(directory);
+	PackedByteArray other_data;
+	other_data.push_back(42);
+	write_file(directory + String("_old"), other_data);
+
+	// The last character must not put the backup into the folder itself
+	Ref<VoxelStreamRegionFiles> stream = open_test_stream(directory + String("/"));
+	stream->convert_files(make_region_settings(1, 3, 256));
+	check_conversion_test_blocks(**stream);
+	const Dictionary contents1 = get_directory_contents(directory);
+	stream->convert_files(make_region_settings(3, 3, 700));
+	check_conversion_test_blocks(**stream);
+
+	ZN_TEST_ASSERT(read_file(directory + String("_old")) == other_data);
+	ZN_TEST_ASSERT(get_directory_contents(directory + String("_old1")) == contents);
+	ZN_TEST_ASSERT(get_directory_contents(directory + String("_old2")) == contents1);
+}
+
+// If settings are not supported, or the files from before can't be renamed, no file may change, and the stream must
+// work like before
+void test_voxel_stream_region_files_refused_conversion() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String directory = test_dir.get_path().path_join("a");
+	save_conversion_test_blocks(directory);
+	const Dictionary contents = get_directory_contents(test_dir.get_path());
+
+	Ref<VoxelStreamRegionFiles> stream = open_test_stream(directory);
+	StdVector<Dictionary> settings_list = get_unsupported_region_settings();
+	// These would be possible with 8 bits per channel, but not with the depths of these blocks
+	settings_list.push_back(make_region_settings(5, 2, 2048));
+	for (const Dictionary &settings : settings_list) {
+		stream->convert_files(settings);
+		ZN_TEST_ASSERT(has_region_settings(**stream, 3, 2, 512));
+		ZN_TEST_ASSERT(get_directory_contents(test_dir.get_path()) == contents);
+	}
+	check_conversion_test_blocks(**stream);
+
+	// The backup would be inside of the folder itself
+	stream = open_test_stream(directory.path_join("."));
+	check_conversion_test_blocks(**stream);
+	stream->convert_files(make_region_settings(4, 2, 1024));
+	ZN_TEST_ASSERT(has_region_settings(**stream, 3, 2, 512));
+	ZN_TEST_ASSERT(get_directory_contents(test_dir.get_path()) == contents);
+	check_conversion_test_blocks(**stream);
+
+	// A file that is not a region. Its position is unknown, so nothing is converted.
+	const String other_path = directory.path_join("regions/lod1/r.0.0.vxr");
+	write_file(other_path, PackedByteArray());
+	const Dictionary other_contents = get_directory_contents(test_dir.get_path());
+	stream = open_test_stream(directory);
+	stream->convert_files(make_region_settings(4, 2, 1024));
+	ZN_TEST_ASSERT(has_region_settings(**stream, 3, 2, 512));
+	ZN_TEST_ASSERT(get_directory_contents(test_dir.get_path()) == other_contents);
+	check_conversion_test_blocks(**stream);
+
+	// Saving still works
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	set_conversion_test_depths(voxels);
+	make_noise(voxels, 3, 1);
+	ZN_TEST_ASSERT(save_buffer(**stream, voxels, Vector3i(20, 0, 0)));
+	ZN_TEST_ASSERT(stream->flush());
+	check_conversion_test_blocks(**open_test_stream(directory));
+}
+
+// Settings of a stream that has no files yet
+void test_voxel_stream_region_files_unsupported_settings() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const Dictionary contents = get_directory_contents(test_dir.get_path());
+	Ref<VoxelStreamRegionFiles> stream = open_test_stream(test_dir.get_path().path_join("a"));
+	ZN_TEST_ASSERT(has_region_settings(**stream, 4, 4, 512));
+
+	for (const Dictionary &settings : get_unsupported_region_settings()) {
+		stream->convert_files(settings);
+		ZN_TEST_ASSERT(has_region_settings(**stream, 4, 4, 512));
+	}
+	for (const int v : { -1, 0, 7, 8, 9, 260 }) {
+		stream->set_block_size_po2(v);
+	}
+	for (const int v : { -1, 0, 8, 9, 260 }) {
+		stream->set_region_size_po2(v);
+	}
+	for (const int v : { -1, 0, 1, 255, 65536 }) {
+		stream->set_sector_size(v);
+	}
+	ZN_TEST_ASSERT(has_region_settings(**stream, 4, 4, 512));
+
+	for (const int v : { 1, 6 }) {
+		stream->set_block_size_po2(v);
+		ZN_TEST_ASSERT(stream->get_block_size_po2() == v);
+	}
+	for (const int v : { 1, 7 }) {
+		stream->set_region_size_po2(v);
+		ZN_TEST_ASSERT(stream->get_region_size_po2() == v);
+	}
+	for (const int v : { 256, 65535 }) {
+		stream->set_sector_size(v);
+		ZN_TEST_ASSERT(stream->get_sector_size() == v);
+	}
+
+	// Each setting is possible, but not together. That is known once a block is saved. Nothing may be written then.
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	make_noise(voxels, 6, 1);
+	ZN_TEST_ASSERT(!save_buffer(**stream, voxels, Vector3i()));
+	ZN_TEST_ASSERT(get_directory_contents(test_dir.get_path()) == contents);
+
+	// They can still be corrected
+	stream->set_region_size_po2(2);
+	ZN_TEST_ASSERT(save_buffer(**stream, voxels, Vector3i()));
+	VoxelBuffer loaded_voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	ZN_TEST_ASSERT(load_buffer(**stream, loaded_voxels, Vector3i()) == VoxelStream::RESULT_BLOCK_FOUND);
+	ZN_TEST_ASSERT(loaded_voxels.equals(voxels));
+}
+
+// Blocks that don't compress must fit with the smallest and largest settings, in new streams and after converting
+void test_voxel_stream_region_files_limits() {
+	struct Settings {
+		int block_size_po2;
+		int region_size_po2;
+		int sector_size;
+	};
+	const StdVector<Settings> settings_list = {
+		{ 1, 1, 256 },
+		{ 1, 7, 256 },
+		{ 6, 6, 65535 },
+		{ 5, 7, 65535 },
+		// With one byte less, a block could take more than 255 sectors
+		{ 5, 1, 1549 },
+	};
+	for (const Settings &settings : settings_list) {
+		const int region_size = 1 << settings.region_size_po2;
+		const StdVector<Vector3i> positions = { Vector3i(),
+												Vector3iUtil::create(region_size - 1),
+												Vector3iUtil::create(-region_size) };
+		StdVector<VoxelBuffer> blocks;
+		for (unsigned int i = 0; i < positions.size(); ++i) {
+			blocks.push_back(VoxelBuffer(VoxelBuffer::ALLOCATOR_DEFAULT));
+			make_noise(blocks.back(), settings.block_size_po2, uint64_t(i) << 32);
+		}
+		for (const bool convert : { false, true }) {
+			zylann::testing::TestDirectory test_dir;
+			ZN_TEST_ASSERT(test_dir.is_valid());
+			const String directory = test_dir.get_path().path_join("a");
+			Ref<VoxelStreamRegionFiles> stream;
+			stream.instantiate();
+			stream->set_block_size_po2(settings.block_size_po2);
+			stream->set_region_size_po2(convert ? 2 : settings.region_size_po2);
+			stream->set_sector_size(convert ? 20000 : settings.sector_size);
+			stream->set_directory(directory);
+			for (unsigned int i = 0; i < positions.size(); ++i) {
+				ZN_TEST_ASSERT(save_buffer(**stream, blocks[i], positions[i]));
+			}
+			if (convert) {
+				stream->convert_files(
+						make_region_settings(settings.block_size_po2, settings.region_size_po2, settings.sector_size)
+				);
+			}
+			ZN_TEST_ASSERT(stream->flush());
+			stream = open_test_stream(directory);
+			ZN_TEST_ASSERT(has_region_settings(
+					**stream, settings.block_size_po2, settings.region_size_po2, settings.sector_size
+			));
+			for (unsigned int i = 0; i < positions.size(); ++i) {
+				VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+				ZN_TEST_ASSERT(load_buffer(**stream, voxels, positions[i]) == VoxelStream::RESULT_BLOCK_FOUND);
+				ZN_TEST_ASSERT(voxels.equals(blocks[i]));
+			}
+		}
+	}
+
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	Ref<VoxelStreamRegionFiles> stream;
+	stream.instantiate();
+	stream->set_block_size_po2(5);
+	stream->set_region_size_po2(1);
+	stream->set_sector_size(1548);
+	const Dictionary contents = get_directory_contents(test_dir.get_path());
+	stream->set_directory(test_dir.get_path());
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	make_noise(voxels, 5, 1);
+	ZN_TEST_ASSERT(!save_buffer(**stream, voxels, Vector3i()));
+	ZN_TEST_ASSERT(get_directory_contents(test_dir.get_path()) == contents);
+}
+
+// Metadata can make a block larger than any number of voxels does. Such a block must be refused without changing the
+// file.
+void test_voxel_stream_region_files_too_large_blocks() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String directory = test_dir.get_path().path_join("a");
+	const Vector3i position(1, 2, 3);
+	Ref<VoxelStreamRegionFiles> stream;
+	stream.instantiate();
+	stream->set_directory(directory);
+
+	VoxelBuffer small_block(VoxelBuffer::ALLOCATOR_DEFAULT);
+	make_noise(small_block, 4, 1);
+	VoxelBuffer large_block(VoxelBuffer::ALLOCATOR_DEFAULT);
+	make_noise(large_block, 4, 2);
+	uint64_t state = 0;
+	Vector3i p;
+	for (p.z = 0; p.z < 16; ++p.z) {
+		for (p.x = 0; p.x < 16; ++p.x) {
+			for (p.y = 0; p.y < 16; ++p.y) {
+				large_block.get_or_create_voxel_metadata(p)->set_u64(get_hash(++state));
+			}
+		}
+	}
+	// It fits into sectors of 512 bytes, but not of 256 bytes
+	ZN_TEST_ASSERT(save_buffer(**stream, small_block, position));
+	ZN_TEST_ASSERT(save_buffer(**stream, large_block, Vector3i()));
+	stream->convert_files(make_region_settings(4, 3, 256));
+	ZN_TEST_ASSERT(has_region_settings(**stream, 4, 3, 256));
+
+	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+	ZN_TEST_ASSERT(load_buffer(**stream, voxels, position) == VoxelStream::RESULT_BLOCK_FOUND);
+	ZN_TEST_ASSERT(voxels.equals(small_block));
+	ZN_TEST_ASSERT(load_buffer(**stream, voxels, Vector3i()) == VoxelStream::RESULT_BLOCK_NOT_FOUND);
+	{
+		Ref<VoxelStreamRegionFiles> old_stream = open_test_stream(directory + String("_old"));
+		ZN_TEST_ASSERT(load_buffer(**old_stream, voxels, Vector3i()) == VoxelStream::RESULT_BLOCK_FOUND);
+		ZN_TEST_ASSERT(voxels.equals(large_block));
+	}
+
+	ZN_TEST_ASSERT(stream->flush());
+	const Dictionary contents = get_directory_contents(directory);
+	// A new block, and one that is already in the file
+	ZN_TEST_ASSERT(!save_buffer(**stream, large_block, Vector3i()));
+	ZN_TEST_ASSERT(!save_buffer(**stream, large_block, position));
+	ZN_TEST_ASSERT(stream->flush());
+	ZN_TEST_ASSERT(get_directory_contents(directory) == contents);
+	ZN_TEST_ASSERT(load_buffer(**stream, voxels, position) == VoxelStream::RESULT_BLOCK_FOUND);
+	ZN_TEST_ASSERT(voxels.equals(small_block));
+}
+
+// Offsets in a region file have 32 bits. A block that would be after them must be refused, not written over others.
+void test_region_file_full() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String path = test_dir.get_path().path_join("test.vxr");
+	RegionFormat format = make_test_region_format(Vector3iUtil::create(7));
+	format.sector_size = 65535;
+	const Vector3i free_position(6, 6, 6);
+	{
+		RegionFile region;
+		ZN_TEST_ASSERT(region.set_format(format));
+		ZN_TEST_ASSERT(region.open(path, true) == OK);
+		ZN_TEST_ASSERT(save_test_block(region, Vector3i(), 1, 1) == OK);
+		ZN_TEST_ASSERT(region.close() == OK);
+	}
+	// Tell that 257 more blocks of 255 sectors follow, which is more than 4 GB, without having them in the file
+	PackedByteArray data = read_file(path);
+	const uint32_t header_size = get_test_header_size(format.region_size);
+	const uint32_t block_infos_offset = header_size - 7 * 7 * 7 * 4;
+	for (uint32_t i = 0; i < 257; ++i) {
+		const uint32_t block_info = ((1 + i * 255) << 8) | 255;
+		for (uint32_t j = 0; j < 4; ++j) {
+			data.set(block_infos_offset + (i + 1) * 4 + j, (block_info >> (8 * j)) & 0xff);
+		}
+	}
+	write_file(path, data);
+
+	RegionFile region;
+	ZN_TEST_ASSERT(region.open(path, false) == OK);
+	ZN_TEST_ASSERT(!region.has_block(free_position));
+	ZN_TEST_ASSERT(save_test_block(region, free_position, 1, 2) == ERR_INVALID_DATA);
+	ZN_TEST_ASSERT(!region.has_block(free_position));
+	ZN_TEST_ASSERT(load_test_block(region, Vector3i(), 1, 1) == OK);
+	ZN_TEST_ASSERT(region.close() == OK);
+	ZN_TEST_ASSERT(read_file(path) == data);
+}
+
+// Versions before these limits could write metadata with a sector size of 65536, which region files store as 0
+void test_voxel_stream_region_files_unsupported_metadata() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String directory = test_dir.get_path();
+	{
+		Ref<VoxelStreamRegionFiles> stream = open_test_stream(directory);
+		ZN_TEST_ASSERT(save_stream_value(**stream, Vector3i(), 1));
+		ZN_TEST_ASSERT(stream->flush());
+	}
+	const String meta_path = directory.path_join("meta.vxrm");
+	const String meta = zylann::godot::get_as_text(**FileAccess::open(meta_path, FileAccess::READ));
+	const CharString new_meta = meta.replace("512", "65536").utf8();
+	ZN_TEST_ASSERT(meta.contains("512"));
+	{
+		Ref<FileAccess> f = FileAccess::open(meta_path, FileAccess::WRITE);
+		ZN_TEST_ASSERT(f.is_valid());
+		zylann::godot::store_buffer(
+				**f, Span<const uint8_t>(reinterpret_cast<const uint8_t *>(new_meta.get_data()), new_meta.length())
+		);
+	}
+	const Dictionary contents = get_directory_contents(directory);
+	Ref<VoxelStreamRegionFiles> stream = open_test_stream(directory);
+	ZN_TEST_ASSERT(stream->get_sector_size() == 65536);
+	// The region has no file yet. A new one would lose the block.
+	ZN_TEST_ASSERT(!save_stream_value(**stream, get_region_test_position(1), 1));
+	ZN_TEST_ASSERT(get_directory_contents(directory) == contents);
 }
 
 } // namespace zylann::voxel::tests

@@ -433,6 +433,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_region_files_failed_opening_of_metadata);
 	VOXEL_TEST(test_voxel_stream_region_files_failed_loading);
 	VOXEL_TEST(test_voxel_stream_region_files_failed_conversion);
+	VOXEL_TEST(test_voxel_stream_region_files_conversion);
+	VOXEL_TEST(test_voxel_stream_region_files_repeated_conversion);
+	VOXEL_TEST(test_voxel_stream_region_files_refused_conversion);
+	VOXEL_TEST(test_voxel_stream_region_files_unsupported_settings);
+	VOXEL_TEST(test_voxel_stream_region_files_limits);
+	VOXEL_TEST(test_voxel_stream_region_files_too_large_blocks);
+	VOXEL_TEST(test_region_file_full);
+	VOXEL_TEST(test_voxel_stream_region_files_unsupported_metadata);
 #ifdef VOXEL_ENABLE_FAST_NOISE_2
 	VOXEL_TEST(test_fast_noise_2_basic);
 	VOXEL_TEST(test_fast_noise_2_empty_encoded_node_tree);

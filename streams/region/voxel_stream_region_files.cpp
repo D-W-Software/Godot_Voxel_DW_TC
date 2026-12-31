@@ -24,6 +24,41 @@ const uint8_t FORMAT_VERSION_LEGACY_2 = 2;
 const uint8_t FORMAT_VERSION_LEGACY_1 = 1;
 const char *META_FILE_NAME = "meta.vxrm";
 
+// Fork patch: limits of new files. Blocks of 128 voxels take more than 255 sectors, 256 blocks across don't fit into
+// the byte they are stored in, and the size of sectors is stored in 2 bytes.
+const int MIN_BLOCK_SIZE_PO2 = 1;
+const int MAX_BLOCK_SIZE_PO2 = 6;
+const int MIN_REGION_SIZE_PO2 = 1;
+const int MAX_REGION_SIZE_PO2 = 7;
+const int MIN_SECTOR_SIZE = 256;
+const int MAX_SECTOR_SIZE = 65535;
+
+bool check_setting(const char *name, const double value, const int min_value, const int max_value) {
+	ERR_FAIL_COND_V_MSG(
+			// This way it is also false for NaN
+			!(value >= min_value && value <= max_value),
+			false,
+			String("Region files need a {0} from {1} to {2}, not {3}")
+					.format(varray(name, min_value, max_value, String::num(value).trim_suffix(".0")))
+	);
+	return true;
+}
+
+bool get_setting(const Dictionary &d, const char *name, const int min_value, const int max_value, int &out_value) {
+	const Variant v = d.get(name, Variant());
+	ERR_FAIL_COND_V_MSG(
+			v.get_type() != Variant::INT && v.get_type() != Variant::FLOAT,
+			false,
+			String("The new settings need a number for {0}").format(varray(name))
+	);
+	const double n = v;
+	if (!check_setting(name, n, min_value, max_value)) {
+		return false;
+	}
+	out_value = static_cast<int>(n);
+	return true;
+}
+
 } // namespace
 
 // Sorts a sequence without modifying it, returning a sorted list of pointers
@@ -220,6 +255,10 @@ bool VoxelStreamRegionFiles::_save_block(const VoxelBuffer &voxel_buffer, const 
 		// First time we save the meta file, initialize it from the first block format
 		for (unsigned int i = 0; i < _meta.channel_depths.size(); ++i) {
 			_meta.channel_depths[i] = voxel_buffer.get_channel_depth(i);
+		}
+		// Fork patch: the depths were not known before
+		if (!check_new_meta(_meta)) {
+			return false;
 		}
 		FileResult err = save_meta();
 		ERR_FAIL_COND_V(err != FILE_OK, false);
@@ -447,6 +486,33 @@ bool VoxelStreamRegionFiles::check_meta(const Meta &meta) {
 	return true;
 }
 
+// Fork patch: `check_meta` also accepts what older versions wrote. This tells if new files can have any block that has
+// no metadata, whatever its voxels are.
+bool VoxelStreamRegionFiles::check_new_meta(const Meta &meta) {
+	RegionFormat format;
+	format.block_size_po2 = meta.block_size_po2;
+	format.channel_depths = meta.channel_depths;
+	format.region_size = Vector3iUtil::create(1 << meta.region_size_po2);
+	format.sector_size = meta.sector_size;
+	const uint64_t block_sectors = format.get_max_sectors_per_block();
+	const uint64_t region_sectors = block_sectors * Vector3iUtil::get_volume_u64(format.region_size);
+	ERR_FAIL_COND_V_MSG(
+			block_sectors > RegionBlockInfo::MAX_SECTOR_COUNT || region_sectors > RegionBlockInfo::MAX_SECTOR_INDEX,
+			false,
+			String("Region files don't support block_size_po2 {0}, region_size_po2 {1} and sector_size {2} together. A "
+				   "block could take {3} sectors, and a region {4}, but only 255 and 16777215 are possible. Use larger "
+				   "sectors, or smaller blocks or regions")
+					.format(
+							varray(meta.block_size_po2,
+								   meta.region_size_po2,
+								   meta.sector_size,
+								   static_cast<int64_t>(block_sectors),
+								   static_cast<int64_t>(region_sectors))
+					)
+	);
+	return true;
+}
+
 Vector3i VoxelStreamRegionFiles::get_block_position_from_voxels(const Vector3i &origin_in_voxels) const {
 	return origin_in_voxels >> _meta.block_size_po2;
 }
@@ -521,6 +587,7 @@ VoxelStreamRegionFiles::CachedRegion *VoxelStreamRegionFiles::open_region(
 	cached_region = ZN_NEW(CachedRegion);
 
 	// Configure format because we might have to create the file, and some old file versions don't embed format
+	bool valid_format;
 	{
 		RegionFormat format;
 		format.block_size_po2 = _meta.block_size_po2;
@@ -530,12 +597,13 @@ VoxelStreamRegionFiles::CachedRegion *VoxelStreamRegionFiles::open_region(
 		format.region_size = Vector3iUtil::create(1 << _meta.region_size_po2);
 		format.sector_size = _meta.sector_size;
 
-		cached_region->region.set_format(format);
+		valid_format = cached_region->region.set_format(format);
 		cached_region->position = region_pos;
 		cached_region->lod = lod;
 	}
 
-	const Error err = cached_region->region.open(fpath, create_if_not_found);
+	// Fork patch: a new file in an unsupported format could not be read again
+	const Error err = cached_region->region.open(fpath, create_if_not_found && valid_format);
 
 	// Things we could do for optimization:
 	// - Cache the fact the file doesn't exist, so we won't need to do a system call to actually check it every time.
@@ -641,15 +709,17 @@ Vector3i convert_block_coordinates(Vector3i pos, Vector3i old_size, Vector3i new
 void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 	using namespace zylann::godot;
 
-	// TODO Converting across different block sizes is untested.
-	// I wrote it because it would be too bad to loose large voxel worlds because of a setting change, so one day we may
-	// need it
-
 	ZN_PRINT_VERBOSE("Converting region files");
 	// This can be a very long and slow operation. Better run this in a thread.
 
 	ERR_FAIL_COND(!_meta_saved);
 	ERR_FAIL_COND(!_meta_loaded);
+
+	// Fork patch: converting does not change the depths, and `convert_files` can't choose them
+	new_meta.channel_depths = _meta.channel_depths;
+	if (!check_new_meta(new_meta)) {
+		return;
+	}
 
 	ERR_FAIL_COND_MSG(!close_all_regions(), "Can't convert region files, because not all of them could be written");
 
@@ -658,53 +728,20 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 	// Keep file cache to a minimum for the old stream, we'll query all blocks once anyways
 	old_stream->_max_open_regions = MAX(1, FOPEN_MAX);
 
-	// Backup current folder by renaming it, leaving the current name vacant
-	{
-		// Error dir_open_err;
-		// Ref<DirAccess> da = open_directory(_directory_path + "/..", &dir_open_err);
-		// ERR_FAIL_COND_MSG(
-		// 		da.is_null(), String("Failed to open {0}: error {1}").format(varray(_directory_path, dir_open_err))
-		// );
-		int i = 0;
-		String old_dir;
-		while (true) {
-			if (i == 0) {
-				old_dir = _directory_path + "_old";
-			} else {
-				old_dir = _directory_path + "_old" + String::num_int64(i);
-			}
-			if (directory_exists(old_dir)) {
-				++i;
-			} else {
-				const Error err = rename_directory(_directory_path, old_dir);
-				ERR_FAIL_COND_MSG(
-						err != OK,
-						String("Failed to rename '{0}' to '{1}', error {2}")
-								.format(varray(_directory_path, old_dir, err))
-				);
-				break;
-			}
-		}
-
-		old_stream->set_directory(old_dir);
-		ZN_PRINT_VERBOSE(format("Data backed up as {}", old_dir));
-	}
-
 	struct PositionAndLod {
 		Vector3i position;
 		uint8_t lod_index;
 	};
 
-	ERR_FAIL_COND(old_stream->load_meta() != FILE_OK);
-
 	StdVector<PositionAndLod> old_region_list;
-	Meta old_meta = old_stream->_meta;
+	const Meta old_meta = _meta;
 
-	// Get list of all regions from the old stream
+	// Get list of all regions from the old stream. Fork patch: before renaming its folder, so nothing changes if this
+	// fails
 	{
 		for (unsigned int lod_index = 0; lod_index < constants::MAX_LOD; ++lod_index) {
 			const String lod_folder =
-					old_stream->_directory_path.path_join("regions").path_join("lod") + String::num_int64(lod_index);
+					_directory_path.path_join("regions").path_join("lod") + String::num_int64(lod_index);
 			const String ext = String(".") + RegionFormat::FILE_EXTENSION;
 
 			Ref<DirAccess> da = open_directory(lod_folder, nullptr);
@@ -726,7 +763,7 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 					PackedStringArray parts = fname.split(".");
 					// r.x.y.z.ext
 					ERR_FAIL_COND_MSG(
-							parts.size() < 4, String("Found invalid region file: '{0}'").format(varray(fname))
+							parts.size() < 5, String("Found invalid region file: '{0}'").format(varray(fname))
 					);
 					PositionAndLod p;
 					p.position.x = parts[1].to_int();
@@ -741,10 +778,53 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 		}
 	}
 
+	// Backup current folder by renaming it, leaving the current name vacant
+	String old_dir;
+	{
+		String base_dir = _directory_path;
+		// Fork patch: otherwise the new name would be inside of the folder
+		if (base_dir.ends_with("/") && !base_dir.ends_with("://")) {
+			base_dir = base_dir.trim_suffix("/");
+		}
+		int i = 0;
+		while (true) {
+			if (i == 0) {
+				old_dir = base_dir + "_old";
+			} else {
+				old_dir = base_dir + "_old" + String::num_int64(i);
+			}
+			if (directory_exists(old_dir) || file_exists(old_dir)) {
+				++i;
+			} else {
+				const Error err = rename_directory(_directory_path, old_dir);
+				ERR_FAIL_COND_MSG(
+						err != OK,
+						String("Failed to rename '{0}' to '{1}', error {2}")
+								.format(varray(_directory_path, old_dir, err))
+				);
+				break;
+			}
+		}
+
+		old_stream->set_directory(old_dir);
+		ZN_PRINT_VERBOSE(format("Data backed up as {}", old_dir));
+	}
+
 	_meta = new_meta;
-	// Fork patch: converting does not change the depths, and `convert_files` can't choose them
-	_meta.channel_depths = old_meta.channel_depths;
-	ERR_FAIL_COND(save_meta() != FILE_OK);
+	if (!old_stream->_meta_loaded || save_meta() != FILE_OK) {
+		// Fork patch: go back to the state from before. The new folder is empty if it was created.
+		_meta = old_meta;
+		DirAccess::remove_absolute(_directory_path);
+		if (rename_directory(old_dir, _directory_path) != OK) {
+			_meta_loaded = false;
+			_meta_saved = false;
+			ERR_PRINT(String("Can't convert region files. They are now in {0}").format(varray(old_dir)));
+			return;
+		}
+		ERR_PRINT(String("Can't convert region files, because the new files in {0} could not be created")
+						  .format(varray(_directory_path)));
+		return;
+	}
 
 	const Vector3i old_block_size = Vector3iUtil::create(1 << old_meta.block_size_po2);
 	const Vector3i new_block_size = Vector3iUtil::create(1 << _meta.block_size_po2);
@@ -783,9 +863,6 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 			VoxelBuffer old_block(VoxelBuffer::ALLOCATOR_POOL);
 			old_block.create(old_block_size.x, old_block_size.y, old_block_size.z);
 
-			VoxelBuffer new_block(VoxelBuffer::ALLOCATOR_POOL);
-			new_block.create(new_block_size.x, new_block_size.y, new_block_size.z);
-
 			// Load block from old stream
 			Vector3i block_rpos = old_region->region.get_block_position_from_index(j);
 			Vector3i block_pos = block_rpos + region_info.position * old_region_size;
@@ -816,10 +893,15 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 			} else {
 				Vector3i new_block_pos = convert_block_coordinates(block_pos, old_block_size, new_block_size);
 
+				VoxelBuffer new_block(VoxelBuffer::ALLOCATOR_POOL);
+				// Fork patch: before `create`, because the default values depend on the depths
+				new_block.copy_format(old_block);
+				new_block.create(new_block_size);
+
 				// TODO Support any size? Assuming cubic blocks here
 				if (old_block_size.x < new_block_size.x) {
 					Vector3i ratio = new_block_size / old_block_size;
-					Vector3i rel = block_pos % ratio;
+					Vector3i rel = math::wrap(block_pos, ratio);
 
 					// Copy to a sub-area of one block
 					VoxelStream::VoxelQueryData new_block_load_query{
@@ -839,6 +921,7 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 								old_block, Vector3i(), old_block.get_size(), dst_pos, channel_index
 						);
 					}
+					new_block.copy_voxel_metadata_in_area(old_block, Box3i(Vector3i(), old_block.get_size()), dst_pos);
 
 					new_block.compress_uniform_channels();
 					VoxelStream::VoxelQueryData new_block_save_query{
@@ -849,7 +932,7 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 
 				} else {
 					// Copy to multiple blocks
-					Vector3i area = new_block_size / old_block_size;
+					Vector3i area = old_block_size / new_block_size;
 					Vector3i rpos;
 
 					for (rpos.z = 0; rpos.z < area.z; ++rpos.z) {
@@ -862,6 +945,11 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 									 ++channel_index) {
 									new_block.copy_channel_from(old_block, src_min, src_max, Vector3i(), channel_index);
 								}
+								new_block.clear_voxel_metadata();
+								new_block.copy_voxel_metadata_in_area(
+										old_block, Box3i::from_min_max(src_min, src_max), Vector3i()
+								);
+								new_block.compress_uniform_channels();
 
 								VoxelStream::VoxelQueryData new_block_save_query{
 									new_block, new_block_pos + rpos, region_info.lod_index, RESULT_ERROR
@@ -938,8 +1026,9 @@ void VoxelStreamRegionFiles::set_region_size_po2(int p_region_size_po2) {
 		ERR_FAIL_COND_MSG(
 				_meta_loaded, "Can't change existing region size without heavy conversion. Use convert_files()."
 		);
-		ERR_FAIL_COND(p_region_size_po2 < 1);
-		ERR_FAIL_COND(p_region_size_po2 > 8);
+		if (!check_setting("region_size_po2", p_region_size_po2, MIN_REGION_SIZE_PO2, MAX_REGION_SIZE_PO2)) {
+			return;
+		}
 		_meta.region_size_po2 = p_region_size_po2;
 	}
 	emit_changed();
@@ -954,8 +1043,9 @@ void VoxelStreamRegionFiles::set_block_size_po2(int p_block_size_po2) {
 		ERR_FAIL_COND_MSG(
 				_meta_loaded, "Can't change existing block size without heavy conversion. Use convert_files()."
 		);
-		ERR_FAIL_COND(p_block_size_po2 < 1);
-		ERR_FAIL_COND(p_block_size_po2 > 8);
+		if (!check_setting("block_size_po2", p_block_size_po2, MIN_BLOCK_SIZE_PO2, MAX_BLOCK_SIZE_PO2)) {
+			return;
+		}
 		_meta.block_size_po2 = p_block_size_po2;
 	}
 	emit_changed();
@@ -970,25 +1060,38 @@ void VoxelStreamRegionFiles::set_sector_size(int p_sector_size) {
 		ERR_FAIL_COND_MSG(
 				_meta_loaded, "Can't change existing sector size without heavy conversion. Use convert_files()."
 		);
-		ERR_FAIL_COND(p_sector_size < 256);
-		ERR_FAIL_COND(p_sector_size > 65536);
+		if (!check_setting("sector_size", p_sector_size, MIN_SECTOR_SIZE, MAX_SECTOR_SIZE)) {
+			return;
+		}
 		_meta.sector_size = p_sector_size;
 	}
 	emit_changed();
 }
 
 void VoxelStreamRegionFiles::convert_files(Dictionary d) {
+	int block_size_po2;
+	int region_size_po2;
+	int sector_size;
+	if (!get_setting(d, "block_size_po2", MIN_BLOCK_SIZE_PO2, MAX_BLOCK_SIZE_PO2, block_size_po2) ||
+		!get_setting(d, "region_size_po2", MIN_REGION_SIZE_PO2, MAX_REGION_SIZE_PO2, region_size_po2) ||
+		!get_setting(d, "sector_size", MIN_SECTOR_SIZE, MAX_SECTOR_SIZE, sector_size)) {
+		return;
+	}
+
 	Meta meta;
-	meta.version = _meta.version;
-	meta.block_size_po2 = int(d["block_size_po2"]);
-	meta.region_size_po2 = int(d["region_size_po2"]);
-	meta.sector_size = int(d["sector_size"]);
-	// meta.lod_count = int(d["lod_count"]);
+	meta.version = FORMAT_VERSION;
+	meta.block_size_po2 = block_size_po2;
+	meta.region_size_po2 = region_size_po2;
+	meta.sector_size = sector_size;
+	// The first block that is saved chooses them. Until then, check if any depths are possible.
+	fill(meta.channel_depths, VoxelBuffer::DEPTH_8_BIT);
 
 	{
 		MutexLock lock(_mutex);
 
-		ERR_FAIL_COND_MSG(!check_meta(meta), "Invalid setting");
+		if (!check_new_meta(meta)) {
+			return;
+		}
 
 		if (!_meta_loaded) {
 			const zylann::godot::FileResult load_res = load_meta();

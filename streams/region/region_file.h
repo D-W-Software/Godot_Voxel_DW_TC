@@ -29,6 +29,8 @@ struct RegionFormat {
 	bool has_palette = false;
 
 	bool validate() const;
+	// Fork patch: how many sectors a block can take if it does not compress and has no metadata
+	uint64_t get_max_sectors_per_block() const;
 	bool verify_block(const VoxelBuffer &block) const;
 };
 
@@ -88,7 +90,8 @@ public:
 	const RegionFormat &get_format() const;
 
 	Error load_block(const Vector3i position, VoxelBuffer &out_block);
-	// If this fails, the file no longer has the block
+	// If this fails, the file no longer has the block. If it returns `ERR_INVALID_DATA`, the block does not fit into
+	// the file, which was not changed.
 	Error save_block(
 			const Vector3i position,
 			const VoxelBuffer &block,
@@ -110,6 +113,7 @@ private:
 
 	unsigned int get_block_index_in_header(const Vector3i &rpos) const;
 	uint32_t get_sector_count_from_bytes(uint32_t size_in_bytes) const;
+	bool has_room_for_block(size_t size_in_bytes) const;
 
 	void pad_to_sector_size(FileAccess &f);
 	bool remove_sectors_from_block(Vector3i block_pos, unsigned int p_sector_count);

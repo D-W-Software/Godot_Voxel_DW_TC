@@ -19,6 +19,14 @@ void test_voxel_stream_region_files_failed_metadata();
 void test_voxel_stream_region_files_failed_opening_of_metadata();
 void test_voxel_stream_region_files_failed_loading();
 void test_voxel_stream_region_files_failed_conversion();
+void test_voxel_stream_region_files_conversion();
+void test_voxel_stream_region_files_repeated_conversion();
+void test_voxel_stream_region_files_refused_conversion();
+void test_voxel_stream_region_files_unsupported_settings();
+void test_voxel_stream_region_files_limits();
+void test_voxel_stream_region_files_too_large_blocks();
+void test_region_file_full();
+void test_voxel_stream_region_files_unsupported_metadata();
 
 } // namespace zylann::voxel::tests
 

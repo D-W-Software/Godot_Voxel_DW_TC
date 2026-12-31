@@ -98,6 +98,20 @@ expected_errors=(
 	# test_voxel_stream_region_files_failed_conversion
 	"ERROR: Not everything was converted: 1 region files and 1 blocks could not be read, 0 blocks could not be saved."
 	"ERROR: Not everything was converted: 0 region files and 0 blocks could not be read, 1 blocks could not be saved."
+	# test_voxel_stream_region_files_refused_conversion, test_voxel_stream_region_files_unsupported_settings,
+	# test_voxel_stream_region_files_limits
+	"ERROR: The new settings need a number for "
+	"ERROR: Region files need a "
+	"ERROR: Region files don't support block_size_po2 "
+	"ERROR: Failed to rename 'zylann_testing_dir/a/.' to 'zylann_testing_dir/a/._old'"
+	"ERROR: Found invalid region file: 'r.0.0.vxr'"
+	# test_voxel_stream_region_files_too_large_blocks, test_region_file_full
+	"ERROR: The block takes "
+	"ERROR: Region file zylann_testing_dir/test.vxr is full"
+	'ERROR: Condition "!has_room_for_block('
+	# test_voxel_stream_region_files_unsupported_metadata
+	'ERROR: Condition "sector_size < 1 || sector_size > 0xffff" is true. Returning: false'
+	'ERROR: Condition "!format.validate()" is true. Returning: false'
 	# test_voxel_lod_terrain_full_load_of_locked_database
 	"ERROR: Could not load all blocks of a terrain."
 	# test_unreadable_blocks_report, test_terrain_*
