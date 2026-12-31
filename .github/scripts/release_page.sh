@@ -36,8 +36,10 @@ die() {
 	exit 1
 }
 say() {
-	echo "$*"
-	echo "- $*" >> "$summary"
+	local prefix=""
+	[ "$dry_run" -eq 0 ] || prefix="Dry run: "
+	echo "$prefix$*"
+	echo "- $prefix$*" >> "$summary"
 }
 retry() {
 	bash "$scripts/../actions/retry.sh" "$@"

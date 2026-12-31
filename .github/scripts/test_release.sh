@@ -160,6 +160,7 @@ broken_text "markers in the wrong order" "$end\na\n$start\n"
 broken_text "two pairs of markers" "$start\na\n$end\n$start\nb\n$end\n"
 broken_text "two start markers" "$start\n$start\nb\n$end\n"
 broken_text "a marker inside a line" "a $start\nb\n$end\n"
+broken_text "a third marker inside a line" "$start\na\n$end\nb $start\n"
 broken_text "both markers in one line" "$start b $end\n"
 
 refuses "a version without notes" "has no part \"## v0.3.0\"" notes show v0.3.0 "$work/notes.md"
@@ -238,7 +239,8 @@ if [ -s "$hub/fail" ] && grep -qF -- "$(cat "$hub/fail")" <<< "$all"; then
 	exit 1
 fi
 case "$all" in
-	"api --paginate repos/o/r/releases?per_page=100 --jq "*)
+	# It can't run the filter, but one that takes drafts too must not pass
+	"api --paginate repos/o/r/releases?per_page=100 --jq "*".draft == false"*)
 		awk -F '\t' -v tag="$TAG" '$2 == tag && $3 == "published" { print $1 }' "$hub/releases" ;;
 	"api repos/o/r/commits/tags/$TAG --jq .sha") cat "$hub/commit" ;;
 	"api repos/o/r/releases/7 --jq "*) cat "$hub/body"; echo ;;
