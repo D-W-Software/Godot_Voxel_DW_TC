@@ -33,6 +33,7 @@
 #include "../../util/testing/test_macros.h"
 #include "../../util/thread/mutex.h"
 #include "../../util/thread/thread.h"
+#include "file_write_blocker.h"
 #include "sqlite_file_simulator.h"
 #include <atomic>
 #include <limits>
@@ -866,6 +867,57 @@ void test_voxel_terrain_failed_save_keeps_edit() {
 	tester.wait_for_io();
 	tester.load_block();
 	ZN_TEST_ASSERT(tester.get_voxel() == 2);
+}
+
+// If blocks can't be written to a region file, like with a full disk, the tracker tells it, and the terrain keeps the
+// edit until it can be saved
+void test_voxel_terrain_failed_write_of_region_file() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	Ref<VoxelStreamRegionFiles> stream;
+	stream.instantiate();
+	stream->set_directory(test_dir.get_path());
+	{
+		// The region already has another block
+		std::shared_ptr<VoxelBuffer> voxels = create_block(1);
+		VoxelStream::VoxelQueryData q{ *voxels, Vector3i(1, 0, 0), 0, VoxelStream::RESULT_ERROR };
+		stream->save_voxel_block(q);
+		ZN_TEST_ASSERT(q.result == VoxelStream::RESULT_BLOCK_FOUND);
+		ZN_TEST_ASSERT(stream->flush());
+	}
+	const String region_path = test_dir.get_path().path_join("regions/lod0/r.0.0.0.vxr");
+	const uint64_t header_size = 20 + 16 * 16 * 16 * sizeof(uint32_t);
+	const uint64_t sector_size = 512;
+	// The edited block is behind the other one
+	const uint64_t block_begin = header_size + sector_size;
+
+	TerrainTester tester(*tree, stream);
+	// The first time, the block is new, and the second time it replaces the previous version
+	for (const int value : { 10, 20 }) {
+		tester.edit(value);
+		{
+			FileWriteBlocker blocker(region_path, block_begin);
+			ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+			tester.unload_block();
+			tester.load_block();
+			ZN_TEST_ASSERT(tester.get_voxel() == value);
+			ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+			tester.edit(value + 1);
+			ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+		}
+		ZN_TEST_ASSERT(tester.has_failed_saves());
+		ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait()->has_failed());
+		ZN_TEST_ASSERT(!tester.has_failed_saves());
+
+		Ref<VoxelStreamRegionFiles> stream2;
+		stream2.instantiate();
+		stream2->set_directory(test_dir.get_path());
+		ZN_TEST_ASSERT(get_saved_voxel(**stream2) == value + 1);
+	}
 }
 
 // A save that failed is requested again by the next explicit save, whether the block is still loaded or not

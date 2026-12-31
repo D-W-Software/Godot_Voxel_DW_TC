@@ -82,6 +82,8 @@ expected_errors=(
 	"ERROR: Could not write region file "
 	"ERROR: Could not write the header of new region file "
 	"ERROR: Could not write zylann_testing_dir/"
+	# test_voxel_terrain_failed_write_of_region_file
+	"ERROR: Could not save block to region file"
 	# test_voxel_stream_region_files_failed_opening_of_metadata
 	"ERROR: Could not read zylann_testing_dir/"
 	"ERROR: Can't convert region files, because meta.vxrm could not be read: Can't open"

@@ -7,6 +7,7 @@ void test_voxel_terrain_older_save_completes_before_reload();
 void test_voxel_terrain_older_save_does_not_overwrite_newer();
 void test_voxel_terrain_reload_block_saved_while_loaded();
 void test_voxel_terrain_failed_save_keeps_edit();
+void test_voxel_terrain_failed_write_of_region_file();
 void test_voxel_terrain_failed_save_is_saved_again();
 void test_voxel_terrain_retried_save_does_not_overwrite_newer();
 void test_voxel_terrain_restart_keeps_pending_saves();

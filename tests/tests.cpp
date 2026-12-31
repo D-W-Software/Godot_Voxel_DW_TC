@@ -286,6 +286,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_terrain_older_save_does_not_overwrite_newer);
 	VOXEL_TEST(test_voxel_terrain_reload_block_saved_while_loaded);
 	VOXEL_TEST(test_voxel_terrain_failed_save_keeps_edit);
+	VOXEL_TEST(test_voxel_terrain_failed_write_of_region_file);
 	VOXEL_TEST(test_voxel_terrain_failed_save_is_saved_again);
 	VOXEL_TEST(test_voxel_terrain_retried_save_does_not_overwrite_newer);
 	VOXEL_TEST(test_voxel_terrain_restart_keeps_pending_saves);
