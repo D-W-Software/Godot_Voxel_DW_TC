@@ -18,7 +18,8 @@
 //
 // Standing: the feet are on the highest box within the voxel of the cell that has free space above. If there is none,
 // they are at the bottom of the voxel, if a climbable voxel (there or right below) or the surface of a liquid holds the
-// agent. Refused voxels may neither touch the body nor be right below the feet.
+// agent. Refused voxels may neither touch the body nor be right below the feet. A liquid may only touch the body in the
+// voxel of the feet, and only if there is no liquid right above, even if the agent is too low to touch that.
 //
 // Walking: the body moves straight to the target. Its path is split where it begins or ends to touch a box, or to be
 // carried by it. In each part, it is checked for both extremes:
@@ -369,7 +370,12 @@ bool PathSteps::can_be_in(
 			}
 			for (int layer = min_layer; layer <= max_layer; ++layer) {
 				const unsigned int flags = _infos[column[layer]].flags;
-				if ((flags & FLAG_UNTOUCHABLE) != 0 || ((flags & FLAG_LIQUID) != 0 && layer > feet_layer)) {
+				if ((flags & FLAG_UNTOUCHABLE) != 0) {
+					return false;
+				}
+				// There is always a layer above that of the feet
+				if ((flags & FLAG_LIQUID) != 0 &&
+					(layer > feet_layer || _infos[column[layer + 1]].kind == PathVoxels::KIND_LIQUID)) {
 					return false;
 				}
 			}
@@ -537,7 +543,12 @@ void PathSteps::find_obstacles(const Direction direction) {
 			const uint32_t *column = get_window_column(x, z);
 			const Area area{ x * VOXEL_SIZE, z * VOXEL_SIZE, (x + 1) * VOXEL_SIZE, (z + 1) * VOXEL_SIZE };
 			for (int layer = 0; layer < _window_layers; ++layer) {
-				const unsigned int flags = _infos[column[layer]].flags;
+				unsigned int flags = _infos[column[layer]].flags;
+				if ((flags & FLAG_LIQUID) != 0 && layer + 1 < _window_layers &&
+					_infos[column[layer + 1]].kind == PathVoxels::KIND_LIQUID) {
+					// Below the surface
+					flags |= FLAG_UNTOUCHABLE;
+				}
 				if ((flags & VOXEL_FLAGS) != 0) {
 					add(area, layer * VOXEL_SIZE, (layer + 1) * VOXEL_SIZE, flags & (VOXEL_FLAGS | FLAG_REFUSED));
 				}
@@ -1162,6 +1173,12 @@ unsigned int PathSteps::get_steps(const PathCell &cell, FixedArray<PathStep, MAX
 		if (is_walking) {
 			step.min_layer = static_cast<int16_t>(min_layer + floor_to_layer(target.min_height) - 1);
 			step.max_layer = static_cast<int16_t>(min_layer + floor_to_layer(target.max_height + _height - 1));
+			if (has_any_flag(get_swept_columns(direction), FLAG_LIQUID)) {
+				// The voxel above the feet tells if this is the surface, even if the agent is too low to touch it
+				step.max_layer = math::max(
+						step.max_layer, static_cast<int16_t>(min_layer + floor_to_layer(target.max_height) + 1)
+				);
+			}
 			if (target.height > start) {
 				step.action = PathStep::ACTION_STEP_UP;
 			} else if (start - target.height > _max_step_up) {

@@ -495,6 +495,12 @@ public:
 				get_voxel(id).kind == VoxelPathTable::KIND_CLIMBABLE;
 	}
 
+	// Agents don't swim there, whether they can touch what is above or not
+	bool is_below_surface(const Vector3i pos) const {
+		const int id_above = world.get_id(pos + Vector3i(0, 1, 0));
+		return id_above != TestWorld::MISSING && get_voxel(id_above).kind == VoxelPathTable::KIND_LIQUID;
+	}
+
 	bool is_liquid(const int id) const {
 		return id != TestWorld::MISSING && !is_refused(id) && get_voxel(id).kind == VoxelPathTable::KIND_LIQUID;
 	}
@@ -544,7 +550,7 @@ public:
 			return;
 		}
 		if (voxel.kind == VoxelPathTable::KIND_LIQUID) {
-			cube.untouchable = !agent.can_swim;
+			cube.untouchable = !agent.can_swim || is_below_surface(pos);
 			cube.liquid = agent.can_swim;
 			boxes.push_back(cube);
 		}
@@ -1626,6 +1632,20 @@ void test_path_steps_hold() {
 	ZN_TEST_ASSERT(is_step(e.get_step(origin, 1, 0), Vector3i(1, -1, 0), 0, PathStep::ACTION_SWIM, 3400));
 	ZN_TEST_ASSERT(is_step(e.get_step(Vector3i(1, -1, 0), 2, 0), Vector3i(2, -1, 0), 0, PathStep::ACTION_SWIM, 1700));
 	ZN_TEST_ASSERT(is_step(e.get_step(Vector3i(1, -1, 0), 0, 0), Vector3i(), 0, PathStep::ACTION_SWIM, 2000));
+	// Agents that fit below the surface don't dive either, neither in the water nor on its ground
+	for (const float height : { 0.4f, 0.8f, 1.f }) {
+		e.agent.height = height;
+		ZN_TEST_ASSERT(e.get_cell(Vector3i(1, -1, 0)).holds == PathCell::HOLD_SWIM);
+		ZN_TEST_ASSERT(e.get_cell(Vector3i(1, -2, 0)).holds == 0);
+		ZN_TEST_ASSERT(e.get_cell(Vector3i(1, -3, 0)).holds == 0);
+		ZN_TEST_ASSERT(e.get_cell(Vector3i(1, 0, 0)).holds == 0);
+		ZN_TEST_ASSERT(is_step(e.get_step(origin, 1, 0), Vector3i(1, -1, 0), 0, PathStep::ACTION_SWIM, 3400));
+		ZN_TEST_ASSERT(
+				is_step(e.get_step(Vector3i(1, -1, 0), 2, 0), Vector3i(2, -1, 0), 0, PathStep::ACTION_SWIM, 1700)
+		);
+		ZN_TEST_ASSERT(is_step(e.get_step(Vector3i(1, -1, 0), 0, 0), Vector3i(), 0, PathStep::ACTION_SWIM, 2000));
+	}
+	e.agent.height = 1.8f;
 	// Half a block more is too high
 	e.set(origin, BOTTOM_HALF);
 	ZN_TEST_ASSERT(!e.has_step(Vector3i(1, -1, 0), 0, 0));
@@ -1636,6 +1656,37 @@ void test_path_steps_hold() {
 	ZN_TEST_ASSERT(is_step(e.get_step(origin, 1, 0), Vector3i(1, 0, 0), 0, PathStep::ACTION_WALK, 1700));
 	e.set(Vector3i(1, 1, 0), WATER);
 	ZN_TEST_ASSERT(!e.has_step(origin, 1, 0));
+
+	// Low agents walk through it too. The step depends on the voxel above, because more water makes it too deep.
+	for (const float height : { 0.4f, 0.8f, 1.f }) {
+		e.reset();
+		e.agent.can_swim = true;
+		e.agent.height = height;
+		e.set(Vector3i(1, 0, 0), WATER);
+		e.set(Vector3i(1, 0, 1), WATER);
+		for (int z = 0; z < 2; ++z) {
+			const uint32_t cost = z == 0 ? 1700 : 2404;
+			const Vector3i target(1, 0, z);
+			const PathStep step = e.get_step(origin, 1, z);
+			ZN_TEST_ASSERT(is_step(step, target, 0, PathStep::ACTION_WALK, cost));
+			const Vector3i above(1, 1, z);
+			ZN_TEST_ASSERT(e.steps.get_step_box(e.get_cell(origin), step).contains(above));
+			e.set(above, WATER);
+			ZN_TEST_ASSERT(e.get_cell(target).holds == 0);
+			ZN_TEST_ASSERT(!e.has_step(origin, 1, z));
+			e.set(above, AIR);
+			// Below water that is above air, they stay dry
+			e.set(target, AIR);
+			e.set(above, WATER);
+			ZN_TEST_ASSERT(e.has_step(origin, 1, z));
+			e.set(target, WATER);
+			e.set(above, AIR);
+		}
+		// Deep water at the corner of a diagonal step
+		ZN_TEST_ASSERT(e.has_step(origin, 1, 1));
+		e.set(Vector3i(1, 1, 0), WATER);
+		ZN_TEST_ASSERT(!e.has_step(origin, 1, 1));
+	}
 }
 
 void test_path_steps_costs() {

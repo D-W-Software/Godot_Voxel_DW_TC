@@ -6,6 +6,7 @@ namespace zylann::voxel::tests {
 void test_path_search_examples();
 void test_path_search_order();
 void test_path_search_start_and_target();
+void test_path_search_surface();
 void test_path_search_limits();
 void test_path_search_cancel();
 void test_path_search_keeps_buffers();

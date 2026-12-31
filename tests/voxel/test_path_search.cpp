@@ -498,6 +498,105 @@ void test_path_search_start_and_target() {
 	ZN_TEST_ASSERT(no_start_result.searched_box.contains(Vector3i(0, 100, 0)));
 }
 
+// Agents that fit below the surface of a liquid stay at the surface like others
+void test_path_search_surface() {
+	TestLibrary library;
+	Searcher s;
+	s.settings.agent.can_swim = true;
+	const Vector3 from(-9.5, 0, 0.5);
+	const Vector3 to(9.5, 0, 0.5);
+
+	struct Case {
+		// Where the water is
+		int bottom;
+		int top;
+		PathStep::Action action;
+	};
+	const Case cases[] = {
+		{ -3, 0, PathStep::ACTION_SWIM }, //
+		{ -1, 0, PathStep::ACTION_WALK }, //
+		// On the ground
+		{ 0, 1, PathStep::ACTION_WALK } //
+	};
+	for (const Case &c : cases) {
+		TestWorld world(library, SMALL_BLOCK_BOX);
+		world.fill(Box3i(Vector3i(-16, -5, -16), Vector3i(32, 5, 32)), CUBE);
+		world.fill(Box3i(Vector3i(-3, c.bottom, -16), Vector3i(6, c.top - c.bottom, 32)), WATER);
+
+		// It can't fit below the surface
+		s.settings.agent.height = 1.8f;
+		const PathResult high_result = s.find(world, from, to);
+
+		for (const float height : { 0.4f, 0.8f, 1.f, 1.1f, 1.8f }) {
+			s.settings.agent.height = height;
+			const PathResult result = s.find(world, from, to);
+			ZN_TEST_ASSERT(result.status == PathResult::STATUS_FOUND);
+			ZN_TEST_ASSERT(count_actions(result, c.action) >= 4);
+			ZN_TEST_ASSERT(result.cost == high_result.cost && result.points.size() == high_result.points.size());
+			unsigned int water_count = 0;
+			for (unsigned int i = 0; i < result.points.size(); ++i) {
+				const Vector3i pos = result.points[i].cell.position;
+				ZN_TEST_ASSERT(pos == high_result.points[i].cell.position);
+				ZN_TEST_ASSERT(result.points[i].action == high_result.points[i].action);
+				if (world.get(pos) != WATER) {
+					continue;
+				}
+				++water_count;
+				ZN_TEST_ASSERT(pos.y == c.top - 1);
+				// The way is no longer possible if the water gets deeper, and its box tells that
+				const Vector3i above = pos + Vector3i(0, 1, 0);
+				ZN_TEST_ASSERT(result.path_box.contains(above) && result.searched_box.contains(above));
+				world.set(above, WATER);
+				const PathResult new_result = s.find(world, from, to);
+				ZN_TEST_ASSERT(new_result.status == PathResult::STATUS_FOUND);
+				for (const PathResult::Point &point : new_result.points) {
+					ZN_TEST_ASSERT(point.cell.position != pos);
+				}
+				world.set(above, AIR);
+			}
+			ZN_TEST_ASSERT(water_count == 6);
+
+			// Nobody starts below the surface, or goes there
+			for (int y = c.bottom; y < c.top; ++y) {
+				const Vector3 position(0.5, y, 0.5);
+				const PathResult start_result = s.find(world, position, to);
+				const bool is_surface = y == c.top - 1;
+				ZN_TEST_ASSERT(
+						start_result.status == (is_surface ? PathResult::STATUS_FOUND : PathResult::STATUS_NO_START)
+				);
+				const PathResult target_result = s.find(world, from, position);
+				ZN_TEST_ASSERT(
+						target_result.status == (is_surface ? PathResult::STATUS_FOUND : PathResult::STATUS_PARTIAL)
+				);
+				ZN_TEST_ASSERT(target_result.points.back().cell.position == Vector3i(0, c.top - 1, 0));
+			}
+		}
+	}
+
+	// In voxels that are liquid and have boxes, and with a liquid above that the agent refuses
+	library.voxels[HALF].kind = VoxelPathTable::KIND_LIQUID;
+	library.voxels[PLANT].kind = VoxelPathTable::KIND_LIQUID;
+	library.voxels[PLANT].group = OTHER_GROUP;
+	library.update();
+	TestWorld world(library, SMALL_BLOCK_BOX);
+	fill_floor(world);
+	s.settings.agent.refused_groups = 1 << OTHER_GROUP;
+	s.settings.agent.height = 0.4f;
+	// Else it would start at the surface above
+	s.settings.agent.max_step_up = 0.4f;
+	for (const int id : { HALF, WATER }) {
+		world.set(Vector3i(), id);
+		const Vector3 position(0.5, id == HALF ? 0.5 : 0, 0.5);
+		const PathResult result = s.find(world, position, to);
+		ZN_TEST_ASSERT(result.status == PathResult::STATUS_FOUND && get_point(result, 0) == position);
+		for (const int id_above : { WATER, PLANT }) {
+			world.set(Vector3i(0, 1, 0), id_above);
+			ZN_TEST_ASSERT(s.find(world, position, to).status == PathResult::STATUS_NO_START);
+		}
+		world.set(Vector3i(0, 1, 0), AIR);
+	}
+}
+
 void test_path_search_limits() {
 	TestLibrary library;
 	TestWorld world(library, Box3i(Vector3i(-3, -5, -3), Vector3i(6, 10, 6)));
@@ -806,6 +905,31 @@ struct WayChecker {
 		return is_free;
 	}
 
+	// Tells if the feet are in a liquid that has more of it above, no matter if the agent is high enough to touch that
+	bool is_below_surface(const Vector3 position, const real_t width) const {
+		bool is_below = false;
+		Box3i::from_min_max(
+				Vector3i(
+						Math::floor(position.x - width / 2),
+						Math::floor(position.y),
+						Math::floor(position.z - width / 2)
+				),
+				Vector3i(
+						Math::ceil(position.x + width / 2),
+						Math::floor(position.y) + 1,
+						Math::ceil(position.z + width / 2)
+				)
+		)
+				.for_each_cell([&](const Vector3i pos) {
+					const int id_above = world.get(pos + Vector3i(0, 1, 0));
+					is_below = is_below ||
+							(world.library.voxels[world.get(pos)].kind == VoxelPathTable::KIND_LIQUID &&
+							 id_above != TestWorld::MISSING &&
+							 world.library.voxels[id_above].kind == VoxelPathTable::KIND_LIQUID);
+				});
+		return is_below;
+	}
+
 	const char *check(const PathResult &result) const {
 		// Positions have an error of up to half a unit, and are exact in most cases
 		static constexpr real_t MARGIN = 0.0003;
@@ -813,6 +937,9 @@ struct WayChecker {
 			const Vector3 point = get_point(result, i);
 			if (!is_free(point + Vector3(0, MARGIN, 0), agent.width - 2 * MARGIN, agent.height - 2 * MARGIN)) {
 				return "does not fit";
+			}
+			if (is_below_surface(point + Vector3(0, MARGIN, 0), agent.width - 2 * MARGIN)) {
+				return "is below the surface";
 			}
 			const uint8_t holds = result.points[i].cell.holds;
 			if (holds == PathCell::HOLD_GROUND &&

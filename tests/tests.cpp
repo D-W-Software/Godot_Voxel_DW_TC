@@ -539,6 +539,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_path_search_examples);
 	VOXEL_TEST(test_path_search_order);
 	VOXEL_TEST(test_path_search_start_and_target);
+	VOXEL_TEST(test_path_search_surface);
 	VOXEL_TEST(test_path_search_limits);
 	VOXEL_TEST(test_path_search_cancel);
 	VOXEL_TEST(test_path_search_keeps_buffers);
