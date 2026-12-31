@@ -4,6 +4,8 @@
 namespace zylann::voxel::tests {
 
 void test_blocky_library_bake_again();
+void test_blocky_library_bake_fluids_again();
+void test_blocky_library_too_many_fluids();
 
 } // namespace zylann::voxel::tests
 

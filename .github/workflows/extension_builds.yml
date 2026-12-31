@@ -413,6 +413,12 @@ jobs:
           # Fork addition: the code in doc/source/blocky_shaders.md is that of the demo, which has the right light (see FORK.md).
           bash .github/scripts/run_scene_test.sh --no-errors block_shaders_demo 300 "Block shaders demo test passed"
 
+      - name: Check the limit of fluids
+        shell: bash
+        run: |
+          # Fork addition: a blocky library with too many fluids prints an error and still draws the other fluids (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh blocky_fluid_limit 300 "Blocky fluid limit test passed"
+
       - name: Upload test logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4

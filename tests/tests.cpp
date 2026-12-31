@@ -451,6 +451,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_expression_parser);
 	VOXEL_TEST(test_voxel_mesher_cubes);
 	VOXEL_TEST(test_blocky_library_bake_again);
+	VOXEL_TEST(test_blocky_library_bake_fluids_again);
+	VOXEL_TEST(test_blocky_library_too_many_fluids);
 	VOXEL_TEST(test_blocky_connectivity_pair_bits);
 	VOXEL_TEST(test_blocky_connectivity);
 	VOXEL_TEST(test_blocky_connectivity_tall_buffer);
