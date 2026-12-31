@@ -40,6 +40,7 @@ void test_voxel_terrain_save_includes_unloaded_blocks();
 void test_voxel_terrain_save_writes_cached_blocks();
 void test_voxel_terrain_changes_while_saving();
 void test_voxel_terrains_save_to_the_same_stream();
+void test_voxel_stream_sqlite_flush_without_cached_blocks();
 void test_voxel_terrain_save_again_after_failed_flush();
 void test_voxel_terrain_save_after_failed_automatic_flush();
 #endif

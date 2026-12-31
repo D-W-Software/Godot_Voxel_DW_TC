@@ -38,6 +38,7 @@
 #include "../../streams/sqlite/connection.h"
 #include "../../streams/sqlite/voxel_stream_sqlite.h"
 #include "../../thirdparty/sqlite/sqlite3.h"
+#include "../../util/godot/classes/file_access.h"
 #include "../../util/godot/core/string.h"
 #endif
 
@@ -2037,6 +2038,21 @@ void test_voxel_terrains_save_to_the_same_stream() {
 		ZN_TEST_ASSERT(!tracker2->has_failed());
 		check_saved_blocks(**database.reader, 0, SaveTester::BLOCK_COUNT, 1);
 	}
+}
+
+// Terrains flush at each save, also if nothing was modified, so this must not fail or create files
+void test_voxel_stream_sqlite_flush_without_cached_blocks() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	Ref<VoxelStreamSQLite> stream;
+	stream.instantiate();
+	// No path
+	ZN_TEST_ASSERT(stream->flush());
+
+	const String path = test_dir.get_path().path_join("database.sqlite");
+	stream->set_database_path(path);
+	ZN_TEST_ASSERT(stream->flush());
+	ZN_TEST_ASSERT(!zylann::godot::file_exists(path));
 }
 
 // The next call writes what the failed one could not write, even if nothing was modified meanwhile
