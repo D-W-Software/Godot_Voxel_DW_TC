@@ -1848,7 +1848,8 @@ void test_region_file_full() {
 		ZN_TEST_ASSERT(save_test_block(region, Vector3i(), 1, 1) == OK);
 		ZN_TEST_ASSERT(region.close() == OK);
 	}
-	// Tell that 257 more blocks of 255 sectors follow, which is more than 4 GB, without having them in the file
+	// Tell that 257 more blocks of 255 sectors follow, without having them in the file. One more sector would end after
+	// 4 GB.
 	PackedByteArray data = read_file(path);
 	const uint32_t header_size = get_test_header_size(format.region_size);
 	const uint32_t block_infos_offset = header_size - 7 * 7 * 7 * 4;
@@ -1866,8 +1867,12 @@ void test_region_file_full() {
 	ZN_TEST_ASSERT(save_test_block(region, free_position, 1, 2) == ERR_INVALID_DATA);
 	ZN_TEST_ASSERT(!region.has_block(free_position));
 	ZN_TEST_ASSERT(load_test_block(region, Vector3i(), 1, 1) == OK);
-	ZN_TEST_ASSERT(region.close() == OK);
 	ZN_TEST_ASSERT(read_file(path) == data);
+	// A block that needs no more room than before can still be replaced
+	ZN_TEST_ASSERT(save_test_block(region, Vector3i(), 1, 3) == OK);
+	ZN_TEST_ASSERT(load_test_block(region, Vector3i(), 1, 3) == OK);
+	ZN_TEST_ASSERT(region.close() == OK);
+	ZN_TEST_ASSERT(read_file(path).size() == data.size());
 }
 
 // Versions before these limits could write metadata with a sector size of 65536, which region files store as 0

@@ -113,7 +113,7 @@ private:
 
 	unsigned int get_block_index_in_header(const Vector3i &rpos) const;
 	uint32_t get_sector_count_from_bytes(uint32_t size_in_bytes) const;
-	bool has_room_for_block(size_t size_in_bytes) const;
+	bool has_room_for_block(size_t size_in_bytes, uint32_t replaced_sector_count) const;
 
 	void pad_to_sector_size(FileAccess &f);
 	bool remove_sectors_from_block(Vector3i block_pos, unsigned int p_sector_count);

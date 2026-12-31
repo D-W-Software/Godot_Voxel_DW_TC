@@ -531,7 +531,7 @@ Error RegionFile::save_block(
 
 		BlockSerializer::SerializeResult res = BlockSerializer::serialize_and_compress(block, compression_mode);
 		ERR_FAIL_COND_V(!res.success, ERR_INVALID_PARAMETER);
-		ERR_FAIL_COND_V(!has_room_for_block(sizeof(uint32_t) + res.data.size()), ERR_INVALID_DATA);
+		ERR_FAIL_COND_V(!has_room_for_block(sizeof(uint32_t) + res.data.size(), 0), ERR_INVALID_DATA);
 		f.store_32(res.data.size());
 		const unsigned int written_size = sizeof(uint32_t) + res.data.size();
 		zylann::godot::store_buffer(f, to_span(res.data));
@@ -576,7 +576,7 @@ Error RegionFile::save_block(
 		ERR_FAIL_COND_V(!res.success, ERR_INVALID_PARAMETER);
 		const StdVector<uint8_t> &data = res.data;
 		const size_t written_size = sizeof(uint32_t) + data.size();
-		ERR_FAIL_COND_V(!has_room_for_block(written_size), ERR_INVALID_DATA);
+		ERR_FAIL_COND_V(!has_room_for_block(written_size, old_sector_count), ERR_INVALID_DATA);
 
 		const int new_sector_count = get_sector_count_from_bytes(written_size);
 		CRASH_COND(new_sector_count < 1);
@@ -887,8 +887,9 @@ uint32_t RegionFile::get_sector_count_from_bytes(uint32_t size_in_bytes) const {
 	return (size_in_bytes - 1) / _header.format.sector_size + 1;
 }
 
-// Metadata can make blocks larger than `RegionFormat` expects
-bool RegionFile::has_room_for_block(size_t size_in_bytes) const {
+// Metadata can make blocks larger than `RegionFormat` expects. `replaced_sector_count` is how many sectors the block
+// has in the file now, which are free again when it is saved.
+bool RegionFile::has_room_for_block(size_t size_in_bytes, uint32_t replaced_sector_count) const {
 	const uint64_t sector_count = (static_cast<uint64_t>(size_in_bytes) - 1) / _header.format.sector_size + 1;
 	ERR_FAIL_COND_V_MSG(
 			sector_count > RegionBlockInfo::MAX_SECTOR_COUNT,
@@ -900,8 +901,9 @@ bool RegionFile::has_room_for_block(size_t size_in_bytes) const {
 								   _header.format.sector_size)
 					)
 	);
-	const uint64_t end_sector = _sectors.size() + sector_count;
-	// Offsets in the file have 32 bits
+	const uint64_t end_sector = _sectors.size() - replaced_sector_count + sector_count;
+	// Offsets in the file have 32 bits. With sectors of less than 256 bytes, which files that were not made by
+	// `VoxelStreamRegionFiles` can have, the largest index comes first.
 	ERR_FAIL_COND_V_MSG(
 			end_sector > RegionBlockInfo::MAX_SECTOR_INDEX ||
 					_blocks_begin_offset + end_sector * _header.format.sector_size > 0xffffffff,
