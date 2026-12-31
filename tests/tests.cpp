@@ -666,6 +666,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_path_steps_costs);
 	VOXEL_TEST(test_path_steps_narrow_gaps);
 	VOXEL_TEST(test_path_steps_beside_closed);
+	VOXEL_TEST(test_path_steps_liquid_at_corner);
+	VOXEL_TEST(test_path_steps_short_touch);
 	VOXEL_TEST(test_path_steps_far_away);
 	VOXEL_TEST(test_path_steps_keeps_buffers);
 	VOXEL_TEST(test_path_steps_box);

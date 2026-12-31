@@ -1943,6 +1943,77 @@ void test_path_steps_beside_closed() {
 	}
 }
 
+// The way of a diagonal step can be free although a box mover that slides along one axis would touch something at a
+// corner. A liquid there may only be in the layer of the lower feet, like everywhere else.
+void test_path_steps_liquid_at_corner() {
+	StepExample e;
+	const Vector3i lower(0, 0, 0);
+
+	for (const int height : { 2, 3 }) {
+		const Vector3i upper(1, height, -1);
+		const auto reset = [&e, height]() {
+			e.reset();
+			// The agent stands on the post. The wall lifts it before it gets beside the other voxels at the corners, so
+			// it only touches those above the post if it leaves the diagonal.
+			e.set(Vector3i(1, 0, 1), POST);
+			for (int y = 1; y < height; ++y) {
+				e.set(Vector3i(1, y, 0), WALL_Z);
+			}
+			e.agent.width = 1.4f;
+			e.agent.max_step_up = static_cast<float>(height) - 0.5f;
+			e.agent.can_swim = true;
+		};
+		// Up and down again
+		const auto get_step_count = [&e, lower, upper]() {
+			const PathStep up = e.get_step(lower, upper.x, upper.z);
+			const PathStep down = e.get_step(upper, lower.x, lower.z);
+			ZN_TEST_ASSERT(up.cell.holds == 0 || up.cell.position == upper);
+			ZN_TEST_ASSERT(down.cell.holds == 0 || down.cell.position == lower);
+			return (up.cell.holds != 0 ? 1 : 0) + (down.cell.holds != 0 ? 1 : 0);
+		};
+
+		reset();
+		ZN_TEST_ASSERT(get_step_count() == 2);
+		for (const Vector3i corner : { Vector3i(0, 0, -1), Vector3i(2, 0, 1) }) {
+			// In the layer of the lower feet
+			reset();
+			e.set(corner, WATER);
+			ZN_TEST_ASSERT(get_step_count() == 2);
+			// Above it, up to the layer of the upper feet
+			for (int y = 1; y <= height; ++y) {
+				reset();
+				e.set(corner + Vector3i(0, y, 0), WATER);
+				ZN_TEST_ASSERT(get_step_count() == 0);
+			}
+		}
+	}
+}
+
+// Diagonal steps past a box that the agent only touches with an edge while it falls beside it
+void test_path_steps_short_touch() {
+	StepExample e;
+	const auto has_step = [&e](const int width) {
+		e.reset();
+		e.world.box.for_each_cell([&e](const Vector3i pos) { e.set(pos, pos.y == -2 ? CUBE : AIR); });
+		// The agent stands on the high part of the first ones. When it leaves that, it is at the edge of the high part
+		// of the second ones, which are as high.
+		e.set(Vector3i(0, -1, 1), STAIRS_PX);
+		e.set(Vector3i(2, -1, 1), STAIRS_PX);
+		e.agent.width = static_cast<float>(width) / UNIT;
+		e.agent.max_step_up = 1;
+		const PathStep step = e.get_step(Vector3i(), 1, -1);
+		ZN_TEST_ASSERT(step.cell.holds == 0 || step.cell.position == Vector3i(1, -1, -1));
+		return step.cell.holds != 0;
+	};
+	// It overlaps both axes of the second ones by `GROUND_OVERLAP` only at a single moment
+	static constexpr int WIDTH = UNIT * 3 / 2 + 2 * GROUND_OVERLAP;
+	// Never carries, so it is an obstacle
+	ZN_TEST_ASSERT(!has_step(WIDTH - 2));
+	ZN_TEST_ASSERT(!has_step(WIDTH));
+	// Carries for a short time, so it is left behind like the first ones
+	ZN_TEST_ASSERT(has_step(WIDTH + 2));
+}
+
 void test_path_steps_far_away() {
 	const TestLibrary library;
 	PathAgent agent;
