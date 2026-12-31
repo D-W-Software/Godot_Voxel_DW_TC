@@ -20,6 +20,7 @@ public:
 		s_is_full = false;
 		s_refused_write_count = 0;
 		s_locks_until_failure = -1;
+		s_reads_until_failure = -1;
 		s_reads_until_callback = -1;
 		// Everything but opening files goes directly to the default one
 		_vfs = *s_base_vfs;
@@ -47,6 +48,16 @@ public:
 	// until the timeout of the connection.
 	void fail_lock_after(const int succeeding_locks) {
 		s_locks_until_failure = succeeding_locks;
+	}
+
+	// Lets the given number of reads succeed, then one fails
+	void fail_read_after(const int succeeding_reads) {
+		s_reads_until_failure = succeeding_reads;
+	}
+
+	// Tells if the read given to `fail_read_after` was requested. No read fails after this.
+	bool stop_failing_reads() {
+		return s_reads_until_failure.exchange(-1) < 0;
 	}
 
 	// Calls the function once before a connection starts reading, after it did that the given number of times. The
@@ -83,6 +94,9 @@ private:
 			1, // iVersion
 			[](sqlite3_file *f) { return get_base(f)->pMethods->xClose(get_base(f)); },
 			[](sqlite3_file *f, void *data, int size, sqlite3_int64 offset) {
+				if (s_reads_until_failure >= 0 && s_reads_until_failure-- == 0) {
+					return SQLITE_IOERR_READ;
+				}
 				return get_base(f)->pMethods->xRead(get_base(f), data, size, offset);
 			},
 			[](sqlite3_file *f, const void *data, int size, sqlite3_int64 offset) {
@@ -133,6 +147,8 @@ private:
 	static inline std::atomic_uint32_t s_refused_write_count = { 0 };
 	// Negative if no lock has to fail
 	static inline std::atomic_int s_locks_until_failure = { -1 };
+	// Negative if no read has to fail
+	static inline std::atomic_int s_reads_until_failure = { -1 };
 	// Negative if nothing has to be called
 	static inline std::atomic_int s_reads_until_callback = { -1 };
 	static inline void (*s_callback)(void *) = nullptr;

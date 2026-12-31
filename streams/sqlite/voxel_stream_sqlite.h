@@ -144,6 +144,9 @@ private:
 	// This is because save queries are more expensive.
 	// It also speeds up queries of blocks that were recently saved.
 	VoxelStreamCache _cache;
+	// Fork patch: locked while blocks move from the cache to the database. `_connection_mutex` can be locked before it,
+	// so nothing may lock that one (like `get_connection` and `recycle_connection` do) while holding this one.
+	Mutex _flush_mutex;
 	// How many blocks the cache can contain before a save flushes it. Raised when that flush fails, so a database that
 	// can't be written doesn't cause every single save to try again.
 	std::atomic_uint32_t _auto_flush_threshold = { CACHE_SIZE };

@@ -12,6 +12,7 @@ void test_voxel_stream_sqlite_flush_failure();
 void test_voxel_stream_sqlite_load_all_cached_blocks();
 void test_voxel_stream_sqlite_load_all_while_write_locked();
 void test_voxel_stream_sqlite_load_all_while_read_locked();
+void test_voxel_stream_sqlite_load_all_with_failed_read();
 void test_voxel_stream_sqlite_load_all_without_path();
 void test_voxel_stream_sqlite_load_all_while_flushing();
 void test_voxel_stream_sqlite_failed_lock_while_opening();

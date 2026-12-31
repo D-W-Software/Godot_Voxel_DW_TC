@@ -61,6 +61,13 @@ expected_errors=(
 	"ERROR: VoxelStreamSQLite: failed to read the keys of blocks"
 	"ERROR: cannot commit - no transaction is active"
 	"ERROR: VoxelStreamSQLite: failed to end read transaction, recovering the connection"
+	# test_voxel_stream_sqlite_load_all_while_read_locked, test_voxel_stream_sqlite_load_all_with_failed_read
+	"ERROR: Failed to create table: database is locked"
+	"ERROR: Could not open database at path "
+	"ERROR: VoxelStreamSQLite: failed to begin transaction, blocks were not loaded"
+	"ERROR: VoxelStreamSQLite: failed to read all blocks"
+	# test_voxel_lod_terrain_full_load_of_locked_database
+	"ERROR: Could not load all blocks of a terrain."
 	# test_voxel_stream_sqlite_several_meta_rows
 	"ERROR: The metadata of the database has several rows with different formats"
 	# test_voxel_terrain_failed_flush_is_reported

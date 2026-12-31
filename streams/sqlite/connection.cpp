@@ -445,6 +445,11 @@ bool Connection::end_transaction() {
 	return true;
 }
 
+bool Connection::begin_read_transaction() {
+	// The lock is only taken when something is read
+	return begin_transaction() && load_version() != -1;
+}
+
 bool Connection::rollback_transaction() {
 	if (_db == nullptr) {
 		return false;

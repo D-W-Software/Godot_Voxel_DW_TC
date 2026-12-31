@@ -660,6 +660,59 @@ void test_voxel_stream_sqlite_load_all_while_read_locked() {
 	}
 }
 
+// Whenever reading fails, there must be no incomplete result, and the next time works
+void test_voxel_stream_sqlite_load_all_with_failed_read() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String database_path = test_dir.get_path().path_join("database.sqlite");
+	const unsigned int block_count = 12;
+
+	SQLiteFileSimulator files;
+	{
+		Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+		// Not compressed, so SQLite can't read them all at once
+		stream->set_compression_mode(godot::VoxelBlockSerializer::COMPRESSION_NONE);
+		for (unsigned int i = 0; i < block_count; ++i) {
+			VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+			vb.create(Vector3iUtil::create(16));
+			// Otherwise the channel would be stored as a single value
+			vb.set_voxel(1, Vector3i(0, 0, 0), 0);
+			VoxelStream::VoxelQueryData q{ vb, Vector3i(i, 0, 0), 0, VoxelStream::RESULT_ERROR };
+			stream->save_voxel_block(q);
+			ZN_TEST_ASSERT(q.result == VoxelStream::RESULT_BLOCK_FOUND);
+		}
+	}
+
+	bool all_reads_failed_once = false;
+	unsigned int error_count = 0;
+	for (int read_index = 0; !all_reads_failed_once; ++read_index) {
+		ZN_TEST_ASSERT(read_index < 1000);
+		Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+		{
+			VoxelStream::FullLoadingResult result;
+			files.fail_read_after(read_index);
+			stream->load_all_blocks(result);
+			all_reads_failed_once = !files.stop_failing_reads();
+			if (result.result == VoxelStream::RESULT_ERROR) {
+				ZN_TEST_ASSERT(!all_reads_failed_once);
+				ZN_TEST_ASSERT(result.blocks.size() == 0);
+				++error_count;
+			} else {
+				// SQLite can do without some reads
+				ZN_TEST_ASSERT(result.blocks.size() == block_count);
+			}
+		}
+		VoxelStream::FullLoadingResult result;
+		stream->load_all_blocks(result);
+		ZN_TEST_ASSERT(result.result == VoxelStream::RESULT_BLOCK_FOUND);
+		ZN_TEST_ASSERT(result.blocks.size() == block_count);
+		// The connection is not left in a transaction, which would keep others from writing
+		execute_sql(database_path, "UPDATE meta SET version = version");
+	}
+	// At least one for each block
+	ZN_TEST_ASSERT(error_count >= block_count);
+}
+
 // Without a path there is nothing to load, which is not an error: the terrain uses its generator
 void test_voxel_stream_sqlite_load_all_without_path() {
 	Ref<VoxelStreamSQLite> stream;

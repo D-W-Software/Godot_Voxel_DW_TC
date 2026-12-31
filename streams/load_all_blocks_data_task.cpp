@@ -16,6 +16,11 @@ void LoadAllBlocksDataTask::run(zylann::ThreadedTaskContext &ctx) {
 
 	stream->load_all_blocks(_result);
 
+	if (_result.result == VoxelStream::RESULT_ERROR) {
+		ZN_PRINT_ERROR("Could not load all blocks of a terrain. It can't be edited until its stream is restarted.");
+		return;
+	}
+
 	ZN_PRINT_VERBOSE(format("Loaded {} blocks for volume {}", _result.blocks.size(), volume_id));
 }
 
@@ -28,6 +33,12 @@ bool LoadAllBlocksDataTask::is_cancelled() {
 }
 
 void LoadAllBlocksDataTask::apply_result() {
+	if (_result.result == VoxelStream::RESULT_ERROR) {
+		// Fork patch: saved blocks are unknown. If the load was completed, the terrain would generate them, and edits
+		// would be saved over them.
+		return;
+	}
+
 	if (VoxelEngine::get_singleton().is_volume_valid(volume_id)) {
 		// TODO Comparing pointer may not be guaranteed
 		// The request response must match the dependency it would have been requested with.

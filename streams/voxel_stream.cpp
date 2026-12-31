@@ -57,6 +57,7 @@ void VoxelStream::save_instance_blocks(Span<InstancesQueryData> p_blocks) {
 
 void VoxelStream::load_all_blocks(FullLoadingResult &result) {
 	ZN_PRINT_ERROR(format("{} does not support `load_all_blocks`", get_class()));
+	result.result = RESULT_ERROR;
 }
 
 int VoxelStream::get_used_channels_mask() const {

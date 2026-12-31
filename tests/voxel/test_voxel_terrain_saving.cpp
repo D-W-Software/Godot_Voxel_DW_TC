@@ -2670,6 +2670,17 @@ public:
 		return *_terrain;
 	}
 
+	// Full loads are not counted by `wait_for_io`
+	void wait_for_all_tasks() {
+		wait_until([]() { return VoxelEngine::get_singleton().get_stats().general.tasks == 0; });
+		// Tasks are done, but maybe their results were not applied yet
+		VoxelEngine::get_singleton().process();
+	}
+
+	void wait_for_full_load() {
+		wait_until([this]() { return _terrain->get_storage().is_full_load_completed(); });
+	}
+
 	static Vector3i get_voxel_position(const Vector3i bpos) {
 		return bpos * (1 << constants::DEFAULT_BLOCK_SIZE_PO2) + EDIT_POSITION;
 	}
@@ -2706,11 +2717,8 @@ void save_block(VoxelStream &stream, const Vector3i bpos, const int value) {
 
 // If the database can't be read, a terrain in full load mode must not show generated blocks that can be edited,
 // because they would be saved over the ones that were not loaded.
-void test_voxel_lod_terrain_full_load_of_locked_database() {
-	SceneTree *tree = get_scene_tree();
-	if (tree == nullptr) {
-		return;
-	}
+namespace {
+void test_voxel_lod_terrain_full_load_of_locked_database(SceneTree &tree, const bool from_script) {
 	const Vector3i saved_position(0, 0, 0);
 	const Vector3i cached_position(1, 0, 0);
 	const Vector3i empty_position(2, 0, 0);
@@ -2723,9 +2731,8 @@ void test_voxel_lod_terrain_full_load_of_locked_database() {
 	save_block(**database.stream, cached_position, 3);
 
 	UniquePtr<SQLiteExclusiveLock> lock = make_unique_instance<SQLiteExclusiveLock>(database.path);
-	FullLoadTester tester(*tree, database.stream);
-	tester.wait_for_io();
-	tester.process();
+	FullLoadTester tester(tree, database.stream);
+	tester.wait_for_all_tasks();
 
 	VoxelData &data = tester.get_terrain().get_storage();
 	ZN_TEST_ASSERT(!data.is_full_load_completed());
@@ -2738,10 +2745,14 @@ void test_voxel_lod_terrain_full_load_of_locked_database() {
 	ZN_TEST_ASSERT(tester.save()->get_total_tasks() == 1);
 
 	lock.reset();
-	tester.get_terrain().restart_stream();
-	tester.wait_for_io();
-	tester.process();
-	ZN_TEST_ASSERT(data.is_full_load_completed());
+	if (from_script) {
+		// `restart_stream` is not available there
+		tester.get_terrain().set("stream", Variant());
+		tester.get_terrain().set("stream", database.stream);
+	} else {
+		tester.get_terrain().restart_stream();
+	}
+	tester.wait_for_full_load();
 	ZN_TEST_ASSERT(tester.get_voxel(saved_position) == 1);
 	ZN_TEST_ASSERT(tester.get_voxel(cached_position) == 3);
 	ZN_TEST_ASSERT(tester.get_voxel(empty_position) == 0);
@@ -2751,6 +2762,16 @@ void test_voxel_lod_terrain_full_load_of_locked_database() {
 	ZN_TEST_ASSERT(get_saved_voxel(**database.reader, saved_position) == 1);
 	ZN_TEST_ASSERT(get_saved_voxel(**database.reader, cached_position) == 3);
 	ZN_TEST_ASSERT(get_saved_voxel(**database.reader, empty_position) == 4);
+}
+} // namespace
+
+void test_voxel_lod_terrain_full_load_of_locked_database() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	test_voxel_lod_terrain_full_load_of_locked_database(*tree, false);
+	test_voxel_lod_terrain_full_load_of_locked_database(*tree, true);
 }
 
 // The stream also writes its cache when it gets full. If that fails, the save that filled it still succeeds, because

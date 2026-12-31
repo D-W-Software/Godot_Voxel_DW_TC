@@ -499,6 +499,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_sqlite_load_all_cached_blocks);
 	VOXEL_TEST(test_voxel_stream_sqlite_load_all_while_write_locked);
 	VOXEL_TEST(test_voxel_stream_sqlite_load_all_while_read_locked);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_with_failed_read);
 	VOXEL_TEST(test_voxel_stream_sqlite_load_all_without_path);
 	VOXEL_TEST(test_voxel_stream_sqlite_load_all_while_flushing);
 	VOXEL_TEST(test_voxel_stream_sqlite_failed_lock_while_opening);

@@ -60,6 +60,11 @@ public:
 	bool begin_transaction();
 	bool end_transaction();
 
+	// Begins a transaction, and makes sure that everything read in it shows the current state of the database, even if
+	// others write into it meanwhile. `begin_transaction` alone would show the state at the time of the first query.
+	// Returns false if the database can't be read. `rollback_transaction` has to be used after that.
+	bool begin_read_transaction();
+
 	// Rolls back a transaction that may still be active on this connection, and clears leftover error state on the
 	// transaction statements. Use this to recover a connection after `begin_transaction` or `end_transaction`
 	// failed, so it can be reused. Returns false if the connection could not be recovered, in which case it must not

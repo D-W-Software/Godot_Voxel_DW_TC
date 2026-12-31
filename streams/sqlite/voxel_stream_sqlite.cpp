@@ -448,13 +448,53 @@ void VoxelStreamSQLite::save_instance_blocks(Span<VoxelStream::InstancesQueryDat
 
 #endif
 
+namespace {
+
+// Copy of what the cache has for one block. Data can be null if it was removed.
+struct CachedBlock {
+	VoxelStream::FullLoadingResult::Block block;
+	bool has_voxels = false;
+	bool has_instances = false;
+};
+
+typedef FixedArray<StdUnorderedMap<Vector3i, CachedBlock>, constants::MAX_LOD> CachedBlocks;
+
+void copy_cache(const VoxelStreamCache &cache, CachedBlocks &dst) {
+	cache.for_each_block([&dst](const VoxelStreamCache::Block &src) {
+		CachedBlock &cached_block = dst[src.lod][src.position];
+		cached_block.block.position = src.position;
+		cached_block.block.lod = src.lod;
+		cached_block.has_voxels = src.has_voxels;
+		if (src.has_voxels && !src.voxels_deleted) {
+			cached_block.block.voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
+			src.voxels.copy_to(*cached_block.block.voxels, true);
+		}
+#ifdef VOXEL_ENABLE_INSTANCER
+		cached_block.has_instances = src.has_instances;
+		if (src.has_instances && src.instances != nullptr) {
+			cached_block.block.instances_data = make_unique_instance<InstanceBlockData>();
+			src.instances->copy_to(*cached_block.block.instances_data);
+		}
+#endif
+		return true;
+	});
+}
+
+bool is_empty(const VoxelStream::FullLoadingResult::Block &block) {
+#ifdef VOXEL_ENABLE_INSTANCER
+	if (block.instances_data != nullptr) {
+		return false;
+	}
+#endif
+	return block.voxels == nullptr;
+}
+
+} // namespace
+
+// Fork patch: blocks in the cache are newer than those of the database, and are used instead. They can't be written
+// before, because the database could be locked by another program.
 void VoxelStreamSQLite::load_all_blocks(FullLoadingResult &result) {
 	ZN_PROFILE_SCOPE();
-
-	// Fork patch: blocks are read from the database, so it must have those that are only in the cache
-	if (_cache.get_indicative_block_count() > 0) {
-		flush();
-	}
 
 	const ConnectionResult con_res = get_connection();
 
@@ -462,17 +502,34 @@ void VoxelStreamSQLite::load_all_blocks(FullLoadingResult &result) {
 		case ConnectionResult::SUCCESS:
 			break;
 		case ConnectionResult::NOT_CONFIGURED:
+			// Nothing can have been saved
 			return;
 		default:
+			result.result = RESULT_ERROR;
 			return;
 	}
 
 	sqlite::Connection *con = con_res.connection;
 
-	const ScopeRecycle con_scope(this, con);
+	ScopeRecycle con_scope(this, con);
+
+	CachedBlocks cached_blocks;
+	{
+		// Blocks leave the cache once they are in the database. This must not happen in between, otherwise they could
+		// be missing in both, or the copy could be older than what is in the database.
+		MutexLock flush_lock(_flush_mutex);
+		if (!con->begin_read_transaction()) {
+			ZN_PRINT_ERROR("VoxelStreamSQLite: failed to begin transaction, blocks were not loaded");
+			result.result = RESULT_ERROR;
+			con_scope.broken = !recover_after_failed_transaction(*con);
+			return;
+		}
+		copy_cache(_cache, cached_blocks);
+	}
 
 	struct Context {
 		FullLoadingResult &result;
+		CachedBlocks &cached_blocks;
 	};
 
 	// Using local function instead of a lambda for quite stupid reason admittedly:
@@ -494,18 +551,28 @@ void VoxelStreamSQLite::load_all_blocks(FullLoadingResult &result) {
 				return;
 			}
 
-			FullLoadingResult::Block result_block;
+			CachedBlock cached_block;
+			if (location.lod < ctx->cached_blocks.size()) {
+				StdUnorderedMap<Vector3i, CachedBlock> &cached_blocks_lod = ctx->cached_blocks[location.lod];
+				auto it = cached_blocks_lod.find(location.position);
+				if (it != cached_blocks_lod.end()) {
+					cached_block = std::move(it->second);
+					cached_blocks_lod.erase(it);
+				}
+			}
+
+			FullLoadingResult::Block result_block = std::move(cached_block.block);
 			result_block.position = location.position;
 			result_block.lod = location.lod;
 
-			if (voxel_data.size() > 0) {
+			if (voxel_data.size() > 0 && !cached_block.has_voxels) {
 				std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
 				ERR_FAIL_COND(!BlockSerializer::decompress_and_deserialize(voxel_data, *voxels));
 				result_block.voxels = voxels;
 			}
 
 #ifdef VOXEL_ENABLE_INSTANCER
-			if (instances_data.size() > 0) {
+			if (instances_data.size() > 0 && !cached_block.has_instances) {
 				StdVector<uint8_t> &temp_block_data = get_tls_temp_block_data();
 				if (!CompressedData::decompress(instances_data, temp_block_data)) {
 					ERR_PRINT("Failed to decompress instance block");
@@ -519,15 +586,38 @@ void VoxelStreamSQLite::load_all_blocks(FullLoadingResult &result) {
 			}
 #endif
 
-			ctx->result.blocks.push_back(std::move(result_block));
+			if (!is_empty(result_block)) {
+				ctx->result.blocks.push_back(std::move(result_block));
+			}
 		}
 	};
 
 	// Had to suffix `_outer`,
 	// because otherwise GCC thinks it shadows a variable inside the local function/captureless lambda
-	Context ctx_outer{ result };
-	const bool request_result = con->load_all_blocks(&ctx_outer, L::process_block_func);
-	ERR_FAIL_COND(request_result == false);
+	Context ctx_outer{ result, cached_blocks };
+	if (!con->load_all_blocks(&ctx_outer, L::process_block_func)) {
+		ZN_PRINT_ERROR("VoxelStreamSQLite: failed to read all blocks");
+		result.blocks.clear();
+		result.result = RESULT_ERROR;
+		con_scope.broken = !recover_after_failed_transaction(*con);
+		return;
+	}
+
+	if (con->end_transaction() == false) {
+		// The transaction only read data, and results were already copied out above, so they remain valid.
+		// Only the connection needs attention.
+		ZN_PRINT_ERROR("VoxelStreamSQLite: failed to end read transaction, recovering the connection");
+		con_scope.broken = !recover_after_failed_transaction(*con);
+	}
+
+	// Add blocks that are not in the database yet
+	for (StdUnorderedMap<Vector3i, CachedBlock> &cached_blocks_lod : cached_blocks) {
+		for (auto it = cached_blocks_lod.begin(); it != cached_blocks_lod.end(); ++it) {
+			if (!is_empty(it->second.block)) {
+				result.blocks.push_back(std::move(it->second.block));
+			}
+		}
+	}
 }
 
 int VoxelStreamSQLite::get_used_channels_mask() const {
@@ -580,7 +670,7 @@ void VoxelStreamSQLite::flush_cache_if_full() {
 	}
 }
 
-// This function does not lock any mutex for internal use.
+// This function only locks `_flush_mutex` for internal use.
 // Returns false if some blocks were not written, in which case the connection may need to be recovered before reuse
 // (see `recover_after_failed_transaction`). Blocks only leave the cache once the transaction that wrote them is
 // committed.
@@ -589,6 +679,7 @@ bool VoxelStreamSQLite::flush_cache_to_connection(sqlite::Connection *p_connecti
 	ZN_PRINT_VERBOSE(format("VoxelStreamSQLite: Flushing cache ({} elements)", _cache.get_indicative_block_count()));
 
 	ERR_FAIL_COND_V(p_connection == nullptr, false);
+	MutexLock flush_lock(_flush_mutex);
 	if (p_connection->begin_transaction() == false) {
 		// Nothing was written or dropped at this point: cached blocks are retained, so a later flush will retry
 		// them. Detailed reporting is left to callers, which know their context.
