@@ -375,7 +375,7 @@ random timing more often, `--seed=N` changes the random numbers. CI runs it:
 walk along them with `VoxelBoxMover`, in a small world with everything a `VoxelPathTable` can describe. The top of
 `path_search.gd` tells what clicks do. With `--check` it checks itself for 5000 steps: a gap in a wall is closed, also
 between a search and its result, a closed room is opened, and voxels are put in the way of agents. Each agent must reach
-at least 5 targets, find another way when it has to, never get stuck and never touch what it must not. It waits for
+at least 3 targets, find another way when it has to, never get stuck and never touch what it must not. It waits for
 results that take more than 30 steps, so it does not depend on the speed of the computer. `--seed=N` gives the agents
 other targets, `--threads=N` sets the number of voxel threads. `project/tests/path_search_demo.gd` first runs the example of
 `doc/source/navigation.md`, then this check. CI runs it:

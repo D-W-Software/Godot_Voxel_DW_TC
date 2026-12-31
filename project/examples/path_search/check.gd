@@ -9,7 +9,8 @@ const Walker := preload("walker.gd")
 const World := preload("world_generator.gd")
 
 const STEP_COUNT := 5000
-const MIN_REACHED_TARGETS := 5
+## Low, because one way can take 900 steps, partial ones don't count, and some agents are unlucky with their targets
+const MIN_REACHED_TARGETS := 3
 const MAX_WAITING_STEPS := 30
 ## For everything that is expected to happen
 const MAX_STEPS := 1500
