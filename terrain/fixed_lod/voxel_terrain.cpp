@@ -15,6 +15,7 @@
 #include "../../streams/flush_stream_task.h"
 #include "../../streams/load_block_data_task.h"
 #include "../../streams/save_block_data_task.h"
+#include "../../streams/voxel_save_completion_tracker.h"
 #include "../../util/containers/container_funcs.h"
 #include "../../util/godot/classes/base_material_3d.h" // For property hint in release mode in GDExtension...
 #include "../../util/godot/classes/camera_3d.h"
@@ -39,7 +40,6 @@
 #include "../../util/tasks/threaded_task.h"
 #include "../viewer_position.h"
 #include "../voxel_data_block_enter_info.h"
-#include "../voxel_save_completion_tracker.h"
 #include "voxel_terrain_multiplayer_synchronizer.h"
 
 #ifdef TOOLS_ENABLED

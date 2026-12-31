@@ -9,6 +9,7 @@
 #include "../../storage/voxel_buffer_gd.h"
 #include "../../streams/flush_stream_task.h"
 #include "../../streams/load_all_blocks_data_task.h"
+#include "../../streams/voxel_save_completion_tracker.h"
 #include "../../util/containers/container_funcs.h"
 #include "../../util/containers/std_unordered_set.h"
 #include "../../util/godot/classes/base_material_3d.h" // For property hint in release mode in GDExtension...
@@ -34,7 +35,6 @@
 #include "../../util/thread/mutex.h"
 #include "../../util/thread/rw_lock.h"
 #include "../free_mesh_task.h"
-#include "../voxel_save_completion_tracker.h"
 #include "voxel_lod_terrain_update_task.h"
 
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
