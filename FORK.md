@@ -724,6 +724,17 @@ program was running. Median in ms, with the lowest and highest value in parenthe
 The longest frame is always the one with the call, which copies the blocks on the main thread. `VoxelLodTerrain` also
 saves 296 blocks of the other LODs, which the edits change too.
 
+With `--loading`, on the same computer (2026-12-31): the call comes 150 ms after the other terrain began to load 74,000
+empty blocks, so that the tasks get sorted while saves are waiting. Without urgent saves (see
+`util/tasks/threaded_task_runner.*` below), the tracker completed only after all of these had loaded.
+
+| | Processes | Loading pauses, in total | Loading pauses, longest | Until the tracker completes |
+|---|---|---|---|---|
+| `VoxelTerrain`, 2048 saves | 6 | 131 (123-151) | 17 (11-55) | 152 (136-169) |
+| `VoxelLodTerrain`, 2344 saves | 3 | 200 (183-221) | 28 (20-37) | 220 (203-236) |
+
+Times without any load of 1 ms or more count as pauses. In between, a few loads still run.
+
 ### Light texture benchmark
 
 `project/tests/light_texture_bench.gd` compares ways to upload voxel light around the camera to a texture, with
