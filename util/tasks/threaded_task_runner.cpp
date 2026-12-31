@@ -68,6 +68,29 @@ bool ThreadedTaskRunner::check_start_failure(ThreadData &d) {
 	return true;
 }
 
+bool ThreadedTaskRunner::has_usable_thread() {
+	bool any_usable_thread = false;
+	for (size_t i = 0; i < _thread_count; ++i) {
+		if (!check_start_failure(_threads[i])) {
+			any_usable_thread = true;
+		}
+	}
+	return any_usable_thread;
+}
+
+// Returns false only if every task that was ever added has completed, was cancelled or was taken out.
+bool ThreadedTaskRunner::has_unfinished_tasks() {
+	// The order matters. Both numbers only grow, and tasks are received before they end. So if they are equal, all
+	// tasks had ended when the first number was read, and none was added until the second one was read.
+	unsigned int ended_tasks;
+	{
+		MutexLock lock(_completed_tasks_mutex);
+		ended_tasks = _debug_completed_tasks + _debug_taken_out_tasks;
+	}
+	MutexLock lock(_staged_tasks_mutex);
+	return _debug_received_tasks != ended_tasks;
+}
+
 #ifdef ZN_THREADED_TASK_RUNNER_CHECK_DUPLICATE_TASKS
 
 void ThreadedTaskRunner::debug_add_owned_task(IThreadedTask *task) {
@@ -478,13 +501,7 @@ void ThreadedTaskRunner::wait_for_all_tasks() {
 			}
 		}
 
-		bool any_usable_thread = false;
-		for (size_t i = 0; i < _thread_count; ++i) {
-			if (!check_start_failure(_threads[i])) {
-				any_usable_thread = true;
-			}
-		}
-		if (!any_usable_thread) {
+		if (!has_usable_thread()) {
 			ZN_PRINT_ERROR(format("Task runner \"{}\" has no thread to run the remaining tasks", _name));
 			return;
 		}
@@ -503,7 +520,9 @@ void ThreadedTaskRunner::wait_for_all_tasks() {
 	// Wait until all threads have done all their tasks
 	bool any_working_thread = true;
 	while (any_working_thread) {
-		any_working_thread = false;
+		// Fork: a running task can add tasks or be postponed, and a thread that was already seen waiting below can take
+		// these. So looking at the threads is not enough.
+		any_working_thread = has_unfinished_tasks() && has_usable_thread();
 		for (size_t i = 0; i < _thread_count; ++i) {
 #ifdef VOXEL_TESTS
 			if (_testing_wait_callback != nullptr) {

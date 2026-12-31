@@ -90,6 +90,8 @@ public:
 	}
 
 	// Blocks and wait for all tasks to finish (assuming no more are getting added!)
+	// Fork: tasks added by running tasks are waited for too. Tasks added by anything else are not, for example by the
+	// owner of a completed task, or by another runner that got a task that was taken out.
 	// Fork: threads that failed to start are reported and not waited for. If there is no thread to run the remaining
 	// tasks, an error is reported and they stay in the queue.
 	void wait_for_all_tasks();
@@ -157,6 +159,8 @@ private:
 	void create_thread(ThreadData &d, uint32_t i);
 	void destroy_all_threads();
 	static bool check_start_failure(ThreadData &d);
+	bool has_usable_thread();
+	bool has_unfinished_tasks();
 
 #ifdef ZN_THREADED_TASK_RUNNER_CHECK_DUPLICATE_TASKS
 	void debug_add_owned_task(IThreadedTask *task);
@@ -197,6 +201,8 @@ private:
 
 	StdString _name;
 
+	// Fork: `wait_for_all_tasks` needs these too, not only debugging. The first one is guarded with
+	// `_staged_tasks_mutex`, the others with `_completed_tasks_mutex`.
 	unsigned int _debug_received_tasks = 0;
 	unsigned int _debug_completed_tasks = 0;
 	unsigned int _debug_taken_out_tasks = 0;
