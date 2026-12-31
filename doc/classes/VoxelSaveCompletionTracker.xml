@@ -43,7 +43,7 @@
 			<description>
 				Returns [code]true[/code] if some of the tracked blocks could not be saved, if the stream could not be flushed after saving them, or if the terrain has no stream. Check it once [method is_complete] returns [code]true[/code]. A block that could not be saved doesn't count if a newer version of it, tracked too, was saved.
 				Also returns [code]true[/code] as long as any other block of the terrain is not saved because its last save failed, for example when it was unloaded earlier. This ends when the block is saved again, which each call of [method VoxelNode.save_modified_blocks] tries. Saves in progress don't count as failures, and neither does output of the generator that could not be saved (see [member VoxelStream.save_generator_output]), because it can be generated again. Assigning another stream to the terrain starts over, while trackers created before still tell about the previous stream.
-				Not all streams can tell that a block was not saved: [VoxelStreamSQLite] does and [VoxelStreamScript] does not. [VoxelStreamRegionFiles] tells some errors, for example that a file can't be opened, but does not notice all errors when writing: if the disk is full, this can return [code]false[/code] although data is missing. If the stream does not support instances, those of a [VoxelInstancer] are not saved, but this is not reported as a failure.
+				Not all streams can tell that a block was not saved: [VoxelStreamSQLite] and [VoxelStreamRegionFiles] do, for example when the disk is full, and [VoxelStreamScript] does not. If the stream does not support instances, those of a [VoxelInstancer] are not saved, but this is not reported as a failure.
 			</description>
 		</method>
 		<method name="is_aborted" qualifiers="const">

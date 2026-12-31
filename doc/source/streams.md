@@ -83,7 +83,7 @@ How safe the data is then depends on the stream:
 | | The game crashes or gets killed | The computer crashes or loses power | Errors when writing |
 |---|---|---|---|
 | [VoxelStreamSQLite](api/VoxelStreamSQLite.md) | Safe | Safe, as far as the disk keeps what it reported as written | Reported by `has_failed()` |
-| [VoxelStreamRegionFiles](api/VoxelStreamRegionFiles.md) | Safe | Recent saves can be lost or incomplete, because the operating system may not have written them to the disk yet | Not all are noticed, for example when the disk is full |
+| [VoxelStreamRegionFiles](api/VoxelStreamRegionFiles.md) | Safe | Recent saves can be lost or incomplete, because the operating system may not have written them to the disk yet | Reported by `has_failed()`. The previous version of a block that could not be written can be lost |
 
 Blocks that could not be saved stay in memory, and calling `save_modified_blocks()` again tries to save them again. See [VoxelSaveCompletionTracker](api/VoxelSaveCompletionTracker.md) for what to do when saving failed.
 

@@ -54,7 +54,7 @@
 			<description>
 				Same as [method flush], but returns [code]false[/code] if some data could not be written, for example because another program locks the file. An error is printed too. Data that was not written stays in the cache, so this can be called again.
 				Returns [code]true[/code] if there was nothing to write, which is always the case of streams that have no cache. It does not tell if earlier saves failed, see [method VoxelSaveCompletionTracker.has_failed].
-				With [VoxelStreamRegionFiles], not every error of the filesystem is detected, for example when the disk is full.
+				[VoxelStreamRegionFiles] writes blocks when they are saved, and here only where they are in the files. If this returns [code]false[/code], blocks saved since the last successful call can still be loaded from this stream, but they can be missing or damaged for another one, or after a restart.
 			</description>
 		</method>
 	</methods>
