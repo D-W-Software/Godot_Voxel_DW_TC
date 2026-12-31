@@ -570,6 +570,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_sqlite_database_copy_after_changing_path);
 	VOXEL_TEST(test_sqlite_database_copy_after_releasing_stream);
 	VOXEL_TEST(test_sqlite_database_copy_twice_at_once);
+	VOXEL_TEST(test_sqlite_database_copy_during_another_copy);
 	VOXEL_TEST(test_sqlite_database_copy_task_never_run);
 	VOXEL_TEST(test_voxel_stream_cache_erase_blocks);
 #ifdef VOXEL_ENABLE_INSTANCER

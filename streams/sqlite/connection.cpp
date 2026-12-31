@@ -1004,7 +1004,7 @@ bool Connection::copy_to_new_file(const char *fpath) {
 			const int step_rc = sqlite3_backup_step(backup, -1);
 			rc = sqlite3_backup_finish(backup);
 			if (rc == SQLITE_OK && step_rc != SQLITE_DONE) {
-				// `sqlite3_backup_finish` does not report that a database was locked
+				// According to the documentation, `sqlite3_backup_finish` does not report that a database was locked
 				rc = step_rc;
 			}
 		}

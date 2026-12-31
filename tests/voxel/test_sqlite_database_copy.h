@@ -19,6 +19,7 @@ void test_sqlite_database_copy_while_another_connection_writes();
 void test_sqlite_database_copy_after_changing_path();
 void test_sqlite_database_copy_after_releasing_stream();
 void test_sqlite_database_copy_twice_at_once();
+void test_sqlite_database_copy_during_another_copy();
 void test_sqlite_database_copy_task_never_run();
 
 } // namespace zylann::voxel::tests

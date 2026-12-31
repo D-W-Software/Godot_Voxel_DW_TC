@@ -1,6 +1,7 @@
 #include "test_sqlite_database_copy.h"
 #include "../../constants/voxel_constants.h"
 #include "../../engine/voxel_engine.h"
+#include "../../streams/sqlite/connection.h"
 #include "../../streams/sqlite/copy_database_task.h"
 #include "../../streams/sqlite/database_copy.h"
 #include "../../streams/sqlite/voxel_stream_sqlite.h"
@@ -18,6 +19,7 @@
 #include "../../util/tasks/async_dependency_tracker.h"
 #include "../../util/testing/test_directory.h"
 #include "../../util/testing/test_macros.h"
+#include "../../util/thread/mutex.h"
 #include "../../util/thread/thread.h"
 #include "file_write_blocker.h"
 #include "sqlite_file_simulator.h"
@@ -361,22 +363,37 @@ void test_sqlite_database_copy_cached_blocks() {
 }
 
 void test_sqlite_database_copy_between_saves() {
+	// More than the cache can have
+	static constexpr int BLOCK_COUNT = VoxelStreamSQLite::CACHE_SIZE + 30;
+
+	struct Saves {
+		Mutex mutex;
+		// Null until the copy was requested
+		Ref<VoxelSaveCompletionTracker> copy_tracker;
+		// Last version of each block that was saved before the copy was made
+		StdVector<int> copied_values;
+		std::atomic_int remaining_count = { 0 };
+	};
+
 	class SaveTask : public IThreadedTask {
 	public:
-		SaveTask(
-				Ref<VoxelStreamSQLite> stream,
-				const Vector3i position,
-				const int value,
-				std::shared_ptr<std::atomic_int> remaining_count
-		) :
-				_stream(stream), _position(position), _value(value), _remaining_count(remaining_count) {}
+		SaveTask(Ref<VoxelStreamSQLite> stream, const int index, const int value, std::shared_ptr<Saves> saves) :
+				_stream(stream), _index(index), _value(value), _saves(saves) {
+			++_saves->remaining_count;
+		}
 
 		~SaveTask() {
-			--*_remaining_count;
+			--_saves->remaining_count;
 		}
 
 		void run(ThreadedTaskContext &ctx) override {
-			save_block(**_stream, _position, _value);
+			save_block(**_stream, Vector3i(_index, 0, 0), _value);
+			// I/O tasks run one after another, so the copy was either complete before this task began, or it is made
+			// after this task
+			MutexLock lock(_saves->mutex);
+			if (_saves->copy_tracker.is_null() || !_saves->copy_tracker->is_complete()) {
+				_saves->copied_values[_index] = _value;
+			}
 		}
 
 		TaskPriority get_priority() override {
@@ -388,9 +405,9 @@ void test_sqlite_database_copy_between_saves() {
 
 	private:
 		Ref<VoxelStreamSQLite> _stream;
-		Vector3i _position;
+		int _index;
 		int _value;
-		std::shared_ptr<std::atomic_int> _remaining_count;
+		std::shared_ptr<Saves> _saves;
 	};
 
 	zylann::testing::TestDirectory test_dir;
@@ -398,45 +415,55 @@ void test_sqlite_database_copy_between_saves() {
 	const String database_path = test_dir.get_path().path_join("database.sqlite");
 	const String copy_path = test_dir.get_path().path_join("copy.sqlite");
 	Ref<VoxelStreamSQLite> stream = open_stream(database_path);
-
-	// More than the cache can have
-	const int block_count = VoxelStreamSQLite::CACHE_SIZE + 30;
-	std::shared_ptr<std::atomic_int> remaining_count = make_shared_instance<std::atomic_int>(2 * block_count);
+	std::shared_ptr<Saves> saves = make_shared_instance<Saves>();
 
 	const auto push_saves = [&](const int first_value) {
-		for (int i = 0; i < block_count; ++i) {
-			VoxelEngine::get_singleton().push_async_io_task(
-					ZN_NEW(SaveTask(stream, Vector3i(i, 0, 0), first_value + i, remaining_count))
-			);
+		for (int i = 0; i < BLOCK_COUNT; ++i) {
+			VoxelEngine::get_singleton().push_async_io_task(ZN_NEW(SaveTask(stream, i, first_value + i, saves)));
 		}
 	};
 
+	const auto request_copy = [&]() {
+		MutexLock lock(saves->mutex);
+		saves->copy_tracker = stream->copy_database(copy_path);
+	};
+
+	// The copy must have the version of each block that was the last one when it was made
+	const auto check_blocks = [&]() {
+		ZN_TEST_ASSERT(wait_for_copy(saves->copy_tracker));
+		wait_until([&]() { return saves->remaining_count == 0; });
+		check_integrity(copy_path);
+		Ref<VoxelStreamSQLite> copy = open_stream(copy_path);
+		for (int i = 0; i < BLOCK_COUNT; ++i) {
+			ZN_TEST_ASSERT(load_block(**copy, Vector3i(i, 0, 0)) == saves->copied_values[i]);
+		}
+		Database db(copy_path);
+		ZN_TEST_ASSERT(db.query("SELECT count(*) FROM blocks") == format("{}", BLOCK_COUNT));
+	};
+
 	// This version is saved before the call, so the copy must have it or a later one
-	for (int i = 0; i < block_count; ++i) {
+	for (int i = 0; i < BLOCK_COUNT; ++i) {
 		save_block(**stream, Vector3i(i, 0, 0), 1000 + i);
+		saves->copied_values.push_back(1000 + i);
 	}
-	Ref<VoxelSaveCompletionTracker> tracker;
 	{
 		IOBlocker blocker;
 		push_saves(2000);
-		tracker = stream->copy_database(copy_path);
+		request_copy();
 		push_saves(3000);
-		ZN_TEST_ASSERT(!tracker->is_complete());
-		ZN_TEST_ASSERT(tracker->get_remaining_tasks() == 1);
+		ZN_TEST_ASSERT(!saves->copy_tracker->is_complete());
+		ZN_TEST_ASSERT(saves->copy_tracker->get_remaining_tasks() == 1);
 	}
-	ZN_TEST_ASSERT(wait_for_copy(tracker));
-	wait_until([&]() { return *remaining_count == 0; });
+	check_blocks();
 
-	check_integrity(copy_path);
-	{
-		Ref<VoxelStreamSQLite> copy = open_stream(copy_path);
-		for (int i = 0; i < block_count; ++i) {
-			const int value = load_block(**copy, Vector3i(i, 0, 0));
-			ZN_TEST_ASSERT(value == 1000 + i || value == 2000 + i || value == 3000 + i);
-		}
-		Database db(copy_path);
-		ZN_TEST_ASSERT(db.query("SELECT count(*) FROM blocks") == format("{}", block_count));
-	}
+	// Again while saves are running, without holding them. No task runs now, so this needs no lock.
+	saves->copy_tracker.unref();
+	push_saves(4000);
+	push_saves(5000);
+	wait_until([&]() { return saves->remaining_count < 2 * BLOCK_COUNT - 10; });
+	request_copy();
+	push_saves(6000);
+	check_blocks();
 }
 
 void test_sqlite_database_copy_while_loads_wait() {
@@ -472,20 +499,29 @@ void test_sqlite_database_copy_while_loads_wait() {
 	};
 
 	CopyTester tester;
-	std::shared_ptr<Loads> loads = make_shared_instance<Loads>();
-	{
-		IOBlocker blocker;
-		for (unsigned int i = 0; i < 10; ++i) {
-			VoxelEngine::get_singleton().push_async_io_task(ZN_NEW(LoadTask(loads)));
+	// Tasks added last run first until they are sorted by priority, so when the copy is requested makes a difference
+	for (const bool loads_first : { false, true }) {
+		std::shared_ptr<Loads> loads = make_shared_instance<Loads>();
+		Ref<VoxelSaveCompletionTracker> tracker;
+		{
+			IOBlocker blocker;
+			if (!loads_first) {
+				tracker = tester.stream->copy_database(tester.copy_path);
+			}
+			for (unsigned int i = 0; i < 10; ++i) {
+				VoxelEngine::get_singleton().push_async_io_task(ZN_NEW(LoadTask(loads)));
+			}
 		}
+		if (loads_first) {
+			tracker = tester.stream->copy_database(tester.copy_path);
+		}
+		const bool success = wait_for_copy(tracker);
+		ZN_TEST_ASSERT(loads->pending_count > 0);
+		loads->stopped = true;
+		wait_until([&loads]() { return loads->pending_count == 0; });
+		ZN_TEST_ASSERT(success);
+		check_copy(tester.database_path, tester.copy_path);
 	}
-	const Ref<VoxelSaveCompletionTracker> tracker = tester.stream->copy_database(tester.copy_path);
-	const bool success = wait_for_copy(tracker);
-	ZN_TEST_ASSERT(loads->pending_count > 0);
-	loads->stopped = true;
-	wait_until([&loads]() { return loads->pending_count == 0; });
-	ZN_TEST_ASSERT(success);
-	check_copy(tester.database_path, tester.copy_path);
 }
 
 void test_sqlite_database_copy_invalid_paths() {
@@ -594,6 +630,11 @@ void test_sqlite_database_copy_of_missing_database() {
 		save_block(**stream, Vector3i(), 5);
 		ZN_TEST_ASSERT(!copy_and_wait(**stream, tester.copy_path));
 	}
+	{
+		sqlite::Connection connection;
+		ZN_TEST_ASSERT(connection.open(":memory:", sqlite::BlockLocation::FORMAT_INT64_X16_Y16_Z16_L16));
+		ZN_TEST_ASSERT(!sqlite::copy_database(connection, zylann::godot::to_std_string(tester.copy_path)));
+	}
 	ZN_TEST_ASSERT(get_contents(tester.directory) == contents);
 }
 
@@ -607,6 +648,13 @@ void test_sqlite_database_copy_while_locked() {
 		// Here the flush fails
 		save_block(**tester.stream, Vector3i(), 30);
 		ZN_TEST_ASSERT(!copy_and_wait(**tester.stream, tester.copy_path));
+	}
+	{
+		// Others can read the database, but not write into it. So it could be copied, but without the cached block.
+		Database db(tester.database_path);
+		db.execute("BEGIN IMMEDIATE");
+		ZN_TEST_ASSERT(!copy_and_wait(**tester.stream, tester.copy_path));
+		db.execute("ROLLBACK");
 	}
 	ZN_TEST_ASSERT(get_contents(tester.directory) == contents);
 
@@ -749,6 +797,14 @@ void test_sqlite_database_copy_beside_files_of_earlier_copy() {
 		ZN_TEST_ASSERT(simulator.stop_callback());
 		delete_file(path);
 		ZN_TEST_ASSERT(get_contents(tester.directory) == contents);
+
+		// If it is there from the beginning, nothing is copied in vain
+		create_file(path, "Changes of the earlier copy");
+		simulator.set_full(true);
+		ZN_TEST_ASSERT(!copy_now(**stream, tester.copy_path));
+		ZN_TEST_ASSERT(simulator.get_refused_write_count() == 0);
+		simulator.set_full(false);
+		delete_file(path);
 	}
 	tester.check_new_copy();
 }
@@ -890,6 +946,45 @@ void test_sqlite_database_copy_twice_at_once() {
 	ZN_TEST_ASSERT(
 			has_same_rows(tester.database_path, tester.copy_path) != has_same_rows(other_path, tester.copy_path)
 	);
+	ZN_TEST_ASSERT(get_contents(tester.directory).size() == 3);
+}
+
+void test_sqlite_database_copy_during_another_copy() {
+	SQLiteFileSimulator simulator;
+	CopyTester tester;
+	{
+		// More pages, so there are enough reads while the copy is being written
+		Database db(tester.database_path);
+		db.execute("UPDATE blocks SET vb = zeroblob(9000)");
+	}
+	const String other_path = tester.directory.path_join("other.sqlite");
+	Ref<VoxelStreamSQLite> other_stream = open_stream(other_path);
+	save_and_flush(**other_stream, tester.position, 40);
+
+	struct OtherCopy {
+		VoxelStreamSQLite &stream;
+		const String &path;
+		bool success = false;
+	};
+	OtherCopy other_copy{ **other_stream, tester.copy_path };
+
+	// A new stream has nothing in the cache of SQLite
+	Ref<VoxelStreamSQLite> stream = open_stream(tester.database_path);
+	ZN_TEST_ASSERT(load_block(**stream, Vector3i(500, 0, 0)) == -1);
+	// The first reads are done before the temporary file is locked
+	simulator.call_before_page_read(
+			3,
+			[](void *data) {
+				OtherCopy &c = *static_cast<OtherCopy *>(data);
+				c.success = copy_now(c.stream, c.path) && load_block(c.path, Vector3i(1, -2, 3)) == 40;
+			},
+			&other_copy
+	);
+	// Both have the same target, but each has its own temporary file. The one that ends last stays.
+	ZN_TEST_ASSERT(copy_now(**stream, tester.copy_path));
+	ZN_TEST_ASSERT(simulator.stop_callback());
+	ZN_TEST_ASSERT(other_copy.success);
+	check_copy(tester.database_path, tester.copy_path);
 	ZN_TEST_ASSERT(get_contents(tester.directory).size() == 3);
 }
 
