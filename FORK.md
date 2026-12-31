@@ -707,7 +707,9 @@ takes about 10 s:
 ```
 
 `--light` turns light on and places light sources, `--lods` uses `VoxelLodTerrain` with smooth voxels, and
-`--region-files` saves to region files instead of a database.
+`--region-files` saves to region files instead of a database. `--refused` lets the database refuse all blocks first, then
+measures the call that saves them again. It prints thousands of errors, so write its output to a file: through a pipe it
+can take several times longer.
 
 Windows, MSVC, Ryzen 7 5800X, Godot 4.7.2, headless, SQLite, 8 processes of each kind, alternating (2026-12-31). Another
 program was running. Median in ms, with the lowest and highest value in parentheses. There are no instances.
