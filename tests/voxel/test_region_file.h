@@ -14,6 +14,7 @@ void test_region_file_failed_migration();
 void test_region_file_failed_opening();
 void test_voxel_stream_region_files_close_oldest();
 void test_voxel_stream_region_files_failed_closing();
+void test_voxel_stream_region_files_failed_closing_of_all();
 void test_voxel_stream_region_files_failed_metadata();
 void test_voxel_stream_region_files_failed_opening_of_metadata();
 void test_voxel_stream_region_files_failed_loading();
