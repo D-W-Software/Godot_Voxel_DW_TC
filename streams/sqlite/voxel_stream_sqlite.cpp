@@ -574,14 +574,17 @@ void VoxelStreamSQLite::load_all_blocks(FullLoadingResult &result) {
 #ifdef VOXEL_ENABLE_INSTANCER
 			if (instances_data.size() > 0 && !cached_block.has_instances) {
 				StdVector<uint8_t> &temp_block_data = get_tls_temp_block_data();
+				result_block.instances_data = make_unique_instance<InstanceBlockData>();
+				// Fork patch: if this fails, voxels of the block are still loaded. Otherwise the terrain would generate
+				// them, and edits would be saved over the stored ones.
 				if (!CompressedData::decompress(instances_data, temp_block_data)) {
 					ERR_PRINT("Failed to decompress instance block");
-					return;
-				}
-				result_block.instances_data = make_unique_instance<InstanceBlockData>();
-				if (!deserialize_instance_block_data(*result_block.instances_data, to_span_const(temp_block_data))) {
+					result_block.instances_data = nullptr;
+				} else if (!deserialize_instance_block_data(
+								   *result_block.instances_data, to_span_const(temp_block_data)
+						   )) {
 					ERR_PRINT("Failed to deserialize instance block");
-					return;
+					result_block.instances_data = nullptr;
 				}
 			}
 #endif

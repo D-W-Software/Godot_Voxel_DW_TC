@@ -90,6 +90,8 @@ expected_errors=(
 	"ERROR: Expected 2416832525, found "
 	"ERROR: Expected 91 bytes, obtained "
 	"ERROR: Failed to decompress instance block"
+	# test_voxel_stream_sqlite_load_all_with_damaged_instances
+	"ERROR: Failed to deserialize instance block"
 	# test_instance_data_too_large, test_voxel_stream_sqlite_too_many_instances
 	"ERROR: Can't save instances of 256 items in the same block"
 	"ERROR: Can't save 65536 instances of item "
