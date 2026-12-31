@@ -128,6 +128,8 @@ Each integer contains two informations:
 
 As a result, if a block is unoccupied, its value is `0`.
 
+These sizes limit what a file can contain: a region has at most 255 blocks along each axis, a sector has at most 65535 bytes, a block takes at most 255 sectors, and the index of a sector is at most 16777215. The implementation also uses 32-bit offsets, so a file has at most 4 GB.
+
 ### Sectors
 
 The rest of the file is occupied by sectors.

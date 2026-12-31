@@ -17,7 +17,9 @@
 			<param index="0" name="new_settings" type="Dictionary" />
 			<description>
 				Changes settings of a save that already has blocks, by writing all of them into new files. This can take a long time. Don't use it while a terrain uses the stream.
-				[code]new_settings[/code] must contain [code]block_size_po2[/code], [code]region_size_po2[/code] and [code]sector_size[/code], see the properties with these names. Blocks can be made larger, but not smaller: the new files would then contain no blocks at all.
+				[code]new_settings[/code] must contain [code]block_size_po2[/code], [code]region_size_po2[/code] and [code]sector_size[/code], see the properties with these names. Settings that region files don't support are refused with an error, and no file is changed.
+				If the size of blocks changes, voxels and their metadata are kept, but metadata of whole blocks ([method VoxelBuffer.set_block_metadata]) is lost. If blocks become larger, the parts of a new block for which nothing was saved get the default values of the channels. They count as saved, so a generator does not fill them.
+				If the directory can't be renamed, nothing changes, and the stream can still be used. If the new files can't be created after that, the directory gets its name back.
 				The files from before are not deleted: their directory is renamed by adding [code]_old[/code] (and a number, if that exists already).
 				Blocks that can't be read are left out of the new files, so they count as never saved. Blocks that can't be saved are left out too. An error is then printed with the numbers of region files and blocks that could not be read, and of blocks that could not be saved. In this case, keep the old directory.
 			</description>
@@ -30,14 +32,21 @@
 	</methods>
 	<members>
 		<member name="block_size_po2" type="int" setter="set_block_size_po2" getter="get_block_size_po2" default="4">
+			Size of blocks in voxels, as a power of two: 4 means 16x16x16 voxels. It can be from 1 to 6. It must be the same as the block size of the terrain. If the directory already has a save, use [method convert_files] to change it.
+			A block can take at most 255 sectors, also if its voxels can't be compressed. If it could take more, the first block that is saved in a new directory is refused with an error. So larger blocks need larger sectors: with the default depths of channels, blocks of 32 voxels need a [member sector_size] of 1549 or more. Deeper channels need more.
 		</member>
 		<member name="directory" type="String" setter="set_directory" getter="get_directory" default="&quot;&quot;">
 			Directory under which the data is saved.
 			After the directory changes, terrains using the stream can still keep blocks that could not be saved in the previous one, also after they restart. They use them when these blocks load again, and save them into the new directory the next time [method VoxelNode.save_modified_blocks] is called. To open another world, assign a new stream to the terrain instead of changing the directory.
 		</member>
 		<member name="region_size_po2" type="int" setter="set_region_size_po2" getter="get_region_size_po2" default="4">
+			Size of regions in blocks, as a power of two: 4 means that each file has up to 16x16x16 blocks. It can be from 1 to 7. If the directory already has a save, use [method convert_files] to change it.
+			All blocks of a region together can take at most 16777215 sectors. If they could take more, the first block that is saved in a new directory is refused with an error. This matters for regions of 64 or 128 blocks: with the default depths of channels and blocks of 16 voxels, regions of 64 blocks need a [member sector_size] of 784 or more.
+			A region file can't be larger than 4 GB. Saving a block that would need more fails with an error.
 		</member>
 		<member name="sector_size" type="int" setter="set_sector_size" getter="get_sector_size" default="512">
+			Files are divided into sectors of this size in bytes, and each block takes one or more whole sectors. It can be from 256 to 65535. Small sectors waste less space, large ones allow larger blocks and regions, see [member block_size_po2] and [member region_size_po2]. If the directory already has a save, use [method convert_files] to change it.
+			Metadata of voxels and blocks counts too. A block with so much metadata that it takes more than 255 sectors can't be saved, and saving it fails with an error.
 		</member>
 	</members>
 </class>
