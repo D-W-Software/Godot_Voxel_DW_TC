@@ -894,6 +894,8 @@ void test_sqlite_database_copy_twice_at_once() {
 }
 
 void test_sqlite_database_copy_task_never_run() {
+	// Tasks of previous tests are only deleted when the engine processes them
+	wait_until([]() { return CopyDatabaseTask::debug_get_running_count() == 0; });
 	std::shared_ptr<AsyncDependencyTracker> tracker = make_shared_instance<AsyncDependencyTracker>(1);
 	Ref<VoxelStreamSQLite> stream;
 	stream.instantiate();
