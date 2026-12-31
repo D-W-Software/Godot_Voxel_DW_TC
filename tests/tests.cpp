@@ -320,6 +320,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_terrain_changes_while_saving);
 	VOXEL_TEST(test_voxel_terrains_save_to_the_same_stream);
 	VOXEL_TEST(test_voxel_terrain_save_again_after_failed_flush);
+	VOXEL_TEST(test_voxel_terrain_save_after_failed_automatic_flush);
 #endif
 	VOXEL_TEST(test_encode_weights_packed_u16);
 	VOXEL_TEST(test_copy_3d_region_zxy);

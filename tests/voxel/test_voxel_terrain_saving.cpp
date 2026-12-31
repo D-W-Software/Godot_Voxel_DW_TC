@@ -2087,6 +2087,66 @@ void test_voxel_terrain_save_again_after_failed_flush() {
 	}
 }
 
+// The stream also writes its cache when it gets full. If that fails, the save that filled it still succeeds, because the
+// block stays in the cache. Trackers must tell that it is not in the file.
+void test_voxel_terrain_save_after_failed_automatic_flush() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	const Vector3i first_cached_position(100, 0, 0);
+	const int cached_count = VoxelStreamSQLite::CACHE_SIZE - 1;
+
+	for (int type = 0; type < SaveTester::TERRAIN_TYPE_COUNT; ++type) {
+		for (int unloaded = 0; unloaded < 2; ++unloaded) {
+			zylann::testing::TestDirectory test_dir;
+			// First, so connections are closed before it is destroyed
+			FullDiskSimulator disk;
+			Database database(test_dir);
+			SaveTester tester(*tree, database.stream, SaveTester::TerrainType(type));
+			const int save_count = SaveTester::BLOCK_COUNT + tester.get_additional_save_count();
+			tester.wait_for_io();
+
+			// The next block fills the cache
+			for (int i = 0; i < cached_count; ++i) {
+				std::shared_ptr<VoxelBuffer> voxels = create_block(1 + i);
+				VoxelStream::VoxelQueryData q{
+					*voxels, first_cached_position + Vector3i(i, 0, 0), 0, VoxelStream::RESULT_ERROR
+				};
+				database.stream->save_voxel_block(q);
+				ZN_TEST_ASSERT(q.result == VoxelStream::RESULT_BLOCK_FOUND);
+			}
+			disk.set_full(true);
+			ZN_TEST_ASSERT(disk.get_refused_write_count() == 0);
+
+			tester.edit(0, SaveTester::BLOCK_COUNT, 1);
+			Ref<VoxelSaveCompletionTracker> tracker;
+			if (unloaded == 1) {
+				// No tracker waits for these saves
+				tester.unload_blocks();
+				tester.wait_for_io();
+				ZN_TEST_ASSERT(disk.get_refused_write_count() > 0);
+				tracker = tester.save(0);
+			} else {
+				tracker = tester.save(save_count);
+			}
+			tester.wait_for_tracker(**tracker);
+			ZN_TEST_ASSERT(tracker->has_failed());
+			ZN_TEST_ASSERT(disk.get_refused_write_count() > 0);
+			ZN_TEST_ASSERT(get_saved_voxel(**database.reader, SaveTester::get_block_position(0)) == -1);
+
+			disk.set_full(false);
+			tracker = tester.save(0);
+			tester.wait_for_tracker(**tracker);
+			ZN_TEST_ASSERT(!tracker->has_failed());
+			check_saved_blocks(**database.reader, 0, SaveTester::BLOCK_COUNT, 1);
+			for (int i = 0; i < cached_count; ++i) {
+				ZN_TEST_ASSERT(get_saved_voxel(**database.reader, first_cached_position + Vector3i(i, 0, 0)) == 1 + i);
+			}
+		}
+	}
+}
+
 #endif // VOXEL_ENABLE_SQLITE
 
 // The light of a block being saved may still be written by a lighting task, so it must not be copied when the block is
