@@ -510,6 +510,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_threaded_task_runner_debug_names);
 	VOXEL_TEST(test_threaded_task_runner_wake_up);
 	VOXEL_TEST(test_threaded_task_runner_failed_thread_start);
+	VOXEL_TEST(test_threaded_task_runner_wait_for_added_tasks);
+	VOXEL_TEST(test_threaded_task_runner_wait_for_postponed_tasks);
+	VOXEL_TEST(test_threaded_task_runner_wait_for_random_tasks);
 	VOXEL_TEST(test_threaded_task_runner_urgent_tasks);
 	VOXEL_TEST(test_threaded_task_runner_urgent_tasks_sorted_again);
 	VOXEL_TEST(test_threaded_task_runner_urgent_tasks_after_maximum_priority);

@@ -505,6 +505,11 @@ void ThreadedTaskRunner::wait_for_all_tasks() {
 	while (any_working_thread) {
 		any_working_thread = false;
 		for (size_t i = 0; i < _thread_count; ++i) {
+#ifdef VOXEL_TESTS
+			if (_testing_wait_callback != nullptr) {
+				_testing_wait_callback(_testing_wait_callback_userdata, i);
+			}
+#endif
 			ThreadData &t = _threads[i];
 			if (t.waiting == false && !check_start_failure(t)) {
 				any_working_thread = true;

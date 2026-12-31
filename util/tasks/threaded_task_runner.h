@@ -98,6 +98,23 @@ public:
 	const char *get_thread_debug_task_name(unsigned int thread_index) const;
 	unsigned int get_debug_remaining_tasks() const;
 
+#ifdef VOXEL_TESTS
+	// `wait_for_all_tasks` calls this each time before it looks if a thread waits, so tests can make things happen
+	// between two threads.
+	typedef void (*TestingWaitCallback)(void *userdata, uint32_t thread_index);
+	void testing_set_wait_callback(TestingWaitCallback callback, void *userdata) {
+		_testing_wait_callback = callback;
+		_testing_wait_callback_userdata = userdata;
+	}
+	bool testing_is_thread_waiting(uint32_t i) const {
+		return _threads[i].waiting;
+	}
+	// Wakes up a thread without a new task. This also happens when tasks were taken by threads that were awake.
+	void testing_wake_up_thread() {
+		_tasks_semaphore.post();
+	}
+#endif
+
 private:
 	static StdVector<IThreadedTask *> &get_completed_tasks_temp_tls();
 
@@ -113,7 +130,7 @@ private:
 		ThreadedTaskRunner *pool = nullptr;
 		uint32_t index = 0;
 		bool stop = false;
-		bool waiting = false;
+		std::atomic_bool waiting = { false };
 		State debug_state = STATE_STOPPED;
 		StdString name;
 		std::atomic<const char *> debug_running_task_name = { nullptr };
@@ -183,6 +200,11 @@ private:
 	unsigned int _debug_received_tasks = 0;
 	unsigned int _debug_completed_tasks = 0;
 	unsigned int _debug_taken_out_tasks = 0;
+
+#ifdef VOXEL_TESTS
+	TestingWaitCallback _testing_wait_callback = nullptr;
+	void *_testing_wait_callback_userdata = nullptr;
+#endif
 
 #ifdef ZN_THREADED_TASK_RUNNER_CHECK_DUPLICATE_TASKS
 	StdUnorderedMap<IThreadedTask *, StdString> _debug_owned_tasks;

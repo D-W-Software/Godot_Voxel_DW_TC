@@ -501,6 +501,311 @@ void test_threaded_task_runner_failed_thread_start() {
 
 namespace {
 
+// Makes a task move from the last thread to the first one while `wait_for_all_tasks` looks at the threads: after it saw
+// that the first one waits, and before it looks at the last one. There are two threads.
+class MovingTaskTester {
+public:
+	enum Mode { //
+		// The task in the last thread adds another one, which the first thread takes
+		MODE_ADDED,
+		// The task in the last thread is postponed, and the first thread takes it. No task is added.
+		MODE_POSTPONED
+	};
+
+	MovingTaskTester(Mode p_mode) : _mode(p_mode) {}
+
+	void run() {
+		_runner.set_name("Moving task test");
+		_runner.set_thread_count(LAST_THREAD + 1);
+		_runner.testing_set_wait_callback(on_look_at_thread, this);
+
+		// Each of them needs its own thread
+		_runner.enqueue(ZN_NEW(HoldingTask(*this)), false);
+		_runner.enqueue(ZN_NEW(HoldingTask(*this)), false);
+
+		_runner.wait_for_all_tasks();
+
+		ZN_TEST_ASSERT_MSG(_moved, "The test did not make the task move");
+		ZN_TEST_ASSERT_MSG(_moved_task_ended, "Waiting for all tasks ended while a task was running");
+
+		const uint32_t expected_task_count = _mode == MODE_ADDED ? 3 : 4;
+		uint32_t task_count = 0;
+		_runner.dequeue_completed_tasks([&task_count](IThreadedTask *task) {
+			ZN_DELETE(task);
+			++task_count;
+		});
+		ZN_TEST_ASSERT(task_count == expected_task_count);
+	}
+
+private:
+	static const uint32_t FIRST_THREAD = 0;
+	static const uint32_t LAST_THREAD = 1;
+
+	// Keeps both threads busy until they are ready. Then the first thread has nothing to do anymore.
+	class HoldingTask : public IThreadedTask {
+	public:
+		MovingTaskTester &tester;
+
+		HoldingTask(MovingTaskTester &p_tester) : tester(p_tester) {}
+
+		void run(ThreadedTaskContext &ctx) override {
+			++tester._held_thread_count;
+			wait_until([this]() { return tester._held_thread_count == 2; });
+
+			if (ctx.thread_index == FIRST_THREAD) {
+				wait_until([this]() { return tester._last_thread_ready.load(); });
+
+			} else if (tester._mode == MODE_ADDED) {
+				tester._last_thread_ready = true;
+				wait_until([this]() { return tester._move_requested.load(); });
+				tester._runner.enqueue(ZN_NEW(MovingTask(tester)), false);
+				wait_until([this]() { return tester._moved_task_started.load(); });
+
+			} else {
+				tester._runner.enqueue(ZN_NEW(CompanionTask(tester)), false);
+			}
+		}
+	};
+
+	// Postponed until the moving task got its new thread. A thread only takes one postponed task at a time, so while
+	// the last thread runs this one, the first thread can take the other.
+	class CompanionTask : public IThreadedTask {
+	public:
+		MovingTaskTester &tester;
+		bool added_moving_task = false;
+
+		CompanionTask(MovingTaskTester &p_tester) : tester(p_tester) {}
+
+		void run(ThreadedTaskContext &ctx) override {
+			if (!added_moving_task) {
+				added_moving_task = true;
+				tester._runner.enqueue(ZN_NEW(MovingTask(tester)), false);
+			}
+			if (!tester._moved_task_started) {
+				ctx.status = ThreadedTaskContext::STATUS_POSTPONED;
+			}
+		}
+	};
+
+	class MovingTask : public IThreadedTask {
+	public:
+		MovingTaskTester &tester;
+
+		MovingTask(MovingTaskTester &p_tester) : tester(p_tester) {}
+
+		void run(ThreadedTaskContext &ctx) override {
+			if (tester._mode == MODE_POSTPONED) {
+				// The last thread has the companion too, so there is no task in any queue now
+				tester._last_thread_ready = true;
+				wait_until([this]() { return tester._move_requested.load(); });
+
+				if (ctx.thread_index != FIRST_THREAD) {
+					ctx.status = ThreadedTaskContext::STATUS_POSTPONED;
+					return;
+				}
+			}
+			tester._moved_task_started = true;
+			wait_until([this]() { return tester._moved_task_released.load(); });
+			tester._moved_task_ended = true;
+		}
+	};
+
+	static void on_look_at_thread(void *userdata, uint32_t thread_index) {
+		MovingTaskTester &self = *static_cast<MovingTaskTester *>(userdata);
+
+		if (thread_index == FIRST_THREAD) {
+			if (self._moved) {
+				// It looks at the threads again, so it did not miss the task
+				self._moved_task_released = true;
+			}
+			return;
+		}
+		if (self._moved) {
+			return;
+		}
+
+		// The first thread was just seen waiting
+		self._move_requested = true;
+		wait_until([&self]() {
+			if (self._mode == MODE_POSTPONED && self._runner.testing_is_thread_waiting(FIRST_THREAD)) {
+				self._runner.testing_wake_up_thread();
+			}
+			return self._moved_task_started.load();
+		});
+		wait_until([&self]() { return self._runner.testing_is_thread_waiting(LAST_THREAD); });
+		self._moved = true;
+	}
+
+	// The time limit only matters if the test would never end otherwise
+	template <typename F>
+	static void wait_until(F condition) {
+		const uint64_t time_before = Time::get_singleton()->get_ticks_msec();
+		while (!condition()) {
+			ZN_TEST_ASSERT_MSG(Time::get_singleton()->get_ticks_msec() - time_before < 60'000, "The test is stuck");
+			std::this_thread::yield();
+		}
+	}
+
+	const Mode _mode;
+	std::atomic_uint32_t _held_thread_count = { 0 };
+	std::atomic_bool _last_thread_ready = { false };
+	std::atomic_bool _move_requested = { false };
+	std::atomic_bool _moved_task_started = { false };
+	std::atomic_bool _moved_task_released = { false };
+	std::atomic_bool _moved_task_ended = { false };
+	// Only used by the thread that waits for all tasks
+	bool _moved = false;
+	// Destroyed first, because its threads use the rest
+	ThreadedTaskRunner _runner;
+};
+
+} // namespace
+
+// `wait_for_all_tasks` must not miss a task that a running task added while it looks at the threads.
+void test_threaded_task_runner_wait_for_added_tasks() {
+	// Threads can wake up once more for tasks that already ran, and then the order can be another one. So do it often.
+	for (unsigned int i = 0; i < 20; ++i) {
+		MovingTaskTester tester(MovingTaskTester::MODE_ADDED);
+		tester.run();
+	}
+}
+
+// Same with a task that is postponed and continues in another thread.
+void test_threaded_task_runner_wait_for_postponed_tasks() {
+	for (unsigned int i = 0; i < 20; ++i) {
+		MovingTaskTester tester(MovingTaskTester::MODE_POSTPONED);
+		tester.run();
+	}
+}
+
+// Tasks that add tasks, are postponed, cancelled or taken out: none may be left when `wait_for_all_tasks` returns.
+void test_threaded_task_runner_wait_for_random_tasks() {
+	struct Shared {
+		ThreadedTaskRunner runner;
+		std::atomic_uint32_t added_count = { 0 };
+		std::atomic_uint32_t running_count = { 0 };
+		std::atomic_bool wait_returned = { false };
+		std::atomic_bool ran_too_late = { false };
+	};
+
+	// Gives a task that was taken out back to the runner
+	class ReturningTask : public IThreadedTask {
+	public:
+		Shared &shared;
+		IThreadedTask *taken_out_task;
+
+		ReturningTask(Shared &p_shared, IThreadedTask *p_task) : shared(p_shared), taken_out_task(p_task) {}
+
+		void run(ThreadedTaskContext &ctx) override {
+			std::this_thread::yield();
+			shared.runner.enqueue(taken_out_task, false);
+		}
+	};
+
+	class RandomTask : public IThreadedTask {
+	public:
+		Shared &shared;
+		RandomPCG rng;
+		const unsigned int depth;
+		bool cancelled = false;
+
+		RandomTask(Shared &p_shared, uint32_t seed, unsigned int p_depth) : shared(p_shared), depth(p_depth) {
+			rng.seed(seed);
+			// Not later, because a postponed task that is cancelled never ends
+			cancelled = rng.rand() % 8 == 0;
+		}
+
+		static void add(Shared &p_shared, uint32_t p_seed, unsigned int p_depth) {
+			++p_shared.added_count;
+			p_shared.runner.enqueue(ZN_NEW(RandomTask(p_shared, p_seed, p_depth)), p_seed % 4 == 0);
+		}
+
+		void run(ThreadedTaskContext &ctx) override {
+			++shared.running_count;
+			check_time();
+
+			for (uint32_t i = rng.rand() % 4; i > 0; --i) {
+				std::this_thread::yield();
+			}
+
+			const uint32_t action = rng.rand() % 4;
+			if (action == 0) {
+				ctx.status = ThreadedTaskContext::STATUS_POSTPONED;
+
+			} else if (action == 1) {
+				// Nothing of this task may be used after it was given away
+				Shared &s = shared;
+				ctx.status = ThreadedTaskContext::STATUS_TAKEN_OUT;
+				++s.added_count;
+				check_time();
+				--s.running_count;
+				s.runner.enqueue(ZN_NEW(ReturningTask(s, this)), false);
+				return;
+
+			} else if (depth > 0) {
+				for (uint32_t i = rng.rand() % 3; i > 0; --i) {
+					add(shared, rng.rand(), depth - 1);
+				}
+			}
+
+			check_time();
+			--shared.running_count;
+		}
+
+		bool is_cancelled() override {
+			return cancelled;
+		}
+
+	private:
+		void check_time() {
+			if (shared.wait_returned) {
+				shared.ran_too_late = true;
+			}
+		}
+	};
+
+	struct L {
+		static void run_rounds(uint32_t thread_count, uint32_t round_count) {
+			Shared shared;
+			shared.runner.set_name("Random task test");
+			shared.runner.set_thread_count(thread_count);
+			// Sort often, because this also removes cancelled tasks
+			shared.runner.set_priority_update_period(0);
+
+			RandomPCG rng;
+			rng.seed(thread_count);
+
+			for (uint32_t round_index = 0; round_index < round_count; ++round_index) {
+				shared.added_count = 0;
+				shared.wait_returned = false;
+
+				for (uint32_t i = 1 + rng.rand() % 8; i > 0; --i) {
+					RandomTask::add(shared, rng.rand(), 6);
+				}
+
+				shared.runner.wait_for_all_tasks();
+				shared.wait_returned = true;
+
+				ZN_TEST_ASSERT(shared.running_count == 0);
+
+				uint32_t ended_count = 0;
+				shared.runner.dequeue_completed_tasks([&ended_count](IThreadedTask *task) {
+					ZN_DELETE(task);
+					++ended_count;
+				});
+				ZN_TEST_ASSERT(ended_count == shared.added_count);
+				ZN_TEST_ASSERT(!shared.ran_too_late);
+			}
+		}
+	};
+
+	L::run_rounds(1, 200);
+	L::run_rounds(2, 200);
+	L::run_rounds(16, 200);
+}
+
+namespace {
+
 // Runs tasks that write their name into a string, and controls when the runner sorts them
 class OrderTester {
 public:
