@@ -6,6 +6,7 @@
 #include "../../streams/voxel_stream_cache.h"
 #include "../../thirdparty/sqlite/sqlite3.h"
 #include "../../util/containers/container_funcs.h"
+#include "../../util/godot/classes/file_access.h"
 #include "../../util/godot/core/random_pcg.h"
 #include "../../util/godot/core/string.h"
 #include "../../util/math/conv.h"
@@ -17,6 +18,7 @@
 #include "../../util/testing/test_macros.h"
 #include "sqlite_file_simulator.h"
 #include <atomic>
+#include <chrono>
 #include <thread>
 
 namespace zylann::voxel::tests {
@@ -753,6 +755,157 @@ void test_voxel_stream_sqlite_load_all_while_flushing() {
 	}
 	stop = true;
 	thread.join();
+}
+
+namespace {
+
+// Saves and flushes blocks with another thread, in the middle of something the stream does with the database
+class ConcurrentFlush {
+public:
+	ConcurrentFlush(Ref<VoxelStreamSQLite> stream, const Vector3i position1, const Vector3i position2) :
+			_stream(stream), _position1(position1), _position2(position2) {}
+
+	~ConcurrentFlush() {
+		if (_thread.joinable()) {
+			_thread.join();
+		}
+	}
+
+	// To be called by `SQLiteFileSimulator`
+	static void start(void *data) {
+		ConcurrentFlush &self = *static_cast<ConcurrentFlush *>(data);
+		self._thread = std::thread([&self]() {
+			save_test_block(**self._stream, self._position1, 3);
+			save_test_block(**self._stream, self._position2, 3);
+			self._saved = true;
+			self._stream->flush_cache();
+			self._flushed = true;
+		});
+		while (!self._saved) {
+			std::this_thread::yield();
+		}
+		// If the stream keeps flushes out at this moment, that thread waits for the current one. This limit can't make
+		// the test fail. If it is too short, the test may only miss a mistake.
+		for (int i = 0; i < 300 && !self._flushed; ++i) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	}
+
+private:
+	Ref<VoxelStreamSQLite> _stream;
+	const Vector3i _position1;
+	const Vector3i _position2;
+	std::atomic_bool _saved = { false };
+	std::atomic_bool _flushed = { false };
+	std::thread _thread;
+};
+
+// Returns how many times a flush was made during a full load, each time at a later moment
+int test_voxel_stream_sqlite_load_all_with_flush(const bool while_reading) {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const Vector3i stored_position(1, 0, 0);
+	const Vector3i cached_position(2, 0, 0);
+	const Vector3i new_position(3, 0, 0);
+
+	SQLiteFileSimulator files;
+	for (int read_index = 0;; ++read_index) {
+		ZN_TEST_ASSERT(read_index < 1000);
+		const String database_path =
+				test_dir.get_path().path_join(String("database{0}.sqlite").format(varray(read_index)));
+		Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+		if (while_reading) {
+			// Users can choose this, it is stored in the file. With the default journal, nobody can write while the
+			// database is being read.
+			ZN_TEST_ASSERT(stream->flush_cache());
+			execute_sql(database_path, "PRAGMA journal_mode = WAL");
+		}
+		save_test_block(**stream, stored_position, 1);
+		save_test_block(**stream, cached_position, 1);
+		ZN_TEST_ASSERT(stream->flush_cache());
+		save_test_block(**stream, cached_position, 2);
+		save_test_block(**stream, new_position, 2);
+		// Another connection writes, so that of the stream has to read everything again
+		execute_sql(database_path, "UPDATE meta SET version = version");
+
+		VoxelStream::FullLoadingResult result;
+		bool interrupted;
+		{
+			ConcurrentFlush concurrent_flush(stream, stored_position, cached_position);
+			if (while_reading) {
+				files.call_before_page_read(read_index, ConcurrentFlush::start, &concurrent_flush);
+			} else {
+				files.call_before_read(read_index, ConcurrentFlush::start, &concurrent_flush);
+			}
+			stream->load_all_blocks(result);
+			interrupted = files.stop_callback();
+		}
+		ZN_TEST_ASSERT(result.result == VoxelStream::RESULT_BLOCK_FOUND);
+		ZN_TEST_ASSERT(result.blocks.size() == 3);
+		ZN_TEST_ASSERT(get_loaded_value(result, new_position) == 2);
+		if (!interrupted) {
+			ZN_TEST_ASSERT(get_loaded_value(result, stored_position) == 1);
+			ZN_TEST_ASSERT(get_loaded_value(result, cached_position) == 2);
+			return read_index;
+		}
+		if (while_reading) {
+			// Blocks may be those from before or after the flush
+			ZN_TEST_ASSERT(get_loaded_value(result, stored_position) >= 1);
+			ZN_TEST_ASSERT(get_loaded_value(result, cached_position) >= 2);
+		} else {
+			// They were saved before the database was read
+			ZN_TEST_ASSERT(get_loaded_value(result, stored_position) == 3);
+			ZN_TEST_ASSERT(get_loaded_value(result, cached_position) == 3);
+		}
+	}
+}
+
+} // namespace
+
+// Blocks are saved again and flushed right before a full load starts reading the database. The versions from before
+// must not be used.
+void test_voxel_stream_sqlite_load_all_with_flush_before_reading() {
+	ZN_TEST_ASSERT(test_voxel_stream_sqlite_load_all_with_flush(false) > 0);
+}
+
+// Blocks move from the cache to the database after a full load started reading, so it doesn't see them there
+void test_voxel_stream_sqlite_load_all_with_flush_while_reading() {
+	ZN_TEST_ASSERT(test_voxel_stream_sqlite_load_all_with_flush(true) > 0);
+}
+
+// SQLite doesn't end the transaction by itself after this error. It must not stay open, otherwise others could not
+// write.
+void test_voxel_stream_sqlite_load_all_with_damaged_page() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String database_path = test_dir.get_path().path_join("database.sqlite");
+	{
+		Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+		save_test_block(**stream, Vector3i(1, 0, 0), 1);
+		save_test_block(**stream, Vector3i(2, 0, 0), 2);
+	}
+	// Large enough to need more pages, which come last in the file
+	execute_sql(database_path, "UPDATE blocks SET vb = zeroblob(20000) WHERE loc = (SELECT MAX(loc) FROM blocks)");
+	const int page_size = query_int(database_path, "PRAGMA page_size");
+	const int page_count = query_int(database_path, "PRAGMA page_count");
+	{
+		// Each of these pages starts with the number of the next one
+		Ref<FileAccess> f = FileAccess::open(database_path, FileAccess::READ_WRITE);
+		ZN_TEST_ASSERT(f.is_valid());
+		for (int page_index = page_count - 3; page_index < page_count; ++page_index) {
+			f->seek(static_cast<uint64_t>(page_index) * page_size);
+			f->store_32(0xffffffff);
+		}
+	}
+
+	Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+	for (int i = 0; i < 2; ++i) {
+		VoxelStream::FullLoadingResult result;
+		stream->load_all_blocks(result);
+		ZN_TEST_ASSERT(result.result == VoxelStream::RESULT_ERROR);
+		ZN_TEST_ASSERT(result.blocks.size() == 0);
+		execute_sql(database_path, "UPDATE meta SET version = version");
+	}
 }
 
 // Whenever a lock fails while a database is being opened, the stream must tell that it could not read, and must not

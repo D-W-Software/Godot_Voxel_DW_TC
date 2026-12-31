@@ -22,6 +22,7 @@ public:
 		s_locks_until_failure = -1;
 		s_reads_until_failure = -1;
 		s_reads_until_callback = -1;
+		s_page_reads_until_callback = -1;
 		// Everything but opening files goes directly to the default one
 		_vfs = *s_base_vfs;
 		_vfs.pNext = nullptr;
@@ -68,9 +69,19 @@ public:
 		s_reads_until_callback = previous_reads;
 	}
 
-	// Tells if the function given to `call_before_read` was called. It won't be called after this.
+	// Calls the function once before something is read from a file, after that happened the given number of times. With
+	// a write-ahead log, the function can use the database with another connection. What is being read won't change.
+	void call_before_page_read(const int previous_reads, void (*callback)(void *), void *callback_data) {
+		s_callback = callback;
+		s_callback_data = callback_data;
+		s_page_reads_until_callback = previous_reads;
+	}
+
+	// Tells if the function given to `call_before_read` or `call_before_page_read` was called. It won't be called after
+	// this.
 	bool stop_callback() {
-		return s_reads_until_callback.exchange(-1) < 0;
+		const int page_reads = s_page_reads_until_callback.exchange(-1);
+		return s_reads_until_callback.exchange(-1) < 0 && page_reads < 0;
 	}
 
 	// Tells if the lock given to `fail_lock_after` was requested. No lock fails after this.
@@ -89,11 +100,14 @@ private:
 	}
 
 	static int open(sqlite3_vfs *vfs, sqlite3_filename name, sqlite3_file *file, int flags, int *out_flags) {
-		// Version 1 has no shared memory and no memory mapping. Those are not used with the default journal.
+		// Version 2 has shared memory, for write-ahead logs. It has no memory mapping, which is not used by default.
 		static const sqlite3_io_methods s_methods = {
-			1, // iVersion
+			2, // iVersion
 			[](sqlite3_file *f) { return get_base(f)->pMethods->xClose(get_base(f)); },
 			[](sqlite3_file *f, void *data, int size, sqlite3_int64 offset) {
+				if (s_page_reads_until_callback >= 0 && s_page_reads_until_callback-- == 0) {
+					s_callback(s_callback_data);
+				}
 				if (s_reads_until_failure >= 0 && s_reads_until_failure-- == 0) {
 					return SQLITE_IOERR_READ;
 				}
@@ -125,11 +139,16 @@ private:
 			},
 			[](sqlite3_file *f) { return get_base(f)->pMethods->xSectorSize(get_base(f)); },
 			[](sqlite3_file *f) { return get_base(f)->pMethods->xDeviceCharacteristics(get_base(f)); },
-			// Version 2 and 3
-			nullptr,
-			nullptr,
-			nullptr,
-			nullptr,
+			// Version 2
+			[](sqlite3_file *f, int page, int page_size, int extend, void volatile **memory) {
+				return get_base(f)->pMethods->xShmMap(get_base(f), page, page_size, extend, memory);
+			},
+			[](sqlite3_file *f, int offset, int count, int lock_flags) {
+				return get_base(f)->pMethods->xShmLock(get_base(f), offset, count, lock_flags);
+			},
+			[](sqlite3_file *f) { get_base(f)->pMethods->xShmBarrier(get_base(f)); },
+			[](sqlite3_file *f, int delete_flag) { return get_base(f)->pMethods->xShmUnmap(get_base(f), delete_flag); },
+			// Version 3
 			nullptr,
 			nullptr
 		};
@@ -151,6 +170,7 @@ private:
 	static inline std::atomic_int s_reads_until_failure = { -1 };
 	// Negative if nothing has to be called
 	static inline std::atomic_int s_reads_until_callback = { -1 };
+	static inline std::atomic_int s_page_reads_until_callback = { -1 };
 	static inline void (*s_callback)(void *) = nullptr;
 	static inline void *s_callback_data = nullptr;
 };
