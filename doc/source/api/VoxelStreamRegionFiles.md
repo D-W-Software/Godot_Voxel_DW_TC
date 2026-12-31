@@ -60,7 +60,7 @@ After the directory changes, terrains using the stream can still keep blocks tha
 
 Changes settings of a save that already has blocks, by writing all of them into new files. This can take a long time. Don't use it while a terrain uses the stream.
 
-`new_settings` must contain `block_size_po2`, `region_size_po2` and `sector_size`, see the properties with these names.
+`new_settings` must contain `block_size_po2`, `region_size_po2` and `sector_size`, see the properties with these names. Blocks can be made larger, but not smaller: the new files would then contain no blocks at all.
 
 The files from before are not deleted: their directory is renamed by adding `_old` (and a number, if that exists already).
 
