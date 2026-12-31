@@ -13,6 +13,7 @@
 			return not tracker.has_failed()
 		[/codeblock]
 		Projects that also wait until [code]VoxelEngine.get_stats().tasks.streaming[/code] is 0 and then call [method VoxelStream.try_flush], which was necessary before, keep working.
+		There is no need to stop viewers or loading: saves that a tracker waits for run before blocks are loaded.
 		If several terrains use the same stream, do this for each of them: a tracker only waits for the saves of its own terrain.
 		If the stream of the terrain changes meanwhile, or the terrain restarts or is removed, the tracker still completes, and tells about the stream the terrain had when the method was called.
 		What is written then is safe if the game crashes or its process gets killed. If the computer itself crashes or loses power, [VoxelStreamSQLite] still has it, as far as the disk keeps what it reported as written, but [VoxelStreamRegionFiles] can lose it, because the operating system may not have written it to the disk yet. Other streams decide themselves what they do when saving, see [method VoxelStream.flush].

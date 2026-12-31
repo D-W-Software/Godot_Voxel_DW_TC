@@ -17,6 +17,8 @@ func save_world(terrain: VoxelNode) -> bool:
 ```
 Projects that also wait until `VoxelEngine.get_stats().tasks.streaming` is 0 and then call [VoxelStream.try_flush](VoxelStream.md#i_try_flush), which was necessary before, keep working.
 
+There is no need to stop viewers or loading: saves that a tracker waits for run before blocks are loaded.
+
 If several terrains use the same stream, do this for each of them: a tracker only waits for the saves of its own terrain.
 
 If the stream of the terrain changes meanwhile, or the terrain restarts or is removed, the tracker still completes, and tells about the stream the terrain had when the method was called.

@@ -74,6 +74,8 @@ func save_world(terrain: VoxelNode) -> bool:
     return not tracker.has_failed()
 ```
 
+This also works while players keep moving: the saves the tracker waits for run before blocks are loaded. Loading pauses until they are done, then continues. Saves of blocks that just unloaded have a lower priority than loading as long as no tracker waits for them.
+
 Edits done after the call are not included. If several terrains use the same stream, do this for each of them.
 
 How safe the data is then depends on the stream:

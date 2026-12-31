@@ -107,6 +107,8 @@ Requests saving of all modified voxels. Saving is asynchronous and will complete
 
 Use the returned tracker object to know when saving has completed. It also waits for saves of this terrain that were already pending, for example because blocks unloaded as the viewer moved around, and then for one flush of the stream, even if nothing was modified. However, saves occurring after calling this method won't be tracked by this object. Output of the generator (see [VoxelStream.save_generator_output](VoxelStream.md#i_save_generator_output)) is not tracked either, because it can be generated again.
 
+The saves the tracker waits for, and the flush, run before other tasks that use streams, so it also completes while a viewer moves and blocks are loading all the time. Loading pauses until then and continues afterwards. How long depends on the number of blocks to save and on the stream. Saves that no tracker waits for have a lower priority than loading.
+
 The flush writes everything the stream has cached, but if several terrains use the same stream, call this for each of them.
 
 Copying the modified blocks happens on the main thread during the call, so it takes longer the more blocks are modified. Writing them doesn't.

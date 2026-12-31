@@ -232,6 +232,8 @@ There is one pool of threads. This pool can be given many tasks and distributes 
 
 Some tasks are scheduled in a "serial" group, which means only one of them will run at a time (although any thread can run them). This is to avoid clogging up all the threads with waiting tasks if they all lock a shared resource. This is used for I/O such as loading and saving to disk.
 
+Priorities are only computed and sorted from time to time. Tasks added in between run first, the newest one before the others. Urgent tasks (`TaskPriority::BAND3_URGENT_MIN`) are an exception: once they are sorted, tasks added later run after them. It is used for saves somebody waits for, because loading has a higher priority than saving and could keep them waiting for as long as new blocks are requested.
+
 The thread pool is in [VoxelEngine](api/VoxelEngine.md).
 
 Note: this task system does not account for "frames". Tasks can run at any time for less or more than one frame of the main thread.

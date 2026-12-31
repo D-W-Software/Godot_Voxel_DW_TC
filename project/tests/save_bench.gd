@@ -6,7 +6,8 @@ extends SceneTree
 ##   godot --headless --path project -s res://tests/save_bench.gd -- [options]
 ## Options: --lods (VoxelLodTerrain with smooth voxels instead of VoxelTerrain with blocky ones), --light (light sources
 ## in all blocks, only without --lods), --region-files (instead of an SQLite database), --refused (measures the call that
-## saves all blocks again after the database refused them, prints errors about it), --saves N (7)
+## saves all blocks again after the database refused them, prints errors about it), --loading (another terrain loads
+## blocks all the time, prints how long that pauses), --saves N (7)
 
 const BLOCK_SIZE := 16
 const SIZE := Vector3i(256, 128, 256)
@@ -16,11 +17,47 @@ const FRAME_USEC := 1000000 / 60
 ## Frames without any task, after which nothing is expected to happen anymore
 const SETTLE_FRAMES := 60
 const TIMEOUT_FRAMES := 20000
+## With --loading, for the other terrain
+const LOADING_DISTANCE := 320
+const LOADS_BEFORE_SAVE := 2000
+
+
+## Its blocks are empty. Remembers when each was loaded.
+class LoadingStream extends VoxelStreamScript:
+	var _mutex := Mutex.new()
+	var _times: PackedInt64Array
+
+	func _load_voxel_block(_buffer: VoxelBuffer, _position: Vector3i, _lod: int) -> int:
+		_mutex.lock()
+		_times.append(Time.get_ticks_usec())
+		_mutex.unlock()
+		return VoxelStream.RESULT_BLOCK_FOUND
+
+	func _save_voxel_block(_buffer: VoxelBuffer, _position: Vector3i, _lod: int) -> void:
+		pass
+
+	func _get_used_channels_mask() -> int:
+		return 1 << VoxelBuffer.CHANNEL_TYPE
+
+	func clear_times() -> void:
+		_mutex.lock()
+		_times.clear()
+		_mutex.unlock()
+
+	func get_times() -> PackedInt64Array:
+		_mutex.lock()
+		var times := _times.duplicate()
+		_mutex.unlock()
+		return times
+
 
 var _with_lods := false
 var _with_light := false
 var _with_region_files := false
 var _with_refused_blocks := false
+var _with_loading := false
+var _loading_terrain: VoxelTerrain
+var _loading_stream: LoadingStream
 var _save_count := 7
 var _terrain: VoxelNode
 var _frame_start_usec := 0
@@ -43,6 +80,8 @@ func _run() -> void:
 				_with_region_files = true
 			"--refused":
 				_with_refused_blocks = true
+			"--loading":
+				_with_loading = true
 			"--saves":
 				i += 1
 				_save_count = int(args[i])
@@ -70,6 +109,7 @@ func _run() -> void:
 	var frames: Array[float] = []
 	var idle_frames: Array[float] = []
 	var totals: Array[float] = []
+	var pauses: Array[float] = []
 	var first_frame := 0.0
 	# The first save takes longer, probably because the memory for so many blocks was never used before
 	for n in _save_count + 1:
@@ -83,6 +123,13 @@ func _run() -> void:
 		var longest_idle := 0
 		for f in SETTLE_FRAMES:
 			longest_idle = maxi(longest_idle, await _next_frame())
+		if _with_loading:
+			_loading_stream.clear_times()
+			_loading_terrain.restart_stream()
+			for f in TIMEOUT_FRAMES:
+				await _next_frame()
+				if _loading_stream.get_times().size() >= LOADS_BEFORE_SAVE:
+					break
 
 		var start := Time.get_ticks_usec()
 		var tracker := _terrain.save_modified_blocks()
@@ -101,6 +148,18 @@ func _run() -> void:
 		if tracker.has_failed():
 			_fail("saving failed")
 			return
+		if _with_loading:
+			if not await _wait_until_settled():
+				_fail("loading did not end")
+				return
+			var pause := _get_longest_pause(start, start + total)
+			if pause.is_empty():
+				_fail("loading ended before saving did")
+				return
+			print("loading: %d blocks before the call, %d while saving, %d after, longest pause %.1f ms, before the call %.1f ms" % [
+				pause.before, pause.during, pause.after, pause.longest / 1000.0, pause.longest_before / 1000.0])
+			if n > 0:
+				pauses.append(pause.longest / 1000.0)
 		print("%s %d: %d tasks, call %.2f ms, its frame %.2f ms, longest other frame %.2f ms, complete after %.0f ms, longest frame before %.2f ms" % [
 			"first save" if n == 0 else "save", n, tracker.get_total_tasks(), call_time / 1000.0, call_frame / 1000.0,
 			longest_other / 1000.0, total / 1000.0, longest_idle / 1000.0])
@@ -114,6 +173,9 @@ func _run() -> void:
 
 	print("RESULT first save: longest frame %.2f; others: call %s, longest frame %s, complete after %s, longest frame before %s (ms, median and range)" % [
 		first_frame, _summary(calls), _summary(frames), _summary(totals), _summary(idle_frames)])
+	if _with_loading:
+		print("RESULT longest pause of loading: %s (ms, median and range)" % _summary(pauses))
+		_loading_terrain.free()
 	_terrain.free()
 	_remove_directory(DIRECTORY)
 	print("Save benchmark finished")
@@ -130,6 +192,22 @@ func _let_saves_fail() -> bool:
 		return false
 	stream.database_path = path
 	return tracker.is_complete() and tracker.has_failed()
+
+
+## Returns the longest time between two loads that overlaps with the given time, and how many blocks loaded before, during
+## and after it. Returns nothing if no block loaded after it.
+func _get_longest_pause(begin: int, end: int) -> Dictionary:
+	var result := {before = 0, during = 0, after = 0, longest = 0, longest_before = 0}
+	var previous := -1
+	for time in _loading_stream.get_times():
+		if previous != -1:
+			if time <= begin:
+				result.longest_before = maxi(result.longest_before, time - previous)
+			elif previous < end:
+				result.longest = maxi(result.longest, time - previous)
+		result["before" if time <= begin else ("during" if time < end else "after")] += 1
+		previous = time
+	return result if result.after > 0 else {}
 
 
 func _fail(what: String) -> void:
@@ -249,8 +327,14 @@ func _create_terrain() -> void:
 	_terrain.stream = stream
 	root.add_child(_terrain)
 	var viewer := VoxelViewer.new()
-	viewer.view_distance = 256
+	viewer.view_distance = LOADING_DISTANCE if _with_loading else 256
 	root.add_child(viewer)
+	if _with_loading:
+		_loading_stream = LoadingStream.new()
+		_loading_terrain = VoxelTerrain.new()
+		_loading_terrain.max_view_distance = LOADING_DISTANCE
+		_loading_terrain.stream = _loading_stream
+		root.add_child(_loading_terrain)
 
 
 func _remove_directory(path: String) -> void:
