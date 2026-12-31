@@ -733,10 +733,17 @@ VoxelStreamSQLite::ConnectionResult VoxelStreamSQLite::get_connection() {
 	}
 	if (_block_keys_cache_enabled) {
 		RWLockWrite wlock(_block_keys_cache.rw_lock);
-		con->load_all_block_keys(&_block_keys_cache, [](void *ctx, BlockLocation loc) {
+		const bool success = con->load_all_block_keys(&_block_keys_cache, [](void *ctx, BlockLocation loc) {
 			BlockKeysCache *cache = static_cast<BlockKeysCache *>(ctx);
 			cache->add_no_lock(loc.position, loc.lod);
 		});
+		if (!success) {
+			// Fork patch: blocks without a key count as not found, so they would be generated, and saved over the
+			// stored ones. The next connection reads the keys again. Those that were read already are valid.
+			ZN_PRINT_ERROR("VoxelStreamSQLite: failed to read the keys of blocks");
+			delete con;
+			return { nullptr, ConnectionResult::ERROR };
+		}
 	}
 	return { con, ConnectionResult::SUCCESS };
 }

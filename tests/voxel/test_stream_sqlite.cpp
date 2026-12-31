@@ -718,7 +718,7 @@ void test_voxel_stream_sqlite_failed_lock_while_opening() {
 		save_test_block(**stream, position, 7);
 	}
 
-	for (int with_key_cache = 0; with_key_cache < 1; ++with_key_cache) {
+	for (int with_key_cache = 0; with_key_cache < 2; ++with_key_cache) {
 		bool all_locks_failed_once = false;
 		for (int lock_index = 0; !all_locks_failed_once; ++lock_index) {
 			ZN_TEST_ASSERT(lock_index < 100);

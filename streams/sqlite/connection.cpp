@@ -653,7 +653,9 @@ bool Connection::load_all_blocks(
 			break;
 
 		} else {
-			ERR_PRINT(String("Unexpected SQLite return code: {0}; errmsg: {1}").format(rc, sqlite3_errmsg(db)));
+			ZN_PRINT_ERROR(format("Unexpected SQLite return code: {}; errmsg: {}", rc, sqlite3_errmsg(db)));
+			// Otherwise the next reset would report this error again
+			sqlite3_reset(load_all_blocks_statement);
 			return false;
 		}
 	}
@@ -700,7 +702,9 @@ bool Connection::load_all_block_keys(
 			break;
 
 		} else {
-			ERR_PRINT(String("Unexpected SQLite return code: {0}; errmsg: {1}").format(rc, sqlite3_errmsg(db)));
+			ZN_PRINT_ERROR(format("Unexpected SQLite return code: {}; errmsg: {}", rc, sqlite3_errmsg(db)));
+			// Otherwise the next reset would report this error again
+			sqlite3_reset(load_all_block_keys_statement);
 			return false;
 		}
 	}

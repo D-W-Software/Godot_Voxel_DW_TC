@@ -57,6 +57,8 @@ expected_errors=(
 	"ERROR: disk I/O error"
 	"ERROR: Failed to create table: disk I/O error"
 	"ERROR: Could not set up database at path "
+	"ERROR: Unexpected SQLite return code: "
+	"ERROR: VoxelStreamSQLite: failed to read the keys of blocks"
 	"ERROR: cannot commit - no transaction is active"
 	"ERROR: VoxelStreamSQLite: failed to end read transaction, recovering the connection"
 	# test_voxel_stream_sqlite_several_meta_rows
