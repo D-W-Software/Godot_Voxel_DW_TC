@@ -40,7 +40,7 @@ Return                                                                        | 
 
 Directory under which the data is saved.
 
-After the directory changes, terrains using the stream can still keep blocks that could not be saved in the previous one, also after they restart. They use them when these blocks load again, and can save them into the new directory, as [VoxelTerrain](VoxelTerrain.md) does the next time [VoxelNode.save_modified_blocks](VoxelNode.md#i_save_modified_blocks) is called. To open another world, assign a new stream to the terrain instead of changing the directory.
+After the directory changes, terrains using the stream can still keep blocks that could not be saved in the previous one, also after they restart. They use them when these blocks load again, and save them into the new directory the next time [VoxelNode.save_modified_blocks](VoxelNode.md#i_save_modified_blocks) is called. To open another world, assign a new stream to the terrain instead of changing the directory.
 
 ### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_region_size_po2"></span> **region_size_po2** = 4
 
@@ -60,4 +60,4 @@ After the directory changes, terrains using the stream can still keep blocks tha
 
 *(This method has no documentation)*
 
-_Generated on Dec 29, 2026_
+_Generated on Dec 31, 2026_
