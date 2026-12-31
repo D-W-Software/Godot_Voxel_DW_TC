@@ -95,6 +95,9 @@ expected_errors=(
 	"ERROR: Could not open or create region file zylann_testing_dir/"
 	"ERROR: Could not save region file data"
 	"ERROR: Error when parsing zylann_testing_dir/meta.vxrm: "
+	# test_voxel_stream_region_files_failed_conversion
+	"ERROR: Not everything was converted: 1 region files and 1 blocks could not be read, 0 blocks could not be saved."
+	"ERROR: Not everything was converted: 0 region files and 0 blocks could not be read, 1 blocks could not be saved."
 	# test_voxel_lod_terrain_full_load_of_locked_database
 	"ERROR: Could not load all blocks of a terrain."
 	# test_unreadable_blocks_report, test_terrain_*

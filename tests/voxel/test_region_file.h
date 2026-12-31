@@ -18,6 +18,7 @@ void test_voxel_stream_region_files_failed_closing_of_all();
 void test_voxel_stream_region_files_failed_metadata();
 void test_voxel_stream_region_files_failed_opening_of_metadata();
 void test_voxel_stream_region_files_failed_loading();
+void test_voxel_stream_region_files_failed_conversion();
 
 } // namespace zylann::voxel::tests
 

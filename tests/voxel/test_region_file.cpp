@@ -1132,4 +1132,128 @@ void test_voxel_stream_region_files_failed_loading() {
 	ZN_TEST_ASSERT(load_stream_value(**open_test_stream(directory), position) == 1);
 }
 
+namespace {
+
+// Fails to save one block, or to load it again
+class UnreliableRegionStream : public VoxelStreamRegionFiles {
+public:
+	void load_voxel_block(VoxelQueryData &query) override {
+		if (fail_second_load && query.position_in_blocks == failing_position && ++_load_count == 2) {
+			query.result = RESULT_ERROR;
+			return;
+		}
+		VoxelStreamRegionFiles::load_voxel_block(query);
+	}
+
+	void save_voxel_block(VoxelQueryData &query) override {
+		if (fail_saves && query.position_in_blocks == failing_position) {
+			query.result = RESULT_ERROR;
+			return;
+		}
+		VoxelStreamRegionFiles::save_voxel_block(query);
+	}
+
+	Vector3i failing_position;
+	bool fail_second_load = false;
+	bool fail_saves = false;
+
+private:
+	int _load_count = 0;
+};
+
+} // namespace
+
+// Blocks that can't be read or saved while converting must be left out, not saved as empty blocks. The others must be
+// converted, and the files from before must stay as they were.
+void test_voxel_stream_region_files_failed_conversion() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String directory = test_dir.get_path().path_join("a");
+	const String old_directory = directory + String("_old");
+	const Vector3i damaged_position(3, 0, 0);
+	{
+		Ref<VoxelStreamRegionFiles> stream = open_test_stream(directory);
+		for (int i = 0; i < 4; ++i) {
+			ZN_TEST_ASSERT(save_stream_value(**stream, Vector3i(i, 0, 0), i + 1));
+		}
+		ZN_TEST_ASSERT(save_stream_value(**stream, get_region_test_position(1), 10));
+		ZN_TEST_ASSERT(save_stream_value(**stream, get_region_test_position(2), 20));
+		ZN_TEST_ASSERT(stream->flush());
+	}
+	// The last block of the first region, and the header of the second one
+	const PackedByteArray region_data = read_file(get_region_test_path(directory, 0));
+	const PackedByteArray damaged_region_data = region_data.slice(0, region_data.size() - 512);
+	write_file(get_region_test_path(directory, 0), damaged_region_data);
+	PackedByteArray other_region_data = read_file(get_region_test_path(directory, 1));
+	other_region_data.set(0, 8);
+	write_file(get_region_test_path(directory, 1), other_region_data);
+
+	Dictionary settings;
+	settings["block_size_po2"] = 4;
+	settings["region_size_po2"] = 5;
+	settings["sector_size"] = 1024;
+	open_test_stream(directory)->convert_files(settings);
+
+	{
+		Ref<VoxelStreamRegionFiles> stream = open_test_stream(directory);
+		ZN_TEST_ASSERT(stream->get_region_size_po2() == 5);
+		for (int i = 0; i < 3; ++i) {
+			ZN_TEST_ASSERT(load_stream_value(**stream, Vector3i(i, 0, 0)) == i + 1);
+		}
+		ZN_TEST_ASSERT(get_stream_load_result(**stream, damaged_position) == VoxelStream::RESULT_BLOCK_NOT_FOUND);
+		ZN_TEST_ASSERT(
+				get_stream_load_result(**stream, get_region_test_position(1)) == VoxelStream::RESULT_BLOCK_NOT_FOUND
+		);
+		ZN_TEST_ASSERT(load_stream_value(**stream, get_region_test_position(2)) == 20);
+	}
+	ZN_TEST_ASSERT(read_file(get_region_test_path(old_directory, 0)) == damaged_region_data);
+	ZN_TEST_ASSERT(read_file(get_region_test_path(old_directory, 1)) == other_region_data);
+
+	for (const bool larger_blocks : { false, true }) {
+		const String directory2 = test_dir.get_path().path_join(larger_blocks ? "c" : "b");
+		{
+			Ref<VoxelStreamRegionFiles> stream = open_test_stream(directory2);
+			for (int i = 0; i < 3; ++i) {
+				ZN_TEST_ASSERT(save_stream_value(**stream, Vector3i(i, 0, 0), i + 1));
+			}
+			ZN_TEST_ASSERT(stream->flush());
+		}
+		Ref<UnreliableRegionStream> stream;
+		stream.instantiate();
+		stream->set_directory(directory2);
+		if (larger_blocks) {
+			// The first two blocks go into the same one, which can't be loaded to add the second
+			settings["block_size_po2"] = 5;
+			settings["region_size_po2"] = 4;
+			settings["sector_size"] = 4096;
+			stream->fail_second_load = true;
+			stream->convert_files(settings);
+			stream->fail_second_load = false;
+
+			VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+			voxels.create(Vector3iUtil::create(32));
+			VoxelStream::VoxelQueryData q{ voxels, Vector3i(), 0, VoxelStream::RESULT_ERROR };
+			stream->load_voxel_block(q);
+			ZN_TEST_ASSERT(q.result == VoxelStream::RESULT_BLOCK_FOUND);
+			ZN_TEST_ASSERT(voxels.get_voxel(Vector3i(1, 2, 3), 0) == 1);
+			ZN_TEST_ASSERT(voxels.get_voxel(Vector3i(17, 2, 3), 0) == 0);
+			q.position_in_blocks = Vector3i(1, 0, 0);
+			stream->load_voxel_block(q);
+			ZN_TEST_ASSERT(q.result == VoxelStream::RESULT_BLOCK_FOUND);
+			ZN_TEST_ASSERT(voxels.get_voxel(Vector3i(1, 2, 3), 0) == 3);
+		} else {
+			stream->failing_position = Vector3i(1, 0, 0);
+			stream->fail_saves = true;
+			stream->convert_files(settings);
+			ZN_TEST_ASSERT(load_stream_value(**stream, Vector3i(0, 0, 0)) == 1);
+			ZN_TEST_ASSERT(load_stream_value(**stream, Vector3i(1, 0, 0)) == -1);
+			ZN_TEST_ASSERT(load_stream_value(**stream, Vector3i(2, 0, 0)) == 3);
+		}
+		Ref<VoxelStreamRegionFiles> old_stream = open_test_stream(directory2 + String("_old"));
+		for (int i = 0; i < 3; ++i) {
+			ZN_TEST_ASSERT(load_stream_value(**old_stream, Vector3i(i, 0, 0)) == i + 1);
+		}
+	}
+}
+
 } // namespace zylann::voxel::tests

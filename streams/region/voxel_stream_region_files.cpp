@@ -742,6 +742,8 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 	}
 
 	_meta = new_meta;
+	// Fork patch: converting does not change the depths, and `convert_files` can't choose them
+	_meta.channel_depths = old_meta.channel_depths;
 	ERR_FAIL_COND(save_meta() != FILE_OK);
 
 	const Vector3i old_block_size = Vector3iUtil::create(1 << old_meta.block_size_po2);
@@ -749,13 +751,24 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 
 	const Vector3i old_region_size = Vector3iUtil::create(1 << old_meta.region_size_po2);
 
+	// Fork patch: count what is left out, instead of saving blocks that could not be read as empty blocks
+	unsigned int unreadable_region_count = 0;
+	unsigned int unreadable_block_count = 0;
+	unsigned int unsaved_block_count = 0;
+
 	// Read all blocks from the old stream and write them into the new one
 
 	for (unsigned int i = 0; i < old_region_list.size(); ++i) {
 		PositionAndLod region_info = old_region_list[i];
 
-		const CachedRegion *old_region = old_stream->open_region(region_info.position, region_info.lod_index, false);
+		Error open_error = OK;
+		const CachedRegion *old_region =
+				old_stream->open_region(region_info.position, region_info.lod_index, false, &open_error);
 		if (old_region == nullptr) {
+			// Files that end before their first block count as not found
+			if (open_error != ERR_FILE_NOT_FOUND) {
+				++unreadable_region_count;
+			}
 			continue;
 		}
 
@@ -783,6 +796,11 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 				RESULT_ERROR //
 			};
 			old_stream->load_voxel_block(old_block_load_query);
+			if (old_block_load_query.result != RESULT_BLOCK_FOUND) {
+				++unreadable_block_count;
+				continue;
+			}
+			bool saved = true;
 
 			// Save it in the new one
 			if (old_block_size == new_block_size) {
@@ -793,6 +811,7 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 					RESULT_ERROR //
 				};
 				save_voxel_block(old_block_save_query);
+				saved = old_block_save_query.result != RESULT_ERROR;
 
 			} else {
 				Vector3i new_block_pos = convert_block_coordinates(block_pos, old_block_size, new_block_size);
@@ -807,6 +826,11 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 						new_block, new_block_pos, region_info.lod_index, RESULT_ERROR
 					};
 					load_voxel_block(new_block_load_query);
+					if (new_block_load_query.result == RESULT_ERROR) {
+						// Saving would replace the other blocks that were copied into it
+						++unsaved_block_count;
+						continue;
+					}
 
 					Vector3i dst_pos = rel * old_block.get_size();
 
@@ -821,6 +845,7 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 						new_block, new_block_pos, region_info.lod_index, RESULT_ERROR
 					};
 					save_voxel_block(new_block_save_query);
+					saved = new_block_save_query.result != RESULT_ERROR;
 
 				} else {
 					// Copy to multiple blocks
@@ -842,15 +867,31 @@ void VoxelStreamRegionFiles::_convert_files(Meta new_meta) {
 									new_block, new_block_pos + rpos, region_info.lod_index, RESULT_ERROR
 								};
 								save_voxel_block(new_block_save_query);
+								saved = saved && new_block_save_query.result != RESULT_ERROR;
 							}
 						}
 					}
 				}
 			}
+
+			if (!saved) {
+				++unsaved_block_count;
+			}
 		}
 	}
 
 	close_all_regions();
+
+	if (unreadable_region_count > 0 || unreadable_block_count > 0 || unsaved_block_count > 0) {
+		ERR_PRINT(String("Not everything was converted: {0} region files and {1} blocks could not be read, {2} blocks "
+						 "could not be saved. The files from before are still in {3}")
+						  .format(
+								  varray(unreadable_region_count,
+										 unreadable_block_count,
+										 unsaved_block_count,
+										 old_stream->_directory_path)
+						  ));
+	}
 
 	ZN_PRINT_VERBOSE("Done converting region files");
 }
