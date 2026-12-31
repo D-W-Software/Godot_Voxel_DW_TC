@@ -55,6 +55,8 @@ expected_errors=(
 	"ERROR: VoxelStreamSQLite: failed to save cached data to the previous database before changing the path"
 	# test_voxel_terrain_failed_flush_is_reported
 	"ERROR: VoxelStreamSQLite: flush did not complete"
+	# test_voxel_terrain_save_again_after_failed_flush
+	"ERROR: database or disk is full"
 	# test_instance_data_damaged, test_instance_data_of_newer_version, test_voxel_stream_sqlite_damaged_instances
 	'ERROR: Assertion failed: "src.size() >= header_size + trailing_size" is false.'
 	'ERROR: Assertion failed: "src.size() - r.pos >= layer'

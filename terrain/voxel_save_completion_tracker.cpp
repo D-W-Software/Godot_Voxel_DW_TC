@@ -14,7 +14,8 @@ Ref<VoxelSaveCompletionTracker> VoxelSaveCompletionTracker::create(
 	self.instantiate();
 	self->_tracker = tracker;
 	self->_save_tracker = save_tracker;
-	self->_total_tasks = tracker->get_remaining_count();
+	// Fork patch: not the remaining count, because some tasks may have completed already
+	self->_total_tasks = tracker->get_total_count();
 	return self;
 }
 

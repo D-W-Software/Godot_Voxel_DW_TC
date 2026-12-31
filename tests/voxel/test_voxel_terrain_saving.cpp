@@ -1,9 +1,11 @@
 #include "test_voxel_terrain_saving.h"
 #include "../../edition/voxel_tool.h"
 #include "../../engine/voxel_engine.h"
+#include "../../generators/voxel_generator.h"
 #include "../../meshers/blocky/voxel_blocky_library.h"
 #include "../../meshers/blocky/voxel_blocky_model_empty.h"
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
+#include "../../meshers/cubes/voxel_mesher_cubes.h"
 #include "../../storage/voxel_buffer.h"
 #include "../../storage/voxel_data.h"
 #include "../../storage/voxel_format_gd.h"
@@ -23,9 +25,11 @@
 #include "../../util/godot/classes/window.h"
 #include "../../util/io/log.h"
 #include "../../util/memory/memory.h"
+#include "../../util/tasks/async_dependency_tracker.h"
 #include "../../util/tasks/threaded_task.h"
 #include "../../util/testing/test_directory.h"
 #include "../../util/testing/test_macros.h"
+#include "../../util/thread/mutex.h"
 #include "../../util/thread/thread.h"
 #include <atomic>
 
@@ -33,6 +37,7 @@
 #include "../../streams/sqlite/block_location.h"
 #include "../../streams/sqlite/connection.h"
 #include "../../streams/sqlite/voxel_stream_sqlite.h"
+#include "../../thirdparty/sqlite/sqlite3.h"
 #include "../../util/godot/core/string.h"
 #endif
 
@@ -116,8 +121,11 @@ public:
 		}
 	}
 
-	void wait_for_io() {
-		wait_until([]() { return VoxelEngine::get_singleton().get_stats().streaming_tasks == 0; });
+	// Tasks also count when they were created but not scheduled yet
+	void wait_for_io(const int unscheduled_tasks = 0) {
+		wait_until([unscheduled_tasks]() {
+			return VoxelEngine::get_singleton().get_stats().streaming_tasks == unscheduled_tasks;
+		});
 	}
 
 protected:
@@ -436,12 +444,231 @@ private:
 	ViewerID _viewer_id;
 };
 
+// Without a generator, meshing blocks that have no voxels prints errors
+class AirGenerator : public VoxelGenerator {
+public:
+	Result generate_block(VoxelGenerator::VoxelQueryData input) override {
+		Result result;
+		return result;
+	}
+
+	int get_used_channels_mask() const override {
+		return 1 << CHANNEL;
+	}
+};
+
+// Terrain of 8 blocks, of any of the two types. All are loaded or unloaded by moving a viewer.
+class SaveTester : public IOTester {
+public:
+	enum TerrainType { FIXED_LOD, VARIABLE_LOD, TERRAIN_TYPE_COUNT };
+
+	static constexpr int BLOCK_COUNT = 8;
+
+	SaveTester(SceneTree &tree, Ref<VoxelStream> stream, const TerrainType type) : _type(type) {
+		const Box3i bounds(Vector3i(), Vector3iUtil::create(2 << constants::DEFAULT_BLOCK_SIZE_PO2));
+		if (type == FIXED_LOD) {
+			VoxelTerrain *terrain = memnew(VoxelTerrain);
+			terrain->set_bounds(bounds);
+			_terrain = terrain;
+		} else {
+			// The second LOD is a single block
+			VoxelLodTerrain *terrain = memnew(VoxelLodTerrain);
+			terrain->set_lod_count(2);
+			terrain->set_voxel_bounds(bounds);
+			_terrain = terrain;
+		}
+		// With several LODs, blocks of the first one only load once those of the second one have a mesh
+		Ref<VoxelMesherCubes> mesher;
+		mesher.instantiate();
+		_terrain->set_mesher(mesher);
+		_terrain->set_generator(Ref<VoxelGenerator>(memnew(AirGenerator)));
+		_terrain->set_stream(stream);
+		tree.get_root()->add_child(_terrain);
+
+		VoxelEngine &engine = VoxelEngine::get_singleton();
+		_viewer_id = engine.add_viewer();
+		engine.set_viewer_distances(_viewer_id, VoxelEngine::Viewer::Distances{ 64, 64 });
+		load_blocks();
+	}
+
+	~SaveTester() override {
+		release_io();
+		VoxelEngine::get_singleton().remove_viewer(_viewer_id);
+		remove_terrain();
+	}
+
+	void remove_terrain() {
+		if (_terrain != nullptr) {
+			_terrain->get_parent()->remove_child(_terrain);
+			memdelete(_terrain);
+			_terrain = nullptr;
+		}
+	}
+
+	void process() override {
+		if (_terrain != nullptr) {
+			_terrain->notification(Node::NOTIFICATION_PROCESS);
+		}
+		VoxelEngine::get_singleton().process();
+	}
+
+	static Vector3i get_block_position(const int i) {
+		return Vector3i(i & 1, (i >> 1) & 1, i >> 2);
+	}
+
+	void load_blocks() {
+		move_viewer(Vector3(16, 16, 16));
+		wait_until([this]() {
+			return get_loaded_block_count() == BLOCK_COUNT &&
+					(_type == FIXED_LOD || _terrain->get_storage().has_block(Vector3i(), 1));
+		});
+	}
+
+	// Modified blocks get saved, but trackers created earlier don't know
+	void unload_blocks() {
+		move_viewer(Vector3(10000, 0, 0));
+		wait_until([this]() { return get_loaded_block_count() == 0; });
+	}
+
+	void edit(const int begin_index, const int end_index, const int first_value) {
+		Ref<VoxelTool> tool = _terrain->get_voxel_tool();
+		tool->set_channel(CHANNEL);
+		for (int i = begin_index; i < end_index; ++i) {
+			tool->set_voxel(
+					get_block_position(i) * (1 << constants::DEFAULT_BLOCK_SIZE_PO2) + EDIT_POSITION, first_value + i
+			);
+		}
+	}
+
+	// Edits also modify the block of the second LOD. It is saved when it unloads too, or by the call.
+	int get_additional_save_count() const {
+		return _type == FIXED_LOD ? 0 : 1;
+	}
+
+	Ref<VoxelSaveCompletionTracker> save(const int expected_saves) {
+		Ref<VoxelSaveCompletionTracker> tracker = _terrain->call("save_modified_blocks");
+		ZN_TEST_ASSERT(tracker.is_valid());
+		// The additional task is the flush
+		ZN_TEST_ASSERT(tracker->get_total_tasks() == expected_saves + 1);
+		return tracker;
+	}
+
+	void wait_for_tracker(const VoxelSaveCompletionTracker &tracker) {
+		wait_until([&tracker]() { return tracker.is_complete(); });
+		ZN_TEST_ASSERT(tracker.get_remaining_tasks() == 0);
+		ZN_TEST_ASSERT(!tracker.is_aborted());
+	}
+
+	VoxelNode &get_terrain() {
+		return *_terrain;
+	}
+
+private:
+	void move_viewer(const Vector3 position) {
+		VoxelEngine &engine = VoxelEngine::get_singleton();
+		engine.set_viewer_position(_viewer_id, position);
+		// Otherwise loading tasks can still see the previous position, and be dropped because it is too far
+		engine.sync_viewers_task_priority_data();
+		process();
+	}
+
+	int get_loaded_block_count() const {
+		int count = 0;
+		for (int i = 0; i < BLOCK_COUNT; ++i) {
+			if (_terrain->get_storage().has_block(get_block_position(i), 0)) {
+				++count;
+			}
+		}
+		return count;
+	}
+
+	TerrainType _type;
+	VoxelNode *_terrain = nullptr;
+	ViewerID _viewer_id;
+};
+
+// Remembers what was called, and in which thread
+class RecordingStream : public VoxelStreamMemory {
+public:
+	enum CallType { CALL_LOAD, CALL_SAVE, CALL_FLUSH };
+
+	void load_voxel_blocks(Span<VoxelQueryData> p_blocks) override {
+		record(CALL_LOAD);
+		VoxelStreamMemory::load_voxel_blocks(p_blocks);
+	}
+
+	void save_voxel_blocks(Span<VoxelQueryData> p_blocks) override {
+		record(CALL_SAVE);
+		VoxelStreamMemory::save_voxel_blocks(p_blocks);
+	}
+
+	bool flush() override {
+		record(CALL_FLUSH);
+		return true;
+	}
+
+	// Call this around loads done by the test itself, in the main thread
+	void set_test_is_reading(const bool reading) {
+		_test_is_reading = reading;
+	}
+
+	void clear_calls() {
+		MutexLock mlock(_calls_mutex);
+		_calls.clear();
+	}
+
+	// The given number of saves, then the given number of flushes, and nothing else
+	void check_calls(const unsigned int save_count, const unsigned int flush_count) {
+		MutexLock mlock(_calls_mutex);
+		ZN_TEST_ASSERT(_calls.size() == save_count + flush_count);
+		for (unsigned int i = 0; i < _calls.size(); ++i) {
+			ZN_TEST_ASSERT(_calls[i] == (i < save_count ? CALL_SAVE : CALL_FLUSH));
+		}
+	}
+
+	bool was_called_by_main_thread() const {
+		return _called_by_main_thread;
+	}
+
+private:
+	void record(const CallType type) {
+		if (Thread::get_caller_id() == _main_thread_id) {
+			if (_test_is_reading) {
+				return;
+			}
+			_called_by_main_thread = true;
+		}
+		MutexLock mlock(_calls_mutex);
+		_calls.push_back(type);
+	}
+
+	// Tests create streams in the main thread
+	const Thread::ID _main_thread_id = Thread::get_caller_id();
+	std::atomic_bool _called_by_main_thread = { false };
+	bool _test_is_reading = false;
+	StdVector<CallType> _calls;
+	Mutex _calls_mutex;
+};
+
 int get_saved_voxel(VoxelStream &stream, const Vector3i bpos = Vector3i()) {
 	VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
 	voxels.create(Vector3iUtil::create(1 << constants::DEFAULT_BLOCK_SIZE_PO2));
 	VoxelStream::VoxelQueryData q{ voxels, bpos, 0, VoxelStream::RESULT_ERROR };
 	stream.load_voxel_block(q);
 	return q.result == VoxelStream::RESULT_BLOCK_FOUND ? voxels.get_voxel(EDIT_POSITION, CHANNEL) : -1;
+}
+
+// Blocks edited with `SaveTester::edit`
+void check_saved_blocks(VoxelStream &stream, const int begin_index, const int end_index, const int first_value) {
+	for (int i = begin_index; i < end_index; ++i) {
+		ZN_TEST_ASSERT(get_saved_voxel(stream, SaveTester::get_block_position(i)) == first_value + i);
+	}
+}
+
+void check_saved_blocks(RecordingStream &stream, const int begin_index, const int end_index, const int first_value) {
+	stream.set_test_is_reading(true);
+	check_saved_blocks(static_cast<VoxelStream &>(stream), begin_index, end_index, first_value);
+	stream.set_test_is_reading(false);
 }
 
 // Returns null if there is no scene tree. It is the case in module builds, which run tests before the main loop exists.
@@ -652,11 +879,18 @@ void test_voxel_terrain_retried_save_does_not_overwrite_newer() {
 		// A save older than the one that failed runs after that one was tried again
 		SaveBlockDataTask *older_save = tester.create_save_task(create_block(6), false);
 		tester.edit(7);
-		ZN_TEST_ASSERT(tester.save_modified_blocks_and_wait()->has_failed());
+		tester.save_modified_blocks();
+		tester.wait_for_io(1);
+		ZN_TEST_ASSERT(tester.has_failed_saves());
 		stream->set_directory(test_dir.get_path());
-		ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait()->has_failed());
+		// Trackers wait for the older save too
+		Ref<VoxelSaveCompletionTracker> tracker = tester.save_modified_blocks_with_tracker(2);
+		tester.wait_for_io(1);
+		ZN_TEST_ASSERT(get_saved_voxel(**stream) == 7);
+		ZN_TEST_ASSERT(!tracker->is_complete());
 		VoxelEngine::get_singleton().push_async_io_task(older_save);
-		tester.wait_for_io();
+		tester.wait_for_tracker(**tracker);
+		ZN_TEST_ASSERT(!tracker->has_failed());
 		ZN_TEST_ASSERT(get_saved_voxel(**stream) == 7);
 		ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
 	}
@@ -923,6 +1157,324 @@ void test_block_save_tracker_forgets_saved_blocks() {
 	}
 }
 
+namespace {
+
+std::shared_ptr<AsyncDependencyTracker> make_tracker() {
+	return make_shared_instance<AsyncDependencyTracker>();
+}
+
+// Does what the task of a save does after writing
+unsigned int end_save_and_flush(
+		BlockSaveTracker &save_tracker,
+		const BlockSaveTracker::Block &block,
+		const uint64_t save_id,
+		const bool success
+) {
+	unsigned int flush_count = 0;
+	for (const std::shared_ptr<AsyncDependencyTracker> &tracker : save_tracker.end_save(block, save_id, success)) {
+		// Only the flush is left
+		ZN_TEST_ASSERT(tracker->get_remaining_count() == 1);
+		tracker->post_complete();
+		++flush_count;
+	}
+	return flush_count;
+}
+
+} // namespace
+
+void test_block_save_tracker_groups() {
+	const BlockSaveTracker::Block block_a{ Vector3i(1, 2, 3), 0, false };
+	const BlockSaveTracker::Block block_b{ Vector3i(4, 5, 6), 0, false };
+	const BlockSaveTracker::Block block_a_instances{ block_a.position, block_a.lod_index, true };
+	BlockSaveTracker save_tracker;
+
+	// Nothing is pending: the caller must flush
+	std::shared_ptr<AsyncDependencyTracker> tracker = make_tracker();
+	ZN_TEST_ASSERT(!save_tracker.add_group(tracker));
+	ZN_TEST_ASSERT(tracker->get_remaining_count() == 1);
+	ZN_TEST_ASSERT(!tracker->has_failed());
+
+	// Saves that are pending are included, also of the same block, and those that begin later are not
+	const uint64_t save_a1 = save_tracker.begin_save(block_a);
+	const uint64_t save_a2 = save_tracker.begin_save(block_a);
+	const uint64_t save_ai = save_tracker.begin_save(block_a_instances);
+	const uint64_t save_b = save_tracker.begin_save(block_b);
+	tracker = make_tracker();
+	ZN_TEST_ASSERT(save_tracker.add_group(tracker));
+	ZN_TEST_ASSERT(tracker->get_remaining_count() == 5);
+	const uint64_t later_save_a = save_tracker.begin_save(block_a);
+	const uint64_t later_save_b = save_tracker.begin_save(block_b);
+	ZN_TEST_ASSERT(end_save_and_flush(save_tracker, block_a, later_save_a, true) == 0);
+	ZN_TEST_ASSERT(tracker->get_remaining_count() == 5);
+
+	// In any order
+	ZN_TEST_ASSERT(end_save_and_flush(save_tracker, block_b, save_b, true) == 0);
+	ZN_TEST_ASSERT(tracker->get_remaining_count() == 4);
+	ZN_TEST_ASSERT(end_save_and_flush(save_tracker, block_a, save_a2, true) == 0);
+	ZN_TEST_ASSERT(tracker->get_remaining_count() == 3);
+	ZN_TEST_ASSERT(end_save_and_flush(save_tracker, block_a, save_a1, true) == 0);
+	ZN_TEST_ASSERT(tracker->get_remaining_count() == 2);
+	ZN_TEST_ASSERT(!tracker->is_complete());
+	ZN_TEST_ASSERT(end_save_and_flush(save_tracker, block_a_instances, save_ai, true) == 1);
+	ZN_TEST_ASSERT(tracker->is_complete());
+	ZN_TEST_ASSERT(!tracker->has_failed());
+	ZN_TEST_ASSERT(end_save_and_flush(save_tracker, block_b, later_save_b, true) == 0);
+}
+
+void test_block_save_tracker_overlapping_groups() {
+	const BlockSaveTracker::Block block_a{ Vector3i(1, 2, 3), 0, false };
+	const BlockSaveTracker::Block block_b{ Vector3i(4, 5, 6), 0, false };
+	BlockSaveTracker save_tracker;
+
+	const uint64_t save_a = save_tracker.begin_save(block_a);
+	std::shared_ptr<AsyncDependencyTracker> tracker_a = make_tracker();
+	ZN_TEST_ASSERT(save_tracker.add_group(tracker_a));
+	const uint64_t save_b = save_tracker.begin_save(block_b);
+	std::shared_ptr<AsyncDependencyTracker> tracker_ab1 = make_tracker();
+	std::shared_ptr<AsyncDependencyTracker> tracker_ab2 = make_tracker();
+	ZN_TEST_ASSERT(save_tracker.add_group(tracker_ab1));
+	ZN_TEST_ASSERT(save_tracker.add_group(tracker_ab2));
+	ZN_TEST_ASSERT(tracker_a->get_remaining_count() == 2);
+	ZN_TEST_ASSERT(tracker_ab1->get_remaining_count() == 3);
+	ZN_TEST_ASSERT(tracker_ab2->get_remaining_count() == 3);
+
+	// The failure only belongs to the groups that include this save
+	ZN_TEST_ASSERT(end_save_and_flush(save_tracker, block_b, save_b, false) == 0);
+	ZN_TEST_ASSERT(tracker_a->get_remaining_count() == 2);
+
+	// The same save is the last one of all groups, and each gets its flush
+	ZN_TEST_ASSERT(end_save_and_flush(save_tracker, block_a, save_a, true) == 3);
+	ZN_TEST_ASSERT(tracker_a->is_complete());
+	ZN_TEST_ASSERT(tracker_ab1->is_complete());
+	ZN_TEST_ASSERT(tracker_ab2->is_complete());
+	ZN_TEST_ASSERT(!tracker_a->has_failed());
+	ZN_TEST_ASSERT(tracker_ab1->has_failed());
+	ZN_TEST_ASSERT(tracker_ab2->has_failed());
+}
+
+void test_block_save_tracker_failed_groups() {
+	const BlockSaveTracker::Block block{ Vector3i(1, 2, 3), 0, false };
+	const BlockSaveTracker::Block other_block{ Vector3i(4, 5, 6), 0, false };
+
+	struct Case {
+		bool older_succeeds;
+		bool newer_succeeds;
+		bool older_ends_first;
+		bool expected_failure;
+	};
+	const Case cases[] = {
+		// The newer version was written
+		{ false, true, true, false },
+		{ false, true, false, false },
+		{ true, true, true, false },
+		{ true, true, false, false },
+		// An older version doesn't replace the one that failed
+		{ true, false, true, true },
+		{ true, false, false, true },
+		{ false, false, true, true },
+		{ false, false, false, true },
+	};
+	for (const Case &c : cases) {
+		BlockSaveTracker save_tracker;
+		const uint64_t older_save = save_tracker.begin_save(block);
+		const uint64_t newer_save = save_tracker.begin_save(block);
+		std::shared_ptr<AsyncDependencyTracker> tracker = make_tracker();
+		ZN_TEST_ASSERT(save_tracker.add_group(tracker));
+		if (c.older_ends_first) {
+			ZN_TEST_ASSERT(end_save_and_flush(save_tracker, block, older_save, c.older_succeeds) == 0);
+			ZN_TEST_ASSERT(end_save_and_flush(save_tracker, block, newer_save, c.newer_succeeds) == 1);
+		} else {
+			ZN_TEST_ASSERT(end_save_and_flush(save_tracker, block, newer_save, c.newer_succeeds) == 0);
+			ZN_TEST_ASSERT(end_save_and_flush(save_tracker, block, older_save, c.older_succeeds) == 1);
+		}
+		ZN_TEST_ASSERT(tracker->is_complete());
+		ZN_TEST_ASSERT(tracker->has_failed() == c.expected_failure);
+	}
+
+	// Saves that began after the group don't change its result
+	for (int later_save_succeeds = 0; later_save_succeeds < 2; ++later_save_succeeds) {
+		BlockSaveTracker save_tracker;
+		const uint64_t save = save_tracker.begin_save(block);
+		std::shared_ptr<AsyncDependencyTracker> tracker = make_tracker();
+		ZN_TEST_ASSERT(save_tracker.add_group(tracker));
+		const uint64_t later_save = save_tracker.begin_save(block);
+		const bool save_succeeds = later_save_succeeds == 0;
+		ZN_TEST_ASSERT(end_save_and_flush(save_tracker, block, save, save_succeeds) == 1);
+		ZN_TEST_ASSERT(end_save_and_flush(save_tracker, block, later_save, !save_succeeds) == 0);
+		ZN_TEST_ASSERT(tracker->has_failed() == !save_succeeds);
+	}
+
+	// A block that failed before the group is a failure, unless the group includes another save of it
+	{
+		BlockSaveTracker save_tracker;
+		end_save_and_flush(save_tracker, block, save_tracker.begin_save(block), false);
+		const uint64_t other_save = save_tracker.begin_save(other_block);
+		std::shared_ptr<AsyncDependencyTracker> tracker_without_block = make_tracker();
+		ZN_TEST_ASSERT(save_tracker.add_group(tracker_without_block));
+		const uint64_t save = save_tracker.begin_save(block);
+		std::shared_ptr<AsyncDependencyTracker> tracker_with_block = make_tracker();
+		ZN_TEST_ASSERT(save_tracker.add_group(tracker_with_block));
+		end_save_and_flush(save_tracker, block, save, true);
+		ZN_TEST_ASSERT(end_save_and_flush(save_tracker, other_block, other_save, true) == 2);
+		ZN_TEST_ASSERT(tracker_without_block->has_failed());
+		ZN_TEST_ASSERT(!tracker_with_block->has_failed());
+	}
+
+	// Also if there is nothing to save
+	{
+		BlockSaveTracker save_tracker;
+		end_save_and_flush(save_tracker, block, save_tracker.begin_save(block), false);
+		std::shared_ptr<AsyncDependencyTracker> tracker = make_tracker();
+		ZN_TEST_ASSERT(!save_tracker.add_group(tracker));
+		ZN_TEST_ASSERT(tracker->has_failed());
+	}
+}
+
+// One flush for each call, after all saves the call waits for
+void test_voxel_terrain_save_flushes_once() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (int type = 0; type < SaveTester::TERRAIN_TYPE_COUNT; ++type) {
+		Ref<RecordingStream> stream;
+		stream.instantiate();
+		SaveTester tester(*tree, stream, SaveTester::TerrainType(type));
+		const int additional_saves = tester.get_additional_save_count();
+
+		const int edit_counts[] = { 0, 1, SaveTester::BLOCK_COUNT };
+		for (const int edit_count : edit_counts) {
+			const int save_count = edit_count == 0 ? 0 : edit_count + additional_saves;
+
+			// Without waiting for anything
+			tester.wait_for_io();
+			stream->clear_calls();
+			tester.edit(0, edit_count, 1);
+			Ref<VoxelSaveCompletionTracker> tracker = tester.save(save_count);
+			tester.wait_for_tracker(**tracker);
+			ZN_TEST_ASSERT(!tracker->has_failed());
+			stream->check_calls(save_count, 1);
+
+			// Two calls wait for the same saves
+			tester.wait_for_io();
+			stream->clear_calls();
+			tester.block_io();
+			tester.edit(0, edit_count, 2);
+			tracker = tester.save(save_count);
+			Ref<VoxelSaveCompletionTracker> tracker2 = tester.save(save_count);
+			ZN_TEST_ASSERT(!tracker->is_complete());
+			tester.release_io();
+			tester.wait_for_tracker(**tracker);
+			tester.wait_for_tracker(**tracker2);
+			ZN_TEST_ASSERT(!tracker->has_failed());
+			ZN_TEST_ASSERT(!tracker2->has_failed());
+			stream->check_calls(save_count, 2);
+			check_saved_blocks(**stream, 0, edit_count, 2);
+
+			// Blocks that unloaded before the call
+			tester.wait_for_io();
+			stream->clear_calls();
+			tester.block_io();
+			tester.edit(0, edit_count, 3);
+			tester.unload_blocks();
+			tracker = tester.save(save_count);
+			tester.release_io();
+			tester.wait_for_tracker(**tracker);
+			ZN_TEST_ASSERT(!tracker->has_failed());
+			stream->check_calls(save_count, 1);
+			check_saved_blocks(**stream, 0, edit_count, 3);
+			tester.load_blocks();
+		}
+
+		// Nor when loading
+		ZN_TEST_ASSERT(!stream->was_called_by_main_thread());
+	}
+}
+
+// A save that can't be done must not prevent the others from being flushed
+void test_voxel_terrain_save_without_voxels_still_flushes() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	Ref<RecordingStream> stream;
+	stream.instantiate();
+	TerrainTester tester(*tree, stream);
+
+	for (int bad_save_is_last = 0; bad_save_is_last < 2; ++bad_save_is_last) {
+		tester.wait_for_io();
+		stream->clear_calls();
+		tester.edit(1 + bad_save_is_last);
+		SaveBlockDataTask *bad_save = tester.create_save_task(nullptr, false);
+		Ref<VoxelSaveCompletionTracker> tracker;
+		if (bad_save_is_last == 0) {
+			tester.block_io();
+			VoxelEngine::get_singleton().push_async_io_task(bad_save);
+			tracker = tester.save_modified_blocks_with_tracker(2);
+			tester.release_io();
+		} else {
+			tracker = tester.save_modified_blocks_with_tracker(2);
+			tester.wait_for_io(1);
+			ZN_TEST_ASSERT(!tracker->is_complete());
+			VoxelEngine::get_singleton().push_async_io_task(bad_save);
+		}
+		tester.wait_for_tracker(**tracker);
+		ZN_TEST_ASSERT(!tracker->is_aborted());
+		// The newer version was written
+		ZN_TEST_ASSERT(!tracker->has_failed());
+		stream->check_calls(1, 1);
+		ZN_TEST_ASSERT(get_saved_voxel(**stream) == 1 + bad_save_is_last);
+	}
+
+	// Nothing newer
+	tester.wait_for_io();
+	stream->clear_calls();
+	tester.block_io();
+	VoxelEngine::get_singleton().push_async_io_task(tester.create_save_task(nullptr, false));
+	Ref<VoxelSaveCompletionTracker> tracker = tester.save_modified_blocks_with_tracker(1);
+	tester.release_io();
+	tester.wait_for_tracker(**tracker);
+	ZN_TEST_ASSERT(!tracker->is_aborted());
+	ZN_TEST_ASSERT(tracker->has_failed());
+	stream->check_calls(0, 1);
+}
+
+// Removing the last terrain waits for all tasks, so the tracker is complete right after it
+void test_voxel_terrain_removed_while_saving() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (int type = 0; type < SaveTester::TERRAIN_TYPE_COUNT; ++type) {
+		const int edit_counts[] = { 0, 1, SaveTester::BLOCK_COUNT };
+		for (const int edit_count : edit_counts) {
+			Ref<RecordingStream> stream;
+			stream.instantiate();
+			SaveTester tester(*tree, stream, SaveTester::TerrainType(type));
+			const int save_count = edit_count == 0 ? 0 : edit_count + tester.get_additional_save_count();
+
+			tester.wait_for_io();
+			stream->clear_calls();
+			// So tasks are most likely running when the terrain is removed
+			stream->set_artificial_save_latency_usec(2000);
+			tester.block_io();
+			tester.edit(0, edit_count, 1);
+			tester.unload_blocks();
+			Ref<VoxelSaveCompletionTracker> tracker = tester.save(save_count);
+			// It would wait forever otherwise
+			tester.release_io();
+			tester.remove_terrain();
+
+			ZN_TEST_ASSERT(tracker->is_complete());
+			ZN_TEST_ASSERT(!tracker->is_aborted());
+			ZN_TEST_ASSERT(!tracker->has_failed());
+			stream->check_calls(save_count, 1);
+			ZN_TEST_ASSERT(!stream->was_called_by_main_thread());
+			check_saved_blocks(**stream, 0, edit_count, 1);
+		}
+	}
+}
+
 // A second call of `save_modified_blocks` has nothing to save, but must not look like a success
 void test_voxel_terrain_failed_save_is_reported_until_saved() {
 	SceneTree *tree = get_scene_tree();
@@ -998,11 +1550,15 @@ void test_voxel_terrain_older_save_after_restart_does_not_overwrite_newer() {
 	tester.restart_stream();
 	tester.load_block();
 	tester.edit(2);
-	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait()->has_failed());
+	// The tracker waits for the older save too
+	Ref<VoxelSaveCompletionTracker> tracker = tester.save_modified_blocks_with_tracker(2);
+	tester.wait_for_io(1);
 	ZN_TEST_ASSERT(get_saved_voxel(**stream) == 2);
+	ZN_TEST_ASSERT(!tracker->is_complete());
 
 	VoxelEngine::get_singleton().push_async_io_task(older_save);
-	tester.wait_for_io();
+	tester.wait_for_tracker(**tracker);
+	ZN_TEST_ASSERT(!tracker->has_failed());
 	ZN_TEST_ASSERT(get_saved_voxel(**stream) == 2);
 	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait(0)->has_failed());
 }
@@ -1188,6 +1744,347 @@ void test_voxel_terrain_failed_flush_is_reported() {
 	tester.edit(2);
 	ZN_TEST_ASSERT(!tester.save_modified_blocks_and_wait()->has_failed());
 	ZN_TEST_ASSERT(get_saved_voxel(**stream2) == 2);
+}
+
+namespace {
+
+// A stream for the terrain, and another connection that reads what is really in the file. Always read it while the
+// first stream still exists, because its destructor also flushes.
+struct Database {
+	Ref<VoxelStreamSQLite> stream;
+	Ref<VoxelStreamSQLite> reader;
+	String path;
+
+	explicit Database(const zylann::testing::TestDirectory &test_dir) {
+		ZN_TEST_ASSERT(test_dir.is_valid());
+		path = test_dir.get_path().path_join("database.sqlite");
+		stream.instantiate();
+		stream->set_database_path(path);
+		reader.instantiate();
+		reader->set_database_path(path);
+	}
+};
+
+// Other connections can't write the database while this exists
+class DatabaseLock {
+public:
+	explicit DatabaseLock(const String &path) {
+		const StdString std_path = zylann::godot::to_std_string(path);
+		ZN_TEST_ASSERT(_connection.open(std_path.c_str(), sqlite::BlockLocation::FORMAT_STRING_CSD));
+		ZN_TEST_ASSERT(_connection.begin_transaction());
+		const uint8_t data[1] = { 42 };
+		ZN_TEST_ASSERT(_connection.save_block(
+				sqlite::BlockLocation{ Vector3i(1000, 0, 0), 0 },
+				Span<const uint8_t>(data, 1),
+				sqlite::Connection::VOXELS
+		));
+	}
+
+	~DatabaseLock() {
+		ZN_TEST_ASSERT(_connection.rollback_transaction());
+	}
+
+private:
+	sqlite::Connection _connection;
+};
+
+// While this exists, new SQLite connections use a file system that can be told to be full. Connections must be closed
+// before this is destroyed.
+class FullDiskSimulator {
+public:
+	FullDiskSimulator() {
+		s_base_vfs = sqlite3_vfs_find(nullptr);
+		ZN_TEST_ASSERT(s_base_vfs != nullptr);
+		s_is_full = false;
+		s_refused_write_count = 0;
+		// Everything but opening files goes directly to the default one
+		_vfs = *s_base_vfs;
+		_vfs.pNext = nullptr;
+		_vfs.zName = "voxel_test_full_disk";
+		_vfs.szOsFile = sizeof(File) + s_base_vfs->szOsFile;
+		_vfs.xOpen = open;
+		ZN_TEST_ASSERT(sqlite3_vfs_register(&_vfs, 1) == SQLITE_OK);
+	}
+
+	~FullDiskSimulator() {
+		sqlite3_vfs_unregister(&_vfs);
+		ZN_TEST_ASSERT(sqlite3_vfs_register(s_base_vfs, 1) == SQLITE_OK);
+	}
+
+	void set_full(const bool full) {
+		s_is_full = full;
+	}
+
+	unsigned int get_refused_write_count() const {
+		return s_refused_write_count;
+	}
+
+private:
+	// SQLite allocates the size told by `szOsFile`. The file of the default file system comes right after this.
+	struct alignas(8) File {
+		sqlite3_file base;
+	};
+
+	static sqlite3_file *get_base(sqlite3_file *file) {
+		return reinterpret_cast<sqlite3_file *>(reinterpret_cast<File *>(file) + 1);
+	}
+
+	static int open(sqlite3_vfs *vfs, sqlite3_filename name, sqlite3_file *file, int flags, int *out_flags) {
+		// Version 1 has no shared memory and no memory mapping. Those are not used with the default journal.
+		static const sqlite3_io_methods s_methods = {
+			1, // iVersion
+			[](sqlite3_file *f) { return get_base(f)->pMethods->xClose(get_base(f)); },
+			[](sqlite3_file *f, void *data, int size, sqlite3_int64 offset) {
+				return get_base(f)->pMethods->xRead(get_base(f), data, size, offset);
+			},
+			[](sqlite3_file *f, const void *data, int size, sqlite3_int64 offset) {
+				if (s_is_full) {
+					++s_refused_write_count;
+					return SQLITE_FULL;
+				}
+				return get_base(f)->pMethods->xWrite(get_base(f), data, size, offset);
+			},
+			[](sqlite3_file *f, sqlite3_int64 size) { return get_base(f)->pMethods->xTruncate(get_base(f), size); },
+			[](sqlite3_file *f, int sync_flags) { return get_base(f)->pMethods->xSync(get_base(f), sync_flags); },
+			[](sqlite3_file *f, sqlite3_int64 *size) { return get_base(f)->pMethods->xFileSize(get_base(f), size); },
+			[](sqlite3_file *f, int lock) { return get_base(f)->pMethods->xLock(get_base(f), lock); },
+			[](sqlite3_file *f, int lock) { return get_base(f)->pMethods->xUnlock(get_base(f), lock); },
+			[](sqlite3_file *f, int *result) { return get_base(f)->pMethods->xCheckReservedLock(get_base(f), result); },
+			[](sqlite3_file *f, int op, void *arg) {
+				return get_base(f)->pMethods->xFileControl(get_base(f), op, arg);
+			},
+			[](sqlite3_file *f) { return get_base(f)->pMethods->xSectorSize(get_base(f)); },
+			[](sqlite3_file *f) { return get_base(f)->pMethods->xDeviceCharacteristics(get_base(f)); },
+			// Version 2 and 3
+			nullptr,
+			nullptr,
+			nullptr,
+			nullptr,
+			nullptr,
+			nullptr
+		};
+		sqlite3_file *base_file = get_base(file);
+		base_file->pMethods = nullptr;
+		const int result = s_base_vfs->xOpen(s_base_vfs, name, base_file, flags, out_flags);
+		// SQLite closes the file if it has methods, even if opening it failed
+		file->pMethods = base_file->pMethods == nullptr ? nullptr : &s_methods;
+		return result;
+	}
+
+	sqlite3_vfs _vfs;
+	static inline sqlite3_vfs *s_base_vfs = nullptr;
+	static inline std::atomic_bool s_is_full = { false };
+	static inline std::atomic_uint32_t s_refused_write_count = { 0 };
+};
+
+} // namespace
+
+// Blocks that unloaded before the call are only known by their pending saves
+void test_voxel_terrain_save_includes_unloaded_blocks() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (int type = 0; type < SaveTester::TERRAIN_TYPE_COUNT; ++type) {
+		zylann::testing::TestDirectory test_dir;
+		Database database(test_dir);
+		SaveTester tester(*tree, database.stream, SaveTester::TerrainType(type));
+
+		tester.block_io();
+		tester.edit(0, SaveTester::BLOCK_COUNT, 1);
+		tester.unload_blocks();
+		Ref<VoxelSaveCompletionTracker> tracker =
+				tester.save(SaveTester::BLOCK_COUNT + tester.get_additional_save_count());
+		tester.process();
+		ZN_TEST_ASSERT(!tracker->is_complete());
+		tester.release_io();
+		tester.wait_for_tracker(**tracker);
+		ZN_TEST_ASSERT(!tracker->has_failed());
+		check_saved_blocks(**database.reader, 0, SaveTester::BLOCK_COUNT, 1);
+	}
+}
+
+// Nothing is modified, but the stream didn't write everything yet
+void test_voxel_terrain_save_writes_cached_blocks() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (int type = 0; type < SaveTester::TERRAIN_TYPE_COUNT; ++type) {
+		zylann::testing::TestDirectory test_dir;
+		Database database(test_dir);
+		SaveTester tester(*tree, database.stream, SaveTester::TerrainType(type));
+
+		// Nothing to write at all
+		ZN_TEST_ASSERT(!tester.save(0)->has_failed());
+
+		tester.edit(0, SaveTester::BLOCK_COUNT, 1);
+		tester.wait_for_tracker(**tester.save(SaveTester::BLOCK_COUNT + tester.get_additional_save_count()));
+		tester.wait_for_io();
+		// Like the save of a block that unloaded
+		for (int i = 0; i < SaveTester::BLOCK_COUNT; ++i) {
+			std::shared_ptr<VoxelBuffer> voxels = create_block(10 + i);
+			VoxelStream::VoxelQueryData q{ *voxels, SaveTester::get_block_position(i), 0, VoxelStream::RESULT_ERROR };
+			database.stream->save_voxel_block(q);
+			ZN_TEST_ASSERT(q.result == VoxelStream::RESULT_BLOCK_FOUND);
+		}
+		check_saved_blocks(**database.reader, 0, SaveTester::BLOCK_COUNT, 1);
+
+		Ref<VoxelSaveCompletionTracker> tracker = tester.save(0);
+		tester.wait_for_tracker(**tracker);
+		ZN_TEST_ASSERT(!tracker->has_failed());
+		check_saved_blocks(**database.reader, 0, SaveTester::BLOCK_COUNT, 10);
+	}
+}
+
+namespace {
+
+struct OtherTerrain {
+	VoxelTerrain *terrain = memnew(VoxelTerrain);
+
+	~OtherTerrain() {
+		memdelete(terrain);
+	}
+};
+
+} // namespace
+
+void test_voxel_terrain_changes_while_saving() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	enum Change { CHANGE_STREAM, NO_STREAM, RESTART, REMOVE, CHANGE_COUNT };
+
+	for (int type = 0; type < SaveTester::TERRAIN_TYPE_COUNT; ++type) {
+		for (int change = 0; change < CHANGE_COUNT; ++change) {
+			for (int modified = 0; modified < 2; ++modified) {
+				zylann::testing::TestDirectory test_dir;
+				Database database(test_dir);
+				// As long as there is another terrain, removing one doesn't wait for tasks
+				OtherTerrain other_terrain;
+				SaveTester tester(*tree, database.stream, SaveTester::TerrainType(type));
+
+				tester.wait_for_io();
+				tester.block_io();
+				int save_count = 0;
+				if (modified == 1) {
+					tester.edit(1, SaveTester::BLOCK_COUNT, 1);
+					tester.unload_blocks();
+					save_count = SaveTester::BLOCK_COUNT - 1 + tester.get_additional_save_count();
+				} else {
+					std::shared_ptr<VoxelBuffer> voxels = create_block(2);
+					VoxelStream::VoxelQueryData q{
+						*voxels, SaveTester::get_block_position(1), 0, VoxelStream::RESULT_ERROR
+					};
+					database.stream->save_voxel_block(q);
+				}
+				Ref<VoxelSaveCompletionTracker> tracker = tester.save(save_count);
+
+				switch (change) {
+					case CHANGE_STREAM: {
+						Ref<VoxelStreamMemory> new_stream;
+						new_stream.instantiate();
+						tester.get_terrain().set_stream(new_stream);
+					} break;
+					case NO_STREAM:
+						tester.get_terrain().set_stream(Ref<VoxelStream>());
+						break;
+					case RESTART:
+						tester.get_terrain().restart_stream();
+						break;
+					case REMOVE:
+						tester.remove_terrain();
+						break;
+					default:
+						ZN_TEST_ASSERT(false);
+						break;
+				}
+				tester.process();
+				ZN_TEST_ASSERT(!tracker->is_complete());
+
+				tester.release_io();
+				tester.wait_for_tracker(**tracker);
+				ZN_TEST_ASSERT(!tracker->has_failed());
+				check_saved_blocks(**database.reader, 1, modified == 1 ? SaveTester::BLOCK_COUNT : 2, 1);
+			}
+		}
+	}
+}
+
+void test_voxel_terrains_save_to_the_same_stream() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (int type = 0; type < SaveTester::TERRAIN_TYPE_COUNT; ++type) {
+		zylann::testing::TestDirectory test_dir;
+		Database database(test_dir);
+		SaveTester tester1(*tree, database.stream, SaveTester::TerrainType(type));
+		SaveTester tester2(*tree, database.stream, SaveTester::TerrainType(type));
+		const int half_count = SaveTester::BLOCK_COUNT / 2;
+
+		tester1.block_io();
+		tester1.edit(0, half_count, 1);
+		tester2.edit(half_count, SaveTester::BLOCK_COUNT, 1);
+		// Each tracks its own saves
+		Ref<VoxelSaveCompletionTracker> tracker1 = tester1.save(half_count + tester1.get_additional_save_count());
+		Ref<VoxelSaveCompletionTracker> tracker2 = tester2.save(half_count + tester2.get_additional_save_count());
+		tester1.release_io();
+		tester1.wait_for_tracker(**tracker1);
+		tester2.wait_for_tracker(**tracker2);
+		ZN_TEST_ASSERT(!tracker1->has_failed());
+		ZN_TEST_ASSERT(!tracker2->has_failed());
+		check_saved_blocks(**database.reader, 0, SaveTester::BLOCK_COUNT, 1);
+	}
+}
+
+// The next call writes what the failed one could not write, even if nothing was modified meanwhile
+void test_voxel_terrain_save_again_after_failed_flush() {
+	SceneTree *tree = get_scene_tree();
+	if (tree == nullptr) {
+		return;
+	}
+	for (int type = 0; type < SaveTester::TERRAIN_TYPE_COUNT; ++type) {
+		for (int full_disk = 0; full_disk < 2; ++full_disk) {
+			zylann::testing::TestDirectory test_dir;
+			// First, so connections are closed before it is destroyed
+			FullDiskSimulator disk;
+			Database database(test_dir);
+			SaveTester tester(*tree, database.stream, SaveTester::TerrainType(type));
+			const int save_count = SaveTester::BLOCK_COUNT + tester.get_additional_save_count();
+
+			tester.edit(0, SaveTester::BLOCK_COUNT, 1);
+			tester.wait_for_tracker(**tester.save(save_count));
+			check_saved_blocks(**database.reader, 0, SaveTester::BLOCK_COUNT, 1);
+
+			tester.edit(0, SaveTester::BLOCK_COUNT, 10);
+			{
+				UniquePtr<DatabaseLock> lock;
+				if (full_disk == 1) {
+					disk.set_full(true);
+				} else {
+					lock = make_unique_instance<DatabaseLock>(database.path);
+				}
+				Ref<VoxelSaveCompletionTracker> tracker = tester.save(save_count);
+				tester.wait_for_tracker(**tracker);
+				ZN_TEST_ASSERT(tracker->has_failed());
+
+				// Still not written
+				tracker = tester.save(0);
+				tester.wait_for_tracker(**tracker);
+				ZN_TEST_ASSERT(tracker->has_failed());
+				ZN_TEST_ASSERT((disk.get_refused_write_count() > 0) == (full_disk == 1));
+				disk.set_full(false);
+			}
+			check_saved_blocks(**database.reader, 0, SaveTester::BLOCK_COUNT, 1);
+
+			Ref<VoxelSaveCompletionTracker> tracker = tester.save(0);
+			tester.wait_for_tracker(**tracker);
+			ZN_TEST_ASSERT(!tracker->has_failed());
+			check_saved_blocks(**database.reader, 0, SaveTester::BLOCK_COUNT, 10);
+		}
+	}
 }
 
 #endif // VOXEL_ENABLE_SQLITE

@@ -298,6 +298,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_block_save_tracker);
 	VOXEL_TEST(test_block_save_tracker_is_failed);
 	VOXEL_TEST(test_block_save_tracker_forgets_saved_blocks);
+	VOXEL_TEST(test_block_save_tracker_groups);
+	VOXEL_TEST(test_block_save_tracker_overlapping_groups);
+	VOXEL_TEST(test_block_save_tracker_failed_groups);
+	VOXEL_TEST(test_voxel_terrain_save_flushes_once);
+	VOXEL_TEST(test_voxel_terrain_save_without_voxels_still_flushes);
+	VOXEL_TEST(test_voxel_terrain_removed_while_saving);
 	VOXEL_TEST(test_voxel_terrain_failed_save_is_reported_until_saved);
 	VOXEL_TEST(test_voxel_terrain_older_save_after_restart_does_not_overwrite_newer);
 	VOXEL_TEST(test_voxel_terrain_generator_output_does_not_overwrite_edit);
@@ -309,6 +315,11 @@ void run_voxel_tests(const testing::TestOptions &options) {
 #endif
 #ifdef VOXEL_ENABLE_SQLITE
 	VOXEL_TEST(test_voxel_terrain_failed_flush_is_reported);
+	VOXEL_TEST(test_voxel_terrain_save_includes_unloaded_blocks);
+	VOXEL_TEST(test_voxel_terrain_save_writes_cached_blocks);
+	VOXEL_TEST(test_voxel_terrain_changes_while_saving);
+	VOXEL_TEST(test_voxel_terrains_save_to_the_same_stream);
+	VOXEL_TEST(test_voxel_terrain_save_again_after_failed_flush);
 #endif
 	VOXEL_TEST(test_encode_weights_packed_u16);
 	VOXEL_TEST(test_copy_3d_region_zxy);

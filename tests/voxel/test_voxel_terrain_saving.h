@@ -19,6 +19,12 @@ void test_voxel_terrain_reload_while_saving_with_light();
 void test_block_save_tracker();
 void test_block_save_tracker_is_failed();
 void test_block_save_tracker_forgets_saved_blocks();
+void test_block_save_tracker_groups();
+void test_block_save_tracker_overlapping_groups();
+void test_block_save_tracker_failed_groups();
+void test_voxel_terrain_save_flushes_once();
+void test_voxel_terrain_save_without_voxels_still_flushes();
+void test_voxel_terrain_removed_while_saving();
 void test_voxel_terrain_failed_save_is_reported_until_saved();
 void test_voxel_terrain_older_save_after_restart_does_not_overwrite_newer();
 void test_voxel_terrain_generator_output_does_not_overwrite_edit();
@@ -30,6 +36,11 @@ void test_older_instances_save_does_not_overwrite_newer();
 #endif
 #ifdef VOXEL_ENABLE_SQLITE
 void test_voxel_terrain_failed_flush_is_reported();
+void test_voxel_terrain_save_includes_unloaded_blocks();
+void test_voxel_terrain_save_writes_cached_blocks();
+void test_voxel_terrain_changes_while_saving();
+void test_voxel_terrains_save_to_the_same_stream();
+void test_voxel_terrain_save_again_after_failed_flush();
 #endif
 
 } // namespace zylann::voxel::tests

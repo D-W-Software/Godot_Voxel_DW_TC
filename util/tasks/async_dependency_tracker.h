@@ -67,6 +67,11 @@ public:
 		return _count;
 	}
 
+	// Fork patch: number of tracked tasks, which stays the same when some of them complete
+	int get_total_count() const {
+		return _total_count;
+	}
+
 	bool has_next_tasks() const {
 		return _next_tasks.size() > 0;
 	}
@@ -77,6 +82,7 @@ private:
 	std::atomic_bool _tasks_have_started;
 	std::atomic_bool _failed = { false };
 	bool _count_was_set = false;
+	int _total_count = 0;
 	StdVector<IThreadedTask *> _next_tasks;
 	ScheduleNextTasksCallback _next_tasks_schedule_callback = nullptr;
 };
