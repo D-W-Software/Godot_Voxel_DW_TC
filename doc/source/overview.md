@@ -112,10 +112,11 @@ Finally, for these terrains to load, it is required to place at least one [Voxel
 
 ### Objects made of voxels
 
-In this fork, [VoxelVolume](api/VoxelVolume.md) holds a finite set of blocky voxels that is not part of a terrain, for example something that is built from voxels and moves. It grows and shrinks with edits, all of its voxels stay in memory, and it needs no viewer, stream or generator. For now it only stores voxels: nothing is drawn, and there are no colliders.
+In this fork, [VoxelVolume](api/VoxelVolume.md) holds a finite set of blocky voxels that is not part of a terrain, for example something that is built from voxels and moves. It grows and shrinks with edits, all of its voxels stay in memory, and it needs no viewer, stream or generator. It is drawn with the same meshers as blocky terrains, [VoxelMesherBlocky](api/VoxelMesherBlocky.md) and [VoxelMesherCubes](api/VoxelMesherCubes.md), and can be moved like any other node. It has no colliders and no light of its own yet.
 
 ```gdscript
 var volume := VoxelVolume.new()
+volume.mesher = mesher # For example the same VoxelMesherBlocky as in the terrain
 add_child(volume)
 
 var tool := volume.get_voxel_tool()
@@ -127,7 +128,9 @@ tool.do_box(Vector3i(-2, 0, -2), Vector3i(2, 0, 2))
 - **Editing:** use [VoxelTool](api/VoxelTool.md) as for a terrain. Smooth voxels are not supported. [VoxelToolVolume](api/VoxelToolVolume.md) lists what works differently.
 - **Size:** `max_size` limits the size on each side, 256 voxels by default. An edit that would go beyond it prints an error and changes nothing. `is_area_editable` of the tool tells if a box can be filled.
 - **What is in it:** `get_used_box`, `get_voxel_count` and `is_empty` are fast, also in large volumes.
-- **Signals:** `changed` and `emptied` are emitted in the frame after an edit, at most once per frame.
+- **Signals:** `changed` and `emptied` are emitted in the frame after an edit, at most once per frame. `meshed` comes when the edit is visible, and `is_meshed` tells the same.
+- **Meshes:** they are built in threads, and only where something changed. All meshes of an edit appear at once. After changing settings of the mesher such as its occlusion, call `remesh_all_blocks`.
+- **Moving:** nothing has to be meshed. Physics interpolation works as for other nodes.
 - **Saving:** voxels are not saved with scenes. Copy them into a [VoxelBuffer](api/VoxelBuffer.md) with the tool and save that, for example with [VoxelBlockSerializer](api/VoxelBlockSerializer.md).
 
 

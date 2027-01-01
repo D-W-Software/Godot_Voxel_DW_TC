@@ -6,9 +6,15 @@ A finite set of blocky voxels that grows and shrinks with edits.
 
 ## Description: 
 
-Holds the voxels of an object that is not part of a terrain, for example something that is built from voxels and moves. All of its voxels are always in memory. It needs no [VoxelViewer](VoxelViewer.md), has no stream and no generator, and can be used outside of the scene tree.
+Holds the voxels of an object that is not part of a terrain, for example something that is built from voxels and moves. All of its voxels are always in memory. It needs no [VoxelViewer](VoxelViewer.md), has no stream and no generator, and can be edited outside of the scene tree.
 
-It only stores voxels for now: nothing is drawn, and it has no colliders. Voxels are not saved with scenes, only the properties are.
+It has no colliders yet. Voxels are not saved with scenes, only the properties are.
+
+With a [VoxelMesherBlocky](VoxelMesherBlocky.md) or a [VoxelMesherCubes](VoxelMesherCubes.md) as [VoxelNode.mesher](VoxelNode.md#i_mesher), voxels are drawn with the same meshes as in a [VoxelTerrain](VoxelTerrain.md). Meshes are built by the threads of [VoxelEngine](VoxelEngine.md), and only those that an edit affects. All meshes of an edit appear in the same frame, so there are no gaps between them meanwhile. If edits follow each other faster than they can be meshed, some of the states between them are never shown, but each state that is shown is complete. See [is_meshed](VoxelVolume.md#i_is_meshed) and [VoxelVolume.meshed](VoxelVolume.md#signals). Voxels outside of the volume count as air. If the mesher uses light, the volume looks as in full daylight, because volumes have no light of their own yet.
+
+Meshes are built again when another mesher or library is set, and when the library is baked. Changes of other settings of the mesher, such as [VoxelMesherBlocky.occlusion_enabled](VoxelMesherBlocky.md#i_occlusion_enabled), only show after calling [remesh_all_blocks](VoxelVolume.md#i_remesh_all_blocks).
+
+Moving a volume does not mesh anything. With [SceneTree.physics_interpolation](https://docs.godotengine.org/en/stable/classes/class_scenetree.html#class-scenetree-property-physics-interpolation), volumes that are moved in physics frames are drawn between their last two positions, like other nodes. The global transform is interpolated, so under a parent that turns, a volume can be drawn slightly off other children of this parent between two physics frames. Moves outside of physics frames show immediately. Call [Node.reset_physics_interpolation](https://docs.godotengine.org/en/stable/classes/class_node.html#class-node-method-reset-physics-interpolation) after moving a volume to a place where it should appear at once.
 
 Voxels are edited with the tool that [VoxelNode.get_voxel_tool](VoxelNode.md#i_get_voxel_tool) returns, a [VoxelToolVolume](VoxelToolVolume.md). Coordinates are those of the node, in voxels, and can be negative.
 
@@ -30,15 +36,16 @@ func _ready() -> void:
 	print(volume.get_voxel_count()) # Prints 25
 	print(volume.get_used_box()) # Prints [P: (-2.0, 0.0, -2.0), S: (5.0, 1.0, 5.0)]
 ```
-[VoxelNode.stream](VoxelNode.md#i_stream) and [VoxelNode.generator](VoxelNode.md#i_generator) are always `null`: setting one prints an error and changes nothing. [VoxelNode.save_modified_blocks](VoxelNode.md#i_save_modified_blocks) and [VoxelNode.convert_to_nodes](VoxelNode.md#i_convert_to_nodes) are not supported and print errors. Changing [VoxelNode.format](VoxelNode.md#i_format) to one with other depths removes all voxels.
+[VoxelNode.stream](VoxelNode.md#i_stream) and [VoxelNode.generator](VoxelNode.md#i_generator) are always `null`: setting one prints an error and changes nothing. [VoxelNode.save_modified_blocks](VoxelNode.md#i_save_modified_blocks) is not supported and prints an error. [VoxelNode.convert_to_nodes](VoxelNode.md#i_convert_to_nodes) returns the meshes that are currently shown. Changing [VoxelNode.format](VoxelNode.md#i_format) to one with other depths removes all voxels.
 
 ## Properties: 
 
 
-Type                                                                  | Name                         | Default 
---------------------------------------------------------------------- | ---------------------------- | --------
-[int](https://docs.godotengine.org/en/stable/classes/class_int.html)  | [chunk_size](#i_chunk_size)  | 16      
-[int](https://docs.godotengine.org/en/stable/classes/class_int.html)  | [max_size](#i_max_size)      | 256     
+Type                                                                            | Name                                       | Default 
+------------------------------------------------------------------------------- | ------------------------------------------ | --------
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [chunk_size](#i_chunk_size)                | 16      
+[Material](https://docs.godotengine.org/en/stable/classes/class_material.html)  | [material_override](#i_material_override)  |         
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [max_size](#i_max_size)                    | 256     
 <p></p>
 
 ## Methods: 
@@ -50,6 +57,8 @@ Return                                                                  | Signat
 [AABB](https://docs.godotengine.org/en/stable/classes/class_aabb.html)  | [get_used_box](#i_get_used_box) ( ) const       
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)    | [get_voxel_count](#i_get_voxel_count) ( ) const 
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)  | [is_empty](#i_is_empty) ( ) const               
+[bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)  | [is_meshed](#i_is_meshed) ( ) const             
+[void](#)                                                               | [remesh_all_blocks](#i_remesh_all_blocks) ( )   
 <p></p>
 
 ## Signals: 
@@ -62,11 +71,19 @@ Emitted at the start of the next process frame after one or several edits, with 
 
 Emitted after [VoxelVolume.changed](VoxelVolume.md#signals) when the last voxel that is not air was removed. It is not emitted if the volume has been filled again since. Metadata can remain.
 
+### meshed( ) 
+
+Emitted when the meshes show the latest voxels, after one or several edits, and after everything had to be meshed again because of another mesher, library or [chunk_size](VoxelVolume.md#i_chunk_size), or [remesh_all_blocks](VoxelVolume.md#i_remesh_all_blocks). It comes at the start of the process frame after the one in which the meshes appear. After edits it always comes after [VoxelVolume.changed](VoxelVolume.md#signals), also if nothing visible changed or there is no mesher. While edits follow each other without a pause, it can take until they stop.
+
 ## Property Descriptions
 
 ### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_chunk_size"></span> **chunk_size** = 16
 
-How many voxels a mesh has on each side, 8 or 16. Volumes have no meshes yet, so this does nothing for now.
+How many voxels a mesh has on each side, 8 or 16. With 8, less has to be meshed after a small edit, but there are up to 8 times as many meshes to draw and to move. Changing this removes all meshes until the new ones are ready.
+
+### [Material](https://docs.godotengine.org/en/stable/classes/class_material.html)<span id="i_material_override"></span> **material_override**
+
+Material for all meshes of the volume, instead of those of the models or the mesher.
 
 ### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_max_size"></span> **max_size** = 256
 
@@ -91,5 +108,13 @@ Returns how many voxels are not air. This is fast, because the result is updated
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_is_empty"></span> **is_empty**( ) 
 
 Returns `true` if all voxels are air. There can still be metadata, which [get_used_box](VoxelVolume.md#i_get_used_box) includes.
+
+### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_is_meshed"></span> **is_meshed**( ) 
+
+Returns `true` if the meshes show the latest voxels and [VoxelVolume.meshed](VoxelVolume.md#signals) was emitted for them. It is `false` from an edit until then, even if the edit changes nothing that is visible or there is no mesher.
+
+### [void](#)<span id="i_remesh_all_blocks"></span> **remesh_all_blocks**( ) 
+
+Builds all meshes again. Call this after changing settings of the mesher other than its library. The old meshes remain visible until the new ones are ready. Does nothing without a mesher.
 
 _Generated on Jan 01, 2027_

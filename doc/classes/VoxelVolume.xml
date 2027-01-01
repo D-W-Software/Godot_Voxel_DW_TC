@@ -4,8 +4,11 @@
 		A finite set of blocky voxels that grows and shrinks with edits.
 	</brief_description>
 	<description>
-		Holds the voxels of an object that is not part of a terrain, for example something that is built from voxels and moves. All of its voxels are always in memory. It needs no [VoxelViewer], has no stream and no generator, and can be used outside of the scene tree.
-		It only stores voxels for now: nothing is drawn, and it has no colliders. Voxels are not saved with scenes, only the properties are.
+		Holds the voxels of an object that is not part of a terrain, for example something that is built from voxels and moves. All of its voxels are always in memory. It needs no [VoxelViewer], has no stream and no generator, and can be edited outside of the scene tree.
+		It has no colliders yet. Voxels are not saved with scenes, only the properties are.
+		With a [VoxelMesherBlocky] or a [VoxelMesherCubes] as [member VoxelNode.mesher], voxels are drawn with the same meshes as in a [VoxelTerrain]. Meshes are built by the threads of [VoxelEngine], and only those that an edit affects. All meshes of an edit appear in the same frame, so there are no gaps between them meanwhile. If edits follow each other faster than they can be meshed, some of the states between them are never shown, but each state that is shown is complete. See [method is_meshed] and [signal meshed]. Voxels outside of the volume count as air. If the mesher uses light, the volume looks as in full daylight, because volumes have no light of their own yet.
+		Meshes are built again when another mesher or library is set, and when the library is baked. Changes of other settings of the mesher, such as [member VoxelMesherBlocky.occlusion_enabled], only show after calling [method remesh_all_blocks].
+		Moving a volume does not mesh anything. With [member SceneTree.physics_interpolation], volumes that are moved in physics frames are drawn between their last two positions, like other nodes. The global transform is interpolated, so under a parent that turns, a volume can be drawn slightly off other children of this parent between two physics frames. Moves outside of physics frames show immediately. Call [method Node.reset_physics_interpolation] after moving a volume to a place where it should appear at once.
 		Voxels are edited with the tool that [method VoxelNode.get_voxel_tool] returns, a [VoxelToolVolume]. Coordinates are those of the node, in voxels, and can be negative.
 		Voxels are air if they have 0 in both [constant VoxelBuffer.CHANNEL_TYPE] and [constant VoxelBuffer.CHANNEL_COLOR]. Voxels are stored in blocks of 16x16x16. A block that only has air and no metadata is removed, and values in its other channels are lost. Writing other channels where there is no block does nothing.
 		Edits, and everything else in this class, must happen on the main thread.
@@ -23,7 +26,7 @@
 			print(volume.get_voxel_count()) # Prints 25
 			print(volume.get_used_box()) # Prints [P: (-2.0, 0.0, -2.0), S: (5.0, 1.0, 5.0)]
 		[/codeblock]
-		[member VoxelNode.stream] and [member VoxelNode.generator] are always [code]null[/code]: setting one prints an error and changes nothing. [method VoxelNode.save_modified_blocks] and [method VoxelNode.convert_to_nodes] are not supported and print errors. Changing [member VoxelNode.format] to one with other depths removes all voxels.
+		[member VoxelNode.stream] and [member VoxelNode.generator] are always [code]null[/code]: setting one prints an error and changes nothing. [method VoxelNode.save_modified_blocks] is not supported and prints an error. [method VoxelNode.convert_to_nodes] returns the meshes that are currently shown. Changing [member VoxelNode.format] to one with other depths removes all voxels.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -53,10 +56,25 @@
 				Returns [code]true[/code] if all voxels are air. There can still be metadata, which [method get_used_box] includes.
 			</description>
 		</method>
+		<method name="is_meshed" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if the meshes show the latest voxels and [signal meshed] was emitted for them. It is [code]false[/code] from an edit until then, even if the edit changes nothing that is visible or there is no mesher.
+			</description>
+		</method>
+		<method name="remesh_all_blocks">
+			<return type="void" />
+			<description>
+				Builds all meshes again. Call this after changing settings of the mesher other than its library. The old meshes remain visible until the new ones are ready. Does nothing without a mesher.
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="chunk_size" type="int" setter="set_chunk_size" getter="get_chunk_size" default="16">
-			How many voxels a mesh has on each side, 8 or 16. Volumes have no meshes yet, so this does nothing for now.
+			How many voxels a mesh has on each side, 8 or 16. With 8, less has to be meshed after a small edit, but there are up to 8 times as many meshes to draw and to move. Changing this removes all meshes until the new ones are ready.
+		</member>
+		<member name="material_override" type="Material" setter="set_material_override" getter="get_material_override">
+			Material for all meshes of the volume, instead of those of the models or the mesher.
 		</member>
 		<member name="max_size" type="int" setter="set_max_size" getter="get_max_size" default="256">
 			How large the box of [method get_used_box] can be on each side, from 1 to 1024. An edit that would make it larger prints an error and changes nothing, see [VoxelToolVolume]. This can't be set to less than what is already used.
@@ -72,6 +90,11 @@
 		<signal name="emptied">
 			<description>
 				Emitted after [signal changed] when the last voxel that is not air was removed. It is not emitted if the volume has been filled again since. Metadata can remain.
+			</description>
+		</signal>
+		<signal name="meshed">
+			<description>
+				Emitted when the meshes show the latest voxels, after one or several edits, and after everything had to be meshed again because of another mesher, library or [member chunk_size], or [method remesh_all_blocks]. It comes at the start of the process frame after the one in which the meshes appear. After edits it always comes after [signal changed], also if nothing visible changed or there is no mesher. While edits follow each other without a pause, it can take until they stop.
 			</description>
 		</signal>
 	</signals>
