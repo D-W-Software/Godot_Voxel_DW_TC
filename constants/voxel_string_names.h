@@ -59,6 +59,11 @@ public:
 	// These are usually in CoreStringNames, but when compiling as a GDExtension, we don't have access to them
 	StringName changed;
 	StringName frame_post_draw;
+	// Fork additions
+	StringName emptied;
+	StringName process_frame;
+	StringName stream;
+	StringName generator;
 
 #ifdef TOOLS_ENABLED
 	StringName Add;

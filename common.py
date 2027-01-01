@@ -82,6 +82,7 @@ def get_sources(env, is_editor_build):
         "terrain/fixed_lod/*.cpp",
         "terrain/pathfinding/*.cpp",
         "terrain/variable_lod/*.cpp",
+        "terrain/volume/*.cpp",
 
         "engine/*.cpp",
 
@@ -92,6 +93,7 @@ def get_sources(env, is_editor_build):
         "edition/voxel_tool_buffer.cpp",
         "edition/voxel_tool_lod_terrain.cpp",
         "edition/voxel_tool_terrain.cpp",
+        "edition/voxel_tool_volume.cpp",
         "edition/voxel_tool.cpp",
 
         "shaders/*.cpp",
