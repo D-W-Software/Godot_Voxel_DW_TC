@@ -735,7 +735,7 @@ same with other functions. All results have to be the same, and it checks no tim
 only runs the scripts. Run it with a release build, as described in "Blocky meshing benchmark":
 
 ```sh
-"<godot.exe>" --headless --path project -s res://tests/area_reads_bench.gd   # --samples=N, --uncompressed, --offset=N
+"<godot.exe>" --headless --path project -s res://tests/area_reads_bench.gd   # --samples=N, --uncompressed, --offset=N, --part=top_voxels or --part=lights
 ```
 
 - "`get_voxel`" calls it for each voxel, from the top of each column down.
@@ -784,6 +784,30 @@ once, were tried for this case. Neither was faster in all of these searches.
 
 The aim was to add the function only if it is at least 5 times as fast as the fastest script. Searches for the ground are 11
 to 20 times as fast, so it was added in spite of that case.
+
+**Light at many points** (`--part=lights`): a loaded terrain of 128 x 128 x 128 voxels with light sources, and random
+points, either in 32 x 32 x 32 voxels ("near") or anywhere in the terrain ("spread"). The script has to know which points
+are not loaded, because they look like dark ones.
+
+- "Single calls" asks `is_area_editable` and `get_voxel_light` for each point, and `get_voxel_light_color` with colors.
+- "One check" asks `is_area_editable` once for the area with all points, then `get_voxel` for each, with a tool whose
+  channel is `CHANNEL_DATA5`. That gives sky light in the highest 4 bits and block light in the lowest 4, or 4 bits each
+  for sky, red, green and blue with colored light.
+- "Copy" copies that channel of the whole area once, and reads the bytes.
+
+Results (2026-12-31, same computer and build, medians of 3 runs with 15 samples each). "Native" was a function that reads
+all points with one call and locks each block once. It is not in the fork:
+
+| Light | 500 points | Single calls | One check | Copy | Native | Single calls / native |
+|---|---|---|---|---|---|---|
+| plain | near | 296 us | 166 us | 55 us | 15 us | x20.2 (19.3-20.4) |
+| plain | spread | 316 us | 184 us | 1397 us | 64 us | x4.96 (4.89-5.01) |
+| colored | near | 468 us | 167 us | 73 us | 15 us | x31.4 (30.7-31.5) |
+| colored | spread | 485 us | 183 us | 3412 us | 64 us | x7.57 (7.57-7.86) |
+
+**The function was not added.** The aim was at least 5 times as fast as single calls in all four cases, and one is just
+below. Compared with the fastest script, it was only 2.9 to 4.9 times as fast. Scripts can use "copy" for many points near
+each other, and "one check" otherwise, which takes 42 to 64% less time than single calls with 500 points.
 
 ### Save benchmark
 

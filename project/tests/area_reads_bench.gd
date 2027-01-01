@@ -2,8 +2,9 @@ extends SceneTree
 ## Compares VoxelToolTerrain.get_top_voxels (fork addition, see FORK.md) with the fastest scripts that do the same with
 ## other functions: the highest matching voxel of each of 64 x 64 columns of 256 voxels, in hills with caves. Prints the
 ## median time of each way and how many times slower it is than the function. Checks no times. Exits with 1 if a result
-## differs from the others.
+## differs from the others. Also compares ways to read the light at many points.
 ##   godot --headless --path project -s res://tests/area_reads_bench.gd [-- --samples=N] [--uncompressed] [--offset=N]
+##   [--part=top_voxels|lights]
 
 const TIME_LIMIT_MSEC := 240000
 const COLUMNS := 64
@@ -83,6 +84,8 @@ class HillsGenerator extends VoxelGeneratorScript:
 var _sample_count := 15
 var _compressed := true
 var _offset := 0
+## "top_voxels" or "lights" to run only that part
+var _part := ""
 var _failed := false
 
 var _tool: VoxelTool
@@ -105,6 +108,8 @@ func _initialize() -> void:
 			_compressed = false
 		elif arg.begins_with("--offset="):
 			_offset = clampi(int(arg.get_slice("=", 1)), 0, WORLD_COLUMNS - COLUMNS)
+		elif arg.begins_with("--part="):
+			_part = arg.get_slice("=", 1)
 	_run.call_deferred()
 
 
@@ -340,7 +345,7 @@ func _run() -> void:
 	@warning_ignore("integer_division")
 	_origin = Vector3i(-WORLD_COLUMNS / 2 + _offset, MIN_Y, -WORLD_COLUMNS / 2 + _offset)
 
-	for depth: int in [VoxelBuffer.DEPTH_8_BIT, VoxelBuffer.DEPTH_16_BIT]:
+	for depth: int in [VoxelBuffer.DEPTH_8_BIT, VoxelBuffer.DEPTH_16_BIT] if _part != "lights" else []:
 		_depth_shift = 0 if depth == VoxelBuffer.DEPTH_8_BIT else 1
 		var terrain := _create_terrain(depth)
 		root.add_child(terrain)
@@ -359,6 +364,9 @@ func _run() -> void:
 			_measure("%d bit, %s" % [8 << _depth_shift, search_name], searches[search_name], ways)
 		_tool = null
 		terrain.free()
+
+	if _part != "top_voxels" and not _failed:
+		await _run_lights()
 	print("Area reads benchmark finished" if not _failed else "FAIL: results differ")
 	quit(1 if _failed else 0)
 
@@ -413,3 +421,216 @@ func _measure(title: String, ids: PackedInt32Array, ways: Dictionary) -> void:
 		sorted.sort()
 		var factor := " x%.1f" % (median / function_time) if function_time > 0.0 else ""
 		print("  %-26s %9.1f us (%.1f-%.1f)%s" % [way, median, sorted[0], sorted[-1], factor])
+
+
+# Light at many points ---------------------------------------------------------------------------------------------------
+
+## The whole terrain of this part is loaded
+const LIGHT_WORLD := AABB(Vector3(-64, -64, -64), Vector3(128, 128, 128))
+## Points near each other, as of objects around a player
+const LIGHT_NEAR_AREA := AABB(Vector3(-19, -11, -13), Vector3(32, 32, 32))
+## Only sky, so all voxels have the same light
+const LIGHT_SKY_AREA := AABB(Vector3(-64, 48, -64), Vector3(128, 16, 128))
+const LIGHT_POINT_COUNTS: Array[int] = [500, 50, 10]
+## Each sample goes through that many sets of points, so one set does not stay in the caches
+const LIGHT_POINT_SET_COUNT := 16
+const LIGHT_SETTLE_FRAMES := 30
+const LIGHT_NOT_LOADED := -1
+
+var _light_area: AABB
+var _light_buffer: VoxelBuffer
+## Has the light channel selected
+var _light_tool: VoxelTool
+var _light_colored := false
+var _frames_since_light_changed := 0
+
+
+func _on_block_light_changed(_bpos: Vector3i) -> void:
+	_frames_since_light_changed = 0
+
+
+## The simplest way: two calls for each point, and a third one for the color. Results of all scripts are what the light
+## channel has: 8 bits of sky and block light, or 16 bits of sky, red, green and blue.
+func _light_with_single_calls(points: PackedVector3Array) -> PackedInt32Array:
+	var vt := _tool
+	var colored := _light_colored
+	var result := PackedInt32Array()
+	result.resize(points.size())
+	var i := 0
+	for point in points:
+		var floored := point.floor()
+		if not vt.is_area_editable(AABB(floored, Vector3.ONE)):
+			result[i] = LIGHT_NOT_LOADED
+		elif colored:
+			var light := vt.get_voxel_light(floored)
+			var color := vt.get_voxel_light_color(floored) * 15.0
+			result[i] = (light.x << 12) | (roundi(color.r) << 8) | (roundi(color.g) << 4) | roundi(color.b)
+		else:
+			var light := vt.get_voxel_light(floored)
+			result[i] = (light.x << 4) | light.y
+		i += 1
+	return result
+
+
+## The light channel read by get_voxel, which gives light and color in one call. It would call the generator for what is
+## not loaded, so that is still asked for each point.
+func _light_with_get_voxel(points: PackedVector3Array) -> PackedInt32Array:
+	var vt := _light_tool
+	var result := PackedInt32Array()
+	result.resize(points.size())
+	var i := 0
+	for point in points:
+		var floored := point.floor()
+		if vt.is_area_editable(AABB(floored, Vector3.ONE)):
+			result[i] = vt.get_voxel(floored)
+		else:
+			result[i] = LIGHT_NOT_LOADED
+		i += 1
+	return result
+
+
+## The same, but one call tells that the area with all points is loaded. The script knows the area.
+func _light_with_one_check(points: PackedVector3Array) -> PackedInt32Array:
+	var vt := _light_tool
+	if not vt.is_area_editable(_light_area):
+		return _light_with_get_voxel(points)
+	var result := PackedInt32Array()
+	result.resize(points.size())
+	var i := 0
+	for point in points:
+		result[i] = vt.get_voxel(point.floor())
+		i += 1
+	return result
+
+
+## A copy of the light of the whole area, so there is no call to the tool for each point
+func _light_with_copy(points: PackedVector3Array) -> PackedInt32Array:
+	if not _light_tool.is_area_editable(_light_area):
+		return _light_with_get_voxel(points)
+	_light_tool.copy(_light_area.position, _light_buffer, 1 << VoxelBuffer.CHANNEL_DATA5, false)
+	var bytes := _light_buffer.get_channel_as_byte_array(VoxelBuffer.CHANNEL_DATA5)
+	var origin := _light_area.position
+	# The index of a voxel is the dot product of its position with this
+	var strides := Vector3(_light_area.size.y, 1, _light_area.size.y * _light_area.size.x)
+	var result := PackedInt32Array()
+	result.resize(points.size())
+	var i := 0
+	if _light_colored:
+		strides *= 2
+		for point in points:
+			result[i] = bytes.decode_u16(int((point - origin).floor().dot(strides)))
+			i += 1
+	else:
+		for point in points:
+			result[i] = bytes[int((point - origin).floor().dot(strides))]
+			i += 1
+	return result
+
+
+func _create_light_terrain() -> VoxelTerrain:
+	var terrain := _create_terrain(VoxelBuffer.DEPTH_8_BIT)
+	var library: VoxelBlockyLibrary = (terrain.mesher as VoxelMesherBlocky).library
+	for id: int in [FLOWER, TALL_GRASS, ORE]:
+		library.models[id].light_emission = 13
+		library.models[id].light_opacity = 1
+	library.models[FLOWER].light_color = Color(1.0, 0.6, 0.3)
+	library.models[TALL_GRASS].light_color = Color(0.2, 0.5, 1.0)
+	terrain.bounds = LIGHT_WORLD
+	terrain.light_enabled = true
+	terrain.block_light_changed.connect(_on_block_light_changed)
+	return terrain
+
+
+## Waits until everything is loaded and lit
+func _wait_for_light() -> bool:
+	var start_msec := Time.get_ticks_msec()
+	_frames_since_light_changed = 0
+	while (_frames_since_light_changed < LIGHT_SETTLE_FRAMES or not _tool.is_area_editable(LIGHT_WORLD)
+			or VoxelEngine.get_stats()["thread_pools"]["general"]["tasks"] > 0):
+		if Time.get_ticks_msec() - start_msec > TIME_LIMIT_MSEC:
+			printerr("FAIL: the light did not settle")
+			return false
+		_frames_since_light_changed += 1
+		await process_frame
+	return true
+
+
+func _run_lights() -> void:
+	var terrain := _create_light_terrain()
+	root.add_child(terrain)
+	_tool = terrain.get_voxel_tool()
+	_light_tool = terrain.get_voxel_tool()
+	_light_tool.channel = VoxelBuffer.CHANNEL_DATA5
+	var areas := {"near": LIGHT_NEAR_AREA, "spread": LIGHT_WORLD, "same light": LIGHT_SKY_AREA}
+	for colored: bool in [false, true]:
+		_light_colored = colored
+		terrain.colored_light_enabled = colored
+		if not await _wait_for_light():
+			_failed = true
+			break
+		for area_name: String in areas:
+			_light_area = areas[area_name]
+			_light_buffer = VoxelBuffer.new()
+			_light_buffer.create(int(_light_area.size.x), int(_light_area.size.y), int(_light_area.size.z))
+			if colored:
+				_light_buffer.set_channel_depth(VoxelBuffer.CHANNEL_DATA5, VoxelBuffer.DEPTH_16_BIT)
+			for point_count in LIGHT_POINT_COUNTS:
+				_measure_lights(
+					"%s light, %s, %d points" % ["colored" if colored else "plain", area_name, point_count], point_count)
+	_tool = null
+	_light_tool = null
+	terrain.free()
+
+
+func _measure_lights(title: String, point_count: int) -> void:
+	var ways := {}
+	ways["single calls"] = _light_with_single_calls
+	ways["get_voxel"] = _light_with_get_voxel
+	ways["one check, get_voxel"] = _light_with_one_check
+	ways["copy"] = _light_with_copy
+
+	var random := RandomNumberGenerator.new()
+	random.seed = 21
+	var sets: Array[PackedVector3Array] = []
+	for i in LIGHT_POINT_SET_COUNT:
+		var points := PackedVector3Array()
+		for j in point_count:
+			points.append(_light_area.position + _light_area.size * 0.999
+				* Vector3(random.randf(), random.randf(), random.randf()))
+		sets.append(points)
+
+	var different_lights := {}
+	for points in sets:
+		var expected := _light_with_single_calls(points)
+		for way: String in ways:
+			var result: PackedInt32Array = ways[way].call(points)
+			for i in result.size():
+				var light := expected[i]
+				different_lights[light] = true
+				if result[i] != light:
+					printerr("FAIL: %s: the result of \"%s\" differs at %s" % [title, way, points[i]])
+					_failed = true
+					break
+
+	var times := {}
+	for way: String in ways:
+		times[way] = PackedFloat64Array()
+	for sample in _sample_count:
+		for way: String in ways:
+			var function: Callable = ways[way]
+			var start := Time.get_ticks_usec()
+			for points in sets:
+				function.call(points)
+			times[way].append(float(Time.get_ticks_usec() - start) / sets.size())
+	print("%s (%d different values):" % [title, different_lights.size()])
+	_print_times(times)
+
+
+## Prints medians and ranges, and how long each way takes compared with the first one
+func _print_times(times: Dictionary) -> void:
+	var first_time := _get_median(times[times.keys()[0]])
+	for way: String in times:
+		var sorted: PackedFloat64Array = times[way].duplicate()
+		sorted.sort()
+		var median := _get_median(sorted)
+		print("  %-26s %9.2f us (%.2f-%.2f) x%.2f" % [way, median, sorted[0], sorted[-1], median / first_time])
