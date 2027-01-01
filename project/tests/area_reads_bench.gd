@@ -12,23 +12,22 @@ const MIN_Y := -128
 ## The world is larger than the area, so the area can start inside of blocks
 const WORLD_COLUMNS := 96
 
-const AIR := 0
+## The slow scripts are so far off that fewer samples are enough
+const SLOW_SAMPLE_COUNT := 3
+
 const GRASS := 1
 const DIRT := 2
 const STONE := 3
 const ORE := 4
-const ABSENT := 9
+const FLOWER := 5
+const TALL_GRASS := 6
 
 const NOT_FOUND := -2147483647
 
-## What is searched. In "ground" every column has a match, far above the bottom. "ore" is only in the ground, and not in
-## each column. "absent" is nowhere, so everything has to be read.
-const SEARCHES := {
-	"ground": [GRASS, DIRT, STONE, ORE],
-	"grass": [GRASS],
-	"ore": [ORE],
-	"absent": [ABSENT],
-}
+## IDs that no voxel has are added to searches for more IDs, as in games with many kinds of blocks: this one and every
+## third one after it
+const FIRST_ABSENT_ID := 10
+const ABSENT_ID_STEP := 3
 
 
 class HillsGenerator extends VoxelGeneratorScript:
@@ -58,8 +57,14 @@ class HillsGenerator extends VoxelGeneratorScript:
 				var wx := origin.x + x
 				var wz := origin.z + z
 				var height := int(60.0 * _hills.get_noise_2d(wx, wz))
-				for y in mini(size.y, height - origin.y + 1):
+				for y in mini(size.y, height - origin.y + 2):
 					var wy := origin.y + y
+					if wy == height + 1:
+						# Plants on some of the grass
+						var plant := hash(Vector2i(wx, wz)) % 16
+						if plant < 2 and absf(_caves.get_noise_3d(wx, height, wz)) >= 0.06:
+							buffer.set_voxel(FLOWER + plant, x, y, z, VoxelBuffer.CHANNEL_TYPE)
+						continue
 					# Tunnels, some of them open to the sky
 					if absf(_caves.get_noise_3d(wx, wy, wz)) < 0.06:
 						continue
@@ -88,6 +93,8 @@ var _depth_shift := 0
 ## Made once, so scripts don't have to do it in each call
 var _buffer := VoxelBuffer.new()
 var _nothing_found := PackedInt32Array()
+## 1 for each ID that is searched, 0 for others. Made once for each search and not measured, as if scripts kept it.
+var _map := PackedInt32Array()
 
 
 func _initialize() -> void:
@@ -102,8 +109,9 @@ func _initialize() -> void:
 
 
 ## The simplest way: one call for each voxel
-func _find_with_get_voxel(ids: PackedInt32Array) -> PackedInt32Array:
+func _find_with_get_voxel(_ids: PackedInt32Array) -> PackedInt32Array:
 	var vt := _tool
+	var map := _map
 	var result := _nothing_found.duplicate()
 	var top := _origin.y + _size.y - 1
 	var i := 0
@@ -111,7 +119,7 @@ func _find_with_get_voxel(ids: PackedInt32Array) -> PackedInt32Array:
 		for x in range(_origin.x, _origin.x + _size.x):
 			for y in range(top, _origin.y - 1, -1):
 				var id := vt.get_voxel(Vector3i(x, y, z))
-				if ids.has(id):
+				if map[id]:
 					result[i] = y
 					result[i + 1] = id
 					break
@@ -124,21 +132,19 @@ func _copy_bytes() -> PackedByteArray:
 	return _buffer.get_channel_as_byte_array(VoxelBuffer.CHANNEL_TYPE)
 
 
-## A copy of the area, and a loop over its bytes. All IDs are lower than 256, so the higher bytes are not needed.
-func _find_with_byte_loop(ids: PackedInt32Array) -> PackedInt32Array:
+## A copy of the area, and a loop over its bytes. No voxel of the terrain has an ID above 255, so none of the scripts
+## looks at the higher bytes. A script for any ID would be slower.
+func _find_with_byte_loop(_ids: PackedInt32Array) -> PackedInt32Array:
 	var result := _nothing_found.duplicate()
 	var bytes := _copy_bytes()
-	var matching := PackedByteArray()
-	matching.resize(256)
-	for id in ids:
-		matching[id] = 1
+	var map := _map
 	var step := 1 << _depth_shift
 	var stride := _size.y << _depth_shift
 	var bottom := 0
 	for i in range(0, result.size(), 2):
 		var j := bottom + stride - step
 		while j >= bottom:
-			if matching[bytes[j]]:
+			if map[bytes[j]]:
 				result[i] = _origin.y + ((j - bottom) >> _depth_shift)
 				result[i + 1] = bytes[j]
 				break
@@ -173,14 +179,10 @@ func _find_with_rfind(ids: PackedInt32Array) -> PackedInt32Array:
 
 
 ## The same, but VoxelBuffer.remap_values turns all IDs into one first, so it takes one search
-func _find_with_remap(ids: PackedInt32Array) -> PackedInt32Array:
+func _find_with_remap(_ids: PackedInt32Array) -> PackedInt32Array:
 	var result := _nothing_found.duplicate()
 	var ids_bytes := _copy_bytes()
-	var map := PackedInt32Array()
-	map.resize(256)
-	for id in ids:
-		map[id] = 1
-	_buffer.remap_values(VoxelBuffer.CHANNEL_TYPE, map)
+	_buffer.remap_values(VoxelBuffer.CHANNEL_TYPE, _map)
 	var bytes := _buffer.get_channel_as_byte_array(VoxelBuffer.CHANNEL_TYPE)
 	var stride := _size.y << _depth_shift
 	var bottom_y := _origin.y
@@ -201,10 +203,7 @@ func _find_with_remap(ids: PackedInt32Array) -> PackedInt32Array:
 ## The same in layers from the top down, so what is below the last result is not copied
 func _find_in_layers(ids: PackedInt32Array, layer_height: int) -> PackedInt32Array:
 	var result := _nothing_found.duplicate()
-	var map := PackedInt32Array()
-	map.resize(256)
-	for id in ids:
-		map[id] = 1
+	var map := _map
 	var remapped := ids.size() > 1
 	var searched_id := 1 if remapped else ids[0]
 	var buffer: VoxelBuffer = _layer_buffers[layer_height]
@@ -239,6 +238,10 @@ func _find_in_layers(ids: PackedInt32Array, layer_height: int) -> PackedInt32Arr
 var _layer_buffers := {}
 
 
+func _find_in_layers_16(ids: PackedInt32Array) -> PackedInt32Array:
+	return _find_in_layers(ids, 16)
+
+
 func _find_in_layers_32(ids: PackedInt32Array) -> PackedInt32Array:
 	return _find_in_layers(ids, 32)
 
@@ -258,7 +261,7 @@ func _find_with_function(ids: PackedInt32Array) -> PackedInt32Array:
 func _create_terrain(depth: int) -> VoxelTerrain:
 	var library := VoxelBlockyLibrary.new()
 	library.models = [VoxelBlockyModelEmpty.new()]
-	for i in 4:
+	for i in TALL_GRASS:
 		library.add_model(VoxelBlockyModelCube.new())
 	var mesher := VoxelMesherBlocky.new()
 	mesher.library = library
@@ -274,6 +277,31 @@ func _create_terrain(depth: int) -> VoxelTerrain:
 	terrain.bounds = AABB(
 		Vector3(-WORLD_COLUMNS / 2, MIN_Y, -WORLD_COLUMNS / 2), Vector3(WORLD_COLUMNS, HEIGHT, WORLD_COLUMNS))
 	return terrain
+
+
+func _get_absent_ids(count: int) -> Array:
+	return range(FIRST_ABSENT_ID, FIRST_ABSENT_ID + count * ABSENT_ID_STEP, ABSENT_ID_STEP)
+
+
+## What is searched. In "solid" and "ground" every column has a match, far above the bottom. "ore" is only in the ground,
+## and not in each column. "absent" is nowhere, so everything has to be read.
+func _get_searches() -> Dictionary:
+	# All but air and plants
+	var solid := range(1, 200 if _depth_shift == 0 else 4000)
+	solid.erase(FLOWER)
+	solid.erase(TALL_GRASS)
+	return {
+		"solid": solid,
+		"ground": [GRASS, DIRT, STONE, ORE],
+		"ground and 4 absent": [GRASS, DIRT, STONE, ORE] + _get_absent_ids(4),
+		"grass": [GRASS],
+		"ore": [ORE],
+		"ore and 7 absent": [ORE] + _get_absent_ids(7),
+		"ore and 79 absent": [ORE] + _get_absent_ids(79),
+		"absent": _get_absent_ids(1),
+		"8 absent": _get_absent_ids(8),
+		"80 absent": _get_absent_ids(80),
+	}
 
 
 func _get_median(times: PackedFloat64Array) -> float:
@@ -293,7 +321,7 @@ func _run() -> void:
 		_nothing_found[i] = NOT_FOUND
 		_nothing_found[i + 1] = -1
 	_buffer.create(_size.x, _size.y, _size.z)
-	for layer_height in [32, 64, 128]:
+	for layer_height in [16, 32, 64, 128]:
 		_layer_buffers[layer_height] = VoxelBuffer.new()
 		_layer_buffers[layer_height].create(_size.x, layer_height, _size.z)
 
@@ -304,6 +332,7 @@ func _run() -> void:
 	ways["copy, byte loop"] = _find_with_byte_loop
 	ways["copy, rfind"] = _find_with_rfind
 	ways["copy, remap_values, rfind"] = _find_with_remap
+	ways["layers of 16, rfind"] = _find_in_layers_16
 	ways["layers of 32, rfind"] = _find_in_layers_32
 	ways["layers of 64, rfind"] = _find_in_layers_64
 	ways["layers of 128, rfind"] = _find_in_layers_128
@@ -325,8 +354,9 @@ func _run() -> void:
 				quit(1)
 				return
 			await process_frame
-		for search_name: String in SEARCHES:
-			_measure("%d bit, %s" % [8 << _depth_shift, search_name], SEARCHES[search_name], ways)
+		var searches := _get_searches()
+		for search_name: String in searches:
+			_measure("%d bit, %s" % [8 << _depth_shift, search_name], searches[search_name], ways)
 		_tool = null
 		terrain.free()
 	print("Area reads benchmark finished" if not _failed else "FAIL: results differ")
@@ -334,6 +364,16 @@ func _run() -> void:
 
 
 func _measure(title: String, ids: PackedInt32Array, ways: Dictionary) -> void:
+	# Only searching for each ID makes no sense with many
+	ways = ways.duplicate()
+	if ids.size() > 8:
+		ways.erase("copy, rfind")
+
+	_map.clear()
+	_map.resize(256 if _depth_shift == 0 else 65536)
+	for id in ids:
+		_map[id] = 1
+
 	# Results are compared first. This also warms up.
 	var expected := _find_with_get_voxel(ids)
 	for way: String in ways:
@@ -347,11 +387,14 @@ func _measure(title: String, ids: PackedInt32Array, ways: Dictionary) -> void:
 		times[way] = PackedFloat64Array()
 	for sample in _sample_count:
 		for way: String in ways:
+			var is_slow := way == "get_voxel" or way == "copy, byte loop"
+			if is_slow and sample >= SLOW_SAMPLE_COUNT:
+				continue
 			var function: Callable = ways[way]
 			var repeat_count := 1
 			if way == "get_top_voxels":
 				repeat_count = 20
-			elif way != "get_voxel" and way != "copy, byte loop":
+			elif not is_slow:
 				repeat_count = 4
 			var start := Time.get_ticks_usec()
 			for i in repeat_count:
@@ -362,7 +405,7 @@ func _measure(title: String, ids: PackedInt32Array, ways: Dictionary) -> void:
 	for i in range(1, expected.size(), 2):
 		if expected[i] != -1:
 			match_count += 1
-	print("%s (%d of %d columns have a match):" % [title, match_count, COLUMNS * COLUMNS])
+	print("%s (%d IDs, %d of %d columns have a match):" % [title, ids.size(), match_count, COLUMNS * COLUMNS])
 	var function_time := _get_median(times["get_top_voxels"]) if ways.has("get_top_voxels") else 0.0
 	for way: String in ways:
 		var median := _get_median(times[way])
