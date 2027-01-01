@@ -26,6 +26,14 @@ public:
 	bool is_started() const;
 	void wait_to_finish();
 
+	// Fork: returns true if `start` was called but the callback did not run, and never will.
+	bool has_failed_to_start() const;
+
+#ifdef VOXEL_TESTS
+	// The next calls to `start` will fail, on any instance. For use from one thread at a time.
+	static void testing_fail_next_starts(unsigned int count);
+#endif
+
 	// Gets a hint of the number of concurrent threads natively supported
 	static unsigned int get_hardware_concurrency();
 

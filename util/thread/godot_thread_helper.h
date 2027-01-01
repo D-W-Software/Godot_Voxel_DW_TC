@@ -10,6 +10,8 @@
 #include <godot_cpp/classes/object.hpp>
 #include <godot_cpp/core/class_db.hpp>
 
+#include <atomic>
+
 namespace zylann {
 
 // Proxy-object to run a C-style callback using GDExtension threads.
@@ -27,15 +29,26 @@ public:
 	void set_callback(Thread::Callback callback, void *data) {
 		_callback = callback;
 		_callback_data = data;
+		_was_run = false;
 	}
 
-private:
+	bool has_callback() const {
+		return _callback != nullptr;
+	}
+
+	// Tells if the callback was called since it was set
+	bool was_run() const {
+		return _was_run;
+	}
+
 	void run();
 
+private:
 	static void _bind_methods();
 
 	Thread::Callback _callback = nullptr;
 	void *_callback_data = nullptr;
+	std::atomic_bool _was_run = { false };
 };
 
 } // namespace zylann
