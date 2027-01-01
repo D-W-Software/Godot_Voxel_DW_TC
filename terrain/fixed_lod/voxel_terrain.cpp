@@ -2274,6 +2274,8 @@ void VoxelTerrain::_notification(int p_what) {
 
 		case NOTIFICATION_ENTER_WORLD: {
 			World3D *world = *get_world_3d();
+			// Fork: there is no notification if visibility changed outside of the tree, or because of a new parent
+			_mesh_map.for_each_block(SetParentVisibilityAction(is_visible_in_tree()));
 			_mesh_map.for_each_block(SetWorldAction(world));
 #ifdef TOOLS_ENABLED
 			if (debug_is_draw_enabled()) {
@@ -2290,7 +2292,7 @@ void VoxelTerrain::_notification(int p_what) {
 			break;
 
 		case NOTIFICATION_VISIBILITY_CHANGED:
-			_mesh_map.for_each_block(SetParentVisibilityAction(is_visible()));
+			_mesh_map.for_each_block(SetParentVisibilityAction(is_visible_in_tree()));
 #ifdef TOOLS_ENABLED
 			if (debug_is_draw_enabled()) {
 				_debug_renderer.set_world(is_visible_in_tree() ? *get_world_3d() : nullptr);
@@ -3715,7 +3717,7 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 	if (ob.request_number >= block->collision_mesh_request) {
 		block->is_collision_outdated = false;
 	}
-	block->set_parent_visible(is_visible());
+	block->set_parent_visible(is_visible_in_tree());
 	block->set_parent_transform(get_global_transform());
 	// TODO We don't set MESH_UP_TO_DATE anywhere, but it seems to work?
 	// Can't set the state because there could be more than one update in progress. Perhaps it needs refactoring.

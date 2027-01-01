@@ -2333,7 +2333,7 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 			block.multimesh_instance.create();
 			block.multimesh_instance.set_interpolated(false);
 			block.multimesh_instance.set_visible(
-					is_visible() &&
+					is_visible_in_tree() &&
 					!(item.get_hide_beyond_max_lod() && block.current_mesh_lod == settings.mesh_lod_count)
 			);
 		}

@@ -517,6 +517,16 @@ first and the last supported fluid are drawn. It prints these errors on purpose.
 "<godot.exe>" --headless --path project -s res://tests/blocky_fluid_limit.gd   # prints "Blocky fluid limit test passed", exit code 0
 ```
 
+### Hide terrains test
+
+`project/tests/hide_terrains.gd` hides parents of both terrains, and counts the meshes, shadow occluders and instances
+that the rendering server can draw: those that exist, those that are built while a parent is hidden, and those of
+terrains that leave and enter the tree. It needs a library that was built with `voxel_tests=yes`. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/hide_terrains.gd   # prints "Hide terrains test passed", exit code 0
+```
+
 ### Terrain benchmark
 
 `project/tests/terrain_bench.gd` measures a blocky `VoxelTerrain` (3D noise with overhangs and caves, one cube model,
@@ -1122,3 +1132,4 @@ One line per patch: what, why, and whether it should go upstream.
 - `storage/voxel_area_reader.*`, `edition/voxel_tool_terrain.*`, `common.py`, `doc/classes/VoxelToolTerrain.xml`, `tests/voxel/test_voxel_area_reader.*`, `project/tests/top_voxels.gd`, `project/tests/area_reads_bench.gd`: `VoxelToolTerrain.get_top_voxels` gives the highest voxel of each column of an area that has one of the given values, with its height, for maps, weather and finding places on the ground. It says which columns are not loaded instead of calling the generator. `read_loaded_block` in `voxel_area_reader.h` locks one block at a time for reading and gives its voxels without copying them, or its only value if it is uniform. It does not depend on terrain nodes, so other searches can use it. See "Area reads benchmark" for how much faster it is than scripts. Upstream: maybe.
 - `meshers/blocky/blocky_baked_library.h`, `tests/voxel/test_blocky_baked_library.*`: baking a `VoxelBlockyLibrary` again gives the same models as baking a new one. Before, a model could keep what the one with the same ID had: a removed model still got random ticks and stopped `VoxelBoxMover`, a model that replaced a fluid was still a fluid, one that replaced a cube still had full sides, which hid what is behind it with occlusion culling, and cut sides could have the shape of older neighbors. Lists of vertices and boxes keep their memory. Bug fix: send upstream.
 - Fluids of blocky libraries (`meshers/blocky/voxel_blocky_model_fluid.cpp`, `meshers/blocky/blocky_baked_library.h`, `meshers/blocky/voxel_blocky_model.h`, `doc/classes/VoxelBlockyLibraryBase.xml`, `tests/voxel/test_blocky_baked_library.*`, `project/tests/blocky_fluid_limit.gd`, CI test job): two fixes, for `VoxelBlockyLibrary` and `VoxelBlockyTypeLibrary`. Baking a library again forgets the highest level each fluid had before. It could only grow, so fluids were drawn too low once the model with the highest level was removed, changed, or belonged to another fluid. And a library can have 255 fluids, not 256: the index of the last one means "no fluid", so its models were not drawn and there was no error. Now they get the error, which says what happens to them, and are empty. Bug fix: send upstream.
+- `terrain/fixed_lod/voxel_terrain.cpp`, `terrain/variable_lod/voxel_lod_terrain.cpp`, `terrain/instancing/voxel_instancer.cpp`, `util/godot/direct_mesh_instance.*`, `util/godot/direct_multimesh_instance.*`, `project/tests/hide_terrains.gd`, CI test job: `VoxelTerrain` and `VoxelLodTerrain` are hidden with their parents, like other `Node3D`. Only their own `visible` counted. Blocks that get their mesh while a parent is hidden stay hidden too, and so do new instances of `VoxelInstancer`. The visibility is also updated when a terrain enters the tree, because Godot does not notify nodes of changes outside of it. Collisions stay. Builds with `voxel_tests=yes` have functions that count what is shown, for the test. Bug fix: send upstream.
