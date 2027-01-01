@@ -324,8 +324,13 @@ void test_voxel_transfer_random_worlds() {
 
 			// Elsewhere. The voxels that were lifted are not there anymore.
 			{
-				const Vector3i origin = found.box.position +
+				Vector3i origin = found.box.position +
 						Vector3i(rand_range(rng, -20, 20), rand_range(rng, -20, 20), rand_range(rng, -20, 20));
+				if (rng.rand(4) != 0) {
+					// Mostly within the bounds
+					const Vector3i free_size = voxels_box.size - found.box.size + Vector3i(1, 1, 1);
+					origin = rand_position(rng, Box3i(voxels_box.position, free_size));
+				}
 				VoxelIdSet replaceable_ids;
 				if (rng.rand(2) == 0) {
 					add_ids(replaceable_ids, { 6, 7, rand_range(rng, 1, 5) });
