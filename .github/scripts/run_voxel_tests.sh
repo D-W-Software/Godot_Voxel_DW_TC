@@ -185,6 +185,15 @@ expected_errors=(
 	"ERROR: Can't tell what voxels mean for path searches without a mesher"
 	"ERROR: VoxelMesherBlocky has no library assigned"
 	"ERROR: Path searches only support VoxelMesherBlocky and VoxelMesherCubes"
+	# test_voxel_volume_*
+	"ERROR: The edit would make the volume larger than its maximum size"
+	"ERROR: The maximum size must be between 1 and 1024"
+	"ERROR: The volume is already larger than this maximum size"
+	"ERROR: The chunk size must be 8 or 16"
+	'ERROR: Condition "!center.is_finite() || !Math::is_finite(radius)" is true.'
+	'ERROR: Condition "!positions[i].is_finite() || !Math::is_finite(radii[i])" is true.'
+	# test_voxel_volume_freed_before_tool
+	'ERROR: Condition "volume == nullptr" is true.'
 )
 
 if [ "$status" -ne 0 ]; then

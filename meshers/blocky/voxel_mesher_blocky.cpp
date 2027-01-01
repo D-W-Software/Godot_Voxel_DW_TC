@@ -717,8 +717,14 @@ VoxelMesherBlocky::Cache &VoxelMesherBlocky::get_tls_cache() {
 }
 
 void VoxelMesherBlocky::set_library(Ref<VoxelBlockyLibraryBase> library) {
-	RWLockWrite wlock(_parameters_lock);
-	_parameters.library = library;
+	{
+		RWLockWrite wlock(_parameters_lock);
+		if (_parameters.library == library) {
+			return;
+		}
+		_parameters.library = library;
+	}
+	emit_changed(); // Fork addition
 }
 
 Ref<VoxelBlockyLibraryBase> VoxelMesherBlocky::get_library() const {

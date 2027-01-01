@@ -110,6 +110,32 @@ Both kinds of terrains can be edited in real time, and only the edited parts wil
 Finally, for these terrains to load, it is required to place at least one [VoxelViewer](api/VoxelViewer.md) node in the world. These may be placed typically as child of the player, or the main `Camera3D`. They tell the voxel engine where to load voxels, how far, and give priority to mesh updates happening near them.
 
 
+### Objects made of voxels
+
+In this fork, [VoxelVolume](api/VoxelVolume.md) holds a finite set of blocky voxels that is not part of a terrain, for example something that is built from voxels and moves. It grows and shrinks with edits, all of its voxels stay in memory, and it needs no viewer, stream or generator. It is drawn with the same meshers as blocky terrains, [VoxelMesherBlocky](api/VoxelMesherBlocky.md) and [VoxelMesherCubes](api/VoxelMesherCubes.md), and can be moved like any other node. It has no colliders and no light of its own yet.
+
+```gdscript
+var volume := VoxelVolume.new()
+volume.mesher = mesher # For example the same VoxelMesherBlocky as in the terrain
+add_child(volume)
+
+var tool := volume.get_voxel_tool()
+tool.channel = VoxelBuffer.CHANNEL_TYPE
+tool.value = 1
+tool.do_box(Vector3i(-2, 0, -2), Vector3i(2, 0, 2))
+```
+
+- **Editing:** use [VoxelTool](api/VoxelTool.md) as for a terrain. Smooth voxels are not supported. [VoxelToolVolume](api/VoxelToolVolume.md) lists what works differently.
+- **Size:** `max_size` limits the size on each side, 256 voxels by default. An edit that would go beyond it prints an error and changes nothing. `is_area_editable` of the tool tells if a box can be filled.
+- **What is in it:** `get_used_box`, `get_voxel_count` and `is_empty` are fast, also in large volumes.
+- **Signals:** `changed` and `emptied` are emitted in the frame after an edit, at most once per frame. `meshed` comes when the edit is visible, and `is_meshed` tells the same.
+- **Meshes:** they are built in threads, and only where something changed. All meshes of an edit appear at once. After changing settings of the mesher such as its occlusion, call `remesh_all_blocks`.
+- **Servers:** without a screen (`--headless`, dedicated servers) no meshes are built, but all signals still come. Enable `build_meshes_when_headless` if you need the meshes there, for example for `convert_to_nodes`.
+- **Creating and freeing:** possible at any time, also while meshes are built.
+- **Moving:** nothing has to be meshed. Physics interpolation works as for other nodes.
+- **Saving:** voxels are not saved with scenes. `save_to_bytes` returns all voxels and their metadata as a `PackedByteArray`, which you can store in your own files, and `load_from_bytes` replaces what is in a volume with them. `origin` is saved too: use it for a position you want to remember, for example where the object was built. Values in `CHANNEL_DATA5` are not saved, because that is where terrains store light. The bytes are described [here](specs/volume_format_v1.md).
+
+
 ### Common properties
 
 #### Voxel properties

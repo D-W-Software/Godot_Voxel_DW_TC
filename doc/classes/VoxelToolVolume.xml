@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VoxelToolVolume" inherits="VoxelTool" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Implementation of [VoxelTool] specialized for uses on [VoxelVolume].
+	</brief_description>
+	<description>
+		It's not a class to instantiate alone, you may get it from [VoxelVolume] using the [code]get_voxel_tool()[/code] method. All functions are those of [VoxelTool]. If the volume was freed, they print an error and do nothing.
+		Limit of the size: an edit that would make the volume larger than [member VoxelVolume.max_size] prints an error and changes nothing. This is checked before anything is written, with the box around what the edit adds:
+		- An edit that removes voxels on one side and adds some on the other can be refused, although the result would fit. Remove first, then add.
+		- [method VoxelTool.do_path] is checked with the box around the whole path, which can be a bit larger than its voxels.
+		- [method VoxelTool.paste_masked_writable_list] is checked as if all voxels of the destination were writable.
+		- Volumes reach up to about 500 million voxels from the origin. Buffers that are pasted must be inside completely, even where they only have air.
+		- [method VoxelTool.is_area_editable] returns [code]true[/code] if all of the box could be filled.
+		Smooth voxels are not supported. These print an error and change nothing:
+		- [method VoxelTool.set_voxel_f], [method VoxelTool.get_voxel_f], [method VoxelTool.do_mesh], [method VoxelTool.smooth_sphere] and [method VoxelTool.grow_sphere].
+		- All functions that use a channel, also [method VoxelTool.get_voxel], if it is [constant VoxelBuffer.CHANNEL_SDF].
+		- [method VoxelTool.do_point], [method VoxelTool.do_box], [method VoxelTool.do_sphere] and [method VoxelTool.do_path] with [constant VoxelTool.MODE_TEXTURE_PAINT].
+		If a buffer is pasted with several channels, [constant VoxelBuffer.CHANNEL_SDF] is left out, without an error.
+		These work differently:
+		- [method VoxelTool.raycast] needs the mesher of the volume to be a [VoxelMesherBlocky] or a [VoxelMesherCubes]. Without one, it prints an error and returns [code]null[/code]. Outside of the scene tree, it uses the transform of the volume without that of its parents.
+		- [method VoxelTool.do_sphere] and [method VoxelTool.do_path] print an error and change nothing if a position or a radius is infinite or NaN.
+		- With [constant VoxelTool.MODE_REMOVE], all shapes set [member VoxelTool.eraser_value]. If it is not 0, they add voxels, so the limit of the size counts.
+		- No light is computed. [method VoxelTool.get_voxel_light] and [method VoxelTool.get_voxel_light_color] return what was written to the light channel.
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

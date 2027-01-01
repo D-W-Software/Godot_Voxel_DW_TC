@@ -1,4 +1,5 @@
 #include "voxel_blocky_library_base.h"
+#include "../../constants/voxel_string_names.h"
 #include "../../util/containers/container_funcs.h"
 #include "../../util/containers/small_vector.h"
 #include "../../util/math/box2f.h"
@@ -32,6 +33,10 @@ void VoxelBlockyLibraryBase::clear() {
 void VoxelBlockyLibraryBase::bake() {
 	ZN_PRINT_ERROR("Not implemented");
 	// Implemented in child classes
+}
+
+VoxelBlockyLibraryBase::BakedSignalEmitter::~BakedSignalEmitter() {
+	library.emit_signal(VoxelStringNames::get_singleton().baked);
 }
 
 void VoxelBlockyLibraryBase::set_bake_tangents(bool bt) {
@@ -80,6 +85,8 @@ void VoxelBlockyLibraryBase::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("bake"), &VoxelBlockyLibraryBase::_b_bake);
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "bake_tangents"), "set_bake_tangents", "get_bake_tangents");
+
+	ADD_SIGNAL(MethodInfo("baked")); // Fork addition
 
 	BIND_CONSTANT(MAX_MODELS);
 	BIND_CONSTANT(MAX_MATERIALS);
