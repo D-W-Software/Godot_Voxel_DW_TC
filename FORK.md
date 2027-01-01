@@ -869,6 +869,25 @@ release build, as described in "Blocky meshing benchmark":
 "<godot.exe>" --headless --path project -s res://tests/connected_voxels_bench.gd   # -- --samples=N, --8bit, --largest
 ```
 
+Measured with Godot 4.7.2 and a Windows release build: median of 31 searches for 10,000 voxels of 16 bits, on the main
+thread. Two runs differed by less than 4%. 8 bit gives nearly the same times.
+
+| 10,000 connected voxels | time |
+|---|---|
+| Solid box | 0.62 ms |
+| Hills with caves | 0.60 ms |
+| Beams, all around them is stone of another group | 1.0 to 1.1 ms |
+| One long line, over many blocks | 4.3 ms (3.5 to 5.7 ms) |
+| Solid box, a callback accepts all (9,999 calls) | 3.1 ms |
+| Beams, a callback refuses the stone (48,056 calls) | 12.8 to 13.0 ms |
+| Solid box, the same search as a script | 9.4 ms |
+
+The goal was less than 5 ms without a callback. Time depends mostly on how many blocks are touched: the line is the worst
+case, because it lies in the corner of its blocks, so about 5 blocks are copied for 16 voxels. A callback in GDScript
+costs about 0.3 microseconds per call. Positions, distances and IDs as arrays take 0.02 ms, and `get_position` for each
+voxel 0.22 ms. The largest search that is possible, 16,777,216 voxels, took 1.35 s and up to 885 MB of memory, of which
+the result keeps 308 MB.
+
 ### Save benchmark
 
 `project/tests/save_bench.gd` edits one voxel in each of 2048 blocks, calls `save_modified_blocks()` and measures the
