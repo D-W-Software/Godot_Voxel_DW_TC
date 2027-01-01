@@ -13,8 +13,8 @@
 #include "../../util/godot/classes/array_mesh.h"
 #include "../../util/godot/classes/standard_material_3d.h"
 #include "../../util/godot/core/random_pcg.h"
-#include "../../util/testing/test_macros.h"
 #include "../../util/tasks/threaded_task.h"
+#include "../../util/testing/test_macros.h"
 #include "../../util/thread/semaphore.h"
 #include "../../util/thread/thread.h"
 #include <atomic>
@@ -317,8 +317,10 @@ public:
 			_mesher(mesher),
 			_format(format),
 			_chunk_size(chunk_size),
-			_chunks_box(Box3i::from_min_max(Vector3iUtil::create(-extent), Vector3iUtil::create(extent))
-								.downscaled(chunk_size)),
+			_chunks_box(
+					Box3i::from_min_max(Vector3iUtil::create(-extent), Vector3iUtil::create(extent))
+							.downscaled(chunk_size)
+			),
 			_voxels(VoxelBuffer::ALLOCATOR_DEFAULT) {
 		_voxels.create(_chunks_box.size * chunk_size + Vector3iUtil::create(2), &_format);
 		_moments.push_back(Moment());
@@ -326,9 +328,7 @@ public:
 
 	void fill_box(const Box3i box, const int value) {
 		const Vector3i origin = get_origin();
-		_voxels.fill_area(
-				value, box.position - origin, box.position + box.size - origin, VoxelBuffer::CHANNEL_TYPE
-		);
+		_voxels.fill_area(value, box.position - origin, box.position + box.size - origin, VoxelBuffer::CHANNEL_TYPE);
 		Moment moment = _moments.back();
 		box.padded(1).downscaled(_chunk_size).clipped(_chunks_box).for_each_cell([this, &moment](const Vector3i pos) {
 			moment[pos] = build(pos);
@@ -509,8 +509,8 @@ void test_volume_meshes_show_single_moments() {
 	}
 }
 
-// With most renderers, threads also create the mesh resources. Without a renderer, as in tests, only one thread at a time
-// can do this, so there is a single chunk in each batch.
+// With most renderers, threads also create the mesh resources. Without a renderer, as in tests, only one thread at a
+// time can do this, so there is a single chunk in each batch.
 void test_volume_meshes_threaded_resources() {
 	const Ref<VoxelMesherBlocky> mesher = make_mesher_with_materials_and_shadow_occluders();
 	VolumeTester tester(mesher, 16);
