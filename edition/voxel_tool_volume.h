@@ -58,25 +58,36 @@ public:
 
 	VoxelFormat get_format() const override;
 
+	// Smooth voxels are not supported, so these only print an error
+
+	float get_voxel_f_interpolated(const Vector3 pos) const override;
+	void set_voxel_f(Vector3i pos, float v) override;
+#ifdef VOXEL_ENABLE_MESH_SDF
+	void do_mesh(const VoxelMeshSDF &mesh_sdf, const Transform3D &transform, const float isolevel) override;
+#endif
+	void sdf_stamp_erase(const VoxelBuffer &stamp, Vector3i pos) override;
+	void smooth_sphere(Vector3 sphere_center, float sphere_radius, int blur_radius) override;
+	void grow_sphere(Vector3 sphere_center, float sphere_radius, float strength) override;
+
 protected:
 	uint64_t _get_voxel(Vector3i pos) const override;
 	float _get_voxel_f(Vector3i pos) const override;
-	void _set_voxel(Vector3i pos, uint64_t v) override;
-	void _set_voxel_f(Vector3i pos, float v) override;
-	void _post_edit(const Box3i &box) override;
 
 private:
 	uint64_t get_edit_value() const;
+	// Prints an error if the tool is in a mode that volumes don't have
+	bool check_shape_settings() const;
 	bool adds_matter(const VoxelVolume &volume, const uint64_t value) const;
 	// Tells if an edit that sets voxels of the box to this value can be done. Removes the part of the box where it
 	// changes nothing.
 	bool begin_edit(const VoxelVolume &volume, Box3i &box, const uint64_t value) const;
-	// Same for pasting. `out_creates_blocks` tells if something else than air is added.
+	// Same for pasting. Also finds the channels to paste. `out_creates_blocks` tells if something else than air is
+	// added.
 	bool begin_paste(
 			const VoxelVolume &volume,
 			const Vector3i pos,
 			const VoxelBuffer &src,
-			const uint8_t channels_mask,
+			uint8_t &channels_mask,
 			const VolumeContentsMask *mask,
 			bool &out_creates_blocks
 	) const;

@@ -85,7 +85,7 @@ public:
 #endif
 
 	void sdf_stamp_erase(Ref<godot::VoxelBuffer> stamp, Vector3i pos);
-	void sdf_stamp_erase(const VoxelBuffer &stamp, Vector3i pos);
+	virtual void sdf_stamp_erase(const VoxelBuffer &stamp, Vector3i pos);
 
 	virtual void copy(
 			const Vector3i pos,
@@ -121,8 +121,8 @@ public:
 			PackedInt32Array dst_writable_list
 	);
 
-	void smooth_sphere(Vector3 sphere_center, float sphere_radius, int blur_radius);
-	void grow_sphere(Vector3 sphere_center, float sphere_radius, float strength);
+	virtual void smooth_sphere(Vector3 sphere_center, float sphere_radius, int blur_radius);
+	virtual void grow_sphere(Vector3 sphere_center, float sphere_radius, float strength);
 
 	virtual Ref<VoxelRaycastResult> raycast(Vector3 pos, Vector3 dir, float max_distance, uint32_t collision_mask);
 

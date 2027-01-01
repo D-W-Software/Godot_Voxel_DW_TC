@@ -389,6 +389,12 @@ jobs:
           # Fork addition: VoxelToolTerrain.get_top_voxels works from scripts (see FORK.md). It causes some errors on purpose.
           bash .github/scripts/run_scene_test.sh top_voxels 300 "Top voxels test passed"
 
+      - name: Test volumes of voxels from a script
+        shell: bash
+        run: |
+          # Fork addition: settings, signals, freeing and other uses of VoxelVolume (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh voxel_volume 300 "Voxel volume test passed"
+
       - name: Test the table for path searches from a script
         shell: bash
         run: |

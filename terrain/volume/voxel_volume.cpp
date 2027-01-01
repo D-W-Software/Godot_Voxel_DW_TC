@@ -9,7 +9,10 @@
 #include "../../util/godot/classes/scene_tree.h"
 #include "../../util/godot/core/callable_mp.h"
 #include "../../util/godot/core/class_db.h"
+#include "../../util/godot/object_weak_ref.h"
 #include "../../util/profiling.h"
+
+using namespace zylann::godot;
 
 namespace zylann::voxel {
 
@@ -126,8 +129,9 @@ void VoxelVolume::clear() {
 }
 
 bool VoxelVolume::can_add_box(const Box3i box) const {
-	// Also keeps the calculations below within the range of integers
-	if (!_data->get_bounds().contains(box)) {
+	// Checking the position first keeps the calculations after it within the range of integers
+	const Box3i bounds = _data->get_bounds();
+	if (box.is_empty() || !bounds.contains(box.position) || !bounds.contains(box)) {
 		return false;
 	}
 	const Vector3i size = merge_volume_boxes(_used_box, box).size;
@@ -168,7 +172,9 @@ void VoxelVolume::update_block(const Vector3i bpos, bool &out_shrunk) {
 			contents = get_volume_contents(*voxels, VOLUME_MATTER_CHANNELS_MASK, nullptr);
 		}
 	}
-	contents.box.position += _data->block_to_voxel(bpos);
+	if (!contents.box.is_empty()) {
+		contents.box.position += _data->block_to_voxel(bpos);
+	}
 
 	VolumeContents prev_contents;
 	auto it = _blocks.find(bpos);
@@ -213,16 +219,18 @@ void VoxelVolume::schedule_signals(const Box3i box) {
 
 void VoxelVolume::on_process_frame() {
 	const AABB changed_box(_changed_box.position, _changed_box.size);
-	// It can have been filled again since
-	const bool emptied = _emptied && is_empty();
-	// Handlers can make edits
+	const bool emptied = _emptied;
+	// Handlers can make edits, and free the volume
+	ObjectWeakRef<VoxelVolume> self;
+	self.set(this);
 	_signals_scheduled = false;
 	_changed_box = Box3i();
 	_emptied = false;
 
 	const VoxelStringNames &sn = VoxelStringNames::get_singleton();
 	emit_signal(sn.changed, changed_box);
-	if (emptied) {
+	// It can have been filled again since
+	if (emptied && self.get() != nullptr && is_empty()) {
 		emit_signal(sn.emptied);
 	}
 }
