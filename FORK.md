@@ -348,6 +348,16 @@ print errors on purpose, leave an empty batch. CI runs it. To run it:
 "<godot.exe>" --headless --path project -s res://tests/box_move_batch.gd   # prints "Box move batch test passed", exit code 0
 ```
 
+### Top voxels test
+
+`project/tests/top_voxels.gd` uses `VoxelToolTerrain.get_top_voxels` from a script: results before and after loading, after
+edits and outside of the bounds, the example of the class reference, and calls that can't work, which print errors on
+purpose. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/top_voxels.gd   # prints "Top voxels test passed", exit code 0
+```
+
 ### Path table test
 
 `project/tests/path_table.gd` runs the example of `doc/classes/VoxelPathTable.xml` and uses a `VoxelPathTable` from a
@@ -717,6 +727,126 @@ the cause is not known.
 A single `get_motion` became 1.5 to 2.6% slower when `move_boxes` was added (6 runs of each build, alternating), and 7% for
 the 3 x 3 x 3 box in the air (1668 to 1556 moves per millisecond). That is 8 to 43 ns per move.
 
+### Area reads benchmark
+
+`project/tests/area_reads_bench.gd` searches the highest matching voxel of each of 64 x 64 columns of 256 voxels, in hills
+with caves, ore and plants made from fixed seeds. It compares `VoxelToolTerrain.get_top_voxels` with scripts that do the
+same with other functions. All results have to be the same, and it checks no times. Without `get_top_voxels`, it
+only runs the scripts. Run it with a release build, as described in "Blocky meshing benchmark":
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/area_reads_bench.gd   # --samples=N, --uncompressed, --offset=N, --part=top_voxels, marks or lights
+```
+
+- "`get_voxel`" calls it for each voxel, from the top of each column down.
+- "Byte loop" copies the area with `VoxelTool.copy` and goes through the bytes.
+- The fastest scripts run almost no line for each voxel: they copy the area in layers from the top down, turn all searched
+  IDs into one with `VoxelBuffer.remap_values`, and jump from match to match with `PackedByteArray.rfind`. Which height of
+  the layers is the fastest differs, so 16, 32, 64 and 128 are measured, and the table has the best one. These scripts only
+  work if the voxels of the terrain have no ID above 255, and they don't notice what is not loaded.
+
+Results (2026-12-31, release build on Windows, MSVC, 16 hardware threads, Godot 4.7.2, headless). Median of 3 runs with 15
+samples each (3 for the first two scripts). Other programs used between 6% and 66% of the processor, which changes times
+by up to 1.8, and the factors much less. "Factor" compares with the fastest script, with the lowest and highest run in
+parentheses:
+
+| Voxels | Searched values | `get_voxel` | Byte loop | Fastest script | `get_top_voxels` | Factor |
+|---|---|---|---|---|---|---|
+| 8 bit | solid (197 values) | 124 ms | 29 ms | 2078 us | 103 us | x20.2 (20.0-20.3) |
+| 8 bit | ground (4 values) | 106 ms | 29 ms | 1998 us | 136 us | x14.8 (14.1-15.1) |
+| 8 bit | ground and 4 absent (8 values) | 115 ms | 27 ms | 2053 us | 101 us | x20.2 (18.9-20.3) |
+| 8 bit | grass | 122 ms | 28 ms | 1494 us | 128 us | x11.7 (11.2-11.7) |
+| 8 bit | ore | 187 ms | 45 ms | 1241 us | 232 us | x5.3 (5.3-5.4) |
+| 8 bit | ore and 7 absent (8 values) | 184 ms | 47 ms | 1767 us | 448 us | x4.0 (3.9-4.1) |
+| 8 bit | ore and 79 absent (80 values) | 178 ms | 46 ms | 1759 us | 445 us | x4.1 (3.9-4.2) |
+| 8 bit | absent | 216 ms | 49 ms | 750 us | 92 us | x8.1 (7.0-8.3) |
+| 8 bit | 8 absent | 225 ms | 57 ms | 1304 us | 546 us | x2.4 (2.3-2.5) |
+| 8 bit | 80 absent | 242 ms | 53 ms | 1299 us | 558 us | x2.3 (2.2-2.4) |
+| 16 bit | solid (3997 values) | 100 ms | 27 ms | 2104 us | 123 us | x17.1 (13.6-18.5) |
+| 16 bit | ground (4 values) | 110 ms | 30 ms | 2288 us | 189 us | x12.1 (11.9-14.4) |
+| 16 bit | ground and 4 absent (8 values) | 106 ms | 28 ms | 2214 us | 115 us | x19.8 (19.3-19.9) |
+| 16 bit | grass | 138 ms | 34 ms | 2308 us | 157 us | x14.7 (13.8-14.8) |
+| 16 bit | ore | 178 ms | 43 ms | 2195 us | 314 us | x7.0 (7.0-7.8) |
+| 16 bit | ore and 7 absent (8 values) | 186 ms | 45 ms | 2666 us | 514 us | x5.2 (5.0-5.4) |
+| 16 bit | ore and 79 absent (80 values) | 189 ms | 49 ms | 2656 us | 514 us | x5.2 (5.1-5.3) |
+| 16 bit | absent | 254 ms | 58 ms | 1587 us | 119 us | x13.0 (12.5-13.4) |
+| 16 bit | 8 absent | 258 ms | 59 ms | 2008 us | 618 us | x3.2 (3.2-3.6) |
+| 16 bit | 80 absent | 223 ms | 58 ms | 1976 us | 620 us | x3.2 (3.2-3.2) |
+
+"Solid" is everything but air and plants, and "absent" values are nowhere in the terrain. With `--offset=5`, so that the
+area starts inside of blocks, factors are up to 27% lower (one ore in 8 bit: x4.8). With uniform blocks that are not
+compressed, they stay about the same.
+
+**Where it gains little:** if there are more than 4 values and most columns have none of them, or only deep in the
+ground, the function is 2.2 to 5.4 times as fast as the best script. It then looks at most voxels one by one. Up to 4
+values are compared with many voxels at once instead. Remembering values that don't match, and comparing more values at
+once, were tried for this case. Neither was faster in all of these searches.
+
+The aim was to add the function only if it is at least 5 times as fast as the fastest script. Searches for the ground are 11
+to 20 times as fast, so it was added in spite of that case.
+
+**Marked voxels in a box** (`--part=marks`): a loaded terrain of 160 x 160 x 160 voxels with a few marked voxels, as of
+lamps or machines, and boxes of 32, 64 and 128 voxels per side, which start at a block or inside of one ("+ 5"). In
+"mixed" ground every block has several IDs. In "mostly uniform" ground only the blocks at the surface do. All scripts
+first ask `is_area_editable` for the box, because a copy has generated voxels where the terrain is not loaded.
+
+- "Byte loop" copies the box with `VoxelTool.copy` and goes through the bytes.
+- "`find`" jumps from match to match in the copy with `PackedByteArray.find`, once through the copy for each ID. "Count,
+  find" asks `PackedByteArray.count` first, so it can stop at the last match.
+- "`remap_values`, find" turns all searched IDs into one with `VoxelBuffer.remap_values`, and then searches once.
+- "Pieces of 16" and "pieces of 32" copy and search cubes of that size one after the other, and skip uniform ones.
+
+As above, all of them only work if the voxels of the terrain have no ID above 255.
+
+Results (2026-12-31, same computer and build, medians of 3 runs with 15 samples each, 3 for the byte loop) for a box of
+32 x 32 x 32 voxels with 10 marked ones, which all have the same ID. Other programs used between 13% and 82% of the
+processor. "Native" was a function that searches the blocks without copying them and skips uniform ones. It is not in the
+fork. "Factor" compares it with the fastest script, here always "`find`", with the lowest and highest run in parentheses:
+
+| Voxels | Ground | Byte loop | `find` | Pieces of 16 | Native | Factor |
+|---|---|---|---|---|---|---|
+| 8 bit | mixed | 958 us | 17 us | 20 us | 17 us | x1.0 (1.0-1.1) |
+| 8 bit | mostly uniform | 963 us | 19 us | 21 us | 6.3 us | x3.0 (2.9-3.0) |
+| 16 bit | mixed | 1093 us | 32 us | 34 us | 19 us | x1.6 (1.6-1.7) |
+| 16 bit | mostly uniform | 990 us | 43 us | 43 us | 7.1 us | x6.0 (6.0-6.1) |
+
+**The function was not added.** The aim was at least 5 times as fast as the fastest script in all four cases, and only one
+reaches it. If the box starts inside of a block, the factors are x0.9, x2.3, x1.2 and x4.3 in the same order. It gained
+more in some other searches, up to 34 times with 8 IDs in a larger box of mostly uniform ground, but with 4 IDs in mixed
+ground it was slower than the fastest script.
+
+What scripts can do today:
+
+- **One ID:** copy the box and use `find`.
+- **Several IDs:** use `remap_values` first. In the box of 32 it takes 26 to 40% less time than `find` with 4 IDs, and 56
+  to 65% less with 8.
+- **Large boxes:** in a box of 128 that starts at a block, "pieces of 16" takes 41 to 56% less time than `find` with one
+  ID. In a box of 64 it often takes longer.
+
+**Light at many points** (`--part=lights`): a loaded terrain of 128 x 128 x 128 voxels with light sources, and random
+points, either in 32 x 32 x 32 voxels ("near") or anywhere in the terrain ("spread"). The script has to know which points
+are not loaded, because they look like dark ones.
+
+- "Single calls" asks `is_area_editable` and `get_voxel_light` for each point, and `get_voxel_light_color` with colors.
+- "One check" asks `is_area_editable` once for the area with all points, then `get_voxel` for each, with a tool whose
+  channel is `CHANNEL_DATA5`. That gives sky light in the highest 4 bits and block light in the lowest 4, or 4 bits each
+  for sky, red, green and blue with colored light.
+- "Copy" copies that channel of the whole area once, and reads the bytes.
+
+Results (2026-12-31, same computer and build, medians of 3 runs with 15 samples each). "Native" was a function that reads
+all points with one call and locks each block once. It is not in the fork:
+
+| Light | 500 points | Single calls | One check | Copy | Native | Single calls / native |
+|---|---|---|---|---|---|---|
+| plain | near | 296 us | 166 us | 55 us | 15 us | x20.2 (19.3-20.4) |
+| plain | spread | 316 us | 184 us | 1397 us | 64 us | x4.96 (4.89-5.01) |
+| colored | near | 468 us | 167 us | 73 us | 15 us | x31.4 (30.7-31.5) |
+| colored | spread | 485 us | 183 us | 3412 us | 64 us | x7.57 (7.57-7.86) |
+
+**The function was not added.** The aim was at least 5 times as fast as single calls in all four cases, and one is just
+below. Compared with the fastest script, it was only 2.9 to 4.9 times as fast. Scripts can use "copy" for many points near
+each other, and "one check" otherwise, which takes 42 to 64% less time than single calls with 500 points.
+
 ### Save benchmark
 
 `project/tests/save_bench.gd` edits one voxel in each of 2048 blocks, calls `save_modified_blocks()` and measures the
@@ -978,5 +1108,6 @@ One line per patch: what, why, and whether it should go upstream.
 - `terrain/pathfinding/path_search.*`, `terrain/pathfinding/voxel_pathfinder.*`, `terrain/pathfinding/voxel_path_agent.*`, `terrain/pathfinding/voxel_path_result.*`, `terrain/pathfinding/path_cost_conversion.h`, `terrain/pathfinding/path_steps.*`, `common.py`, `register_types.cpp`, `config.py`, `misc/fuzzer_config.txt`, `doc/classes/`, `tests/voxel/test_path_search.*`, `project/tests/pathfinder.gd`: `VoxelPathfinder.find_path` gives the cheapest path between two points of a `VoxelTerrain` for a `VoxelPathAgent` of any size, or the path to the nearest place it can reach, as a `VoxelPathResult`. `PathSearch` is an A* search without nodes, described at the top of `path_search.cpp`. It only calculates with whole numbers, can run in parts, has limits for visited cells, distances and blocks, and keeps its buffers for the next search unless they are larger than 8 MB. Results tell which voxels they depend on. The tests compare it with a search that visits everything, in random worlds. Refusing group 0 also refuses voxels without settings, air included. Models with a mesh are open until they get collision boxes or a kind. Upstream: maybe.
 - `terrain/pathfinding/path_search_queue.*`, `terrain/pathfinding/voxel_pathfinder.*`, `constants/voxel_string_names.*`, `common.py`, `doc/classes/VoxelPathfinder.xml`, `tests/voxel/test_path_search_queue.*`, `project/tests/path_search.gd`, `project/tests/path_search_bench.gd`: `VoxelPathfinder.request_path` searches in the threads of `VoxelEngine`, with priorities, and the signal `path_completed` gives the results on the main thread, a few per frame. Each pathfinder has its own `PathSearchQueue`, which it shares with its tasks. They take the most important request, or the oldest one every eighth time, and let other tasks run after each 1000 cells. Requests of a terrain that is freed or gets another stream or generator end with `STATUS_CANCELLED`, and freeing it does not wait for them. The runner of the threads is not changed. Upstream: maybe.
 - Path search demo (`project/examples/path_search/`, `doc/source/navigation.md`, `project/README.md`, `project/tests/path_search_demo.gd`, CI test job): a scene with 50 agents of three sizes that find their ways through a small world while it is edited, and a section of the manual about `VoxelPathfinder`: an example, kinds of voxels, limits, paths after edits and servers. Upstream: maybe, with the path search.
+- `storage/voxel_area_reader.*`, `edition/voxel_tool_terrain.*`, `common.py`, `doc/classes/VoxelToolTerrain.xml`, `tests/voxel/test_voxel_area_reader.*`, `project/tests/top_voxels.gd`, `project/tests/area_reads_bench.gd`: `VoxelToolTerrain.get_top_voxels` gives the highest voxel of each column of an area that has one of the given values, with its height, for maps, weather and finding places on the ground. It says which columns are not loaded instead of calling the generator. `read_loaded_block` in `voxel_area_reader.h` locks one block at a time for reading and gives its voxels without copying them, or its only value if it is uniform. It does not depend on terrain nodes, so other searches can use it. See "Area reads benchmark" for how much faster it is than scripts. Upstream: maybe.
 - `meshers/blocky/blocky_baked_library.h`, `tests/voxel/test_blocky_baked_library.*`: baking a `VoxelBlockyLibrary` again gives the same models as baking a new one. Before, a model could keep what the one with the same ID had: a removed model still got random ticks and stopped `VoxelBoxMover`, a model that replaced a fluid was still a fluid, one that replaced a cube still had full sides, which hid what is behind it with occlusion culling, and cut sides could have the shape of older neighbors. Lists of vertices and boxes keep their memory. Bug fix: send upstream.
 - Fluids of blocky libraries (`meshers/blocky/voxel_blocky_model_fluid.cpp`, `meshers/blocky/blocky_baked_library.h`, `meshers/blocky/voxel_blocky_model.h`, `doc/classes/VoxelBlockyLibraryBase.xml`, `tests/voxel/test_blocky_baked_library.*`, `project/tests/blocky_fluid_limit.gd`, CI test job): two fixes, for `VoxelBlockyLibrary` and `VoxelBlockyTypeLibrary`. Baking a library again forgets the highest level each fluid had before. It could only grow, so fluids were drawn too low once the model with the highest level was removed, changed, or belonged to another fluid. And a library can have 255 fluids, not 256: the index of the last one means "no fluid", so its models were not drawn and there was no error. Now they get the error, which says what happens to them, and are empty. Bug fix: send upstream.
