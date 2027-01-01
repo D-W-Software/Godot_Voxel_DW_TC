@@ -17,12 +17,91 @@ This release has a finished addon to download: `voxel-tools-dw-0.2.1.zip`, to be
 
 This list is not complete yet.
 
+#### Addon
+
 - **If you have another build of the addon in your project:** close the editor, and replace the folder `addons/zylann.voxel` as a whole, so no old files stay.
 - **If you export to macOS or iOS:** the addon has no libraries for them. Build them yourself, and add them to `voxel.gdextension`.
 
+#### Saving And Loading
+
+- **If you wait until `VoxelEngine.get_stats()` shows no more streaming tasks, and then flush the stream:** this still works, but is not needed anymore. Call `save_modified_blocks`, wait until `is_complete` of its tracker returns `true`, then check `has_failed`. The tracker now also waits for saves that were pending before the call, and for one flush of the stream, even if nothing was modified.
+- **If you check `VoxelSaveCompletionTracker.is_aborted`:** trackers of `save_modified_blocks` now always return `false` there. Check `has_failed` instead.
+- **If you show progress with `get_total_tasks`:** it now also counts saves that were waiting already, and the flush. Don't compare it with your own number of blocks.
+- **If you save while the world loads:** loading pauses until the saves a tracker waits for are done. Before, saving could wait for as long as blocks were loading. With 2048 modified blocks, loading paused for 0.13 s in total, and for 17 ms at once (medians, Windows, Ryzen 7 5800X, SQLite).
+- **If you wrote a `VoxelStreamScript`:** `_load_voxel_block` must return `RESULT_BLOCK_FOUND` or `RESULT_BLOCK_NOT_FOUND`. `RESULT_ERROR` has the value 0, so a function that returns 0 or `false` tells of an error. Such a block now stays unloaded and is read again after 0.5 to 5 seconds. Before, it was loaded as an empty block.
+- **If blocks of a save can't be read** (damaged, or locked by another program): they now stay missing, can't be edited and are not saved over. Before, they were loaded empty. Look at `unreadable_blocks` in `get_statistics` of the terrain if you want to tell the player.
+- **If you use `VoxelLodTerrain.full_load_mode_enabled`:** if the stream can't read its blocks, the terrain stays empty and can't be edited. Before, it generated blocks that had been saved. To try again, set the stream to `null` and then to the same stream.
+- **If you use `VoxelStreamRegionFiles` with unusual settings:** `region_size_po2` can be 1 to 7, `block_size_po2` 1 to 6, and `sector_size` 256 to 65535. Other values, and combinations whose blocks could be too large, are refused with an error. Before, they crashed or wrote files that could not be read. Choose other settings. Large blocks need larger sectors, see the class reference.
+
+#### Box Movement
+
+- **If you use `VoxelBoxMover` with step climbing:** boxes now climb at any speed, also steps under overhangs if they fit. Before, slow boxes stopped at steps. They no longer climb in the air, or when they move at less than about 3 degrees to a wall. Make gravity part of the motion, so that a box in the air is not taken for a walking one. Remove code that helped slow boxes over steps.
+- **If you compare positions or motions of `VoxelBoxMover` exactly:** a climb can go up to 0.0015 voxels farther than asked, and other motions can end up to 0.001 earlier. Allow for this difference. It is larger more than 16384 units from the origin.
+
+#### VoxelLodTerrain
+
+- **If you use it with octree streaming (the default) and without a stream:** edits in the last LOD are now lost when viewers leave them, as in the other LODs. This matters most with `lod_count` 1. It also happens if there is no viewer for a single update. To keep edits, use a stream (`VoxelStreamMemory` keeps them in memory) or full load mode.
+- **If you make `voxel_bounds` smaller while it runs:** blocks outside are now unloaded. Their edits go to the stream, and are lost without one. Use a stream if you need them.
+- **If you set `voxel_bounds`, and change `lod_count` or `mesh_block_size`:** the bounds you set are now rounded again each time, so they can grow and shrink. Read `voxel_bounds` after such a change, not before.
+
+#### Instances
+
+- **If you use `VoxelInstancer` with `VoxelMesherBlocky` or `VoxelMesherCubes`:** an edit now removes only instances that lost their ground, also those made from scenes. Before, it removed all multimesh instances in its box, and no scenes. To remove everything in an area, use `remove_instances_in_sphere`. To keep scenes in the air, don't make them children that the instancer manages.
+- **If an edit is made in a terrain with `mesh_block_size` 32:** the instances of the whole mesh block are now saved, not only those of the edited part. If you change a generator later, these blocks keep their old instances.
+- **If you add items to the library while the game runs, or change their `lod_index`:** their saved instances are now loaded, so they appear some frames later. An item with the ID of a removed one gets the saved instances of that one. Use new IDs for new items, and call `save_modified_blocks` before you remove an item.
+- **If a server without a renderer (`--headless`) edited and saved a world with multimesh instances:** they were saved at the origin of their block. New saves are right, but this is not repaired in old ones. Restore an older copy, or remove these instances.
+- **If the database can't be opened at all:** no instances appear, not even generated ones. Before, generated ones did. Check the path and its folder.
+- **If a block has more than 255 items, or more than 65535 instances of one item:** saving it now fails with an error. Before, the block could not be read anymore. Use fewer, or smaller blocks.
+
+#### Blocky Libraries
+
+- **If a library has more than 255 different fluids:** the others now give an error, and their models are empty. Use 255 or fewer.
+
+### New Options
+
+- **Copy a database while it is used:** `VoxelStreamSQLite.copy_database` writes a copy into another file, for example as a backup, and returns a tracker. It took about 0.3 s for 100 MB on an NVMe SSD, and 1.9 to 4.7 s in one run on the same computer. Loading and saving wait meanwhile, but frames go on.
+- **Know what a box touched:** `VoxelBoxMover.move_box` fills a `VoxelBoxMoveResult`: ground and its voxel, blocked sides, climbed height, and if all voxels were loaded. It took 2 to 6% longer than `get_motion`.
+- **Move many boxes:** `VoxelBoxMover.move_boxes` moves them in one call and fills a `VoxelBoxMoveBatch`. 200 boxes took 19% less time than with `get_motion` in a loop.
+- **Step onto edges while falling:** `VoxelBoxMover.set_falling_step_climbing_enabled`, off by default.
+- **Path search:** the new node `VoxelPathfinder` finds ways through a `VoxelTerrain` with `VoxelMesherBlocky` or `VoxelMesherCubes`, for agents of different sizes. `find_path` returns a result at once, `request_path` searches in threads and answers with the signal `path_completed`. `VoxelPathAgent` describes the agent, `VoxelPathTable` what each voxel means, and `VoxelPathResult` has the way. `VoxelLodTerrain` is not supported. See `doc/source/navigation.md` and the demo in `project/examples/path_search/`. `VoxelAStarGrid3D` stays as it is.
+- **What path search costs:** one search took 0.8 to 2.2 ms in a hilly world of 48 x 24 x 48 voxels. With 50 requests in one frame, the main thread needed at most 0.2 ms in any frame, and all were answered after about 0.12 s. (Windows, Ryzen 7 5800X, Godot 4.7.2, release build.)
+- **Blocks that can't be read:** `get_statistics` of both terrains has `unreadable_blocks`.
+
+### Other Fixes
+
+#### Saving
+
+- Voxels of a `VoxelLodTerrain` and instances that could not be saved are saved again by the next `save_modified_blocks`. Before, this needed another edit.
+- `VoxelStreamRegionFiles` tells when a block could not be written, for example because the disk is full. It does not replace files that can't be opened. Saving took about 6 to 8 microseconds longer per block. If overwriting a block fails, its previous version can be lost, so save again before quitting.
+- `VoxelStreamRegionFiles.convert_files` works again, can also make blocks smaller, and leaves out blocks it can't read.
+- A `VoxelLodTerrain` keeps edits that are not saved yet when it restarts with the same stream.
+- Errors while opening a database no longer add a second row of settings to it, after which it could not be opened.
+
+#### Terrain
+
+- `VoxelLodTerrain`: `lod_count`, `mesh_block_size` and `voxel_bounds` can change while it runs. All LODs load inside the bounds, also if these are not around the origin. Blocks left behind by viewers are unloaded.
+- `VoxelLodTerrain` with octree streaming shows edits made while meshes load, and saved voxels at borders of meshes. Changing the mesher or updating meshes while blocks load no longer hides saved edits.
+- `VoxelLodTerrain` with `threaded_update_enabled`: settings can change while an update waits, and blocks that arrive during one are neither kept forever nor unloaded too early.
+- `VoxelTerrain` updates meshes, collision, light and instances at the edge when its bounds change, and shows mesh blocks of 32 voxels that start outside the bounds.
+- The area nearest to each viewer is lit first.
+
+#### Instances
+
+- Removed instances no longer come back at LOD 1 and above, with `mesh_block_size` 32, or after the generator of their item changed.
+- Saved instances are no longer replaced if an edit happens while they load, or where they are not loaded.
+- Saved instances are kept if the stream can't read them for some time.
+- `VoxelStreamMemory` gives back the instances it saved.
+
+#### Other
+
+- `VoxelBoxMover` is faster: 1.4 to 1.7 times for a box of 0.6 x 1.8 x 0.6, and about 6.7 times for one of 3 x 3 x 3, when reading voxels changed. Later changes took back a few percent.
+- `VoxelAStarGrid3D` no longer reads the same voxels again and again in a search. Paths are the same.
+- Baking a `VoxelBlockyLibrary` again no longer keeps properties of models that were removed or replaced, and fluids have the right height after their highest level was removed.
+- Waiting for all tasks no longer ends while one still runs.
+
 ## v0.2.0
 
-What changes since v0.1.0. Everything in "New Options" is off until you turn it on.
+What changes since v0.1.0. What is in "New Options" changes nothing until you use it.
 
 ### What Projects Must Change
 
