@@ -659,6 +659,20 @@ void test_voxel_volume_limit() {
 	ZN_TEST_ASSERT(tool.get_voxel(Vector3i(-10, 0, 0)) == 2);
 	check_unchanged();
 
+	// The ones that a mask leaves out don't have to fit, also if all have the same type
+	src->get_buffer().fill(3, VoxelBuffer::CHANNEL_TYPE);
+	src->get_buffer().fill_area(1, Vector3i(0, 0, 0), Vector3i(3, 4, 4), VoxelBuffer::CHANNEL_COLOR);
+	tool.paste_masked(Vector3i(7, 0, 0), src, TYPE_BIT, VoxelBuffer::CHANNEL_COLOR, 0);
+	ZN_TEST_ASSERT(tool.get_voxel(Vector3i(9, 3, 3)) == 3);
+	check_unchanged();
+	src->get_buffer().fill(4, VoxelBuffer::CHANNEL_TYPE);
+	writable_values.push_back(3);
+	tool.paste_masked_writable_list(
+			Vector3i(7, 0, 0), src, TYPE_BIT, VoxelBuffer::CHANNEL_COLOR, 0, VoxelBuffer::CHANNEL_TYPE, writable_values
+	);
+	ZN_TEST_ASSERT(tool.get_voxel(Vector3i(9, 3, 3)) == 4);
+	check_unchanged();
+
 	// The place for it is free after making room on the other side
 	tool.set_mode(VoxelTool::MODE_REMOVE);
 	tool.do_box(Vector3i(-10, -10, -10), Vector3i(-10, 9, 9));
@@ -788,6 +802,15 @@ void test_voxel_volume_huge_coordinates() {
 	tool.do_box(Vector3iUtil::create(-last), Vector3iUtil::create(-last));
 	ZN_TEST_ASSERT(volume.get_voxel_count() == 1);
 	ZN_TEST_ASSERT(volume.get_used_box().position == Vector3iUtil::create(-last));
+	// Pastes must be completely inside, even if there is only air outside
+	volume.clear();
+	src->get_buffer().fill(0, VoxelBuffer::CHANNEL_TYPE);
+	src->get_buffer().set_voxel(2, Vector3i(0, 0, 0), VoxelBuffer::CHANNEL_TYPE);
+	tool.paste(Vector3iUtil::create(last - 1), src, TYPE_BIT);
+	ZN_TEST_ASSERT(volume.is_empty());
+	ZN_TEST_ASSERT(volume.get_storage().get_block_count() == 0);
+	tool.paste(Vector3iUtil::create(last - 3), src, TYPE_BIT);
+	ZN_TEST_ASSERT(volume.get_voxel_count() == 1);
 }
 
 // Values that only differ in bits that the channel doesn't have are the same
@@ -824,6 +847,13 @@ void test_voxel_volume_deep_channels() {
 	// In the box around the sphere, but not inside
 	ZN_TEST_ASSERT(tool.get_voxel(Vector3i(4, 4, 4)) == deep_value_1);
 	ZN_TEST_ASSERT(holder.volume->get_voxel_count() == 20 * 20 * 20);
+
+	// This is air for the type, so it erases and the size has no limit
+	holder.volume->set_max_size(20);
+	tool.set_channel(VoxelBuffer::CHANNEL_TYPE);
+	tool.set_value(0x10000);
+	tool.do_box(Vector3i(9, -10, -10), Vector3i(30, 9, 9));
+	ZN_TEST_ASSERT(holder.volume->get_voxel_count() == 19 * 20 * 20);
 }
 
 void test_voxel_volume_format_change() {

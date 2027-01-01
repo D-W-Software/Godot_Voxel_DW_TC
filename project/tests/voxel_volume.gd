@@ -313,6 +313,10 @@ func _test_signals(in_tree: bool) -> void:
 	await process_frame
 	await process_frame
 	_check_events(listener, [AABB(Vector3.ZERO, Vector3(2, 2, 2))], "emptied and filled again" + where)
+	volume.clear()
+	await process_frame
+	await process_frame
+	_check_events(listener, [AABB(Vector3.ONE, Vector3.ONE), "emptied"], "cleared voxels" + where)
 	volume.free()
 	_check_errors([], "signals" + where)
 
