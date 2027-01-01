@@ -633,6 +633,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_transfer_lift_refusals);
 	VOXEL_TEST(test_voxel_transfer_place_refusals);
 	VOXEL_TEST(test_voxel_transfer_formats);
+	VOXEL_TEST(test_voxel_transfer_buffer_in_use);
 	VOXEL_TEST(test_voxel_transfer_without_streaming);
 	VOXEL_TEST(test_voxel_transfer_during_edits);
 	VOXEL_TEST(test_top_voxels_random);

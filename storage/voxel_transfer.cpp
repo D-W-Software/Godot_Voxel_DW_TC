@@ -42,6 +42,8 @@ struct BlockPart {
 struct Parts {
 	StdVector<BlockPart> blocks;
 	StdVector<MovedVoxel> voxels;
+	// What the search has found, one for each voxel. Only used to lift.
+	StdVector<uint16_t> expected_ids;
 
 	Span<const MovedVoxel> get_voxels(const BlockPart &block) const {
 		return to_span(voxels).sub(block.begin, block.count);
@@ -164,6 +166,26 @@ void copy_values(
 	});
 }
 
+// Writes one value for each voxel into a buffer
+template <typename TValue>
+void write_values(
+		VoxelBuffer &dst,
+		const unsigned int channel,
+		Span<const MovedVoxel> voxels,
+		Span<const TValue> src_values
+) {
+	dst.decompress_channel(channel);
+	Span<uint8_t> bytes;
+	ZN_ASSERT_RETURN(dst.get_channel_as_bytes(channel, bytes));
+	dispatch_depth(dst.get_channel_depth(channel), [&](const auto type) {
+		using T = std::remove_const_t<decltype(type)>;
+		Span<T> values = bytes.reinterpret_cast_to<T>();
+		for (size_t i = 0; i < voxels.size(); ++i) {
+			values[voxels[i].buffer_index] = static_cast<T>(src_values[i]);
+		}
+	});
+}
+
 uint64_t get_default_value(const unsigned int channel, const VoxelBuffer::Depth depth) {
 	return VoxelBuffer::get_default_raw_value(static_cast<VoxelBuffer::ChannelId>(channel), depth);
 }
@@ -193,8 +215,9 @@ bool has_air(Span<const uint16_t> ids) {
 	return false;
 }
 
-// Sorts voxels by block
-void get_parts(Span<const Vector3i> positions, const Box3i &box, Parts &parts) {
+// Sorts voxels that were found by block
+void get_parts(const ConnectedVoxels &found, Parts &parts) {
+	const Box3i &box = found.box;
 	const Box3i blocks_box = box.downscaled(BLOCK_SIZE);
 	// First the number of voxels in each block, then where the next one goes
 	StdVector<uint32_t> cells;
@@ -203,12 +226,12 @@ void get_parts(Span<const Vector3i> positions, const Box3i &box, Parts &parts) {
 	const auto get_cell = [&blocks_box](const Vector3i position) {
 		return Vector3iUtil::get_zxy_index((position >> BLOCK_SIZE_PO2) - blocks_box.position, blocks_box.size);
 	};
-	for (const Vector3i &position : positions) {
+	for (const Vector3i &position : found.positions) {
 		++cells[get_cell(position)];
 	}
 
 	uint32_t next_begin = 0;
-	unsigned int cell_index = 0;
+	size_t cell_index = 0;
 	blocks_box.for_each_cell_zxy([&](const Vector3i block_position) {
 		uint32_t &cell = cells[cell_index];
 		++cell_index;
@@ -224,12 +247,87 @@ void get_parts(Span<const Vector3i> positions, const Box3i &box, Parts &parts) {
 		parts.blocks.push_back(std::move(block));
 	});
 
-	parts.voxels.resize(positions.size());
-	for (const Vector3i &position : positions) {
-		MovedVoxel &voxel = parts.voxels[cells[get_cell(position)]++];
+	parts.voxels.resize(found.positions.size());
+	parts.expected_ids.resize(found.positions.size());
+	for (size_t i = 0; i < found.positions.size(); ++i) {
+		const Vector3i position = found.positions[i];
+		const uint32_t voxel_index = cells[get_cell(position)]++;
+		MovedVoxel &voxel = parts.voxels[voxel_index];
 		voxel.block_index = get_index_in_block(position);
 		voxel.buffer_index = Vector3iUtil::get_zxy_index(position - box.position, box.size);
+		parts.expected_ids[voxel_index] = found.ids[i];
 	}
+}
+
+// Calls `f(is_air)`, where `is_air(index)` tells if the voxel at a ZXY index in the buffer is air
+template <typename F>
+void dispatch_is_air(const VoxelBuffer &buffer, const unsigned int channel, F f) {
+	Span<const uint8_t> bytes;
+	if (!buffer.get_channel_as_bytes_read_only(channel, bytes)) {
+		const bool is_all_air = buffer.get_voxel(Vector3i(), channel) == AIR;
+		f([is_all_air](const size_t) { return is_all_air; });
+		return;
+	}
+	dispatch_depth(buffer.get_channel_depth(channel), [&bytes, &f](const auto type) {
+		using T = std::remove_const_t<decltype(type)>;
+		const Span<const T> values = bytes.reinterpret_cast_to<const T>();
+		f([&values](const size_t i) { return values[i] == AIR; });
+	});
+}
+
+// Gets the number of voxels that are not air, and the box around them, relative to the buffer
+uint32_t get_solid_box(const VoxelBuffer &buffer, const unsigned int channel, Box3i &box) {
+	uint32_t count = 0;
+	Vector3i min_position = buffer.get_size();
+	Vector3i max_position;
+	dispatch_is_air(buffer, channel, [&](const auto is_air) {
+		size_t i = 0;
+		Box3i(Vector3i(), buffer.get_size()).for_each_cell_zxy([&](const Vector3i position) {
+			if (!is_air(i)) {
+				++count;
+				min_position = math::min(min_position, position);
+				max_position = math::max(max_position, position);
+			}
+			++i;
+		});
+	});
+	if (count != 0) {
+		box = Box3i::from_min_max(min_position, max_position + Vector3i(1, 1, 1));
+	}
+	return count;
+}
+
+// Sorts voxels of a buffer that are not air by block. `box` is the box around them in the terrain.
+void get_parts(
+		const VoxelBuffer &buffer,
+		const unsigned int channel,
+		const Vector3i origin,
+		const Box3i &box,
+		const uint32_t voxel_count,
+		Parts &parts
+) {
+	parts.voxels.reserve(voxel_count);
+	dispatch_is_air(buffer, channel, [&](const auto is_air) {
+		box.downscaled(BLOCK_SIZE).for_each_cell_zxy([&](const Vector3i block_position) {
+			BlockPart block;
+			block.block_position = block_position;
+			block.begin = static_cast<uint32_t>(parts.voxels.size());
+			const Box3i block_box(block_position * BLOCK_SIZE, Vector3iUtil::create(BLOCK_SIZE));
+			block_box.clipped(box).for_each_cell_zxy([&](const Vector3i position) {
+				const size_t buffer_index = Vector3iUtil::get_zxy_index(position - origin, buffer.get_size());
+				if (!is_air(buffer_index)) {
+					MovedVoxel voxel;
+					voxel.block_index = get_index_in_block(position);
+					voxel.buffer_index = static_cast<uint32_t>(buffer_index);
+					parts.voxels.push_back(voxel);
+				}
+			});
+			block.count = static_cast<uint32_t>(parts.voxels.size()) - block.begin;
+			if (block.count != 0) {
+				parts.blocks.push_back(std::move(block));
+			}
+		});
+	});
 }
 
 // One bit for each voxel of a block
@@ -322,18 +420,16 @@ void lift_voxels(
 	const SmallVector<uint8_t, VoxelBuffer::MAX_CHANNELS> channels = VoxelBuffer::mask_to_channels_list(channels_mask);
 
 	Parts parts;
-	get_parts(to_span(voxels.positions), voxels.box, parts);
+	get_parts(voxels, parts);
 
-	VoxelBuffer lifted(dst.get_allocator());
-	lifted.create(voxels.box.size, &format);
-	// Written here and not under the lock, because the memory is large
-	lifted.clear_channel(voxels.channel, AIR);
-	lifted.decompress_channel(voxels.channel);
-	for (size_t i = 0; i < voxels.positions.size(); ++i) {
-		lifted.set_voxel(voxels.ids[i], voxels.positions[i] - voxels.box.position, voxels.channel);
-	}
-	Span<const uint8_t> expected_bytes;
-	ZN_ASSERT_RETURN(lifted.get_channel_as_bytes_read_only(voxels.channel, expected_bytes));
+	// Values of channels other than the one of the search, in the order of `parts.voxels`. They are only written into
+	// the buffer after the lock, because it can have much more memory than there are voxels.
+	struct LiftedChannel {
+		uint32_t block_index;
+		uint8_t channel;
+	};
+	StdVector<LiftedChannel> lifted_channels;
+	StdVector<uint64_t> lifted_values;
 
 	StdVector<MetadataPair> metadata;
 	bool is_loaded = true;
@@ -355,51 +451,47 @@ void lift_voxels(
 		if (is_loaded && is_format_same) {
 			for (const BlockPart &block : parts.blocks) {
 				const Vector3i origin = block.block_position * BLOCK_SIZE;
-				const VoxelBuffer::Depth depth = format.depths[voxels.channel];
-				dispatch_depth(depth, [&](const auto type) {
-					using T = std::remove_const_t<decltype(type)>;
-					const Span<const T> expected_ids = expected_bytes.reinterpret_cast_to<const T>();
-					for_each_value(
-							*block.voxels,
-							voxels.channel,
-							parts.get_voxels(block),
-							[&](const MovedVoxel &voxel, const uint64_t value) {
-								if (value != expected_ids[voxel.buffer_index]) {
-									result.conflicts.push_back(origin + get_position_in_block(voxel.block_index));
-								}
+				uint32_t voxel_index = block.begin;
+				for_each_value(
+						*block.voxels,
+						voxels.channel,
+						parts.get_voxels(block),
+						[&](const MovedVoxel &voxel, const uint64_t value) {
+							if (value != parts.expected_ids[voxel_index]) {
+								result.conflicts.push_back(origin + get_position_in_block(voxel.block_index));
 							}
-					);
-				});
+							++voxel_index;
+						}
+				);
 			}
 		}
 
 		if (is_loaded && is_format_same && result.conflicts.size() == 0) {
 			// From here on, nothing can fail
-			for (BlockPart &block : parts.blocks) {
+			for (size_t i = 0; i < parts.blocks.size(); ++i) {
+				const BlockPart &block = parts.blocks[i];
 				const Span<const MovedVoxel> block_voxels = parts.get_voxels(block);
 				for (const uint8_t channel : channels) {
 					if (channel == voxels.channel) {
 						set_values(*block.voxels, channel, block_voxels, &MovedVoxel::block_index, replacement);
 						continue;
 					}
-					const VoxelBuffer::Depth depth = block.voxels->get_channel_depth(channel);
-					if (depth == format.depths[channel]) {
-						copy_values(
-								*block.voxels,
-								lifted,
-								channel,
-								block_voxels,
-								&MovedVoxel::block_index,
-								&MovedVoxel::buffer_index
-						);
+					const uint64_t default_value =
+							get_default_value(channel, block.voxels->get_channel_depth(channel));
+					uint64_t uniform_value;
+					if (get_uniform_value(*block.voxels, channel, uniform_value) && uniform_value == default_value) {
+						continue;
 					}
-					set_values(
+					lifted_channels.push_back(LiftedChannel{ static_cast<uint32_t>(i), channel });
+					for_each_value(
 							*block.voxels,
 							channel,
 							block_voxels,
-							&MovedVoxel::block_index,
-							get_default_value(channel, depth)
+							[&lifted_values](const MovedVoxel &, const uint64_t value) {
+								lifted_values.push_back(value);
+							}
 					);
+					set_values(*block.voxels, channel, block_voxels, &MovedVoxel::block_index, default_value);
 				}
 				move_metadata(
 						*block.voxels, block_voxels, block.block_position * BLOCK_SIZE - voxels.box.position, metadata
@@ -420,6 +512,19 @@ void lift_voxels(
 	if (result.conflicts.size() != 0) {
 		result.status = VoxelTransfer::STATUS_VOXELS_CHANGED;
 		return;
+	}
+
+	VoxelBuffer lifted(dst.get_allocator());
+	lifted.create(voxels.box.size, &format);
+	lifted.clear_channel(voxels.channel, AIR);
+	write_values(lifted, voxels.channel, to_span_const(parts.voxels), to_span_const(parts.expected_ids));
+	Span<const uint64_t> remaining_values = to_span_const(lifted_values);
+	for (const LiftedChannel &lifted_channel : lifted_channels) {
+		const Span<const MovedVoxel> block_voxels = parts.get_voxels(parts.blocks[lifted_channel.block_index]);
+		write_values(
+				lifted, lifted_channel.channel, block_voxels, remaining_values.sub(0, block_voxels.size())
+		);
+		remaining_values = remaining_values.sub(block_voxels.size());
 	}
 	lifted.clear_and_set_voxel_metadata(to_span(metadata));
 	lifted.compress_uniform_channels();
@@ -453,71 +558,30 @@ void place_voxels(
 		return;
 	}
 
-	// Voxels to place, first relative to the buffer because positions could be outside of the range of integers
-	StdVector<Vector3i> positions;
-	Vector3i min_position = src_size;
-	Vector3i max_position;
-	{
-		const auto add_voxel = [&](const Vector3i position) {
-			positions.push_back(position);
-			min_position = math::min(min_position, position);
-			max_position = math::max(max_position, position);
-		};
-		const Box3i src_box(Vector3i(), src_size);
-		Span<const uint8_t> bytes;
-		if (src.get_channel_as_bytes_read_only(channel, bytes)) {
-			dispatch_depth(src.get_channel_depth(channel), [&](const auto type) {
-				using T = std::remove_const_t<decltype(type)>;
-				const Span<const T> values = bytes.reinterpret_cast_to<const T>();
-				size_t i = 0;
-				src_box.for_each_cell_zxy([&](const Vector3i position) {
-					if (values[i] != AIR) {
-						add_voxel(position);
-					}
-					++i;
-				});
-			});
-		} else if (src.get_voxel(Vector3i(), channel) != AIR) {
-			positions.reserve(src.get_volume());
-			src_box.for_each_cell_zxy(add_voxel);
-		}
-	}
-	if (positions.size() == 0) {
+	// Relative to the buffer, because positions could be outside of the range of integers
+	Box3i solid_box;
+	const uint32_t voxel_count = get_solid_box(src, channel, solid_box);
+	if (voxel_count == 0) {
 		result.status = VoxelTransfer::STATUS_EMPTY;
 		return;
 	}
-
 	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
 		const int64_t axis_origin = origin[axis];
-		// One less, so the end of the box is still within the range
-		if (axis_origin + min_position[axis] < std::numeric_limits<int32_t>::min() ||
-			axis_origin + max_position[axis] >= std::numeric_limits<int32_t>::max()) {
+		if (axis_origin + solid_box.position[axis] < std::numeric_limits<int32_t>::min() ||
+			axis_origin + solid_box.position[axis] + solid_box.size[axis] > std::numeric_limits<int32_t>::max()) {
 			result.status = VoxelTransfer::STATUS_OUT_OF_BOUNDS;
 			return;
 		}
 	}
-	const Box3i box = Box3i::from_min_max(origin + min_position, origin + max_position + Vector3i(1, 1, 1));
+	const Box3i box(origin + solid_box.position, solid_box.size);
 	result.box = box;
 	if (!data.get_bounds().contains(box)) {
 		result.status = VoxelTransfer::STATUS_OUT_OF_BOUNDS;
 		return;
 	}
 
-	for (Vector3i &position : positions) {
-		position += origin;
-	}
 	Parts parts;
-	get_parts(to_span(positions), box, parts);
-	// Indices in the buffer were made for the smaller box
-	for (size_t i = 0; i < parts.blocks.size(); ++i) {
-		const BlockPart &block = parts.blocks[i];
-		const Vector3i block_to_buffer = block.block_position * BLOCK_SIZE - origin;
-		for (uint32_t j = block.begin; j < block.begin + block.count; ++j) {
-			MovedVoxel &voxel = parts.voxels[j];
-			voxel.buffer_index =
-					Vector3iUtil::get_zxy_index(get_position_in_block(voxel.block_index) + block_to_buffer, src_size);
-		}
-	}
+	get_parts(src, channel, origin, box, voxel_count, parts);
 
 	const SmallVector<uint8_t, VoxelBuffer::MAX_CHANNELS> channels = VoxelBuffer::mask_to_channels_list(channels_mask);
 	// Searched before the lock
@@ -581,6 +645,17 @@ void place_voxels(
 		}
 
 		if (is_loaded && is_format_same && result.conflicts.size() == 0 && !check_only) {
+			// The buffer can be a block of the same data. Then it would change while it is read.
+			VoxelBuffer src_copy(VoxelBuffer::ALLOCATOR_DEFAULT);
+			const VoxelBuffer *unchanged_src = &src;
+			for (const BlockPart &block : parts.blocks) {
+				if (block.voxels.get() == &src) {
+					src.copy_to(src_copy, false);
+					unchanged_src = &src_copy;
+					break;
+				}
+			}
+
 			// From here on, nothing can fail
 			for (size_t i = 0; i < parts.blocks.size(); ++i) {
 				const BlockPart &block = parts.blocks[i];
@@ -596,7 +671,7 @@ void place_voxels(
 						);
 					} else {
 						copy_values(
-								src,
+								*unchanged_src,
 								*block.voxels,
 								channel_index,
 								block_voxels,

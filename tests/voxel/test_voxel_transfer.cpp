@@ -647,6 +647,35 @@ void test_voxel_transfer_formats() {
 	}
 }
 
+// Scripts can have the buffer of a block that is in the terrain. Nothing may be read from it after it was changed.
+void test_voxel_transfer_buffer_in_use() {
+	BarWorld world;
+	VoxelData &data = world.data;
+	const Vector3i row(0, 3, 3);
+	for (int i = 0; i < 4; ++i) {
+		set_voxel(data, row + Vector3i(i, 0, 0), 11 + i);
+		set_voxel(data, row + Vector3i(i, 0, 0), 21 + i, VoxelBuffer::CHANNEL_COLOR);
+		data.set_voxel_metadata(row + Vector3i(i, 0, 0), i);
+	}
+	// Only the row remains
+	VoxelBuffer bar(VoxelBuffer::ALLOCATOR_DEFAULT);
+	ZN_TEST_ASSERT(lift(data, find(data, world.start), bar).status == VoxelTransfer::STATUS_OK);
+
+	const std::shared_ptr<VoxelBuffer> block = get_block(data, Vector3i());
+	VoxelIdSet replaceable_ids;
+	add_ids(replaceable_ids, { 11, 12, 13, 14 });
+	const VoxelTransfer result = place(data, Vector3i(1, 0, 0), *block, replaceable_ids);
+	ZN_TEST_ASSERT(result.status == VoxelTransfer::STATUS_OK);
+	ZN_TEST_ASSERT(result.box == Box3i(row + Vector3i(1, 0, 0), Vector3i(4, 1, 1)));
+	ZN_TEST_ASSERT(get_voxel(data, row) == 11);
+	for (int i = 0; i < 4; ++i) {
+		const Vector3i position = row + Vector3i(1 + i, 0, 0);
+		ZN_TEST_ASSERT(get_voxel(data, position) == static_cast<uint64_t>(11 + i));
+		ZN_TEST_ASSERT(get_voxel(data, position, VoxelBuffer::CHANNEL_COLOR) == static_cast<uint64_t>(21 + i));
+		ZN_TEST_ASSERT(data.get_voxel_metadata(position) == Variant(i));
+	}
+}
+
 // Without streaming, blocks that are not stored have no edits, so voxels can be placed there
 void test_voxel_transfer_without_streaming() {
 	VoxelData data;
