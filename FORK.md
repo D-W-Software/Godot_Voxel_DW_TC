@@ -532,11 +532,13 @@ Milliseconds, lowest and highest median of the 5 runs:
 | Volume | Size | Save | Load |
 |---|---|---|---|
 | In one piece (a repeating pattern of 50 types) | 717 bytes | 0.02 | 0.06 |
-| In one piece, each voxel with metadata | 97 KB | 18.5 - 18.9 | 32.5 - 33.0 |
+| In one piece, each voxel with metadata | 97 KB | 18.5 - 18.9 | 18.5 - 19.1 |
 | Scattered, 2 or 3 voxels in each of about 3,700 blocks | 224 KB | 27.7 - 28.0 | 30.4 - 31.2 |
 | Scattered, each voxel with metadata | 395 KB | 49.7 - 50.5 | 54.4 - 55.5 |
 
-The slowest single save took 84 ms and the slowest load 85 ms, both scattered with metadata. The slowest loads
+The slowest single save took 84 ms and the slowest load 85 ms, both scattered with metadata. The
+load time of the second row was measured again after the change described in "Metadata benchmark"; it was 32.5 to 33.0. The
+other rows did not change. The slowest loads
 of volumes with 16 MiB of metadata, the most that is allowed, took 1.1 s (2 million empty dictionaries). With 4096 entries,
 one of them 15 MiB large, it took 18 ms.
 
