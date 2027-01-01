@@ -1223,6 +1223,17 @@ void test_turned_box_mover_stuck() {
 		ZN_TEST_ASSERT(check(!info.stuck && !info.on_ground, info));
 		ZN_TEST_ASSERT(check(is_close(info.motion, basis.xform(Vector3(-0.3 - MARGIN, 0, 0))), info));
 
+		// Into the corner of two walls, which takes two directions
+		const TestNode corner =
+				make_node(Box3i(Vector3i(-4, -3, -4), Vector3i(12, 7, 12)), to_world, [](const Vector3i pos) {
+					return pos.y < 0 || pos.x >= 4 || pos.z >= 4 ? uint32_t(MODEL_CUBE) : 0u;
+				});
+		const BoxMoverNode corner_node = corner.get_mover_node(**mesher);
+		pos = to_world.xform(Vector3(4 - half_width + 0.3, 1.5, 4 - half_width + 0.2));
+		info = mover.move_box_against(pos, Vector3(), aabb, Span<const BoxMoverNode>(&corner_node, 1));
+		ZN_TEST_ASSERT(check(!info.stuck && !info.on_ground, info));
+		ZN_TEST_ASSERT(check(is_close(info.motion, basis.xform(Vector3(-0.3 - MARGIN, 0, -0.2 - MARGIN))), info));
+
 		// Between a floor and a ceiling that are too near, without an end to the sides
 		const TestNode gap =
 				make_node(Box3i(Vector3i(-8, -5, -8), Vector3i(16, 11, 16)), to_world, [](const Vector3i pos) {
