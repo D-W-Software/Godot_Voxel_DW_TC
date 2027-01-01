@@ -562,6 +562,13 @@ void test_blocky_type_rotation_unmapped_ids() {
 	ZN_TEST_ASSERT(unmapped_ids.size() == 1 && unmapped_ids[0] == 253);
 	ZN_TEST_ASSERT(narrow->get_buffer().get_voxel(Vector3i(0, 0, 0), CHANNEL) == 253);
 	ZN_TEST_ASSERT(narrow->get_buffer().get_voxel(Vector3i(0, 0, 1), CHANNEL) == 5);
+
+	// Two turns bring -X to +X, which is 254 and would fit. But one turn doesn't, so this is not mapped either.
+	bool is_mapped;
+	ZN_TEST_ASSERT(turn_id(**library, 253, 2, is_mapped) == 254 && is_mapped);
+	const PackedInt32Array unmapped_ids2 = library->rotate_buffer_90(narrow, 2, CHANNEL);
+	ZN_TEST_ASSERT(unmapped_ids2.size() == 1 && unmapped_ids2[0] == 253);
+	ZN_TEST_ASSERT(narrow->get_buffer().get_voxel(Vector3i(0, 0, 1), CHANNEL) == 253);
 }
 
 } // namespace zylann::voxel::tests
