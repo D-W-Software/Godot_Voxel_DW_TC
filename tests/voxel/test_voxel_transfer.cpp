@@ -735,9 +735,10 @@ void test_voxel_transfer_during_edits() {
 	});
 
 	const Box3i edits_box(Vector3i(0, 8, 0), Vector3i(32, 8, 16));
+	const int edits_volume = static_cast<int>(Vector3iUtil::get_volume_u64(edits_box.size));
 	std::thread editor([&]() {
-		while (!is_done || edit_count < Vector3iUtil::get_volume_u64(edits_box.size)) {
-			const int i = edit_count % Vector3iUtil::get_volume_u64(edits_box.size);
+		while (!is_done || edit_count < edits_volume) {
+			const int i = edit_count % edits_volume;
 			const Vector3i position = edits_box.position + Vector3i(i % 32, (i / 32) % 8, i / 256);
 			data.try_set_voxel(1 + edit_count % 1000, position, CHANNEL);
 			++edit_count;
