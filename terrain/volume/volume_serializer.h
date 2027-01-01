@@ -19,7 +19,7 @@ struct VoxelFormat;
 namespace VolumeSerializer {
 
 static constexpr uint8_t FORMAT_VERSION = 1;
-// Loading never reserves more than this for encoded metadata, in addition to what the voxels can take
+// The encoded metadata of all voxels can't take more than this, when saving and when loading
 static constexpr uint32_t MAX_METADATA_SIZE = 16 * 1024 * 1024;
 // How many arrays and dictionaries can be inside of each other in metadata
 static constexpr unsigned int MAX_METADATA_DEPTH = 100;

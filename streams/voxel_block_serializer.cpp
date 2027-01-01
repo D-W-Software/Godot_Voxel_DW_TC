@@ -261,6 +261,12 @@ bool deserialize_metadata(Span<const uint8_t> p_src, VoxelBuffer &buffer) {
 
 	bool success = true;
 	while (mr.pos < mr.data.size()) {
+		// Fork: positions can't be there twice, so damaged data must not fill memory with more items than voxels
+		if (tls_pairs.size() >= Vector3iUtil::get_volume_u64(buffer.get_size())) {
+			ZN_PRINT_ERROR("There is more metadata than voxels");
+			success = false;
+			break;
+		}
 		// VoxelMetadata &vmeta = buffer.get_or_create_voxel_metadata(pos);
 		tls_pairs.resize(tls_pairs.size() + 1);
 		if (!deserialize_voxel_metadata_item(tls_pairs.back(), mr, buffer)) {

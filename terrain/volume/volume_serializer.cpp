@@ -31,6 +31,10 @@ constexpr unsigned int CONTAINER_HEADER_SIZE = sizeof(uint8_t) + sizeof(uint32_t
 // Position and size
 constexpr unsigned int BLOCK_PREFIX_SIZE = 3 * sizeof(int32_t) + sizeof(uint32_t);
 
+// Marker at the end of each block, see `doc/source/specs/block_format_v4.md`
+constexpr uint32_t BLOCK_END = 0x900df00d;
+constexpr unsigned int BLOCK_END_SIZE = sizeof(BLOCK_END);
+
 constexpr int BLOCK_SIZE = 1 << constants::DEFAULT_BLOCK_SIZE_PO2;
 
 // If the format of blocks changes, volumes need a new version too. Older versions of blocks must still be loaded.
@@ -167,25 +171,64 @@ void write_vector3i(MemoryWriter &writer, const Vector3i v) {
 	writer.store_32(v.z);
 }
 
+// Gets the size of the metadata from the encoded block, without reserving memory. Returns false if it is not a block of
+// a volume: the block serializer also takes other sizes, depths and versions, and ignores what follows after the end.
+bool get_metadata_size(Span<const uint8_t> bytes, const VoxelFormat &saved_format, uint32_t &out_size) {
+	MemoryReader reader(bytes, ENDIANNESS_LITTLE_ENDIAN);
+	if (!can_read(reader, sizeof(uint8_t) + 3 * sizeof(uint16_t)) || reader.get_8() != BLOCK_FORMAT_VERSION) {
+		return false;
+	}
+	for (unsigned int axis = 0; axis < 3; ++axis) {
+		if (reader.get_16() != BLOCK_SIZE) {
+			return false;
+		}
+	}
+	for (const VoxelBuffer::Depth depth : saved_format.depths) {
+		if (!can_read(reader, sizeof(uint8_t))) {
+			return false;
+		}
+		const uint8_t channel_format = reader.get_8();
+		const uint8_t compression = channel_format & 0xf;
+		if (compression >= VoxelBuffer::COMPRESSION_COUNT || (channel_format >> 4) != depth) {
+			return false;
+		}
+		const Vector3i stored_size =
+				Vector3iUtil::create(compression == VoxelBuffer::COMPRESSION_UNIFORM ? 1 : BLOCK_SIZE);
+		const size_t channel_size = VoxelBuffer::get_size_in_bytes_for_volume(stored_size, depth);
+		if (!can_read(reader, channel_size)) {
+			return false;
+		}
+		reader.pos += channel_size;
+	}
+	// Blocks without metadata don't have its size
+	out_size = 0;
+	if (reader.data.size() - reader.pos != BLOCK_END_SIZE) {
+		if (!can_read(reader, sizeof(uint32_t))) {
+			return false;
+		}
+		out_size = reader.get_32();
+		if (out_size == 0 || !can_read(reader, static_cast<uint64_t>(out_size) + BLOCK_END_SIZE)) {
+			return false;
+		}
+		reader.pos += out_size;
+	}
+	return reader.data.size() - reader.pos == BLOCK_END_SIZE && reader.get_32() == BLOCK_END;
+}
+
 static constexpr const char *DAMAGED_MESSAGE = "The data of the volume is damaged";
 
 Error load_block(
 		Span<const uint8_t> bytes,
 		const VoxelFormat &volume_format,
 		const VoxelFormat &saved_format,
+		uint64_t &total_metadata_size,
 		VoxelBuffer &voxels
 ) {
-	{
-		// The block serializer takes blocks of all sizes, and converts those of older versions
-		MemoryReader reader(bytes, ENDIANNESS_LITTLE_ENDIAN);
-		ERR_FAIL_COND_V_MSG(
-				!can_read(reader, sizeof(uint8_t) + 3 * sizeof(uint16_t)), ERR_FILE_CORRUPT, DAMAGED_MESSAGE
-		);
-		ERR_FAIL_COND_V_MSG(reader.get_8() != BLOCK_FORMAT_VERSION, ERR_FILE_CORRUPT, DAMAGED_MESSAGE);
-		for (unsigned int axis = 0; axis < 3; ++axis) {
-			ERR_FAIL_COND_V_MSG(reader.get_16() != BLOCK_SIZE, ERR_FILE_CORRUPT, DAMAGED_MESSAGE);
-		}
-	}
+	uint32_t metadata_size = 0;
+	ERR_FAIL_COND_V_MSG(!get_metadata_size(bytes, saved_format, metadata_size), ERR_FILE_CORRUPT, DAMAGED_MESSAGE);
+	total_metadata_size += metadata_size;
+	// Metadata can take many times its encoded size
+	ERR_FAIL_COND_V_MSG(total_metadata_size > MAX_METADATA_SIZE, ERR_FILE_CORRUPT, DAMAGED_MESSAGE);
 
 	bool metadata_complete = false;
 	ERR_FAIL_COND_V_MSG(
@@ -193,7 +236,6 @@ Error load_block(
 	);
 	// Voxels without their metadata could be saved again, and then it would be lost
 	ERR_FAIL_COND_V_MSG(!metadata_complete, ERR_FILE_CORRUPT, DAMAGED_MESSAGE);
-	ERR_FAIL_COND_V_MSG(!voxels.has_format(saved_format), ERR_FILE_CORRUPT, DAMAGED_MESSAGE);
 	ERR_FAIL_COND_V_MSG(
 			voxels.get_block_metadata().get_type() != VoxelMetadata::TYPE_EMPTY, ERR_FILE_CORRUPT, DAMAGED_MESSAGE
 	);
@@ -226,6 +268,7 @@ bool save(VoxelData &data, StdVector<Vector3i> block_positions, const Vector3i o
 	const uint64_t max_decompressed_size = get_max_decompressed_size(saved_format, block_positions.size());
 
 	StdVector<uint8_t> blocks_data;
+	uint64_t total_metadata_size = 0;
 	{
 		MemoryWriter writer(blocks_data, ENDIANNESS_LITTLE_ENDIAN);
 		VoxelBuffer block(VoxelBuffer::ALLOCATOR_POOL);
@@ -239,17 +282,21 @@ bool save(VoxelData &data, StdVector<Vector3i> block_positions, const Vector3i o
 						!has_only_plain_metadata(*voxels),
 						false,
 						"Volumes can't be saved if their metadata has objects, callables, signals or RIDs, or is "
-						"nested "
-						"too deep"
+						"nested too deep"
 				);
 				copy_normalized(*voxels, saved_format, block);
 			}
 			const BlockSerializer::SerializeResult result = BlockSerializer::serialize(block);
 			ERR_FAIL_COND_V(!result.success, false);
 
+			uint32_t metadata_size = 0;
+			ERR_FAIL_COND_V(!get_metadata_size(to_span_const(result.data), saved_format, metadata_size), false);
+			total_metadata_size += metadata_size;
+
 			// It could not be loaded again
 			ERR_FAIL_COND_V_MSG(
-					blocks_data.size() + BLOCK_PREFIX_SIZE + result.data.size() > max_decompressed_size,
+					total_metadata_size > MAX_METADATA_SIZE ||
+							blocks_data.size() + BLOCK_PREFIX_SIZE + result.data.size() > max_decompressed_size,
 					false,
 					"The volume has too many voxels or too much metadata to be saved"
 			);
@@ -359,6 +406,7 @@ Error load(
 
 	MemoryReader reader(to_span_const(blocks_data), ENDIANNESS_LITTLE_ENDIAN);
 	const Box3i block_bounds = bounds.downscaled(BLOCK_SIZE);
+	uint64_t total_metadata_size = 0;
 	for (uint32_t i = 0; i < block_count; ++i) {
 		ERR_FAIL_COND_V_MSG(!can_read(reader, BLOCK_PREFIX_SIZE), ERR_FILE_CORRUPT, DAMAGED_MESSAGE);
 		const Vector3i bpos = read_vector3i(reader);
@@ -371,8 +419,13 @@ Error load(
 		Block block;
 		block.position = bpos;
 		block.voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
-		const Error error =
-				load_block(reader.data.sub(reader.pos, block_data_size), volume_format, saved_format, *block.voxels);
+		const Error error = load_block(
+				reader.data.sub(reader.pos, block_data_size),
+				volume_format,
+				saved_format,
+				total_metadata_size,
+				*block.voxels
+		);
 		if (error != OK) {
 			return error;
 		}
