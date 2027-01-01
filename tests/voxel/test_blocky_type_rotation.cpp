@@ -14,9 +14,11 @@
 #include "../../util/godot/core/random_pcg.h"
 #include "../../util/godot/core/string.h"
 #include "../../util/godot/core/typed_array.h"
+#include "../../util/io/log.h"
 #include "../../util/math/conv.h"
 #include "../../util/math/funcs.h"
 #include "../../util/math/ortho_basis.h"
+#include "../../util/string/format.h"
 #include "../../util/testing/test_macros.h"
 #include <algorithm>
 #include <array>
@@ -270,9 +272,26 @@ void check_baked_models(const Ref<VoxelBlockyAttribute> &attribute) {
 		const Vector3f corner1 = turn(to_vec3f(base_box.position + base_box.size) - Vector3f(0.5f));
 		const Vector3f min_corner = math::min(corner0, corner1) + Vector3f(0.5f);
 		const Vector3f max_corner = math::max(corner0, corner1) + Vector3f(0.5f);
+		const Vector3f position = to_vec3f(model.box_collision_aabbs[0].position);
+		const Vector3f size = to_vec3f(model.box_collision_aabbs[0].size);
 		// These numbers have no rounding errors
-		ZN_TEST_ASSERT(to_vec3f(model.box_collision_aabbs[0].position) == min_corner);
-		ZN_TEST_ASSERT(to_vec3f(model.box_collision_aabbs[0].size) == max_corner - min_corner);
+		const bool is_box_turned = position == min_corner && size == max_corner - min_corner;
+		if (!is_box_turned) {
+			ZN_PRINT_ERROR(
+					format("Attribute {} with default {}, value {}: the base box at {} with size {} became {} with "
+						   "size {}, expected {} with size {}",
+						   GodotStringWrapper(attribute->get_attribute_name()),
+						   static_cast<int>(attribute->get_default_value()),
+						   static_cast<int>(value),
+						   to_vec3f(base_box.position),
+						   to_vec3f(base_box.size),
+						   position,
+						   size,
+						   min_corner,
+						   max_corner - min_corner)
+			);
+		}
+		ZN_TEST_ASSERT(is_box_turned);
 	}
 }
 
