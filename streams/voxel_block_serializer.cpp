@@ -39,68 +39,6 @@ StdVector<uint8_t> &get_tls_compressed_data() {
 	return tls_compressed_data;
 }
 
-size_t get_metadata_size_in_bytes(const VoxelMetadata &meta) {
-	size_t size = 1; // Type
-	switch (meta.get_type()) {
-		case VoxelMetadata::TYPE_EMPTY:
-			break;
-		case VoxelMetadata::TYPE_U64:
-			size += sizeof(uint64_t);
-			break;
-		default:
-			if (meta.get_type() >= VoxelMetadata::TYPE_CUSTOM_BEGIN) {
-				const ICustomVoxelMetadata &custom = meta.get_custom();
-				size += custom.get_serialized_size();
-			} else {
-				ZN_PRINT_ERROR("Unknown metadata type");
-				return 0;
-			}
-	}
-	return size;
-}
-
-size_t get_metadata_size_in_bytes(const VoxelBuffer &buffer) {
-	size_t size = 0;
-
-	const FlatMapMoveOnly<Vector3i, VoxelMetadata> &voxel_metadata = buffer.get_voxel_metadata();
-	for (FlatMapMoveOnly<Vector3i, VoxelMetadata>::ConstIterator it = voxel_metadata.begin();
-		 it != voxel_metadata.end();
-		 ++it) {
-		const Vector3i pos = it->key;
-
-		ERR_FAIL_COND_V_MSG(
-				pos.x < 0 || static_cast<uint32_t>(pos.x) >= VoxelBuffer::MAX_SIZE,
-				0,
-				"Invalid voxel metadata X position"
-		);
-		ERR_FAIL_COND_V_MSG(
-				pos.y < 0 || static_cast<uint32_t>(pos.y) >= VoxelBuffer::MAX_SIZE,
-				0,
-				"Invalid voxel metadata Y position"
-		);
-		ERR_FAIL_COND_V_MSG(
-				pos.z < 0 || static_cast<uint32_t>(pos.z) >= VoxelBuffer::MAX_SIZE,
-				0,
-				"Invalid voxel metadata Z position"
-		);
-
-		size += 3 * sizeof(uint16_t); // Positions are stored as 3 unsigned shorts
-		size += get_metadata_size_in_bytes(it->value);
-	}
-
-	// If no metadata is found at all, nothing is serialized, not even null.
-	// It spares 24 bytes (40 if real_t == double),
-	// and is backward compatible with saves made before introduction of metadata.
-
-	const VoxelMetadata &block_meta = buffer.get_block_metadata();
-
-	if (size != 0 || block_meta.get_type() != VoxelMetadata::TYPE_EMPTY) {
-		size += get_metadata_size_in_bytes(block_meta);
-	}
-
-	return size;
-}
-
 template <typename T>
 inline void write(uint8_t *&dst, T d) {
 	*(T *)dst = d;
@@ -114,7 +52,10 @@ inline T read(uint8_t *&src) {
 	return d;
 }
 
-void serialize_metadata(const VoxelMetadata &meta, MemoryWriterExistingBuffer &mw) {
+// Fork: appends to `dst`, so the size is always that of what was written. Returns false if the metadata can't be
+// encoded. It is then written as empty, because what follows could not be read if its data was missing.
+bool serialize_metadata(const VoxelMetadata &meta, StdVector<uint8_t> &dst) {
+	MemoryWriter mw(dst, ENDIANNESS_LITTLE_ENDIAN);
 	const uint8_t type = meta.get_type();
 	switch (type) {
 		case VoxelMetadata::TYPE_EMPTY:
@@ -126,27 +67,67 @@ void serialize_metadata(const VoxelMetadata &meta, MemoryWriterExistingBuffer &m
 			break;
 		default:
 			if (type >= VoxelMetadata::TYPE_CUSTOM_BEGIN) {
-				mw.store_8(type);
-				const size_t written_size = meta.get_custom().serialize(mw.data.data.sub(mw.data.pos));
-				ZN_ASSERT(mw.data.pos + written_size <= mw.data.data.size());
-				mw.data.pos += written_size;
+				const ICustomVoxelMetadata &custom = meta.get_custom();
+				const size_t expected_size = custom.get_serialized_size();
+				const size_t type_pos = dst.size();
+				const size_t data_pos = type_pos + 1;
+				dst.resize(data_pos + expected_size);
+				dst[type_pos] = type;
+				size_t written_size = 0;
+				if (expected_size > 0) {
+					written_size = custom.serialize(to_span(dst).sub(data_pos));
+					ZN_ASSERT(written_size <= expected_size);
+					dst.resize(data_pos + written_size);
+				}
+#if defined(ZN_GODOT) || defined(ZN_GODOT_EXTENSION)
+				// A Variant always has data. Other types can have none.
+				if (type == godot::METADATA_TYPE_VARIANT && written_size == 0) {
+					dst[type_pos] = VoxelMetadata::TYPE_EMPTY;
+					return false;
+				}
+#endif
 			} else {
 				ZN_PRINT_ERROR("Unknown metadata type");
 				mw.store_8(VoxelMetadata::TYPE_EMPTY);
 			}
 			break;
 	}
+	return true;
 }
 
-// The target buffer MUST have correct size. Recoverable errors must have been checked before.
-void serialize_metadata(Span<uint8_t> p_dst, const VoxelBuffer &buffer) {
-	ByteSpanWithPosition bs(p_dst, 0);
-	MemoryWriterExistingBuffer mw(bs, ENDIANNESS_LITTLE_ENDIAN);
-
+// Writes nothing if there is no metadata, or if an error occurs that is not about a single item.
+void serialize_metadata(const VoxelBuffer &buffer, StdVector<uint8_t> &dst) {
 	const VoxelMetadata &block_meta = buffer.get_block_metadata();
-	serialize_metadata(block_meta, mw);
-
 	const FlatMapMoveOnly<Vector3i, VoxelMetadata> &voxel_metadata = buffer.get_voxel_metadata();
+
+	// If no metadata is found at all, nothing is serialized, not even null.
+	// It spares 24 bytes (40 if real_t == double),
+	// and is backward compatible with saves made before introduction of metadata.
+	if (voxel_metadata.size() == 0 && block_meta.get_type() == VoxelMetadata::TYPE_EMPTY) {
+		return;
+	}
+
+	for (FlatMapMoveOnly<Vector3i, VoxelMetadata>::ConstIterator it = voxel_metadata.begin();
+		 it != voxel_metadata.end();
+		 ++it) {
+		const Vector3i pos = it->key;
+
+		ERR_FAIL_COND_MSG(
+				pos.x < 0 || static_cast<uint32_t>(pos.x) >= VoxelBuffer::MAX_SIZE, "Invalid voxel metadata X position"
+		);
+		ERR_FAIL_COND_MSG(
+				pos.y < 0 || static_cast<uint32_t>(pos.y) >= VoxelBuffer::MAX_SIZE, "Invalid voxel metadata Y position"
+		);
+		ERR_FAIL_COND_MSG(
+				pos.z < 0 || static_cast<uint32_t>(pos.z) >= VoxelBuffer::MAX_SIZE, "Invalid voxel metadata Z position"
+		);
+	}
+
+	if (!serialize_metadata(block_meta, dst)) {
+		ZN_PRINT_ERROR("The metadata of a voxel block is not saved, because it can't be encoded.");
+	}
+
+	MemoryWriter mw(dst, ENDIANNESS_LITTLE_ENDIAN);
 	for (FlatMapMoveOnly<Vector3i, VoxelMetadata>::ConstIterator it = voxel_metadata.begin();
 		 it != voxel_metadata.end();
 		 ++it) {
@@ -160,7 +141,11 @@ void serialize_metadata(Span<uint8_t> p_dst, const VoxelBuffer &buffer) {
 		mw.store_16(pos.y);
 		mw.store_16(pos.z);
 
-		serialize_metadata(it->value, mw);
+		if (!serialize_metadata(it->value, dst)) {
+			ZN_PRINT_ERROR(format(
+					"The metadata of the voxel at {} in its block is not saved, because it can't be encoded.", pos
+			));
+		}
 	}
 }
 
@@ -179,7 +164,27 @@ inline bool can_read(const MemoryReader &mr, const uint64_t size) {
 	return mr.pos <= mr.data.size() && size <= mr.data.size() - mr.pos;
 }
 
-bool deserialize_metadata(VoxelMetadata &meta, MemoryReader &mr) {
+// Fork: all Variants in the metadata of a block are decoded from one copy of it
+struct MetadataReader : public MemoryReader {
+#if defined(ZN_GODOT) || defined(ZN_GODOT_EXTENSION)
+	zylann::godot::VariantDecoder variant_decoder;
+
+	MetadataReader(Span<const uint8_t> p_data) :
+			MemoryReader(p_data, ENDIANNESS_LITTLE_ENDIAN), variant_decoder(p_data) {}
+
+	bool read_variant(Variant &dst) {
+		size_t read_size = 0;
+		ZN_ASSERT_RETURN_V(variant_decoder.decode(pos, dst, read_size), false);
+		ZN_ASSERT_RETURN_V(can_read(*this, read_size), false);
+		pos += read_size;
+		return true;
+	}
+#else
+	MetadataReader(Span<const uint8_t> p_data) : MemoryReader(p_data, ENDIANNESS_LITTLE_ENDIAN) {}
+#endif
+};
+
+bool deserialize_metadata(VoxelMetadata &meta, MetadataReader &mr) {
 	ZN_ASSERT_RETURN_V_MSG(can_read(mr, sizeof(uint8_t)), false, "Unexpected end of metadata");
 	const uint8_t type = mr.get_8();
 	switch (type) {
@@ -203,6 +208,16 @@ bool deserialize_metadata(VoxelMetadata &meta, MemoryReader &mr) {
 				VoxelMetadata temp;
 				temp.set_custom(type, custom);
 
+#if defined(ZN_GODOT) || defined(ZN_GODOT_EXTENSION)
+				if (type == godot::METADATA_TYPE_VARIANT) {
+					ZN_ASSERT_RETURN_V(
+							mr.read_variant(static_cast<godot::VoxelMetadataVariant *>(custom)->data), false
+					);
+					meta = std::move(temp);
+					return true;
+				}
+#endif
+
 				uint64_t read_size = 0;
 				ZN_ASSERT_RETURN_V(custom->deserialize(mr.data.sub(mr.pos), read_size), false);
 				ZN_ASSERT_RETURN_V(can_read(mr, read_size), false);
@@ -220,7 +235,7 @@ bool deserialize_metadata(VoxelMetadata &meta, MemoryReader &mr) {
 
 bool deserialize_voxel_metadata_item(
 		FlatMapMoveOnly<Vector3i, VoxelMetadata>::Pair &item,
-		MemoryReader &mr,
+		MetadataReader &mr,
 		const VoxelBuffer &buffer
 ) {
 	ZN_ASSERT_RETURN_V_MSG(can_read(mr, 3 * sizeof(uint16_t)), false, "Unexpected end of metadata");
@@ -245,7 +260,7 @@ bool deserialize_voxel_metadata_item(
 // If an item is invalid, what follows can't be trusted either, because we can't tell where the next item starts. So
 // this returns false, and the buffer only gets items that were completely read before that one.
 bool deserialize_metadata(Span<const uint8_t> p_src, VoxelBuffer &buffer) {
-	MemoryReader mr(p_src, ENDIANNESS_LITTLE_ENDIAN);
+	MetadataReader mr(p_src);
 
 	if (!deserialize_metadata(buffer.get_block_metadata(), mr)) {
 		// The buffer might have been used before
@@ -261,6 +276,12 @@ bool deserialize_metadata(Span<const uint8_t> p_src, VoxelBuffer &buffer) {
 
 	bool success = true;
 	while (mr.pos < mr.data.size()) {
+		// Fork: positions can't be there twice, so damaged data must not fill memory with more items than voxels
+		if (tls_pairs.size() >= Vector3iUtil::get_volume_u64(buffer.get_size())) {
+			ZN_PRINT_ERROR("There is more metadata than voxels");
+			success = false;
+			break;
+		}
 		// VoxelMetadata &vmeta = buffer.get_or_create_voxel_metadata(pos);
 		tls_pairs.resize(tls_pairs.size() + 1);
 		if (!deserialize_voxel_metadata_item(tls_pairs.back(), mr, buffer)) {
@@ -276,7 +297,7 @@ bool deserialize_metadata(Span<const uint8_t> p_src, VoxelBuffer &buffer) {
 	return success;
 }
 
-size_t get_size_in_bytes(const VoxelBuffer &buffer, size_t &metadata_size) {
+size_t get_size_in_bytes(const VoxelBuffer &buffer, const size_t metadata_size) {
 	// Version and size
 	size_t size = 1 * sizeof(uint8_t) + 3 * sizeof(uint16_t);
 
@@ -304,8 +325,6 @@ size_t get_size_in_bytes(const VoxelBuffer &buffer, size_t &metadata_size) {
 		}
 	}
 
-	metadata_size = get_metadata_size_in_bytes(buffer);
-
 	size_t metadata_size_with_header = 0;
 	if (metadata_size > 0) {
 		metadata_size_with_header = metadata_size + BLOCK_METADATA_HEADER_SIZE;
@@ -325,8 +344,8 @@ SerializeResult serialize(const VoxelBuffer &voxel_buffer) {
 	// Cannot serialize an empty block
 	ERR_FAIL_COND_V(Vector3iUtil::get_volume_u64(voxel_buffer.get_size()) == 0, SerializeResult(dst_data, false));
 
-	size_t expected_metadata_size = 0;
-	const size_t expected_data_size = get_size_in_bytes(voxel_buffer, expected_metadata_size);
+	serialize_metadata(voxel_buffer, metadata_tmp);
+	const size_t expected_data_size = get_size_in_bytes(voxel_buffer, metadata_tmp.size());
 	dst_data.reserve(expected_data_size);
 
 	MemoryWriter f(dst_data, ENDIANNESS_LITTLE_ENDIAN);
@@ -393,11 +412,8 @@ SerializeResult serialize(const VoxelBuffer &voxel_buffer) {
 
 	// Metadata has more reasons to fail. If a recoverable error occurs prior to serializing,
 	// we just discard all metadata as if it was empty.
-	if (expected_metadata_size > 0) {
-		f.store_32(expected_metadata_size);
-		metadata_tmp.resize(expected_metadata_size);
-		// This function brings me joy. </irony>
-		serialize_metadata(to_span(metadata_tmp), voxel_buffer);
+	if (metadata_tmp.size() > 0) {
+		f.store_32(metadata_tmp.size());
 		f.store_buffer(to_span(metadata_tmp));
 	}
 
@@ -478,28 +494,22 @@ bool migrate_v3_to_v4(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 		);
 
 		struct L {
-			static bool convert_metadata_item(MemoryReader &mr, StdVector<uint8_t> &dst) {
+			static bool convert_metadata_item(MetadataReader &mr, StdVector<uint8_t> &dst) {
 				// Read Variant
 				Variant src_meta;
-				size_t read_length;
-				const bool decode_success = zylann::godot::decode_variant(mr.data.sub(mr.pos), src_meta, read_length);
-				ZN_ASSERT_RETURN_V_MSG(decode_success, false, "Failed to deserialize v3 Variant metadata");
-				ZN_ASSERT_RETURN_V(can_read(mr, read_length), false);
-				mr.pos += read_length;
+				ZN_ASSERT_RETURN_V_MSG(mr.read_variant(src_meta), false, "Failed to deserialize v3 Variant metadata");
 
 				// Write v4 equivalent. Null becomes empty metadata.
 				VoxelMetadata dst_meta;
 				godot::set_as_variant(dst_meta, src_meta);
-				const size_t prev_size = dst.size();
-				dst.resize(prev_size + get_metadata_size_in_bytes(dst_meta));
-				ByteSpanWithPosition bs(to_span(dst), prev_size);
-				MemoryWriterExistingBuffer mw(bs, ENDIANNESS_LITTLE_ENDIAN);
-				serialize_metadata(dst_meta, mw);
+				if (!serialize_metadata(dst_meta, dst)) {
+					ZN_PRINT_ERROR("Metadata of a voxel block is lost, because it can't be encoded.");
+				}
 
 				return true;
 			}
 
-			static bool convert_voxel_metadata_item(MemoryReader &mr, MemoryWriter &mw) {
+			static bool convert_voxel_metadata_item(MetadataReader &mr, MemoryWriter &mw) {
 				ZN_ASSERT_RETURN_V_MSG(can_read(mr, 3 * sizeof(uint16_t)), false, "Unexpected end of v3 metadata");
 				const uint16_t pos_x = mr.get_16();
 				const uint16_t pos_y = mr.get_16();
@@ -514,7 +524,7 @@ bool migrate_v3_to_v4(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 		};
 
 		// Must not read the epilogue as metadata
-		MemoryReader metadata_reader(mr.data.sub(mr.pos, src_metadata_size), ENDIANNESS_LITTLE_ENDIAN);
+		MetadataReader metadata_reader(mr.data.sub(mr.pos, src_metadata_size));
 
 		// The size is not known yet
 		const size_t dst_header_pos = dst.size();
@@ -650,7 +660,7 @@ bool migrate_v2_to_v3(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 
 } // namespace legacy
 
-bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
+bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer, bool *out_metadata_complete) {
 	ZN_DSTACK();
 	ZN_PROFILE_SCOPE();
 
@@ -673,13 +683,13 @@ bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
 		case 2: {
 			StdVector<uint8_t> migrated_data;
 			ERR_FAIL_COND_V(!legacy::migrate_v2_to_v3(p_data, migrated_data), false);
-			return deserialize(to_span(migrated_data), out_voxel_buffer);
+			return deserialize(to_span(migrated_data), out_voxel_buffer, out_metadata_complete);
 		} break;
 
 		case 3: {
 			StdVector<uint8_t> migrated_data;
 			ERR_FAIL_COND_V(!legacy::migrate_v3_to_v4(p_data, migrated_data), false);
-			return deserialize(to_span(migrated_data), out_voxel_buffer);
+			return deserialize(to_span(migrated_data), out_voxel_buffer, out_metadata_complete);
 		} break;
 
 		default:
@@ -768,6 +778,7 @@ bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
 
 	ERR_FAIL_COND_V(!can_read(f, BLOCK_TRAILING_MAGIC_SIZE), false);
 
+	bool metadata_complete = true;
 	if (p_data.size() - f.get_position() > BLOCK_TRAILING_MAGIC_SIZE) {
 		const size_t metadata_size = f.get_32();
 		ERR_FAIL_COND_V(!can_read(f, metadata_size), false);
@@ -776,6 +787,7 @@ bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
 		f.get_buffer(to_span(metadata_tmp));
 		if (!deserialize_metadata(to_span(metadata_tmp), out_voxel_buffer)) {
 			// Voxels are fine at this point, so keep them, and metadata that could be read.
+			metadata_complete = false;
 			ZN_PRINT_ERROR(
 					"Failed to deserialize metadata of a voxel block. Only metadata stored before the error is kept."
 			);
@@ -786,6 +798,9 @@ bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
 	ERR_FAIL_COND_V_MSG(
 			f.get_32() != BLOCK_TRAILING_MAGIC, false, "At offset 0x" + String::num_int64(f.get_position() - 4, 16)
 	);
+	if (out_metadata_complete != nullptr) {
+		*out_metadata_complete = metadata_complete;
+	}
 	return true;
 }
 

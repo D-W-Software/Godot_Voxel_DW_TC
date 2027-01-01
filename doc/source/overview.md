@@ -110,6 +110,27 @@ Both kinds of terrains can be edited in real time, and only the edited parts wil
 Finally, for these terrains to load, it is required to place at least one [VoxelViewer](api/VoxelViewer.md) node in the world. These may be placed typically as child of the player, or the main `Camera3D`. They tell the voxel engine where to load voxels, how far, and give priority to mesh updates happening near them.
 
 
+### Objects made of voxels
+
+In this fork, [VoxelVolume](api/VoxelVolume.md) holds a finite set of blocky voxels that is not part of a terrain, for example something that is built from voxels and moves. It grows and shrinks with edits, all of its voxels stay in memory, and it needs no viewer, stream or generator. For now it only stores voxels: nothing is drawn, and there are no colliders.
+
+```gdscript
+var volume := VoxelVolume.new()
+add_child(volume)
+
+var tool := volume.get_voxel_tool()
+tool.channel = VoxelBuffer.CHANNEL_TYPE
+tool.value = 1
+tool.do_box(Vector3i(-2, 0, -2), Vector3i(2, 0, 2))
+```
+
+- **Editing:** use [VoxelTool](api/VoxelTool.md) as for a terrain. Smooth voxels are not supported. [VoxelToolVolume](api/VoxelToolVolume.md) lists what works differently.
+- **Size:** `max_size` limits the size on each side, 256 voxels by default. An edit that would go beyond it prints an error and changes nothing. `is_area_editable` of the tool tells if a box can be filled.
+- **What is in it:** `get_used_box`, `get_voxel_count` and `is_empty` are fast, also in large volumes.
+- **Signals:** `changed` and `emptied` are emitted in the frame after an edit, at most once per frame.
+- **Saving:** voxels are not saved with scenes. `save_to_bytes` returns all voxels and their metadata as a `PackedByteArray`, which you can store in your own files, and `load_from_bytes` replaces what is in a volume with them. `origin` is saved too: use it for a position you want to remember, for example where the object was built. Values in `CHANNEL_DATA5` are not saved, because that is where terrains store light. The bytes are described [here](specs/volume_format_v1.md).
+
+
 ### Common properties
 
 #### Voxel properties

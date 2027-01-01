@@ -1,4 +1,5 @@
 #include "test_block_serializer.h"
+#include "../../storage/metadata/voxel_metadata_factory.h"
 #include "../../storage/metadata/voxel_metadata_variant.h"
 #include "../../storage/voxel_buffer_gd.h"
 #include "../../streams/voxel_block_serializer.h"
@@ -11,6 +12,7 @@
 #include "../../util/godot/core/variant.h"
 #include "../../util/io/serialization.h"
 #include "../../util/testing/test_macros.h"
+#include <limits>
 
 namespace zylann::voxel::tests {
 
@@ -371,6 +373,148 @@ void test_block_serializer_invalid_metadata() {
 		// High byte of X
 		corrupted[metadata_pos + expected_min_sizes[2] + 1] = 0xff;
 		L::check(corrupted, expected_data[2]);
+	}
+}
+
+// Metadata that Godot can't encode is saved as empty, and doesn't change anything else
+void test_block_serializer_metadata_not_encodable() {
+	// Godot only encodes arrays that are nested up to 1024 deep
+	Array nested_array;
+	for (unsigned int i = 0; i < 1100; ++i) {
+		Array outer;
+		outer.push_back(nested_array);
+		nested_array = outer;
+	}
+	const Vector3i positions[] = { Vector3i(0, 1, 2), Vector3i(1, 2, 3), Vector3i(2, 3, 4), Vector3i(3, 4, 5) };
+	const unsigned int position_count = sizeof(positions) / sizeof(positions[0]);
+
+	ScopedErrorSilencer error_silencer;
+	ZN_TEST_ASSERT(zylann::godot::get_variant_encoded_size(nested_array) == 0);
+
+	// Each bit is an item that can't be encoded. The last one is the metadata of the block, which is saved first.
+	for (unsigned int mask = 0; mask < (1 << (position_count + 1)); ++mask) {
+		VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+		create_metadata_example(vb);
+		VoxelBuffer expected(VoxelBuffer::ALLOCATOR_DEFAULT);
+		create_metadata_example(expected);
+		for (unsigned int i = 0; i < position_count; ++i) {
+			if ((mask & (1 << i)) != 0) {
+				godot::set_as_variant(*vb.get_or_create_voxel_metadata(positions[i]), nested_array);
+				expected.get_or_create_voxel_metadata(positions[i])->clear();
+			}
+		}
+		if ((mask & (1 << position_count)) != 0) {
+			godot::set_as_variant(vb.get_block_metadata(), nested_array);
+			expected.get_block_metadata().clear();
+		}
+
+		const StdVector<uint8_t> data = serialize_to_vector(vb);
+		ZN_TEST_ASSERT(data == serialize_to_vector(expected));
+
+		VoxelBuffer loaded(VoxelBuffer::ALLOCATOR_DEFAULT);
+		bool metadata_complete = false;
+		ZN_TEST_ASSERT(BlockSerializer::deserialize(to_span(data), loaded, &metadata_complete));
+		ZN_TEST_ASSERT(metadata_complete);
+		ZN_TEST_ASSERT(loaded.get_voxel_metadata().size() == position_count);
+		ZN_TEST_ASSERT(loaded.equals(expected));
+	}
+
+	// Without any other metadata
+	for (unsigned int i = 0; i < 2; ++i) {
+		VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+		vb.create(Vector3i(4, 5, 6));
+		VoxelMetadata &metadata = i == 0 ? vb.get_block_metadata() : *vb.get_or_create_voxel_metadata(positions[0]);
+		godot::set_as_variant(metadata, nested_array);
+
+		const StdVector<uint8_t> data = serialize_to_vector(vb);
+		VoxelBuffer loaded(VoxelBuffer::ALLOCATOR_DEFAULT);
+		bool metadata_complete = false;
+		ZN_TEST_ASSERT(BlockSerializer::deserialize(to_span(data), loaded, &metadata_complete));
+		ZN_TEST_ASSERT(metadata_complete);
+		ZN_TEST_ASSERT(loaded.get_block_metadata().get_type() == VoxelMetadata::TYPE_EMPTY);
+		ZN_TEST_ASSERT(loaded.get_voxel_metadata().size() == i);
+	}
+}
+
+namespace {
+
+// Custom metadata of which the encoded size is not the one that was announced, or which has no data
+class MetadataOfOtherSize : public ICustomVoxelMetadata {
+public:
+	static const uint8_t ID = VoxelMetadata::TYPE_CUSTOM_BEGIN + 11;
+
+	size_t announced_size = 0;
+	size_t written_size = 0;
+
+	size_t get_serialized_size() const override {
+		return announced_size;
+	}
+
+	size_t serialize(Span<uint8_t> dst) const override {
+		ZN_TEST_ASSERT(dst.size() >= announced_size);
+		for (size_t i = 0; i < written_size; ++i) {
+			dst[i] = 7;
+		}
+		return written_size;
+	}
+
+	bool deserialize(Span<const uint8_t> src, uint64_t &out_read_size) override {
+		out_read_size = 0;
+		while (out_read_size < src.size() && src[out_read_size] == 7) {
+			++out_read_size;
+		}
+		written_size = out_read_size;
+		return true;
+	}
+
+	ICustomVoxelMetadata *duplicate() override {
+		MetadataOfOtherSize *d = ZN_NEW(MetadataOfOtherSize);
+		d->announced_size = announced_size;
+		d->written_size = written_size;
+		return d;
+	}
+
+	uint8_t get_type_index() const override {
+		return ID;
+	}
+
+	bool equals(const ICustomVoxelMetadata &other) const override {
+		return other.get_type_index() == ID &&
+				static_cast<const MetadataOfOtherSize &>(other).written_size == written_size;
+	}
+};
+
+} // namespace
+
+// The size in the block is always that of the bytes that were written
+void test_block_serializer_metadata_written_size() {
+	struct FactoryScope {
+		FactoryScope() {
+			VoxelMetadataFactory::get_singleton().add_constructor_by_type<MetadataOfOtherSize>(MetadataOfOtherSize::ID);
+		}
+		~FactoryScope() {
+			VoxelMetadataFactory::get_singleton().remove_constructor(MetadataOfOtherSize::ID);
+		}
+	};
+	FactoryScope factory_scope;
+
+	const size_t written_sizes[] = { 0, 3, 5 };
+	for (const size_t written_size : written_sizes) {
+		for (size_t announced_size = written_size; announced_size < 20; announced_size += 7) {
+			VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+			create_metadata_example(vb);
+			MetadataOfOtherSize *custom = ZN_NEW(MetadataOfOtherSize);
+			custom->announced_size = announced_size;
+			custom->written_size = written_size;
+			vb.get_or_create_voxel_metadata(Vector3i(1, 2, 3))->set_custom(MetadataOfOtherSize::ID, custom);
+
+			VoxelBuffer loaded(VoxelBuffer::ALLOCATOR_DEFAULT);
+			bool metadata_complete = false;
+			const StdVector<uint8_t> data = serialize_to_vector(vb);
+			ZN_TEST_ASSERT(BlockSerializer::deserialize(to_span(data), loaded, &metadata_complete));
+			ZN_TEST_ASSERT(metadata_complete);
+			ZN_TEST_ASSERT(loaded.equals(vb));
+		}
 	}
 }
 
@@ -800,6 +944,59 @@ void test_decode_variant_invalid() {
 		ZN_TEST_ASSERT(success);
 		ZN_TEST_ASSERT(read_size == expected_size);
 	}
+}
+
+// Values at any position in the same data are the same as when they are decoded from a copy that starts there
+void test_variant_decoder() {
+	ScopedErrorSilencer error_silencer;
+
+	StdVector<uint8_t> data;
+	StdVector<size_t> value_positions;
+	const Variant values[] = { create_dictionary_example(), Variant(), 42, "Hello", Vector3(1, 2, 3) };
+	for (const Variant &value : values) {
+		// Not aligned
+		data.push_back(1);
+		value_positions.push_back(data.size());
+		const StdVector<uint8_t> value_data = encode_variant_to_vector(value);
+		data.insert(data.end(), value_data.begin(), value_data.end());
+	}
+	const Span<const uint8_t> data_span = to_span(data);
+
+	// One decoder for everything, so failed attempts must not change what follows
+	zylann::godot::VariantDecoder decoder(data_span);
+	unsigned int success_count = 0;
+	for (size_t pos = 0; pos <= data.size(); ++pos) {
+		Variant expected;
+		size_t expected_size = 0;
+		const bool expected_success = zylann::godot::decode_variant(data_span.sub(pos), expected, expected_size);
+		Variant decoded;
+		size_t read_size = 0;
+		ZN_TEST_ASSERT(decoder.decode(pos, decoded, read_size) == expected_success);
+		if (expected_success) {
+			++success_count;
+			ZN_TEST_ASSERT(read_size == expected_size);
+			ZN_TEST_ASSERT(encode_variant_to_vector(decoded) == encode_variant_to_vector(expected));
+		}
+	}
+	ZN_TEST_ASSERT(success_count >= value_positions.size());
+
+	// Backwards
+	for (size_t i = value_positions.size(); i-- > 0;) {
+		Variant decoded;
+		size_t read_size = 0;
+		ZN_TEST_ASSERT(decoder.decode(value_positions[i], decoded, read_size));
+		const size_t next_pos = i + 1 < value_positions.size() ? value_positions[i + 1] - 1 : data.size();
+		ZN_TEST_ASSERT(value_positions[i] + read_size == next_pos);
+		ZN_TEST_ASSERT(encode_variant_to_vector(decoded) == encode_variant_to_vector(values[i]));
+	}
+
+	// Outside of the data, or without any
+	Variant decoded;
+	size_t read_size = 0;
+	ZN_TEST_ASSERT(!decoder.decode(data.size() + 1, decoded, read_size));
+	ZN_TEST_ASSERT(!decoder.decode(std::numeric_limits<size_t>::max(), decoded, read_size));
+	zylann::godot::VariantDecoder empty_decoder = zylann::godot::VariantDecoder(Span<const uint8_t>());
+	ZN_TEST_ASSERT(!empty_decoder.decode(0, decoded, read_size));
 }
 
 } // namespace zylann::voxel::tests

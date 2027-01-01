@@ -367,6 +367,29 @@ purpose. CI runs it. To run it:
 "<godot.exe>" --headless --path project -s res://tests/top_voxels.gd   # prints "Top voxels test passed", exit code 0
 ```
 
+### Voxel volume test
+
+`project/tests/voxel_volume.gd` uses `VoxelVolume` and `VoxelToolVolume` from a script: settings, signals in and outside of
+the scene tree, edits in signal handlers, freeing volumes at any time, raycasts, box movement, and functions that volumes
+don't support, which print errors on purpose. CI runs it. The edits themselves are compared with a plain array by the unit
+tests `test_voxel_volume_*`. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/voxel_volume.gd   # prints "Voxel volume test passed", exit code 0
+```
+
+### Volume bytes test
+
+`project/tests/volume_bytes.gd` turns a `VoxelVolume` into bytes and back from a script: signals after loading in and outside
+of the scene tree, error codes, the origin in scenes, and how much memory invalid data can make it reserve. It causes errors
+on purpose, without printing them. CI runs it. The unit tests `test_volume_serializer_*` compare random volumes, change the
+order of edits, cut and damage data (also with a checksum that is valid again), and have the bytes of a volume of version 1.
+To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/volume_bytes.gd   # prints "Volume bytes test passed", exit code 0
+```
+
 ### Path table test
 
 `project/tests/path_table.gd` runs the example of `doc/classes/VoxelPathTable.xml` and uses a `VoxelPathTable` from a
@@ -467,6 +490,81 @@ parentheses. Two other programs were running, one of which used one hardware thr
 | Loading with 50 requests per second | 1819-1839 (1807-1871) |
 | Freeing the last terrain, empty queue | 2.9-3.6 (2.6-30.8) |
 | Freeing the last terrain, 1000 requests in the queue | 5.4-6.2 (5.0-6.6) |
+
+### Voxel volume benchmark
+
+`project/tests/voxel_volume_bench.gd` measures how long setting one voxel of a `VoxelVolume` takes on the main thread, with
+500 and 5000 voxels, in one piece and with each voxel in its own block, which is the worst case for finding the used box
+again. It also measures each edit together with the signal `changed`. It checks no times. Run it with a release build, as
+described in "Blocky meshing benchmark". `--edits=N` sets how many edits are measured of each kind.
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/voxel_volume_bench.gd
+```
+
+Measured with a release build on Windows, 5 runs with 2000 edits of each kind, nothing else running. Microseconds for one
+voxel, including the call from the script. Means are the lowest and highest of the 5 runs:
+
+| Volume | Mean, edits that keep or enlarge the used box | Mean, edits that make the used box smaller | Slowest 1% start at | Slowest |
+|---|---|---|---|---|
+| 500 voxels in one piece | 3.2 - 4.6 | 3.2 - 3.4 | 9 | 64 |
+| 500 voxels, each in its own block | 3.0 - 6.4 | 7.8 - 8.5 | 13 | 55 |
+| 5000 voxels in one piece | 3.6 - 5.4 | 3.3 - 3.9 | 10 | 75 |
+| 5000 voxels, each in its own block | 3.1 - 5.1 | 54 - 63 | 155 | 294 |
+
+The signal adds about 1 microsecond. With it, the slowest edit of the volumes of 500 voxels took 137 microseconds, and
+99% of each kind took at most 16.
+
+### Volume bytes benchmark
+
+`project/tests/volume_bytes_bench.gd` measures `VoxelVolume.save_to_bytes` and `load_from_bytes` with 10,000 voxels, in one
+piece of 25x20x20 and scattered in a cube of 256 voxels, with and without metadata on each voxel (a dictionary with a number
+and a text). It checks no times. Run it with a release build, as described in "Blocky meshing benchmark". `--runs=N` sets how
+often each is measured.
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/volume_bytes_bench.gd
+```
+
+Measured with a release build on Windows, 5 runs with 50 repetitions each, while two other Godot processes were running.
+Milliseconds, lowest and highest median of the 5 runs:
+
+| Volume | Size | Save | Load |
+|---|---|---|---|
+| In one piece (a repeating pattern of 50 types) | 717 bytes | 0.02 | 0.06 |
+| In one piece, each voxel with metadata | 97 KB | 18.5 - 18.9 | 18.5 - 19.1 |
+| Scattered, 2 or 3 voxels in each of about 3,700 blocks | 224 KB | 27.7 - 28.0 | 30.4 - 31.2 |
+| Scattered, each voxel with metadata | 395 KB | 49.7 - 50.5 | 54.4 - 55.5 |
+
+The slowest single save took 84 ms and the slowest load 85 ms, both scattered with metadata. The
+load time of the second row was measured again after the change described in "Metadata benchmark"; it was 32.5 to 33.0. The
+other rows did not change. The slowest loads
+of volumes with 16 MiB of metadata, the most that is allowed, took 1.1 s (2 million empty dictionaries). With 4096 entries,
+one of them 15 MiB large, it took 18 ms.
+
+### Metadata benchmark
+
+`project/tests/metadata_bench.gd` measures how long `VoxelBlockSerializer` takes to save and load one block of 16x16x16 voxels,
+without compression, depending on its metadata: small dictionaries with a number and a text, and one value of 15 MiB. It
+checks no times. Run it with a release build, as described in "Blocky meshing benchmark". `--runs=N` sets how often each is
+measured.
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/metadata_bench.gd
+```
+
+Measured with a release build of the GDExtension on Windows, before and after all values of a block were decoded from one
+copy of its metadata. 5 runs each, alternating, with 40 repetitions (1 run with 3 for the last row), while one other Godot
+process was running. Lowest and highest median of the runs:
+
+| Entries | Save before | Save after | Load before | Load after |
+|---|---|---|---|---|
+| 0 | 0.3 µs | 0.3 µs | 0.1 µs | 0.1 µs |
+| 1 | 1.4 - 2.3 µs | 1.4 µs | 1.3 - 2.1 µs | 1.3 µs |
+| 10 | 9.8 - 10.0 µs | 9.7 - 9.9 µs | 10.6 - 10.9 µs | 9.7 - 9.9 µs |
+| 100 | 92 - 94 µs | 93 - 96 µs | 123 - 128 µs | 97 - 118 µs |
+| 4096 | 3.9 - 4.3 ms | 3.8 - 4.4 ms | 19.7 - 21.6 ms | 4.3 - 5.5 ms |
+| 4096, one of them 15 MiB large | 16 ms | 15 ms | 12.9 s | 21 ms |
 
 ### LOD reset after an edit test
 
@@ -1122,3 +1220,6 @@ One line per patch: what, why, and whether it should go upstream.
 - `storage/voxel_area_reader.*`, `edition/voxel_tool_terrain.*`, `common.py`, `doc/classes/VoxelToolTerrain.xml`, `tests/voxel/test_voxel_area_reader.*`, `project/tests/top_voxels.gd`, `project/tests/area_reads_bench.gd`: `VoxelToolTerrain.get_top_voxels` gives the highest voxel of each column of an area that has one of the given values, with its height, for maps, weather and finding places on the ground. It says which columns are not loaded instead of calling the generator. `read_loaded_block` in `voxel_area_reader.h` locks one block at a time for reading and gives its voxels without copying them, or its only value if it is uniform. It does not depend on terrain nodes, so other searches can use it. See "Area reads benchmark" for how much faster it is than scripts. Upstream: maybe.
 - `meshers/blocky/blocky_baked_library.h`, `tests/voxel/test_blocky_baked_library.*`: baking a `VoxelBlockyLibrary` again gives the same models as baking a new one. Before, a model could keep what the one with the same ID had: a removed model still got random ticks and stopped `VoxelBoxMover`, a model that replaced a fluid was still a fluid, one that replaced a cube still had full sides, which hid what is behind it with occlusion culling, and cut sides could have the shape of older neighbors. Lists of vertices and boxes keep their memory. Bug fix: send upstream.
 - Fluids of blocky libraries (`meshers/blocky/voxel_blocky_model_fluid.cpp`, `meshers/blocky/blocky_baked_library.h`, `meshers/blocky/voxel_blocky_model.h`, `doc/classes/VoxelBlockyLibraryBase.xml`, `tests/voxel/test_blocky_baked_library.*`, `project/tests/blocky_fluid_limit.gd`, CI test job): two fixes, for `VoxelBlockyLibrary` and `VoxelBlockyTypeLibrary`. Baking a library again forgets the highest level each fluid had before. It could only grow, so fluids were drawn too low once the model with the highest level was removed, changed, or belonged to another fluid. And a library can have 255 fluids, not 256: the index of the last one means "no fluid", so its models were not drawn and there was no error. Now they get the error, which says what happens to them, and are empty. Bug fix: send upstream.
+- `terrain/volume/`, `edition/voxel_tool_volume.*`, `edition/voxel_tool.h`, `constants/voxel_string_names.*`, `common.py`, `register_types.cpp`, `config.py`, `misc/fuzzer_config.txt`, `doc/classes/VoxelVolume.xml`, `doc/classes/VoxelToolVolume.xml`, `doc/classes/VoxelTool.xml`, `doc/source/overview.md`, `tests/voxel/test_voxel_volume.*`, `project/tests/voxel_volume.gd`, `project/tests/voxel_volume_bench.gd`, CI test job: `VoxelVolume` is a node with a finite set of blocky voxels for objects that are not part of a terrain. It needs no viewer, stream or generator, grows and shrinks with edits up to a maximum size, and only stores voxels so far. They are in a `VoxelData` that is fully loaded. An edit searches the blocks it touched, so the used box, the number of voxels and the signals `changed` and `emptied` need no search of everything. The maximum size is checked before anything is written. Three functions of `VoxelTool` for smooth voxels are virtual now, so that `VoxelToolVolume` can refuse them. Upstream: maybe.
+- `terrain/volume/volume_serializer.*`, `terrain/volume/voxel_volume.*`, `streams/voxel_block_serializer.*`, `common.py`, `doc/classes/VoxelVolume.xml`, `doc/source/specs/volume_format_v1.md`, `doc/mkdocs.yml`, `doc/source/streams.md`, `doc/source/overview.md`, `tests/voxel/test_volume_serializer.*`, `project/tests/volume_bytes.gd`, `project/tests/volume_bytes_bench.gd`, CI test job: `VoxelVolume.save_to_bytes` and `load_from_bytes` turn all voxels of a volume, their metadata and the new property `origin` into bytes and back. The same voxels always give the same bytes. The data can have anything in it: sizes and counts are checked before memory is reserved, objects are refused, and a volume stays as it was if loading fails. `CHANNEL_DATA5` (light) is not saved. `BlockSerializer::deserialize` has an optional argument that tells if all metadata was read, and stops if a block has more metadata than voxels, so damaged blocks of terrains take less memory too. Upstream: only the limit of metadata, the rest with `VoxelVolume`.
+- `streams/voxel_block_serializer.cpp`, `util/godot/core/variant.*`, `doc/source/specs/block_format_v4.md`, `doc/classes/VoxelVolume.xml`, `tests/voxel/test_block_serializer.*`, `project/tests/metadata_bench.gd`: metadata that Godot can't encode, for example arrays nested more than 1024 deep, is saved as empty, with an error that tells its position. Before, all metadata after it in the block was lost when it was loaded, and saving printed no position. The metadata is encoded first and its size is taken from the result, so both always agree; custom metadata may write less than `get_serialized_size` announced. In the GDExtension, loading a block copies its metadata once (`VariantDecoder`) instead of copying everything that is left for each value. The format and all other bytes do not change. Blocks that were saved wrong before can't be repaired. Bug fix: send upstream.

@@ -177,3 +177,4 @@ Save format specifications
 - [Block format](specs/block_format_v4.md)
 - [Instance format](specs/instances_format_v1.md)
 - [SQLite format](specs/sqlite_format_v1.md)
+- [Voxel volume format](specs/volume_format_v1.md)

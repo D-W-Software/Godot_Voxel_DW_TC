@@ -63,6 +63,11 @@ VoxelStringNames::VoxelStringNames() {
 
 	changed = StringName("changed");
 	frame_post_draw = StringName("frame_post_draw");
+	// Fork additions
+	emptied = StringName("emptied");
+	process_frame = StringName("process_frame");
+	stream = StringName("stream");
+	generator = StringName("generator");
 
 #ifdef TOOLS_ENABLED
 	Add = StringName("Add");

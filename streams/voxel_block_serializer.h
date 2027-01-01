@@ -33,7 +33,9 @@ struct SerializeResult {
 };
 
 SerializeResult serialize(const VoxelBuffer &voxel_buffer);
-bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer);
+// If metadata can't be read, this still returns true with what was read before. Fork addition: `out_metadata_complete`
+// tells if all of it was read. It doesn't tell if some was lost while converting version 3.
+bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer, bool *out_metadata_complete = nullptr);
 
 SerializeResult serialize_and_compress(
 		const VoxelBuffer &voxel_buffer,
