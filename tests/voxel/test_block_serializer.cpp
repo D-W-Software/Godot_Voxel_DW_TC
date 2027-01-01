@@ -797,15 +797,8 @@ void test_decode_variant_invalid() {
 		Variant decoded;
 		size_t read_size = 0;
 		const bool success = zylann::godot::decode_variant(to_span(data), decoded, read_size);
-#if defined(ZN_GODOT)
-		// Modules have access to the actual size
 		ZN_TEST_ASSERT(success);
 		ZN_TEST_ASSERT(read_size == expected_size);
-#else
-		// Must not succeed with the wrong size
-		ZN_TEST_ASSERT(!success || read_size == expected_size);
-		ZN_TEST_ASSERT(!success);
-#endif
 	}
 }
 

@@ -46,52 +46,12 @@ size_t encode_variant(const Variant &src, Span<uint8_t> dst) {
 #endif
 }
 
-#if defined(ZN_GODOT_EXTENSION)
-
-namespace {
-
-// Checks if the Variant at the beginning of `src` occupies exactly `size` bytes, given that `src` can be decoded and
-// `encoded` is the result of encoding the decoded value again. Sizes can differ when `src` was written with another
-// floating-point precision, even if that is only the case of a value nested in a container.
-bool is_encoded_variant_size(Span<const uint8_t> src, const ::godot::PackedByteArray &encoded) {
-	const size_t size = encoded.size();
-	if (size == 0 || size > src.size()) {
-		return false;
-	}
-	if (memcmp(src.data(), encoded.ptr(), size) == 0) {
-		return true;
-	}
-
-	// The same size can still have different contents, for example objects are encoded as an ID which changes every
-	// time. So decode an array of two elements: the `size` bytes to check, followed by a known integer. The integer is
-	// only found if the first element ends where we expect.
-	const uint32_t int64_header = static_cast<uint32_t>(Variant::INT) | (1 << 16);
-	const int64_t end_marker = 0x5a4e5f454e445f31;
-
-	::godot::PackedByteArray pba;
-	pba.resize(2 * sizeof(uint32_t) + size + sizeof(uint32_t) + sizeof(uint64_t));
-	pba.encode_u32(0, Variant::ARRAY);
-	pba.encode_u32(sizeof(uint32_t), 2);
-	memcpy(pba.ptrw() + 2 * sizeof(uint32_t), src.data(), size);
-	pba.encode_u32(2 * sizeof(uint32_t) + size, int64_header);
-	pba.encode_s64(3 * sizeof(uint32_t) + size, end_marker);
-
-	const Variant decoded = ::godot::UtilityFunctions::bytes_to_var(pba);
-	if (decoded.get_type() != Variant::ARRAY) {
-		return false;
-	}
-	const ::godot::Array array = decoded;
-	return array.size() == 2 && array[1].get_type() == Variant::INT && static_cast<int64_t>(array[1]) == end_marker;
-}
-
-} // namespace
-
-#endif
-
 bool decode_variant(Span<const uint8_t> src, Variant &dst, size_t &out_read_size) {
+	const bool objects_allowed = false;
+
 #if defined(ZN_GODOT)
 	int read_length;
-	const Error err = decode_variant(dst, src.data(), src.size(), &read_length, false);
+	const Error err = decode_variant(dst, src.data(), src.size(), &read_length, objects_allowed);
 	ZN_ASSERT_RETURN_V_MSG(err == OK, false, "Failed to deserialize Variant");
 	out_read_size = read_length;
 	return true;
@@ -105,21 +65,19 @@ bool decode_variant(Span<const uint8_t> src, Variant &dst, size_t &out_read_size
 	uint8_t *pba_data = pba.ptrw();
 	ZN_ASSERT_RETURN_V(pba_data != nullptr, false);
 	memcpy(pba_data, src.data(), src.size());
-	dst = ::godot::UtilityFunctions::bytes_to_var(pba);
-	// Fork: Godot doesn't tell how many bytes were read, and `src` can contain more data after the Variant. So get the
-	// size by encoding the result again.
-	// It doesn't return errors either, only a null Variant. The type is in the first byte of the header.
-	ZN_ASSERT_RETURN_V_MSG(
-			dst.get_type() != Variant::NIL || src[0] == Variant::NIL, false, "Failed to deserialize Variant"
-	);
-	const ::godot::PackedByteArray encoded = ::godot::UtilityFunctions::var_to_bytes(dst);
-	ZN_ASSERT_RETURN_V_MSG(
-			is_encoded_variant_size(src, encoded),
-			false,
-			"Failed to deserialize Variant: can't tell its size. It may have been saved with a different "
-			"floating-point precision."
-	);
-	out_read_size = encoded.size();
+
+	// TODO Optimization: getting size first and then reading the variant is actually twice as slow as it could be.
+	// Internally, Godot deserializes the entire Variant, **throws it away**, then return the size.
+	// Then we deserialize the Variant, which Godot returns us, without the size it actually computes again.
+	// https://github.com/godotengine/godot/blob/b729a56c899680fdc5093270d727c5c8f31479a9/core/variant/variant_call.cpp#L945
+	// This waste could be avoided if Godot could simply return both, but since this API has to conform with
+	// data types compatibles with scripts, it sounds hard to avoid wasted cycles here...
+	const int64_t size_read = pba.decode_var_size(0, objects_allowed);
+	// Fork: the size is 0 if there was an error
+	ZN_ASSERT_RETURN_V_MSG(size_read > 0, false, "Failed to deserialize Variant");
+	dst = pba.decode_var(0, objects_allowed);
+
+	out_read_size = size_read;
 	return true;
 #endif
 }
