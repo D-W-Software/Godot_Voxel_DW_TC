@@ -95,6 +95,7 @@ def get_doc_classes():
         "VoxelToolLodTerrain",
         "VoxelToolMultipassGenerator",
         "VoxelToolTerrain",
+        "VoxelTransferResult",
         "VoxelViewer",
         "VoxelVoxLoader",
         "ZN_FastNoiseLite",

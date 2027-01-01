@@ -95,6 +95,7 @@ def get_sources(env, is_editor_build):
         "edition/voxel_tool_lod_terrain.cpp",
         "edition/voxel_tool_terrain.cpp",
         "edition/voxel_tool.cpp",
+        "edition/voxel_transfer_result.cpp",
 
         "shaders/*.cpp",
 
@@ -234,6 +235,7 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_voxel_terrain_mesh_requests.cpp",
             "tests/voxel/test_voxel_terrain_saving.cpp",
             "tests/voxel/test_voxel_terrain_visibility_range.cpp",
+            "tests/voxel/test_voxel_transfer.cpp",
         ]
 
     if smoosh_meshing_enabled:

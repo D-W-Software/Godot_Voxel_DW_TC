@@ -81,6 +81,7 @@ VoxelToolBuffer
 VoxelToolLodTerrain
 VoxelToolMultipassGenerator
 VoxelToolTerrain
+VoxelTransferResult
 VoxelViewer
 VoxelVoxLoader
 ZN_FastNoiseLite

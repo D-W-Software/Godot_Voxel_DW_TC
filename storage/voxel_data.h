@@ -354,6 +354,11 @@ public:
 	// Can return null.
 	std::shared_ptr<VoxelBuffer> try_get_block_voxels(Vector3i bpos);
 
+	// Fork addition: same as `try_get_block_voxels`, for an edit. If it is known that the block is not stored because
+	// it has no edits, it is generated first. Returns null if the block is not loaded. WARNING: the spatial lock must
+	// be held for writing.
+	std::shared_ptr<VoxelBuffer> try_get_writable_block_voxels(const Vector3i bpos);
+
 	////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	// Reference-counted API (LOD0 only)
 	// Data blocks have a reference count that can be optionally used.

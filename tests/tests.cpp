@@ -54,6 +54,7 @@
 #include "voxel/test_voxel_terrain_mesh_requests.h"
 #include "voxel/test_voxel_terrain_saving.h"
 #include "voxel/test_voxel_terrain_visibility_range.h"
+#include "voxel/test_voxel_transfer.h"
 
 #ifdef VOXEL_ENABLE_BASIC_GENERATORS
 #include "voxel/test_surface_heights.h"
@@ -628,6 +629,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_connected_voxels_filter_answers);
 	VOXEL_TEST(test_connected_voxels_filter_changes_voxels);
 	VOXEL_TEST(test_connected_voxels_during_edits);
+	VOXEL_TEST(test_voxel_transfer_random_worlds);
+	VOXEL_TEST(test_voxel_transfer_lift_refusals);
+	VOXEL_TEST(test_voxel_transfer_place_refusals);
+	VOXEL_TEST(test_voxel_transfer_formats);
+	VOXEL_TEST(test_voxel_transfer_without_streaming);
+	VOXEL_TEST(test_voxel_transfer_during_edits);
 	VOXEL_TEST(test_top_voxels_random);
 	VOXEL_TEST(test_top_voxels_block_borders);
 	VOXEL_TEST(test_top_voxels_read_count);

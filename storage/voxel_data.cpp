@@ -1552,6 +1552,11 @@ std::shared_ptr<VoxelBuffer> VoxelData::try_get_block_voxels(Vector3i bpos) {
 	return nullptr;
 }
 
+// Fork addition
+std::shared_ptr<VoxelBuffer> VoxelData::try_get_writable_block_voxels(const Vector3i bpos) {
+	return try_get_writable_voxel_buffer_assuming_spatial_lock(_lods[0], bpos);
+}
+
 void VoxelData::set_voxel_metadata(const Vector3i pos, const Variant &meta) {
 	Lod &lod = _lods[0];
 
