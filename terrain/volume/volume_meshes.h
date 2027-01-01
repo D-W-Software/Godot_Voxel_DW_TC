@@ -1,0 +1,92 @@
+#ifndef VOXEL_VOLUME_MESHES_H
+#define VOXEL_VOLUME_MESHES_H
+
+#include "../../util/containers/std_unordered_map.h"
+#include "../../util/containers/std_unordered_set.h"
+#include "../../util/godot/classes/material.h"
+#include "../../util/math/box3i.h"
+#include "../../util/memory/memory.h"
+#include "../../util/non_copyable.h"
+#include "../fixed_lod/voxel_mesh_block_vt.h"
+#include "volume_contents.h"
+#include "volume_mesh_task.h"
+
+namespace zylann::voxel {
+
+// Meshes of the chunks of a `VoxelVolume`, and which of them don't show the latest voxels.
+//
+// Meshes are built in batches, one at a time, and all meshes of a batch appear together. Edits that are made meanwhile
+// wait for the next batch. If they affect chunks of the current batch, some of its tasks may have read voxels before
+// the edit and others after it, so gaps could show between these chunks. Results of chunks that were edited are dropped
+// then, and the other ones only appear together with the next batch. Voxels of that one are copied before its tasks
+// start, so edits can't delay it again.
+class VolumeMeshes : public NonCopyable {
+public:
+	// What is in each block of the storage
+	using BlockContents = StdUnorderedMap<Vector3i, VolumeContents>;
+	using Chunks = StdUnorderedMap<Vector3i, UniquePtr<VoxelMeshBlockVT>>;
+
+	~VolumeMeshes();
+
+	// Without a mesher, there are no meshes
+	void set_mesher(Ref<VoxelMesher> mesher, const BlockContents &blocks);
+	// The storage can't have blocks that are smaller than chunks. Meshes of chunks of another size are removed.
+	void set_chunk_size(const int size, const BlockContents &blocks);
+
+	// To call after voxels changed in the box
+	void update_box(const Box3i voxel_box, const BlockContents &blocks);
+	void update_all(const BlockContents &blocks);
+
+	// True if the meshes show the latest voxels
+	bool is_up_to_date() const;
+	bool is_building() const;
+
+	// Starts to build what is not up to date. There must be no other batch. The volume is told when the batch is
+	// finished, which can be before this returns.
+	void start_batch(VoxelVolume &volume, const std::shared_ptr<VoxelData> &data, const BlockContents &blocks);
+	// Shows the meshes, if they match each other. Batches that are not the current one are ignored, false is returned.
+	bool finish_batch(const std::shared_ptr<VolumeMeshBatch> &batch, const VoxelVolume &volume);
+
+	void update_world(const VoxelVolume &volume);
+	void update_visibility(const VoxelVolume &volume);
+	void update_transform(const VoxelVolume &volume);
+	void set_material_override(const Ref<Material> material);
+
+	// Each has a mesh
+	const Chunks &get_chunks() const {
+		return _chunks;
+	}
+	template <typename F>
+	void for_each_chunk(F action) {
+		for (auto it = _chunks.begin(); it != _chunks.end(); ++it) {
+			action(*it->second);
+		}
+	}
+
+	// How many meshes were requested since the volume was created
+	uint64_t get_mesh_request_count() const {
+		return _mesh_request_count;
+	}
+
+private:
+	bool has_voxels(const Vector3i chunk_position, const BlockContents &blocks) const;
+	void cancel_batch();
+	void show(VolumeMeshBatch::Result &result, const VoxelVolume &volume);
+
+	Ref<VoxelMesher> _mesher;
+	int _chunk_size = 16;
+	Chunks _chunks;
+	// Chunks that have to be looked at by the next batch. They don't always have voxels or a mesh.
+	StdUnorderedSet<Vector3i> _outdated_chunks;
+	// Chunks of the current batch
+	StdUnorderedSet<Vector3i> _batch_chunks;
+	std::shared_ptr<VolumeMeshBatch> _batch;
+	// Results that can only appear together with the next batch
+	StdVector<VolumeMeshBatch::Result> _held_results;
+	bool _copy_voxels_first = false;
+	uint64_t _mesh_request_count = 0;
+};
+
+} // namespace zylann::voxel
+
+#endif // VOXEL_VOLUME_MESHES_H

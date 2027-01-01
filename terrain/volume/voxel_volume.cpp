@@ -2,9 +2,12 @@
 #include "../../constants/voxel_constants.h"
 #include "../../constants/voxel_string_names.h"
 #include "../../edition/voxel_tool_volume.h"
+#include "../../engine/voxel_engine_updater.h"
+#include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../storage/voxel_data.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/engine.h"
+#include "../../util/godot/classes/mesh_instance_3d.h"
 #include "../../util/godot/classes/os.h"
 #include "../../util/godot/classes/scene_tree.h"
 #include "../../util/godot/core/callable_mp.h"
@@ -29,6 +32,8 @@ SceneTree *get_scene_tree() {
 } // namespace
 
 VoxelVolume::VoxelVolume() {
+	set_notify_transform(true);
+
 	_data = make_shared_instance<VoxelData>();
 	_data->set_bounds(Box3i::from_center_extents(Vector3i(), Vector3iUtil::create(constants::MAX_VOLUME_EXTENT)));
 	// Blocks that are not in the storage are known to be air
@@ -37,7 +42,144 @@ VoxelVolume::VoxelVolume() {
 }
 
 void VoxelVolume::set_mesher(Ref<VoxelMesher> mesher) {
+	if (mesher == _mesher) {
+		return;
+	}
+	const VoxelStringNames &sn = VoxelStringNames::get_singleton();
+	// Deferred, because resources can be changed by other threads
+	const Callable changed_handler = callable_mp(this, &VoxelVolume::on_mesher_changed);
+	if (_mesher.is_valid()) {
+		_mesher->disconnect(sn.changed, changed_handler);
+	}
 	_mesher = mesher;
+	if (_mesher.is_valid()) {
+		_mesher->connect(sn.changed, changed_handler, Object::CONNECT_DEFERRED);
+	}
+	on_mesher_changed();
+	update_configuration_warnings();
+}
+
+void VoxelVolume::on_mesher_changed() {
+	update_library_connection();
+	_meshes.set_mesher(_mesher, _blocks);
+	schedule_meshing();
+}
+
+void VoxelVolume::update_library_connection() {
+	Ref<VoxelBlockyLibraryBase> library;
+	Ref<VoxelMesherBlocky> blocky_mesher = _mesher;
+	if (blocky_mesher.is_valid()) {
+		library = blocky_mesher->get_library();
+	}
+	if (library == _library) {
+		return;
+	}
+	const VoxelStringNames &sn = VoxelStringNames::get_singleton();
+	const Callable baked_handler = callable_mp(this, &VoxelVolume::on_library_baked);
+	if (_library.is_valid()) {
+		_library->disconnect(sn.baked, baked_handler);
+	}
+	_library = library;
+	if (_library.is_null()) {
+		return;
+	}
+	bool is_baked;
+	{
+		RWLockRead rlock(_library->get_baked_data_rw_lock());
+		is_baked = _library->get_baked_data().bake_id != 0;
+	}
+	if (!is_baked) {
+		// Terrains do the same. Libraries loaded from files are not baked yet.
+		_library->bake();
+	}
+	_library->connect(sn.baked, baked_handler, Object::CONNECT_DEFERRED);
+}
+
+void VoxelVolume::on_library_baked() {
+	remesh_all_blocks();
+}
+
+void VoxelVolume::remesh_all_blocks() {
+	if (_mesher.is_null()) {
+		return;
+	}
+	_meshes.update_all(_blocks);
+	schedule_meshing();
+}
+
+void VoxelVolume::set_material_override(Ref<Material> material) {
+	_material_override = material;
+	_meshes.set_material_override(material);
+}
+
+Ref<Material> VoxelVolume::get_material_override() const {
+	return _material_override;
+}
+
+void VoxelVolume::_on_gi_mode_changed() {
+	const GeometryInstance3D::GIMode mode = get_gi_mode();
+	_meshes.for_each_chunk([mode](VoxelMeshBlockVT &chunk) { chunk.set_gi_mode(mode); });
+}
+
+void VoxelVolume::_on_shadow_casting_changed() {
+	const RenderingServerEnums::ShadowCastingSetting mode =
+			static_cast<RenderingServerEnums::ShadowCastingSetting>(get_shadow_casting());
+	_meshes.for_each_chunk([mode](VoxelMeshBlockVT &chunk) { chunk.set_shadow_casting(mode); });
+}
+
+void VoxelVolume::_on_render_layers_mask_changed() {
+	const int mask = get_render_layers_mask();
+	_meshes.for_each_chunk([mask](VoxelMeshBlockVT &chunk) { chunk.set_render_layers_mask(mask); });
+}
+
+Node3D *VoxelVolume::convert_to_nodes(const BitField<NodeConversionFlags> flags) const {
+	Node3D *root = memnew(Node3D);
+	root->set_name(get_name());
+	root->set_transform(get_transform());
+
+	const VolumeMeshes::Chunks &chunks = _meshes.get_chunks();
+	for (auto it = chunks.begin(); it != chunks.end(); ++it) {
+		const Vector3i position = it->first;
+		Ref<Mesh> mesh = it->second->get_mesh();
+		if (mesh.is_null()) {
+			continue;
+		}
+		MeshInstance3D *mi = memnew(MeshInstance3D);
+		mi->set_name(String("Chunk_{0}_{1}_{2}").format(varray(position.x, position.y, position.z)));
+		mi->set_mesh(mesh);
+		mi->set_position(Vector3(position * _chunk_size));
+		mi->set_gi_mode(get_gi_mode());
+		mi->set_cast_shadows_setting(get_shadow_casting());
+		mi->set_layer_mask(get_render_layers_mask());
+		if (flags.has_flag(NODE_CONVERSION_INCLUDE_MATERIAL_OVERRIDES)) {
+			mi->set_material_override(_material_override);
+		}
+		root->add_child(mi);
+	}
+	return root;
+}
+
+void VoxelVolume::_notification(int p_what) {
+	switch (p_what) {
+		case NOTIFICATION_ENTER_WORLD:
+			_meshes.update_visibility(*this);
+			_meshes.update_world(*this);
+			_meshes.update_transform(*this);
+			break;
+		case NOTIFICATION_EXIT_WORLD:
+			_meshes.for_each_chunk([](VoxelMeshBlockVT &chunk) { chunk.set_world(Ref<World3D>()); });
+			break;
+		case NOTIFICATION_VISIBILITY_CHANGED:
+			_meshes.update_visibility(*this);
+			break;
+		case NOTIFICATION_TRANSFORM_CHANGED:
+			if (is_inside_tree()) {
+				_meshes.update_transform(*this);
+			}
+			break;
+		default:
+			break;
+	}
 }
 
 Ref<VoxelMesher> VoxelVolume::get_mesher() const {
@@ -96,7 +238,12 @@ int VoxelVolume::get_max_size() const {
 
 void VoxelVolume::set_chunk_size(const int size) {
 	ERR_FAIL_COND_MSG(size != 8 && size != 16, "The chunk size must be 8 or 16");
+	if (size == _chunk_size) {
+		return;
+	}
 	_chunk_size = size;
+	_meshes.set_chunk_size(size, _blocks);
+	schedule_meshing();
 }
 
 int VoxelVolume::get_chunk_size() const {
@@ -125,6 +272,7 @@ void VoxelVolume::clear() {
 	_voxel_count = 0;
 	const Box3i box = _used_box;
 	_used_box = Box3i();
+	_meshes.update_box(box, _blocks);
 	schedule_signals(box);
 }
 
@@ -160,6 +308,7 @@ void VoxelVolume::post_edit(const Box3i box) {
 		}
 	}
 	_emptied = _emptied || (prev_voxel_count > 0 && _voxel_count == 0);
+	_meshes.update_box(box, _blocks);
 	schedule_signals(box);
 }
 
@@ -203,7 +352,22 @@ void VoxelVolume::update_block(const Vector3i bpos, bool &out_shrunk) {
 
 void VoxelVolume::schedule_signals(const Box3i box) {
 	_changed_box = merge_volume_boxes(_changed_box, box);
-	if (_signals_scheduled) {
+	_meshed_pending = true;
+	schedule_process_frame();
+}
+
+void VoxelVolume::schedule_meshing() {
+	// If nothing has to be meshed, as in volumes that are being created, `meshed` is not emitted
+	if (!_meshes.is_up_to_date()) {
+		_meshed_pending = true;
+	}
+	if (_meshed_pending) {
+		schedule_process_frame();
+	}
+}
+
+void VoxelVolume::schedule_process_frame() {
+	if (_process_frame_scheduled) {
 		return;
 	}
 	// Deferred calls can run several times in a frame, and nodes only process inside the tree
@@ -216,25 +380,69 @@ void VoxelVolume::schedule_signals(const Box3i box) {
 			callable_mp(this, &VoxelVolume::on_process_frame),
 			Object::CONNECT_ONE_SHOT
 	);
-	_signals_scheduled = true;
+	_process_frame_scheduled = true;
 }
 
 void VoxelVolume::on_process_frame() {
+	_process_frame_scheduled = false;
+	process_changes();
+}
+
+void VoxelVolume::process_changes() {
 	const AABB changed_box(_changed_box.position, _changed_box.size);
 	const bool emptied = _emptied;
 	// Handlers can make edits, and free the volume
 	ObjectWeakRef<VoxelVolume> self;
 	self.set(this);
-	_signals_scheduled = false;
 	_changed_box = Box3i();
 	_emptied = false;
 
 	const VoxelStringNames &sn = VoxelStringNames::get_singleton();
-	emit_signal(sn.changed, changed_box);
+	if (changed_box.has_volume()) {
+		emit_signal(sn.changed, changed_box);
+	}
 	// It can have been filled again since
 	if (emptied && self.get() != nullptr && is_empty()) {
 		emit_signal(sn.emptied);
 	}
+	if (self.get() == nullptr || _meshes.is_building()) {
+		return;
+	}
+	if (_meshes.is_up_to_date()) {
+		// Nothing visible changed
+		emit_meshed_if_up_to_date();
+		return;
+	}
+	VoxelEngineUpdater::ensure_existence(get_scene_tree());
+	_meshes.start_batch(*this, _data, _blocks);
+}
+
+void VoxelVolume::on_mesh_batch_finished(const std::shared_ptr<VolumeMeshBatch> &batch) {
+	if (!_meshes.finish_batch(batch, *this)) {
+		return;
+	}
+	if (_meshes.is_up_to_date()) {
+		emit_meshed_if_up_to_date();
+	} else {
+		// Batches only start at the beginning of a frame, so edits of the same frame are in the same batch
+		schedule_process_frame();
+	}
+}
+
+// Handlers can free the volume, so nothing can be done after this
+void VoxelVolume::emit_meshed_if_up_to_date() {
+	if (_meshed_pending && _meshes.is_up_to_date()) {
+		_meshed_pending = false;
+		emit_signal(VoxelStringNames::get_singleton().meshed);
+	}
+}
+
+bool VoxelVolume::is_meshed() const {
+	return !_meshed_pending;
+}
+
+const VolumeMeshes &VoxelVolume::get_meshes() const {
+	return _meshes;
 }
 
 void VoxelVolume::_validate_property(PropertyInfo &p_property) const {
@@ -257,6 +465,10 @@ void VoxelVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_voxel_count"), &VoxelVolume::get_voxel_count);
 	ClassDB::bind_method(D_METHOD("is_empty"), &VoxelVolume::is_empty);
 	ClassDB::bind_method(D_METHOD("clear"), &VoxelVolume::clear);
+	ClassDB::bind_method(D_METHOD("is_meshed"), &VoxelVolume::is_meshed);
+	ClassDB::bind_method(D_METHOD("remesh_all_blocks"), &VoxelVolume::remesh_all_blocks);
+	ClassDB::bind_method(D_METHOD("set_material_override", "material"), &VoxelVolume::set_material_override);
+	ClassDB::bind_method(D_METHOD("get_material_override"), &VoxelVolume::get_material_override);
 
 	ADD_PROPERTY(
 			PropertyInfo(Variant::INT, "max_size", PROPERTY_HINT_RANGE, "1,1024,1"), "set_max_size", "get_max_size"
@@ -268,7 +480,19 @@ void VoxelVolume::_bind_methods() {
 	);
 
 	ADD_SIGNAL(MethodInfo("changed", PropertyInfo(Variant::AABB, "box")));
+	ADD_PROPERTY(
+			PropertyInfo(
+					Variant::OBJECT,
+					"material_override",
+					PROPERTY_HINT_RESOURCE_TYPE,
+					zylann::godot::MATERIAL_3D_PROPERTY_HINT_STRING
+			),
+			"set_material_override",
+			"get_material_override"
+	);
+
 	ADD_SIGNAL(MethodInfo("emptied"));
+	ADD_SIGNAL(MethodInfo("meshed"));
 }
 
 } // namespace zylann::voxel

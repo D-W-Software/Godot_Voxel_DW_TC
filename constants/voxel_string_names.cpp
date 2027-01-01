@@ -65,6 +65,8 @@ VoxelStringNames::VoxelStringNames() {
 	frame_post_draw = StringName("frame_post_draw");
 	// Fork additions
 	emptied = StringName("emptied");
+	meshed = StringName("meshed");
+	baked = StringName("baked");
 	process_frame = StringName("process_frame");
 	stream = StringName("stream");
 	generator = StringName("generator");

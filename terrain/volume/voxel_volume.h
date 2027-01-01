@@ -5,12 +5,16 @@
 #include "../../util/math/box3i.h"
 #include "../voxel_node.h"
 #include "volume_contents.h"
+#include "volume_meshes.h"
 #include <memory>
 
 namespace zylann::voxel {
 
+class VoxelBlockyLibraryBase;
+
 // Holds a finite set of blocky voxels, without viewers, stream or generator. It grows and shrinks with edits.
 // Other threads may read the voxels at any time. Everything else must be used from the main thread.
+// Meshes are built in other threads, and only what changed (see `VolumeMeshes`). Nothing is processed in each frame.
 class VoxelVolume : public VoxelNode {
 	GDCLASS(VoxelVolume, VoxelNode)
 public:
@@ -29,6 +33,11 @@ public:
 	VoxelData &get_storage() const override;
 	Ref<VoxelTool> get_voxel_tool() override;
 	void on_format_changed() override;
+	void remesh_all_blocks() override;
+	Node3D *convert_to_nodes(const BitField<NodeConversionFlags> flags) const override;
+
+	void set_material_override(Ref<Material> material);
+	Ref<Material> get_material_override() const;
 
 	void set_max_size(const int size);
 	int get_max_size() const;
@@ -49,13 +58,32 @@ public:
 	bool can_add_box(const Box3i box) const;
 	void post_edit(const Box3i box);
 
+	// True if meshes show the latest voxels, and `meshed` was emitted
+	bool is_meshed() const;
+	const VolumeMeshes &get_meshes() const;
+	// Internal, called by tasks on the main thread
+	void on_mesh_batch_finished(const std::shared_ptr<VolumeMeshBatch> &batch);
+	// Internal. Emits signals and starts to build meshes. Happens by itself at the start of the next frame.
+	void process_changes();
+
 protected:
 	void _validate_property(PropertyInfo &p_property) const;
+	void _notification(int p_what);
+
+	void _on_gi_mode_changed() override;
+	void _on_shadow_casting_changed() override;
+	void _on_render_layers_mask_changed() override;
 
 private:
 	void update_block(const Vector3i bpos, bool &out_shrunk);
 	void schedule_signals(const Box3i box);
+	void schedule_meshing();
+	void schedule_process_frame();
 	void on_process_frame();
+	void on_mesher_changed();
+	void on_library_baked();
+	void update_library_connection();
+	void emit_meshed_if_up_to_date();
 
 	AABB _b_get_used_box() const;
 
@@ -63,6 +91,10 @@ private:
 
 	std::shared_ptr<VoxelData> _data;
 	Ref<VoxelMesher> _mesher;
+	// The one that tells us when it is baked
+	Ref<VoxelBlockyLibraryBase> _library;
+	Ref<Material> _material_override;
+	VolumeMeshes _meshes;
 
 	// What is in each block of the storage, with boxes in voxels of the volume. An edit searches only the blocks it
 	// touches, and the results below are updated with the difference.
@@ -76,7 +108,9 @@ private:
 	// Signals to emit in the next frame
 	Box3i _changed_box;
 	bool _emptied = false;
-	bool _signals_scheduled = false;
+	// `meshed` must be emitted once meshes are up to date
+	bool _meshed_pending = false;
+	bool _process_frame_scheduled = false;
 };
 
 } // namespace zylann::voxel

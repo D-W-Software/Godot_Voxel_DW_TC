@@ -61,6 +61,8 @@ public:
 	StringName frame_post_draw;
 	// Fork additions
 	StringName emptied;
+	StringName meshed;
+	StringName baked;
 	StringName process_frame;
 	StringName stream;
 	StringName generator;
