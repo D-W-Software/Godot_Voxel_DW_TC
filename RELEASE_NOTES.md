@@ -28,7 +28,7 @@ This list is not complete yet.
 - **If you check `VoxelSaveCompletionTracker.is_aborted`:** trackers of `save_modified_blocks` now always return `false` there. Check `has_failed` instead.
 - **If you show progress with `get_total_tasks`:** it now also counts saves that were waiting already, and the flush. Don't compare it with your own number of blocks.
 - **If you save while the world loads:** loading pauses until the saves a tracker waits for are done. Before, saving could wait for as long as blocks were loading. With 2048 modified blocks, loading paused for 0.13 s in total, and for 17 ms at once (medians, Windows, Ryzen 7 5800X, SQLite).
-- **If you wrote a `VoxelStreamScript`:** `_load_voxel_block` must return `RESULT_BLOCK_FOUND` or `RESULT_BLOCK_NOT_FOUND`. `RESULT_ERROR` has the value 0, so a function that returns 0 or `false` tells of an error. Such a block now stays unloaded and is read again after 0.5 to 5 seconds. Before, it was loaded as an empty block.
+- **If you wrote a `VoxelStreamScript`:** `_load_voxel_block` must return `RESULT_BLOCK_FOUND` or `RESULT_BLOCK_NOT_FOUND`, unless there was an error. `RESULT_ERROR` has the value 0, as before, so a function that returns 0 or `false` tells of an error. Such a block now stays unloaded and is read again after 0.5 to 5 seconds. Before, it was loaded as an empty block. If the script has no such function, no block is found, and terrains use their generator.
 - **If blocks of a save can't be read** (damaged, or locked by another program): they now stay missing, can't be edited and are not saved over. Before, they were loaded empty. Look at `unreadable_blocks` in `get_statistics` of the terrain if you want to tell the player.
 - **If you use `VoxelLodTerrain.full_load_mode_enabled`:** if the stream can't read its blocks, the terrain stays empty and can't be edited. Before, it generated blocks that had been saved. To try again, set the stream to `null` and then to the same stream.
 - **If you use `VoxelStreamRegionFiles` with unusual settings:** `region_size_po2` can be 1 to 7, `block_size_po2` 1 to 6, and `sector_size` 256 to 65535. Other values, and combinations whose blocks could be too large, are refused with an error. Before, they crashed or wrote files that could not be read. Choose other settings. Large blocks need larger sectors, see the class reference.
@@ -41,21 +41,22 @@ This list is not complete yet.
 #### VoxelLodTerrain
 
 - **If you use it with octree streaming (the default) and without a stream:** edits in the last LOD are now lost when viewers leave them, as in the other LODs. This matters most with `lod_count` 1. It also happens if there is no viewer for a single update. To keep edits, use a stream (`VoxelStreamMemory` keeps them in memory) or full load mode.
-- **If you make `voxel_bounds` smaller while it runs:** blocks outside are now unloaded. Their edits go to the stream, and are lost without one. Use a stream if you need them.
-- **If you set `voxel_bounds`, and change `lod_count` or `mesh_block_size`:** the bounds you set are now rounded again each time, so they can grow and shrink. Read `voxel_bounds` after such a change, not before.
+- **If you make `voxel_bounds` smaller while it runs:** blocks outside are now unloaded. Before, they could stay loaded and visible. Their edits go to the stream, and are lost without one. Use a stream if you need them. In full load mode, only the meshes outside are removed.
+- **If you set `voxel_bounds`, and change `lod_count` or `mesh_block_size`:** the bounds you set are now rounded again each time, so they can grow, and shrink again. Before, a new `lod_count` left them as they were. Read `voxel_bounds` after such a change, not before.
 
 #### Instances
 
-- **If you use `VoxelInstancer` with `VoxelMesherBlocky` or `VoxelMesherCubes`:** an edit now removes only instances that lost their ground, also those made from scenes. Before, it removed all multimesh instances in its box, and no scenes. To remove everything in an area, use `remove_instances_in_sphere`. To keep scenes in the air, don't make them children that the instancer manages.
-- **If an edit is made in a terrain with `mesh_block_size` 32:** the instances of the whole mesh block are now saved, not only those of the edited part. If you change a generator later, these blocks keep their old instances.
+- **If you use `VoxelInstancer` with `VoxelMesherBlocky` or `VoxelMesherCubes`:** an edit now removes only multimesh instances that lost their ground. Before, it removed all of them in its box. To remove everything in an area, use `remove_instances_in_sphere`.
+- **If you use `VoxelInstanceLibrarySceneItem`:** an edit now removes scenes that lost their ground everywhere, with each of the meshers named above and in smooth terrains. Before, this only worked in smooth terrains, near the origin of the terrain. It includes scenes that a script moved into the air. Place scenes that need no ground yourself, not with the instancer.
+- **If an edit is made in a terrain with `mesh_block_size` 32:** the instances of the whole mesh block are now saved, not only those of the edited part. If you change the generator of an item later, these blocks keep the old instances. Items that you add with a new ID are still generated there.
 - **If you add items to the library while the game runs, or change their `lod_index`:** their saved instances are now loaded, so they appear some frames later. An item with the ID of a removed one gets the saved instances of that one. Use new IDs for new items, and call `save_modified_blocks` before you remove an item.
-- **If a server without a renderer (`--headless`) edited and saved a world with multimesh instances:** they were saved at the origin of their block. New saves are right, but this is not repaired in old ones. Restore an older copy, or remove these instances.
+- **If a server without a renderer (`--headless`) edited and saved a world with multimesh instances:** they were saved at the origin of their block. New saves are right, but this is not repaired in old ones. `remove_instances_in_sphere` can remove these instances.
 - **If the database can't be opened at all:** no instances appear, not even generated ones. Before, generated ones did. Check the path and its folder.
 - **If a block has more than 255 items, or more than 65535 instances of one item:** saving it now fails with an error. Before, the block could not be read anymore. Use fewer, or smaller blocks.
 
 #### Blocky Libraries
 
-- **If a library has more than 255 different fluids:** the others now give an error, and their models are empty. Use 255 or fewer.
+- **If a library has 256 different fluids:** the last one now gives an error. Before, it was invisible without an error. Use 255 or fewer.
 
 ### New Options
 
@@ -64,7 +65,7 @@ This list is not complete yet.
 - **Move many boxes:** `VoxelBoxMover.move_boxes` moves them in one call and fills a `VoxelBoxMoveBatch`. 200 boxes took 19% less time than with `get_motion` in a loop.
 - **Step onto edges while falling:** `VoxelBoxMover.set_falling_step_climbing_enabled`, off by default.
 - **Path search:** the new node `VoxelPathfinder` finds ways through a `VoxelTerrain` with `VoxelMesherBlocky` or `VoxelMesherCubes`, for agents of different sizes. `find_path` returns a result at once, `request_path` searches in threads and answers with the signal `path_completed`. `VoxelPathAgent` describes the agent, `VoxelPathTable` what each voxel means, and `VoxelPathResult` has the way. `VoxelLodTerrain` is not supported. See `doc/source/navigation.md` and the demo in `project/examples/path_search/`. `VoxelAStarGrid3D` stays as it is.
-- **What path search costs:** one search took 0.8 to 2.2 ms in a hilly world of 48 x 24 x 48 voxels. With 50 requests in one frame, the main thread needed at most 0.2 ms in any frame, and all were answered after about 0.12 s. (Windows, Ryzen 7 5800X, Godot 4.7.2, release build.)
+- **What path search costs:** one search took 0.8 to 2.2 ms in a world of 48 x 24 x 48 voxels, for agents 1 and 2 voxels wide. With 50 requests in one frame, the main thread needed at most 0.2 ms in any frame, and all were answered after about 0.12 s. (Medians, except for the 0.2 ms. Windows, Ryzen 7 5800X, Godot 4.7.2, release build, without rendering.)
 - **Blocks that can't be read:** `get_statistics` of both terrains has `unreadable_blocks`.
 
 ### Other Fixes
@@ -73,13 +74,13 @@ This list is not complete yet.
 
 - Voxels of a `VoxelLodTerrain` and instances that could not be saved are saved again by the next `save_modified_blocks`. Before, this needed another edit.
 - `VoxelStreamRegionFiles` tells when a block could not be written, for example because the disk is full. It does not replace files that can't be opened. Saving took about 6 to 8 microseconds longer per block. If overwriting a block fails, its previous version can be lost, so save again before quitting.
-- `VoxelStreamRegionFiles.convert_files` works again, can also make blocks smaller, and leaves out blocks it can't read.
+- `VoxelStreamRegionFiles.convert_files` can make blocks smaller. Before, the new files had no blocks then. It also keeps the metadata of voxels when the size of blocks changes, and leaves out blocks it can't read.
 - A `VoxelLodTerrain` keeps edits that are not saved yet when it restarts with the same stream.
 - Errors while opening a database no longer add a second row of settings to it, after which it could not be opened.
 
 #### Terrain
 
-- `VoxelLodTerrain`: `lod_count`, `mesh_block_size` and `voxel_bounds` can change while it runs. All LODs load inside the bounds, also if these are not around the origin. Blocks left behind by viewers are unloaded.
+- `VoxelLodTerrain`: `lod_count`, `mesh_block_size` and `voxel_bounds` can change while it runs. A new `lod_count` still loads all blocks again, and edits that were not saved are lost. All LODs load inside the bounds, also if these are not around the origin. Blocks left behind by viewers are unloaded.
 - `VoxelLodTerrain` with octree streaming shows edits made while meshes load, and saved voxels at borders of meshes. Changing the mesher or updating meshes while blocks load no longer hides saved edits.
 - `VoxelLodTerrain` with `threaded_update_enabled`: settings can change while an update waits, and blocks that arrive during one are neither kept forever nor unloaded too early.
 - `VoxelTerrain` updates meshes, collision, light and instances at the edge when its bounds change, and shows mesh blocks of 32 voxels that start outside the bounds.
