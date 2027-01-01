@@ -13,17 +13,22 @@ I try to minimize breaking changes, but there are usually a few in each release 
 - Improvements
     - `VoxelGeneratorGraph`: Editor: added `Select` menu listing all named nodes
     - `VoxelNode`: exposed `save_modified_blocks` rather than having them exclusively on its child classes (PR #909)
+    - `VoxelTool`: improved determinism of some operations with `strength=1`, which would previously not always lead to the exact same result depending on previous values, due to floating point errors and internal voxel quantization (#916)
 
 - Fixes
     - Fixed some cases of very long shutdowns due to generation or meshing tasks not getting cancelled
     - Fixed crash on exit when mesh blocks were still queued for destruction (they pushed tasks to an already destroyed task runner)
+    - Fixed voxel metadata was incorrectly loaded when using the GDExtension build. Only the first was loaded and others were missed.
+    - `VoxelBlockSerializer`: fixed crash when using `deserialize_from_stream_peer` when using the GDExtension build.
     - `VoxelBlockyTypeLibrary`: fixed new types sometimes not getting registered in the ID list, if vacant entries already existed (#891)
     - `VoxelGeneratorGraph`: fixed `use_xz_caching` never skipping any operation (inputs other than X and Z dragged the whole graph into the outer group), and constant fills of skipped operations being applied to the wrong ones once it does
+    - `VoxelGeneratorGraph`: fixed `Powi` node, and `^` in `Expression` nodes, returning wrong results with constant powers above 2 (`x^3` was calculating `x^4`)
     - `VoxelGeneratorImage`: removed error spam when assigning a new instance to a terrain in the editor before an image was set
     - `VoxelGeneratorImage`: fixed crash after assigning an image of size (0,0)
     - `VoxelLodTerrain`: fixed crash with detail normalmaps without octahedral encoding, when using the CPU backend or when using GPU and going near edited terrain (PR #913)
     - `VoxelLodTerrain`: fixed crash `"mesh_block_it != lod.mesh_map_state.map.end()" is false` that could occur in some cases with Clipbox streaming system (#914)
     - `VoxelMeshSDF`: fixed different result between `bake` and `bake_async` when not using floodfill mode (#898)
+    - `VoxelModifierMesh`: fixed crash and incorrect behavior when using GPU generation (#921)
 
 
 1.7 - 20/08/2026 - tag `v1.7`

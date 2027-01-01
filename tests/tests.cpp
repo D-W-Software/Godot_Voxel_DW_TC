@@ -517,6 +517,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_threaded_task_runner_wait_for_added_tasks);
 	VOXEL_TEST(test_threaded_task_runner_wait_for_postponed_tasks);
 	VOXEL_TEST(test_threaded_task_runner_wait_for_random_tasks);
+	VOXEL_TEST(test_threaded_task_runner_cancel_postponed_task);
 	VOXEL_TEST(test_threaded_task_runner_urgent_tasks);
 	VOXEL_TEST(test_threaded_task_runner_urgent_tasks_sorted_again);
 	VOXEL_TEST(test_threaded_task_runner_urgent_tasks_after_maximum_priority);
@@ -743,6 +744,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_graph_get_io_indices);
 	VOXEL_TEST(test_voxel_graph_xz_caching);
 	VOXEL_TEST(test_voxel_generator_multipass_cb_debug_column);
+	VOXEL_TEST(test_voxel_graph_powi);
 
 	print_line("------------ Voxel tests end -------------");
 }

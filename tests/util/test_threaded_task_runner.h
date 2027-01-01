@@ -10,6 +10,7 @@ void test_threaded_task_runner_failed_thread_start();
 void test_threaded_task_runner_wait_for_added_tasks();
 void test_threaded_task_runner_wait_for_postponed_tasks();
 void test_threaded_task_runner_wait_for_random_tasks();
+void test_threaded_task_runner_cancel_postponed_task();
 void test_threaded_task_runner_urgent_tasks();
 void test_threaded_task_runner_urgent_tasks_sorted_again();
 void test_threaded_task_runner_urgent_tasks_after_maximum_priority();
