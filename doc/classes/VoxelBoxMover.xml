@@ -13,6 +13,7 @@
 		global_position += motion
 		[/codeblock]
 		Nothing is remembered between calls except the settings and [method has_stepped_up], so one instance can move many boxes. To move many boxes in each frame, [method move_boxes] needs only one call.
+		Boxes never turn: their sides are always those of the axes of the world. If the terrain is turned, [method get_motion], [method move_box], [method move_boxes] and [method intersects] use a larger box that encloses the box in the space of the terrain, so it stops before it touches anything. [method move_box_against] uses the exact shapes at any angle, for several terrains and volumes at once.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -22,6 +23,12 @@
 			<description>
 				Gets the collision mask used to detect collidable voxels.
 				This collision mask is specific to this collision system, and is defined in [member VoxelBlockyModel.collision_mask].
+			</description>
+		</method>
+		<method name="get_max_ground_angle" qualifiers="const">
+			<return type="float" />
+			<description>
+				Gets the angle of the steepest ground for [method move_box_against], in radians. See [method set_max_ground_angle].
 			</description>
 		</method>
 		<method name="get_max_step_height" qualifiers="const">
@@ -45,7 +52,7 @@
 		<method name="has_stepped_up" qualifiers="const">
 			<return type="bool" />
 			<description>
-				When step climbing is enabled, tells when the last call to [method get_motion] or [method move_box] caused climbing to occur. After [method move_boxes], tells if any of the boxes climbed.
+				When step climbing is enabled, tells when the last call to [method get_motion], [method move_box] or [method move_box_against] caused climbing to occur. After [method move_boxes], tells if any of the boxes climbed.
 				Climbing modifies the motion vector upwards so that the body is snapped on top of the step. With [method set_falling_step_climbing_enabled], a falling body lands on the edge of the step instead. This can have implications in character controller code, such as considering the character to be on the floor instead of having jumped.
 			</description>
 		</method>
@@ -82,6 +89,26 @@
 				If the terrain is invalid or has no mesher, this prints an error, returns zero and clears the result.
 			</description>
 		</method>
+		<method name="move_box_against">
+			<return type="Vector3" />
+			<param index="0" name="pos" type="Vector3" />
+			<param index="1" name="motion" type="Vector3" />
+			<param index="2" name="aabb" type="AABB" />
+			<param index="3" name="nodes" type="Array" />
+			<param index="4" name="result" type="VoxelBoxMoveResult" />
+			<description>
+				Moves a box against several nodes at once, at any angle and with the exact shapes of their collision boxes. [code]nodes[/code] can have terrains and [VoxelVolume]s in any order. Returns by how much to move the box, and overwrites the result, which also tells on which node the box stands. Volumes that the box can't reach cost very little.
+				The rules are those of [method move_box]: with one terrain that is not turned, and whose voxels are loaded, the results are the same. These things are different or new:
+				- Ground can be tilted, see [method set_max_ground_angle]. Boxes walk up and down on it with the same horizontal speed, and don't slide when they stand. They slide down on what is steeper.
+				- Voxels that are not loaded are a wall, but not ground. [method VoxelBoxMoveResult.is_area_loaded] tells if there were any. A box that starts in an area that is not loaded does not move.
+				- A box that starts inside of something is let out: up if that takes no more than the maximum step height, otherwise to the nearest free side. If there is none nearby, [method VoxelBoxMoveResult.is_stuck] is [code]true[/code]. The part of such a box that is free can still move, so the box never gets deeper into anything.
+				- Sides of the result are those of the axes of the world.
+				- The distance to obstacles is 0.001 units of the world, not voxels. Only with a single node nearby that is not turned, it is in voxels as in [method move_box].
+				- The maximum step height is in voxels of the node that is stepped on, and measured at a right angle to the ground the box comes from. With a height of 0.5, a box climbs 1 unit of a volume with a scale of 2, but only 0.25 units of a volume with a scale of 0.5, no matter which scale the ground below the box has.
+				Nodes that were freed, are not voxel nodes, have no mesher, or do not have the same scale on all axes print an error and are left out. If the mesher of a node is not supported, or if the position or the motion is not finite or too large to be searched, the box does not move and [method VoxelBoxMoveResult.is_area_loaded] is [code]false[/code].
+				A box that is wedged between two slopes that are both too steep to stand on does not count as being on ground.
+			</description>
+		</method>
 		<method name="move_boxes">
 			<return type="void" />
 			<param index="0" name="positions" type="PackedVector3Array" />
@@ -112,19 +139,26 @@
 				When enabled, a box that falls can step onto an edge it would just miss: one that the bottom of the box passes during the call, and that is not higher than the maximum step height above where the fall of this call ends. The box never ends higher than where it was before the call. Step climbing must be enabled too. This is off by default.
 			</description>
 		</method>
+		<method name="set_max_ground_angle">
+			<return type="void" />
+			<param index="0" name="radians" type="float" />
+			<description>
+				Sets the largest angle between the ground and the horizontal at which boxes can stand on it, in radians. What is steeper is a wall. The default is 45 degrees. It can't be more than 85 degrees. Only [method move_box_against] uses it.
+			</description>
+		</method>
 		<method name="set_max_step_height">
 			<return type="void" />
 			<param index="0" name="height" type="float" />
 			<description>
 				Sets the maximum height that can be climbed like "stairs". The default is 0.5. With 0 or less, nothing is climbed. Steps higher than 1024 are never climbed.
-				The height is in voxels, so it scales with the terrain: if the terrain has a scale of 2, a height of 0.5 is 1 unit in the world.
+				The height is in voxels, so it scales with the terrain: if the terrain has a scale of 2, a height of 0.5 is 1 unit in the world. With several nodes, it is in voxels of the one that is stepped on, see [method move_box_against].
 			</description>
 		</method>
 		<method name="set_step_climbing_enabled">
 			<return type="void" />
 			<param index="0" name="enabled" type="bool" />
 			<description>
-				When enabled, [method get_motion], [method move_box] and [method move_boxes] will attempt to climb up small steps. This allows to implement Minecraft-like stairs. It works the same at any speed and number of calls per second.
+				When enabled, [method get_motion], [method move_box], [method move_boxes] and [method move_box_against] will attempt to climb up small steps. This allows to implement Minecraft-like stairs. It works the same at any speed and number of calls per second.
 				A box climbs if a step is in the way of its horizontal motion, and if there is enough space for the box on top of it. Something in the way along an axis that has less than 5% of the horizontal motion does not count, so brushing along a wall does not climb it.
 				The box must be walking: either the motion has no vertical part, or it goes down and there is ground right below the box. So gravity has to be part of the motion if boxes should not climb in the air.
 				To stand on the edge of a step, the result can be up to 0.0015 voxels longer than the given motion.

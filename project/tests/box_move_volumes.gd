@@ -1,10 +1,11 @@
 extends SceneTree
 ## Tests VoxelBoxMover.move_box_against from a script (fork addition, see FORK.md): boxes walk from a terrain onto turned
 ## and tilted volumes, up half blocks, through a narrow doorway and back to the terrain, with several frame rates. Also
-## what results say, and nodes that can't be used. Exits with 1 if anything is wrong. It prints some errors on purpose,
-## for the nodes that can't be used.
+## what results say, nodes that can't be used, and the example of the manual. Exits with 1 if anything is wrong. It prints
+## some errors on purpose, for the nodes that can't be used.
 ##   godot --headless --path project -s res://tests/box_move_volumes.gd
 
+const DOC_PATH := "res://../doc/source/blocky_terrain.md"
 const TIMEOUT_FRAMES := 3000
 const MARGIN := 0.001
 const BOX := AABB(Vector3(-0.3, -0.9, -0.3), Vector3(0.6, 1.8, 0.6))
@@ -240,6 +241,50 @@ func _test_results() -> void:
 	_check(not result.is_area_loaded() and not result.is_stuck(), "wrong result where nothing is loaded")
 
 
+## Runs the example of "Walking on volumes" in doc/source/blocky_terrain.md
+func _test_example() -> void:
+	var page := FileAccess.get_file_as_string(ProjectSettings.globalize_path(DOC_PATH)).replace("\r\n", "\n")
+	var script := GDScript.new()
+	for part in page.split("```gdscript\n").slice(1):
+		var code := part.get_slice("```", 0)
+		if code.contains("move_box_against("):
+			script.source_code = code
+	if script.source_code.is_empty() or script.reload() != OK:
+		_check(false, "the example was not found or has errors")
+		return
+
+	# The top of the floor begins at the ground and goes up towards positive X
+	var volume := _make_floor(Transform3D(Basis(Vector3.BACK, deg_to_rad(8.0)), Vector3(6.0, 0.5, 0.5)))
+	var character := Node3D.new()
+	character.set_script(script)
+	character.set("terrain", _terrain)
+	character.set("volumes", [volume] as Array[VoxelVolume])
+	character.position = Vector3(0.5, 2.0, 0.5)
+	root.add_child(character)
+	for i in TIMEOUT_FRAMES:
+		if absf(character.position.y - 0.9 - MARGIN) < 0.0001:
+			break
+		await physics_frame
+	_check(character.get("carrier") == null, "the character is not on the terrain: %s" % character.position)
+	Input.action_press("ui_right")
+	for i in TIMEOUT_FRAMES:
+		if character.position.x > 6.0:
+			break
+		await physics_frame
+	Input.action_release("ui_right")
+	_check(character.get("carrier") == volume and character.position.y > 1.3,
+		"the character did not walk onto the volume: %s" % character.position)
+	await physics_frame
+	await physics_frame
+	var rest_position := character.position
+	for i in 20:
+		await physics_frame
+	_check(character.position == rest_position, "the character slides from %s to %s" % [
+		rest_position, character.position])
+	character.free()
+	volume.free()
+
+
 func _run() -> void:
 	var generator := VoxelGeneratorFlat.new()
 	generator.channel = VoxelBuffer.CHANNEL_TYPE
@@ -262,6 +307,7 @@ func _run() -> void:
 	_check(loaded, "the terrain did not load")
 
 	_test_results()
+	await _test_example()
 	for yaw: float in [0.0, 30.0, 45.0, 90.0]:
 		_test_course(yaw, 0.0, 0.0)
 		_test_course(yaw, 8.0, 0.0)

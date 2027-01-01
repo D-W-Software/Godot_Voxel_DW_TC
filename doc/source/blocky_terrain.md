@@ -394,19 +394,72 @@ func _physics_process(delta: float) -> void:
 
 To move many characters in each frame, `move_boxes()` takes the positions and motions of all of them in packed arrays, and fills a `VoxelBoxMoveBatch` with the same results. See the [class reference](api/VoxelBoxMoveBatch.md) for an example.
 
-The example expects a terrain without rotation, scale or offset.
+The example expects a terrain without rotation, scale or offset. If something is turned or tilted, see [Walking on volumes](#walking-on-volumes).
 
 Things to know about climbing steps:
 
 - Always include gravity in the motion, also on the floor. Characters only climb when they walk: either the motion has no vertical part, or it goes down and there is floor right below. Without gravity, they would also climb in the air.
 - Don't calculate the vertical velocity from the result. Climbing a step moves the character up at once, which would become a jump. `has_stepped_up()` tells if the last call climbed, and `get_climbed_height()` of the result tells how far, for example to move the camera up smoothly.
 - There is one climb per call. If the character moves further than the depth of a step in one call, it stops at the next step. Split such motions into several calls.
-- The maximum height is in voxels, so it scales with the terrain.
+- The maximum height is in voxels, so it scales with the terrain. With `move_box_against()`, it is in voxels of the node that is stepped on: a height of 0.5 climbs 1 unit of a volume with a scale of 2, but only 0.25 units of one with a scale of 0.5.
 - `set_falling_step_climbing_enabled(true)` lets falling characters step onto an edge they would just miss. They never get higher than where they were before the call.
 
 This technique mainly works if you use `VoxelMesherBlocky`, because it gets information about which block is collidable from the `VoxelBlockyLibrary` used with it. It might have some limited support in other meshers though.
 
 If you use `VoxelMesherBlocky`, it will use the list of AABBs specified in `VoxelBlockyModel` resources. If the list is empty, the voxel won't have collisions. You can also filter out some collisions by assigning the `collision mask` property of `VoxelBoxMover`. This will be matched against the `collision mask` property found on `VoxelBlockyModel` resources.
+
+#### Walking on volumes
+
+`move_box()` takes one terrain. If it is turned, the character gets a larger box that encloses it, and stops before it touches a wall. `move_box_against()` takes any number of terrains and `VoxelVolume` nodes, and uses their exact shapes at any angle. Characters can walk from a terrain onto a tilted volume, climb its steps and go through its doorways.
+
+```gdscript
+extends Node3D
+
+const SPEED := 5.0
+const GRAVITY := 20.0
+const CHARACTER_BOX := AABB(Vector3(-0.4, -0.9, -0.4), Vector3(0.8, 1.8, 0.8))
+
+@export var terrain: VoxelTerrain
+# Volumes that could be near the character
+@export var volumes: Array[VoxelVolume]
+
+var velocity := Vector3.ZERO
+# The volume the character stands on, or null
+var carrier: VoxelVolume
+var box_mover := VoxelBoxMover.new()
+var move_result := VoxelBoxMoveResult.new()
+
+
+func _ready() -> void:
+	box_mover.set_step_climbing_enabled(true)
+	# Steeper ground than this is a wall
+	box_mover.set_max_ground_angle(deg_to_rad(40.0))
+
+
+func _physics_process(delta: float) -> void:
+	var input := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+	velocity.x = input.x * SPEED
+	velocity.z = input.y * SPEED
+	velocity.y -= GRAVITY * delta
+
+	var nodes: Array = [terrain]
+	nodes.append_array(volumes)
+	# Voxels that are not loaded are like a wall here, so the motion can always be applied
+	global_position += box_mover.move_box_against(
+		global_position, velocity * delta, CHARACTER_BOX, nodes, move_result)
+
+	if move_result.is_on_ground() or move_result.is_on_ceiling() or not move_result.is_area_loaded():
+		velocity.y = 0.0
+	carrier = move_result.get_ground_node() as VoxelVolume
+```
+
+Things to know:
+
+- The character stays upright, and does not slide on tilted ground. It walks up and down at the same horizontal speed.
+- `get_blocked_sides()` is about the axes of the world, not those of the terrain. `get_ground_voxel()` is in the space of the node that `get_ground_node()` returns.
+- A volume that turns or moves can end up inside of the character. The next call lets the character out: up if that takes no more than the step height, otherwise to the nearest free side. If there is none, `is_stuck()` tells it, and the character can only move where it does not get deeper.
+- Volumes need the same scale on all axes.
+- Volumes that are out of reach cost very little, but with thousands of them, only pass those that are near.
 
 
 ### Raycast
