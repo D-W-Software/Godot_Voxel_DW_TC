@@ -36,7 +36,7 @@
 			<param index="1" name="size" type="Vector3i" />
 			<param index="2" name="ids" type="PackedInt32Array" />
 			<description>
-				Finds the highest voxel of each column of an area that has one of the values in [code]ids[/code], in the channel set with [member VoxelTool.channel]. This is useful for maps, weather and finding places on the ground. It is much faster than reading voxels one by one, or searching a copy of the area made with [method VoxelTool.copy].
+				Finds the highest voxel of each column of an area that has one of the values in [code]ids[/code], in the channel set with [member VoxelTool.channel]. This is useful for maps, weather and finding places on the ground. It is much faster than reading voxels one by one, or searching a copy of the area made with [method VoxelTool.copy]. It gains the least with more than 4 values that are in few columns or only deep in the ground.
 				[code]position[/code] is the lowest corner of the area, in voxels of the terrain. Only voxels inside of the area count.
 				The result has two numbers for each column: the height (Y of the voxel) and its value. The column at [code](position.x + dx, position.z + dz)[/code] starts at index [code]2 * (dx + dz * size.x)[/code]. If a column has no result, the value is [code]-1[/code] and the height is one of these:
 				- [constant TOP_VOXEL_NOT_FOUND]: no voxel of the column has one of the values.

@@ -163,6 +163,7 @@ void test_top_voxels_random() {
 	unsigned int not_found_count = 0;
 	unsigned int not_loaded_count = 0;
 	unsigned int found_outside_count = 0;
+	unsigned int many_ids_count = 0;
 
 	for (unsigned int world_index = 0; world_index < 40; ++world_index) {
 		VoxelData data;
@@ -195,7 +196,7 @@ void test_top_voxels_random() {
 				return rand_range(rng, 5, 7);
 			};
 			std::shared_ptr<VoxelBuffer> voxels =
-					make_block_voxels(depth, rng.rand(8) == 0 ? rand_value() : rand_range(rng, 5, 7));
+					make_block_voxels(depth, rng.rand(8) == 0 ? rand_value() : uint64_t(rand_range(rng, 5, 7)));
 			if (rng.rand(3) != 0) {
 				uint64_t value = rand_value();
 				Box3i(Vector3i(), voxels->get_size()).for_each_cell_zxy([&](const Vector3i rpos) {
@@ -220,6 +221,13 @@ void test_top_voxels_random() {
 			}
 			if (rng.rand(4) == 0) {
 				ids.push_back(65535);
+			}
+			if (rng.rand(3) == 0) {
+				// Many IDs are searched in another way than few
+				for (int32_t id = 20; id < 40; ++id) {
+					ids.push_back(id);
+				}
+				++many_ids_count;
 			}
 			// Small sizes, so areas often start and end inside of blocks. Can be partly or fully outside.
 			const Vector3i position = rand_vector3i(rng, Vector3i(-45, -70, -45), Vector3i(40, 55, 40));
@@ -251,6 +259,7 @@ void test_top_voxels_random() {
 	ZN_TEST_ASSERT(not_found_count > 1000);
 	ZN_TEST_ASSERT(not_loaded_count > 1000);
 	ZN_TEST_ASSERT(found_outside_count > 1000);
+	ZN_TEST_ASSERT(many_ids_count > 100);
 }
 
 void test_top_voxels_block_borders() {
