@@ -414,7 +414,7 @@ void test_volume_meshes_threaded_resources() {
 	};
 
 	// Two chunks that touch, so they have shadow occluders
-	fill_box(Box3i(Vector3i(0, -2, 0), Vector3i(16, 11, 16)), 1);
+	fill_box(Box3i(Vector3i(-16, -2, 0), Vector3i(16, 11, 16)), 1);
 	tester.finish_meshing();
 	ZN_TEST_ASSERT(history.advance_to(tester.volume->get_meshes()) && history.is_latest_shown());
 	ZN_TEST_ASSERT(tester.get_chunk_count() == 2);
@@ -433,11 +433,11 @@ void test_volume_meshes_threaded_resources() {
 	ThreadedBuilding threaded_building;
 
 	// Two materials, and an edit while the mesh is built
-	fill_box(Box3i(Vector3i(3, 8, 3), Vector3i(2, 4, 2)), 2);
+	fill_box(Box3i(Vector3i(-13, 8, 3), Vector3i(2, 4, 2)), 2);
 	// Creates meshes too, so it must happen before the task starts
-	history.fill_box(Box3i(Vector3i(5, 8, 5), Vector3i(1, 1, 1)), 0);
+	history.fill_box(Box3i(Vector3i(-11, 8, 5), Vector3i(1, 1, 1)), 0);
 	tester.start_frame();
-	tester.set_voxel(5, 8, 5, 0);
+	tester.set_voxel(-11, 8, 5, 0);
 	tester.wait_for_batch();
 	ZN_TEST_ASSERT(history.advance_to(tester.volume->get_meshes()) && !history.is_latest_shown());
 	ZN_TEST_ASSERT(tester.take_request_count() == 1);
@@ -446,7 +446,7 @@ void test_volume_meshes_threaded_resources() {
 	ZN_TEST_ASSERT(tester.take_request_count() == 1);
 
 	// A batch that is not needed anymore
-	fill_box(Box3i(Vector3i(4, 4, 4), Vector3i(1, 1, 1)), 0);
+	fill_box(Box3i(Vector3i(-12, 4, 4), Vector3i(1, 1, 1)), 0);
 	tester.start_frame();
 	tester.volume->set_mesher(Ref<VoxelMesher>());
 	VoxelEngine::get_singleton().wait_and_clear_all_tasks(false);
