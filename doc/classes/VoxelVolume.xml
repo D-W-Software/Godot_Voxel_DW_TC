@@ -8,6 +8,8 @@
 		It has no colliders yet. Voxels are not saved with scenes, only the properties are. Use [method save_to_bytes] to store them in your own files.
 		With a [VoxelMesherBlocky] or a [VoxelMesherCubes] as [member VoxelNode.mesher], voxels are drawn with the same meshes as in a [VoxelTerrain]. Meshes are built by the threads of [VoxelEngine], and only those that an edit affects. All meshes of an edit appear in the same frame, so there are no gaps between them meanwhile. If edits follow each other faster than they can be meshed, some of the states between them are never shown, but each state that is shown is complete. See [method is_meshed] and [signal meshed]. Voxels outside of the volume count as air. If the mesher uses light, the volume looks as in full daylight, because volumes have no light of their own yet.
 		Meshes are built again when another mesher or library is set, and when the library is baked. Changes of other settings of the mesher, such as [member VoxelMesherBlocky.occlusion_enabled], only show after calling [method remesh_all_blocks].
+		Without a screen, for example on a dedicated server or with [code]--headless[/code], no meshes are built, because nobody would see them. Signals are the same, so [signal meshed] still comes after each change. Enable [member build_meshes_when_headless] if you need meshes there.
+		Volumes can be created, moved to another parent or world, changed and freed at any time, also while their meshes are built. Outside of the scene tree they are meshed too. In handlers of their own signals, free them with [method Node.queue_free].
 		Moving a volume does not mesh anything. With [member SceneTree.physics_interpolation], volumes that are moved in physics frames are drawn between their last two positions, like other nodes. The global transform is interpolated, so under a parent that turns, a volume can be drawn slightly off other children of this parent between two physics frames. Moves outside of physics frames show immediately. Call [method Node.reset_physics_interpolation] after moving a volume to a place where it should appear at once.
 		Voxels are edited with the tool that [method VoxelNode.get_voxel_tool] returns, a [VoxelToolVolume]. Coordinates are those of the node, in voxels, and can be negative.
 		Voxels are air if they have 0 in both [constant VoxelBuffer.CHANNEL_TYPE] and [constant VoxelBuffer.CHANNEL_COLOR]. Voxels are stored in blocks of 16x16x16. A block that only has air and no metadata is removed, and values in its other channels are lost. Writing other channels where there is no block does nothing.
@@ -105,6 +107,9 @@
 		</method>
 	</methods>
 	<members>
+		<member name="build_meshes_when_headless" type="bool" setter="set_build_meshes_when_headless" getter="get_build_meshes_when_headless" default="false">
+			If [code]true[/code], meshes are also built when Godot runs without a screen, for example on a dedicated server or with [code]--headless[/code]. Only needed if you use the meshes there, for example with [method VoxelNode.convert_to_nodes]: otherwise it returns a node without meshes, and prints a warning. With a screen, meshes are always built, and this changes nothing.
+		</member>
 		<member name="chunk_size" type="int" setter="set_chunk_size" getter="get_chunk_size" default="16">
 			How many voxels a mesh has on each side, 8 or 16. With 8, less has to be meshed after a small edit, but there are up to 8 times as many meshes to draw and to move. Changing this removes all meshes until the new ones are ready.
 		</member>

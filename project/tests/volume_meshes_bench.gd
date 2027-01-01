@@ -96,6 +96,7 @@ func _make_mesher() -> VoxelMesherBlocky:
 func _make_volume(chunk_size: int, size: Vector3i) -> VoxelVolume:
 	var volume := VoxelVolume.new()
 	volume.max_size = 1024
+	volume.build_meshes_when_headless = true
 	volume.chunk_size = chunk_size
 	volume.mesher = _mesher
 	var tool := volume.get_voxel_tool()

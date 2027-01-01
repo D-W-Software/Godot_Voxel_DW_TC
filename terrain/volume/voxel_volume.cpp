@@ -7,6 +7,7 @@
 #include "../../storage/voxel_data.h"
 #include "../../storage/voxel_data_block.h"
 #include "../../util/containers/std_vector.h"
+#include "../../util/godot/classes/display_server.h"
 #include "../../util/godot/classes/engine.h"
 #include "../../util/godot/classes/mesh_instance_3d.h"
 #include "../../util/godot/classes/os.h"
@@ -31,10 +32,16 @@ SceneTree *get_scene_tree() {
 #endif
 }
 
+bool is_headless() {
+	const DisplayServer *display_server = DisplayServer::get_singleton();
+	return display_server == nullptr || display_server->get_name() == "headless";
+}
+
 } // namespace
 
 VoxelVolume::VoxelVolume() {
 	set_notify_transform(true);
+	_meshes.set_enabled(!is_headless(), _blocks);
 
 	_data = make_shared_instance<VoxelData>();
 	_data->set_bounds(Box3i::from_center_extents(Vector3i(), Vector3iUtil::create(constants::MAX_VOLUME_EXTENT)));
@@ -137,8 +144,16 @@ void VoxelVolume::_on_render_layers_mask_changed() {
 }
 
 Node3D *VoxelVolume::convert_to_nodes(const BitField<NodeConversionFlags> flags) const {
+	if (!_meshes.is_enabled() && _mesher.is_valid() && !is_empty()) {
+		ZN_PRINT_WARNING(
+				"The nodes have no meshes, because Godot runs without a screen. Enable `build_meshes_when_headless` "
+				"and wait for the signal `meshed` before."
+		);
+	}
 	Node3D *root = memnew(Node3D);
-	root->set_name(get_name());
+	if (!get_name().is_empty()) {
+		root->set_name(get_name());
+	}
 	root->set_transform(get_transform());
 
 	const VolumeMeshes::Chunks &chunks = _meshes.get_chunks();
@@ -313,6 +328,16 @@ void VoxelVolume::set_chunk_size(const int size) {
 
 int VoxelVolume::get_chunk_size() const {
 	return _chunk_size;
+}
+
+void VoxelVolume::set_build_meshes_when_headless(const bool enabled) {
+	_build_meshes_when_headless = enabled;
+	_meshes.set_enabled(enabled || !is_headless(), _blocks);
+	schedule_meshing();
+}
+
+bool VoxelVolume::get_build_meshes_when_headless() const {
+	return _build_meshes_when_headless;
 }
 
 Box3i VoxelVolume::get_used_box() const {
@@ -558,6 +583,10 @@ void VoxelVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_max_size"), &VoxelVolume::get_max_size);
 	ClassDB::bind_method(D_METHOD("set_chunk_size", "size"), &VoxelVolume::set_chunk_size);
 	ClassDB::bind_method(D_METHOD("get_chunk_size"), &VoxelVolume::get_chunk_size);
+	ClassDB::bind_method(
+			D_METHOD("set_build_meshes_when_headless", "enabled"), &VoxelVolume::set_build_meshes_when_headless
+	);
+	ClassDB::bind_method(D_METHOD("get_build_meshes_when_headless"), &VoxelVolume::get_build_meshes_when_headless);
 	ClassDB::bind_method(D_METHOD("get_used_box"), &VoxelVolume::_b_get_used_box);
 	ClassDB::bind_method(D_METHOD("get_voxel_count"), &VoxelVolume::get_voxel_count);
 	ClassDB::bind_method(D_METHOD("is_empty"), &VoxelVolume::is_empty);
@@ -584,6 +613,11 @@ void VoxelVolume::_bind_methods() {
 			PropertyInfo(Variant::INT, "chunk_size", PROPERTY_HINT_ENUM, "8:8,16:16"),
 			"set_chunk_size",
 			"get_chunk_size"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::BOOL, "build_meshes_when_headless"),
+			"set_build_meshes_when_headless",
+			"get_build_meshes_when_headless"
 	);
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3I, "origin"), "set_origin", "get_origin");
 

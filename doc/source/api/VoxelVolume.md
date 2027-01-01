@@ -14,6 +14,10 @@ With a [VoxelMesherBlocky](VoxelMesherBlocky.md) or a [VoxelMesherCubes](VoxelMe
 
 Meshes are built again when another mesher or library is set, and when the library is baked. Changes of other settings of the mesher, such as [VoxelMesherBlocky.occlusion_enabled](VoxelMesherBlocky.md#i_occlusion_enabled), only show after calling [remesh_all_blocks](VoxelVolume.md#i_remesh_all_blocks).
 
+Without a screen, for example on a dedicated server or with `--headless`, no meshes are built, because nobody would see them. Signals are the same, so [VoxelVolume.meshed](VoxelVolume.md#signals) still comes after each change. Enable [build_meshes_when_headless](VoxelVolume.md#i_build_meshes_when_headless) if you need meshes there.
+
+Volumes can be created, moved to another parent or world, changed and freed at any time, also while their meshes are built. Outside of the scene tree they are meshed too. In handlers of their own signals, free them with [Node.queue_free](https://docs.godotengine.org/en/stable/classes/class_node.html#class-node-method-queue-free).
+
 Moving a volume does not mesh anything. With [SceneTree.physics_interpolation](https://docs.godotengine.org/en/stable/classes/class_scenetree.html#class-scenetree-property-physics-interpolation), volumes that are moved in physics frames are drawn between their last two positions, like other nodes. The global transform is interpolated, so under a parent that turns, a volume can be drawn slightly off other children of this parent between two physics frames. Moves outside of physics frames show immediately. Call [Node.reset_physics_interpolation](https://docs.godotengine.org/en/stable/classes/class_node.html#class-node-method-reset-physics-interpolation) after moving a volume to a place where it should appear at once.
 
 Voxels are edited with the tool that [VoxelNode.get_voxel_tool](VoxelNode.md#i_get_voxel_tool) returns, a [VoxelToolVolume](VoxelToolVolume.md). Coordinates are those of the node, in voxels, and can be negative.
@@ -41,12 +45,13 @@ func _ready() -> void:
 ## Properties: 
 
 
-Type                                                                            | Name                                       | Default           
-------------------------------------------------------------------------------- | ------------------------------------------ | ------------------
-[int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [chunk_size](#i_chunk_size)                | 16                
-[Material](https://docs.godotengine.org/en/stable/classes/class_material.html)  | [material_override](#i_material_override)  |                   
-[int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [max_size](#i_max_size)                    | 256               
-[Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html)  | [origin](#i_origin)                        | Vector3i(0, 0, 0) 
+Type                                                                            | Name                                                         | Default           
+------------------------------------------------------------------------------- | ------------------------------------------------------------ | ------------------
+[bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)          | [build_meshes_when_headless](#i_build_meshes_when_headless)  | false             
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [chunk_size](#i_chunk_size)                                  | 16                
+[Material](https://docs.godotengine.org/en/stable/classes/class_material.html)  | [material_override](#i_material_override)                    |                   
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [max_size](#i_max_size)                                      | 256               
+[Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html)  | [origin](#i_origin)                                          | Vector3i(0, 0, 0) 
 <p></p>
 
 ## Methods: 
@@ -79,6 +84,10 @@ Emitted after [VoxelVolume.changed](VoxelVolume.md#signals) when the last voxel 
 Emitted when the meshes show the latest voxels, after one or several edits, and after everything had to be meshed again because of another mesher, library or [chunk_size](VoxelVolume.md#i_chunk_size), or [remesh_all_blocks](VoxelVolume.md#i_remesh_all_blocks). It comes at the start of the process frame after the one in which the meshes appear. After edits it always comes after [VoxelVolume.changed](VoxelVolume.md#signals), also if nothing visible changed or there is no mesher. While edits follow each other without a pause, it can take until they stop.
 
 ## Property Descriptions
+
+### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_build_meshes_when_headless"></span> **build_meshes_when_headless** = false
+
+If `true`, meshes are also built when Godot runs without a screen, for example on a dedicated server or with `--headless`. Only needed if you use the meshes there, for example with [VoxelNode.convert_to_nodes](VoxelNode.md#i_convert_to_nodes): otherwise it returns a node without meshes, and prints a warning. With a screen, meshes are always built, and this changes nothing.
 
 ### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_chunk_size"></span> **chunk_size** = 16
 

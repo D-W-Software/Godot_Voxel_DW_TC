@@ -259,6 +259,7 @@ class Comparison:
 		for chunk_size in chunk_sizes:
 			var volume := VoxelVolume.new()
 			volume.name = "Volume"
+			volume.build_meshes_when_headless = true
 			volume.chunk_size = chunk_size
 			volumes.append(volume)
 		nodes.append(terrain)
@@ -412,6 +413,7 @@ func _make_simple_mesher(material: Material = null) -> VoxelMesherBlocky:
 func _make_volume(mesher: VoxelMesher) -> VoxelVolume:
 	var volume := VoxelVolume.new()
 	volume.name = "Volume" # Nodes that are made from it get the same
+	volume.build_meshes_when_headless = true
 	volume.mesher = mesher
 	return volume
 

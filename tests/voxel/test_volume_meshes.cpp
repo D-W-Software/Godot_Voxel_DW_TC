@@ -12,6 +12,7 @@
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/array_mesh.h"
 #include "../../util/godot/classes/standard_material_3d.h"
+#include "../../util/godot/core/packed_byte_array.h"
 #include "../../util/godot/core/random_pcg.h"
 #include "../../util/tasks/threaded_task.h"
 #include "../../util/testing/test_macros.h"
@@ -43,6 +44,8 @@ Ref<VoxelMesherBlocky> make_cube_mesher() {
 class VolumeTester {
 public:
 	VolumeTester(const Ref<VoxelMesher> mesher, const int chunk_size) : volume(memnew(VoxelVolume)) {
+		// Tests run without a screen
+		volume->set_build_meshes_when_headless(true);
 		volume->set_chunk_size(chunk_size);
 		volume->set_mesher(mesher);
 		tool = volume->get_voxel_tool();
@@ -559,6 +562,213 @@ void test_volume_meshes_threaded_resources() {
 	tester.volume->set_mesher(Ref<VoxelMesher>());
 	VoxelEngine::get_singleton().wait_and_clear_all_tasks(false);
 	ZN_TEST_ASSERT(tester.get_chunk_count() == 0);
+}
+
+namespace {
+
+// Can be stopped in the middle of a task
+class GatedMesher : public VoxelMesherBlocky {
+public:
+	void build(VoxelMesher::Output &output, const VoxelMesher::Input &input) override {
+		++started_count;
+		while (is_closed) {
+			Thread::sleep_usec(100);
+		}
+		VoxelMesherBlocky::build(output, input);
+		++finished_count;
+	}
+
+	std::atomic_bool is_closed = { false };
+	std::atomic_uint32_t started_count = { 0 };
+	std::atomic_uint32_t finished_count = { 0 };
+};
+
+void wait_for_count(const std::atomic_uint32_t &count, const unsigned int expected_count) {
+	for (unsigned int i = 0; count < expected_count; ++i) {
+		ZN_TEST_ASSERT_MSG(i < 20000, "Tasks don't get that far");
+		Thread::sleep_usec(500);
+	}
+}
+
+// By chunk
+StdUnorderedMap<Vector3i, Array> get_shown_meshes(const VoxelVolume &volume) {
+	StdUnorderedMap<Vector3i, Array> meshes;
+	const VolumeMeshes::Chunks &chunks = volume.get_meshes().get_chunks();
+	for (auto it = chunks.begin(); it != chunks.end(); ++it) {
+		meshes[it->first] = get_mesh_contents(it->second->get_mesh(), it->second->shadow_occluder.get_mesh());
+	}
+	return meshes;
+}
+
+} // namespace
+
+// Everything that can happen to a volume, at each stage of its tasks
+void test_volume_meshes_changes_during_tasks() {
+	enum Stage { //
+		STAGE_WAITING,
+		STAGE_RUNNING,
+		STAGE_FINISHED,
+		STAGE_COUNT
+	};
+	enum Change {
+		CHANGE_FREE,
+		CHANGE_NO_MESHER,
+		CHANGE_OTHER_MESHER,
+		CHANGE_CHUNK_SIZE,
+		CHANGE_FORMAT,
+		CHANGE_LOAD,
+		CHANGE_CLEAR,
+		CHANGE_DISABLE,
+		CHANGE_ENABLE_AGAIN,
+		CHANGE_COUNT
+	};
+
+	PackedByteArray loaded_bytes;
+	{
+		VolumeTester source(Ref<VoxelMesher>(), 16);
+		source.tool->do_box(Vector3i(10, -3, 2), Vector3i(20, 4, 5));
+		loaded_bytes = source.volume->save_to_bytes();
+	}
+
+	for (int stage = 0; stage < STAGE_COUNT; ++stage) {
+		for (int change = 0; change < CHANGE_COUNT; ++change) {
+			Ref<GatedMesher> mesher;
+			mesher.instantiate();
+			mesher->set_library(make_cube_mesher()->get_library());
+			{
+				UniquePtr<VolumeTester> tester = make_unique_instance<VolumeTester>(mesher, 16);
+				VoxelVolume &volume = *tester->volume;
+				tester->tool->do_box(Vector3i(-6, -6, -6), Vector3i(20, 5, 5));
+				const unsigned int task_count = 12;
+
+				ThreadBlocker blocker;
+				if (stage == STAGE_WAITING) {
+					blocker.block(VoxelEngine::get_singleton().get_thread_count());
+				}
+				mesher->is_closed = stage == STAGE_RUNNING;
+				tester->start_frame();
+				ZN_TEST_ASSERT(tester->take_request_count() == static_cast<int>(task_count));
+				if (stage == STAGE_RUNNING) {
+					wait_for_count(mesher->started_count, 1);
+				} else if (stage == STAGE_FINISHED) {
+					// Nothing is applied until the engine processes
+					wait_for_count(mesher->finished_count, task_count);
+				}
+				ZN_TEST_ASSERT(volume.get_meshes().is_building());
+
+				switch (change) {
+					case CHANGE_FREE:
+						tester = nullptr;
+						break;
+					case CHANGE_NO_MESHER:
+						volume.set_mesher(Ref<VoxelMesher>());
+						break;
+					case CHANGE_OTHER_MESHER:
+						volume.set_mesher(make_cube_mesher());
+						break;
+					case CHANGE_CHUNK_SIZE:
+						volume.set_chunk_size(8);
+						break;
+					case CHANGE_FORMAT: {
+						Ref<zylann::voxel::godot::VoxelFormat> format;
+						format.instantiate();
+						format->set_channel_depth(
+								zylann::voxel::godot::VoxelBuffer::CHANNEL_TYPE,
+								zylann::voxel::godot::VoxelBuffer::DEPTH_8_BIT
+						);
+						volume.clear();
+						volume.set_format(format);
+						tester->tool->do_box(Vector3i(0, 0, 0), Vector3i(17, 2, 2));
+					} break;
+					case CHANGE_LOAD:
+						ZN_TEST_ASSERT(volume.load_from_bytes(loaded_bytes) == OK);
+						ZN_TEST_ASSERT(volume.get_voxel_count() == 11 * 8 * 4);
+						break;
+					case CHANGE_CLEAR:
+						volume.clear();
+						break;
+					case CHANGE_DISABLE:
+						volume.set_build_meshes_when_headless(false);
+						break;
+					case CHANGE_ENABLE_AGAIN:
+						volume.set_build_meshes_when_headless(false);
+						volume.set_build_meshes_when_headless(true);
+						break;
+				}
+
+				if (stage == STAGE_WAITING) {
+					blocker.unblock();
+				}
+				mesher->is_closed = false;
+
+				if (tester != nullptr) {
+					tester->finish_meshing();
+					const bool is_empty_expected =
+							change == CHANGE_NO_MESHER || change == CHANGE_CLEAR || change == CHANGE_DISABLE;
+					ZN_TEST_ASSERT((tester->get_chunk_count() == 0) == is_empty_expected);
+
+					// A volume that never was anything else
+					VolumeTester expected(volume.get_mesher(), volume.get_chunk_size());
+					expected.volume->set_build_meshes_when_headless(volume.get_build_meshes_when_headless());
+					expected.volume->set_format(volume.get_format());
+					ZN_TEST_ASSERT(expected.volume->load_from_bytes(volume.save_to_bytes()) == OK);
+					expected.finish_meshing();
+					ZN_TEST_ASSERT(get_shown_meshes(volume) == get_shown_meshes(*expected.volume));
+				}
+			}
+
+			// No task remains that uses the mesher
+			for (unsigned int i = 0; mesher->get_reference_count() > 1; ++i) {
+				ZN_TEST_ASSERT_MSG(i < 20000, "A task is left");
+				VoxelEngine::get_singleton().process();
+				Thread::sleep_usec(500);
+			}
+		}
+	}
+}
+
+// Like in volumes without a screen
+void test_volume_meshes_disabled() {
+	const Ref<VoxelMesherBlocky> mesher = make_cube_mesher();
+	VolumeTester tester(mesher, 16);
+	VoxelVolume &volume = *tester.volume;
+	volume.set_build_meshes_when_headless(false);
+	// There is nothing to wait for
+	ZN_TEST_ASSERT(volume.is_meshed());
+
+	// Each change has to be followed by `meshed`, like with meshes, but it takes only one frame
+	struct Checker {
+		static void check_frame(VolumeTester &t) {
+			ZN_TEST_ASSERT(!t.volume->is_meshed());
+			t.start_frame();
+			ZN_TEST_ASSERT(t.volume->is_meshed());
+			ZN_TEST_ASSERT(t.take_request_count() == 0);
+			ZN_TEST_ASSERT(t.get_chunk_count() == 0);
+		}
+	};
+	tester.tool->do_box(Vector3i(0, 0, 0), Vector3i(20, 3, 3));
+	Checker::check_frame(tester);
+	volume.set_chunk_size(8);
+	Checker::check_frame(tester);
+	volume.remesh_all_blocks();
+	Checker::check_frame(tester);
+	volume.set_mesher(make_cube_mesher());
+	Checker::check_frame(tester);
+	tester.set_voxel(1, 1, 1, 0);
+	Checker::check_frame(tester);
+
+	volume.set_build_meshes_when_headless(true);
+	ZN_TEST_ASSERT(!volume.is_meshed());
+	tester.finish_meshing();
+	ZN_TEST_ASSERT(tester.take_request_count() == 3);
+	ZN_TEST_ASSERT(tester.get_chunk_count() == 3);
+	// Nothing changes
+	volume.set_build_meshes_when_headless(true);
+	ZN_TEST_ASSERT(volume.is_meshed());
+
+	// Meshes disappear at once
+	volume.set_build_meshes_when_headless(false);
+	Checker::check_frame(tester);
 }
 
 } // namespace zylann::voxel::tests

@@ -16,10 +16,12 @@ VoxelEngineUpdater::VoxelEngineUpdater() {
 	// We don't want it to stop when the scene tree is paused
 	set_process_mode(PROCESS_MODE_ALWAYS);
 	g_updater_created = true;
+	VoxelEngine::get_singleton().set_updater_destroyed(false);
 }
 
 VoxelEngineUpdater::~VoxelEngineUpdater() {
 	g_updater_created = false;
+	VoxelEngine::get_singleton().set_updater_destroyed(true);
 }
 
 void VoxelEngineUpdater::ensure_existence(SceneTree *st) {

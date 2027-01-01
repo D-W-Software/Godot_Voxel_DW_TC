@@ -185,6 +185,13 @@ public:
 	void remove_volume(VolumeID volume_id);
 	bool is_volume_valid(VolumeID volume_id) const;
 
+	// Fork addition: for objects that start tasks without a `VolumeID`, such as `VoxelVolume`. If the application quits
+	// while their tasks run, the tasks are removed together with the last user, like those of terrains.
+	void add_task_user();
+	void remove_task_user();
+	// Fork addition: tells if `process` is no longer called, because the scene tree is destroyed
+	void set_updater_destroyed(const bool destroyed);
+
 	std::shared_ptr<PriorityDependency::ViewersData> get_shared_viewers_data_from_default_world() const {
 		return _world.shared_priority_dependency;
 	}
@@ -327,6 +334,8 @@ public:
 private:
 	VoxelEngine(Config config);
 
+	void clear_tasks_if_quitting();
+
 	// Since we are going to send data to tasks running in multiple threads, a few strategies are in place:
 	//
 	// - Copy the data for each task. This is suitable for simple information that doesn't change after scheduling.
@@ -366,6 +375,9 @@ private:
 	// Depends on Godot's efficiency at doing so, and which renderer is used.
 	// For example, the OpenGL renderer does not support this well, but the Vulkan one should.
 	bool _threaded_graphics_resource_building_enabled = false;
+
+	unsigned int _task_user_count = 0;
+	bool _updater_destroyed = false;
 
 #ifdef VOXEL_ENABLE_GPU
 	void ensure_gpu_task_runner_started();

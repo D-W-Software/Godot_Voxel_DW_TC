@@ -639,6 +639,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_volume_meshes_edit_during_meshing);
 	VOXEL_TEST(test_volume_meshes_show_single_moments);
 	VOXEL_TEST(test_volume_meshes_threaded_resources);
+	VOXEL_TEST(test_volume_meshes_changes_during_tasks);
+	VOXEL_TEST(test_volume_meshes_disabled);
 	VOXEL_TEST(test_volume_serializer_random_volumes);
 	VOXEL_TEST(test_volume_serializer_order_of_edits);
 	VOXEL_TEST(test_volume_serializer_light);

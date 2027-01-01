@@ -47,6 +47,10 @@ public:
 	void set_chunk_size(const int size);
 	int get_chunk_size() const;
 
+	// Without a screen, nobody sees meshes, so they are only built if this is enabled
+	void set_build_meshes_when_headless(const bool enabled);
+	bool get_build_meshes_when_headless() const;
+
 	// Smallest box with all voxels that are not air or have metadata
 	Box3i get_used_box() const;
 	// Number of voxels that are not air
@@ -129,6 +133,7 @@ private:
 	Vector3i _origin;
 	int _max_size = DEFAULT_MAX_SIZE;
 	int _chunk_size = 16;
+	bool _build_meshes_when_headless = false;
 
 	// Signals to emit in the next frame
 	Box3i _changed_box;

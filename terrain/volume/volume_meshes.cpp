@@ -30,16 +30,19 @@ uint32_t get_library_bake_id(const Ref<VoxelMesher> &mesher) {
 
 } // namespace
 
+VolumeMeshes::VolumeMeshes() {
+	VoxelEngine::get_singleton().add_task_user();
+}
+
 VolumeMeshes::~VolumeMeshes() {
 	cancel_batch();
+	VoxelEngine::get_singleton().remove_task_user();
 }
 
 void VolumeMeshes::set_mesher(Ref<VoxelMesher> mesher, const BlockContents &blocks) {
 	_mesher = mesher;
 	if (_mesher.is_null()) {
-		cancel_batch();
-		_chunks.clear();
-		_outdated_chunks.clear();
+		remove_meshes();
 		return;
 	}
 	update_all(blocks);
@@ -47,10 +50,17 @@ void VolumeMeshes::set_mesher(Ref<VoxelMesher> mesher, const BlockContents &bloc
 
 void VolumeMeshes::set_chunk_size(const int size, const BlockContents &blocks) {
 	ZN_ASSERT_RETURN(size > 0 && BLOCK_SIZE % size == 0);
-	cancel_batch();
-	_chunks.clear();
-	_outdated_chunks.clear();
+	remove_meshes();
 	_chunk_size = size;
+	update_all(blocks);
+}
+
+void VolumeMeshes::set_enabled(const bool enabled, const BlockContents &blocks) {
+	if (_enabled == enabled) {
+		return;
+	}
+	_enabled = enabled;
+	remove_meshes();
 	update_all(blocks);
 }
 
@@ -128,6 +138,12 @@ void VolumeMeshes::cancel_batch() {
 	_copy_voxels_first = false;
 }
 
+void VolumeMeshes::remove_meshes() {
+	cancel_batch();
+	_chunks.clear();
+	_outdated_chunks.clear();
+}
+
 bool VolumeMeshes::is_up_to_date() const {
 	return _batch == nullptr && _outdated_chunks.empty();
 }
@@ -143,6 +159,10 @@ void VolumeMeshes::start_batch(
 ) {
 	ZN_PROFILE_SCOPE();
 	ZN_ASSERT_RETURN(_batch == nullptr);
+	if (!_enabled) {
+		_outdated_chunks.clear();
+		return;
+	}
 	if (_outdated_chunks.empty()) {
 		return;
 	}

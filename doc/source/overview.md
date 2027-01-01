@@ -130,6 +130,8 @@ tool.do_box(Vector3i(-2, 0, -2), Vector3i(2, 0, 2))
 - **What is in it:** `get_used_box`, `get_voxel_count` and `is_empty` are fast, also in large volumes.
 - **Signals:** `changed` and `emptied` are emitted in the frame after an edit, at most once per frame. `meshed` comes when the edit is visible, and `is_meshed` tells the same.
 - **Meshes:** they are built in threads, and only where something changed. All meshes of an edit appear at once. After changing settings of the mesher such as its occlusion, call `remesh_all_blocks`.
+- **Servers:** without a screen (`--headless`, dedicated servers) no meshes are built, but all signals still come. Enable `build_meshes_when_headless` if you need the meshes there, for example for `convert_to_nodes`.
+- **Creating and freeing:** possible at any time, also while meshes are built.
 - **Moving:** nothing has to be meshed. Physics interpolation works as for other nodes.
 - **Saving:** voxels are not saved with scenes. `save_to_bytes` returns all voxels and their metadata as a `PackedByteArray`, which you can store in your own files, and `load_from_bytes` replaces what is in a volume with them. `origin` is saved too: use it for a position you want to remember, for example where the object was built. Values in `CHANNEL_DATA5` are not saved, because that is where terrains store light. The bytes are described [here](specs/volume_format_v1.md).
 

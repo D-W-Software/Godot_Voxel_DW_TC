@@ -6,6 +6,7 @@
 #
 # Options:
 #   --no-errors                   Also fail on other errors ("ERROR:"), for tests that cause none on purpose.
+#   --no-leaks                    Also fail if objects, resources, RIDs or tasks are left at exit.
 #   --expect-script-error <text>  Allow script errors of which the line contains this text, for tests that cause them on
 #                                 purpose. Can be repeated.
 #
@@ -18,17 +19,22 @@
 set -uo pipefail
 
 usage() {
-	echo "Usage: run_scene_test.sh [--no-errors] [--expect-script-error <text>]..." \
+	echo "Usage: run_scene_test.sh [--no-errors] [--no-leaks] [--expect-script-error <text>]..." \
 		"<test name> <time limit in seconds> <success line> [test arguments...]" >&2
 	exit 2
 }
 
 no_errors=0
+no_leaks=0
 expected_errors=()
 while [[ "${1:-}" == --* ]]; do
 	case "$1" in
 		--no-errors)
 			no_errors=1
+			shift
+			;;
+		--no-leaks)
+			no_leaks=1
 			shift
 			;;
 		--expect-script-error)
@@ -85,6 +91,16 @@ if [ "$no_errors" -eq 1 ]; then
 	if [ -n "$errors" ]; then
 		echo "::error::Scene test $name printed errors:"
 		printf '%s\n' "$errors"
+		failed=1
+	fi
+fi
+
+if [ "$no_leaks" -eq 1 ]; then
+	# Some of them are only warnings.
+	leaks=$(grep -iE '^(ERROR|WARNING): .*(leaked|still in use|tasks remain)' "$log")
+	if [ -n "$leaks" ]; then
+		echo "::error::Scene test $name left something at exit:"
+		printf '%s\n' "$leaks"
 		failed=1
 	fi
 fi

@@ -26,12 +26,20 @@ public:
 	using BlockContents = StdUnorderedMap<Vector3i, VolumeContents>;
 	using Chunks = StdUnorderedMap<Vector3i, UniquePtr<VoxelMeshBlockVT>>;
 
+	VolumeMeshes();
 	~VolumeMeshes();
 
 	// Without a mesher, there are no meshes
 	void set_mesher(Ref<VoxelMesher> mesher, const BlockContents &blocks);
 	// The storage can't have blocks that are smaller than chunks. Meshes of chunks of another size are removed.
 	void set_chunk_size(const int size, const BlockContents &blocks);
+
+	// While disabled, nothing is built and there are no meshes. Otherwise it behaves the same: changed chunks are not up
+	// to date until the next call of `start_batch`.
+	void set_enabled(const bool enabled, const BlockContents &blocks);
+	bool is_enabled() const {
+		return _enabled;
+	}
 
 	// To call after voxels changed in the box
 	void update_box(const Box3i voxel_box, const BlockContents &blocks);
@@ -42,7 +50,7 @@ public:
 	bool is_building() const;
 
 	// Starts to build what is not up to date. There must be no other batch. The volume is told when the tasks of the
-	// batch are finished. If only meshes of chunks without voxels have to be removed, it happens immediately.
+	// batch are finished. If there is nothing to build, everything is up to date immediately.
 	void start_batch(VoxelVolume &volume, const std::shared_ptr<VoxelData> &data, const BlockContents &blocks);
 	// Shows the meshes, if they match each other. Batches that are not the current one are ignored, false is returned.
 	bool finish_batch(const std::shared_ptr<VolumeMeshBatch> &batch, const VoxelVolume &volume);
@@ -71,10 +79,12 @@ public:
 private:
 	bool has_voxels(const Vector3i chunk_position, const BlockContents &blocks) const;
 	void cancel_batch();
+	void remove_meshes();
 	void show(VolumeMeshBatch::Result &result, const VoxelVolume &volume);
 
 	Ref<VoxelMesher> _mesher;
 	int _chunk_size = 16;
+	bool _enabled = true;
 	Chunks _chunks;
 	// Chunks that have to be looked at by the next batch. They don't always have voxels or a mesh.
 	StdUnorderedSet<Vector3i> _outdated_chunks;
