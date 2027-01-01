@@ -678,6 +678,76 @@ void test_threaded_task_runner_wait_for_postponed_tasks() {
 	}
 }
 
+namespace {
+
+// The time limit only matters if the test fails
+template <typename F>
+bool wait_until_or_give_up(F condition) {
+	const uint64_t time_before = Time::get_singleton()->get_ticks_msec();
+	while (!condition()) {
+		if (Time::get_singleton()->get_ticks_msec() - time_before > 10'000) {
+			return false;
+		}
+		Thread::sleep_usec(1000);
+	}
+	return true;
+}
+
+} // namespace
+
+// A task that is cancelled while it is postponed must end. It was postponed again forever, without running.
+void test_threaded_task_runner_cancel_postponed_task() {
+	struct State {
+		std::atomic_uint32_t run_count = { 0 };
+		std::atomic_bool cancelled = { false };
+		std::atomic_bool can_complete = { false };
+	};
+
+	class PostponedTask : public IThreadedTask {
+	public:
+		State &state;
+
+		PostponedTask(State &p_state) : state(p_state) {}
+
+		void run(ThreadedTaskContext &ctx) override {
+			++state.run_count;
+			if (!state.can_complete) {
+				ctx.status = ThreadedTaskContext::STATUS_POSTPONED;
+			}
+		}
+
+		bool is_cancelled() override {
+			return state.cancelled;
+		}
+	};
+
+	for (unsigned int serial = 0; serial < 2; ++serial) {
+		State state;
+		ThreadedTaskRunner runner;
+		runner.set_name("Cancel test");
+		runner.set_thread_count(2);
+		runner.enqueue(ZN_NEW(PostponedTask(state)), serial == 1);
+
+		const bool was_postponed = wait_until_or_give_up([&state]() { return state.run_count >= 3; });
+		state.cancelled = true;
+		const bool has_ended = wait_until_or_give_up([&runner]() { return runner.get_debug_remaining_tasks() == 0; });
+
+		// Let it end in any case, so it doesn't disturb other tests
+		state.can_complete = true;
+		state.cancelled = false;
+		runner.wait_for_all_tasks();
+		unsigned int completed_count = 0;
+		runner.dequeue_completed_tasks([&completed_count](IThreadedTask *task) {
+			ZN_DELETE(task);
+			++completed_count;
+		});
+
+		ZN_TEST_ASSERT(was_postponed);
+		ZN_TEST_ASSERT(has_ended);
+		ZN_TEST_ASSERT(completed_count == 1);
+	}
+}
+
 // Tasks that add tasks, are postponed, cancelled or taken out: none may be left when `wait_for_all_tasks` returns.
 void test_threaded_task_runner_wait_for_random_tasks() {
 	struct Shared {
@@ -711,7 +781,7 @@ void test_threaded_task_runner_wait_for_random_tasks() {
 
 		RandomTask(Shared &p_shared, uint32_t seed, unsigned int p_depth) : shared(p_shared), depth(p_depth) {
 			rng.seed(seed);
-			// Not later, because a postponed task that is cancelled never ends
+			// Not later, `test_threaded_task_runner_cancel_postponed_task` does that
 			cancelled = rng.rand() % 8 == 0;
 		}
 
