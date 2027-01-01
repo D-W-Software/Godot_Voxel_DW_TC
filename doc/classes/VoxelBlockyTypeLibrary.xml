@@ -51,6 +51,23 @@
 			<description>
 			</description>
 		</method>
+		<method name="rotate_buffer_90" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<param index="0" name="buffer" type="VoxelBuffer" />
+			<param index="1" name="turns" type="int" />
+			<param index="2" name="channel" type="int" enum="VoxelBuffer.ChannelId" default="0" />
+			<description>
+				Turns a buffer around the vertical axis, with its metadata, and replaces the IDs in [code]channel[/code] with those of the turned variants of their types. One turn is 90 degrees and brings +X to +Z, like [method VoxelBuffer.rotate_90] with [constant Vector3i.AXIS_Y]. Negative turns go in the other direction. The width and depth of the buffer are swapped with an odd number of turns. Four turns always give the same buffer again.
+				Returns the IDs that could not be mapped, in ascending order, each of them once. Their voxels are moved, but keep their ID, so they look as if they were not turned. These are:
+				- Variants of a type with a rotation attribute for which there is no turned one. Examples are up and down of [VoxelBlockyAttributeDirection]: each of them exists only once, and its model would have to turn around itself. If that does not matter for a type, ignore its IDs.
+				- IDs that are not in the library.
+				- IDs whose turned ID does not fit into a channel of 8 bits.
+				An ID is only mapped if that is possible for each number of turns.
+				Types without a rotation attribute keep their ID and are not returned, even if their model does not look the same from all sides. The same is true for air, and for the vertical axis of [VoxelBlockyAttributeAxis], where only the line along which the model lies counts. If a type has several rotation attributes, only the one that also turns its models is used. Values of other attributes remain as they are, also if they mean a side, such as "connected to +X".
+				With a multiple of 4 turns, nothing happens and nothing is returned. Metadata is moved to the new positions, but what it contains does not change.
+				Prints an error and returns an empty array if [code]buffer[/code] is null, or if the channel has more than 16 bits per voxel.
+			</description>
+		</method>
 		<method name="serialize_id_map_to_json" qualifiers="const">
 			<return type="String" />
 			<description>

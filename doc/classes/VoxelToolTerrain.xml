@@ -10,6 +10,16 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="check_place_voxels" qualifiers="const">
+			<return type="VoxelTransferResult" />
+			<param index="0" name="position" type="Vector3i" />
+			<param index="1" name="buffer" type="VoxelBuffer" />
+			<param index="2" name="replaceable_ids" type="PackedInt32Array" default="PackedInt32Array()" />
+			<description>
+				Tells if [method place_voxels] would work with the same arguments, and which voxels are in the way. It changes nothing. The answer is only sure until something else changes the terrain. There is no need to call this before [method place_voxels], which makes the same checks.
+				This is not for previews of large buffers in every frame: it takes a large part of the time of [method place_voxels], and other threads can't read or change the voxels of the area meanwhile.
+			</description>
+		</method>
 		<method name="do_hemisphere">
 			<return type="void" />
 			<param index="0" name="center" type="Vector3" />
@@ -94,6 +104,55 @@
 				[code]ids[/code] can have up to 65536 values from 0 to 65535, in any order. If it is empty, nothing is found.
 				Blocks of voxels are read one after the other, so if other threads change the terrain meanwhile, the result can contain changes in some blocks and not in others.
 				Prints an error and returns an empty array if a size is not positive, if the area has more than 1,048,576 columns or is outside of the range of 32-bit coordinates, if a value is out of range, or if the channel has more than 16 bits per voxel.
+			</description>
+		</method>
+		<method name="lift_connected_voxels">
+			<return type="VoxelTransferResult" />
+			<param index="0" name="found_voxels" type="VoxelConnectionResult" />
+			<param index="1" name="replacement_value" type="int" default="0" />
+			<description>
+				Takes voxels that were found with [method find_connected_voxels] out of the terrain, and puts them into a new [VoxelBuffer], which is in the result. Either all of them are lifted as one edit, or nothing changes and the result says why. So always look at [method VoxelTransferResult.is_ok]. Light and meshes of the whole structure update once.
+				- The values of all channels and the metadata of the voxels are moved. Only light that the terrain computes is not, because it depends on the surroundings. In the terrain, [code]replacement_value[/code] remains in the channel that was searched, and default values in the others.
+				- The buffer has the size of the box around the voxels and the channel depths of the terrain. Where no voxel was found, it has air and no metadata.
+				- Air is the value 0. If the search found air, because its rules contain 0, nothing is lifted: it could not be told from the empty space in the buffer.
+				- Each voxel must still have the ID that was found. Other channels and metadata may have changed since the search, and are lifted as they are now.
+				- The search must be finished. That is also the case if it left out voxels that are farther away than its [code]max_distance[/code]. They stay in the terrain, so a structure that is larger than that is cut apart. If it should only be lifted as a whole, limit the search with [code]max_voxel_count[/code] or [code]max_size[/code] instead, which stop it.
+				- The box around the voxels can have 67,108,864 voxels at most, for example 1024 x 256 x 256, because the buffer has memory for all of them.
+				All blocks that touch the box count as modified, also if no voxel was lifted from them.
+				Example:
+				[codeblock]
+				# Moves a structure by some voxels. Puts it back if something is in the way there.
+				func move_structure(vt: VoxelToolTerrain, start: Vector3i, rules: VoxelConnectionRules, motion: Vector3i) -&gt; bool:
+					var found := vt.find_connected_voxels(start, rules, 10000)
+					var lifted := vt.lift_connected_voxels(found)
+					if not lifted.is_ok():
+						return false
+					var origin := lifted.get_box_position()
+					if vt.place_voxels(origin + motion, lifted.get_buffer()).is_ok():
+						return true
+					vt.place_voxels(origin, lifted.get_buffer())
+					return false
+				[/codeblock]
+				Prints an error and returns [code]null[/code] if [code]found_voxels[/code] is null, if the channel has more than 16 bits per voxel, or if it can't have [code]replacement_value[/code].
+			</description>
+		</method>
+		<method name="place_voxels">
+			<return type="VoxelTransferResult" />
+			<param index="0" name="position" type="Vector3i" />
+			<param index="1" name="buffer" type="VoxelBuffer" />
+			<param index="2" name="replaceable_ids" type="PackedInt32Array" default="PackedInt32Array()" />
+			<description>
+				Puts all voxels of a buffer that are not air into the terrain, such as those of [method lift_connected_voxels]. [code]position[/code] is where the lowest corner of the buffer goes. Either all of them are placed as one edit, or nothing changes and the result says why. So always look at [method VoxelTransferResult.is_ok]. Light and meshes of the whole structure update once.
+				- Air is the value 0 in the channel set with [member VoxelTool.channel]. Air in the buffer never replaces anything, also not in other channels. Metadata on air in the buffer is not placed.
+				- Voxels can only go where the terrain has air, or one of the values in [code]replaceable_ids[/code], such as water or grass. If others are in the way, the result is [constant VoxelTransferResult.STATUS_OVERLAP] and has their positions.
+				- All channels are written, except light that the terrain computes. Metadata is copied. The metadata of what is replaced is erased, also if it was on air.
+				- The buffer does not change, so it can be placed again. Another thread must not change it meanwhile.
+				- Each channel must have the same depth as in the terrain, unless the buffer only has default values there.
+				- The buffer can have 67,108,864 voxels at most.
+				All blocks that touch the box around the placed voxels count as modified, also if no voxel was placed in them.
+				To turn a buffer before, use [method VoxelBlockyTypeLibrary.rotate_buffer_90], or [method VoxelBuffer.rotate_90] if there are no types.
+				Use [method VoxelTool.paste] or [method VoxelTool.paste_masked] to replace everything in an area, or to place what fits.
+				Prints an error and returns [code]null[/code] if [code]buffer[/code] is null, if the channel has more than 16 bits per voxel, or if [code]replaceable_ids[/code] has more than 65,536 values or one that is not from 0 to 65,535.
 			</description>
 		</method>
 		<method name="run_blocky_random_tick">

@@ -83,6 +83,7 @@
             - [VoxelToolLodTerrain](VoxelToolLodTerrain.md)
             - [VoxelToolMultipassGenerator](VoxelToolMultipassGenerator.md)
             - [VoxelToolTerrain](VoxelToolTerrain.md)
+        - [VoxelTransferResult](VoxelTransferResult.md)
         - [VoxelVoxLoader](VoxelVoxLoader.md)
         - [ZN_ThreadedTask](ZN_ThreadedTask.md)
     - [VoxelDataBlockEnterInfo](VoxelDataBlockEnterInfo.md)

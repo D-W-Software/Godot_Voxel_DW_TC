@@ -6,7 +6,7 @@ Voxels found by [VoxelToolTerrain.find_connected_voxels](VoxelToolTerrain.md#i_f
 
 ## Description: 
 
-Tells if everything that hangs together was found, and has the position, distance and ID of each voxel. It does not change if the terrain changes later, and does not remember which terrain was searched. So before changing the voxels of an older result, check that they still have their IDs.
+Tells if everything that hangs together was found, and has the position, distance and ID of each voxel. It does not change if the terrain changes later, and does not remember which terrain was searched. So before changing the voxels of an older result, check that they still have their IDs. [VoxelToolTerrain.lift_connected_voxels](VoxelToolTerrain.md#i_lift_connected_voxels) does that.
 
 Always look at [is_finished](VoxelConnectionResult.md#i_is_finished) or [get_status](VoxelConnectionResult.md#i_get_status) first. If the search was stopped, for example by a limit, the result only has the voxels that were found before, which are the nearest ones.
 
