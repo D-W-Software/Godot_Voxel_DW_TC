@@ -440,6 +440,7 @@ void test_blocky_library_bake_fluids_again() {
 		{ "highest level replaced by a cube", { { 0, 7 }, { 0, 0 }, { 0, 3 } }, { { CUBE }, { 0, 0 }, { 0, 3 } } },
 		{ "only the lowest level left", { { 0, 0 }, { 0, 7 } }, { { 0, 0 } } },
 		{ "higher level added", { { 0, 0 }, { 0, 3 } }, { { 0, 0 }, { 0, 3 }, { 0, 255 } } },
+		{ "highest level first", { { 0, 7 }, { 0, 0 }, { 0, 3 } }, { { 0, 5 }, { 0, 0 }, { 0, 3 } } },
 		{ "first fluid removed", { { 0, 7 }, { 1, 0 }, { 1, 3 } }, { { CUBE }, { 1, 0 }, { 1, 3 } } },
 		{ "fluids reordered", { { 0, 7 }, { 1, 3 }, { 2, 5 } }, { { 2, 5 }, { 0, 7 }, { 1, 3 } } },
 		{ "fluid replaced", { { 0, 0 }, { 0, 7 }, { 1, 9 } }, { { 2, 0 }, { 2, 3 }, { 1, 9 } } },
