@@ -14,7 +14,10 @@
 #include "../../util/godot/classes/standard_material_3d.h"
 #include "../../util/godot/core/random_pcg.h"
 #include "../../util/testing/test_macros.h"
+#include "../../util/tasks/threaded_task.h"
+#include "../../util/thread/semaphore.h"
 #include "../../util/thread/thread.h"
+#include <atomic>
 
 namespace zylann::voxel::tests {
 
@@ -178,6 +181,20 @@ void test_volume_meshes_edit_during_meshing() {
 	ZN_TEST_ASSERT(tester.take_request_count() == 1);
 	ZN_TEST_ASSERT(tester.get_chunk_count() == 3);
 
+	// The library is baked during meshing. The volume is only told later, but the indices of materials can be wrong.
+	{
+		const Ref<VoxelMesherBlocky> mesher = make_cube_mesher();
+		VolumeTester other_tester(mesher, 16);
+		other_tester.set_voxel(2, 2, 2, 1);
+		other_tester.start_frame();
+		mesher->get_library()->bake();
+		other_tester.wait_for_batch();
+		ZN_TEST_ASSERT(other_tester.get_chunk_count() == 0);
+		ZN_TEST_ASSERT(!other_tester.volume->is_meshed());
+		other_tester.finish_meshing();
+		ZN_TEST_ASSERT(other_tester.get_chunk_count() == 1);
+	}
+
 	// Tasks can be deleted without returning their results
 	tester.set_voxel(20, 2, 2, 0);
 	tester.start_frame();
@@ -321,6 +338,52 @@ private:
 	bool _has_shown_occluders = false;
 };
 
+// Keeps threads of `VoxelEngine` busy, so that edits can be made before or while tasks run
+class ThreadBlocker {
+public:
+	// Returns once the threads are blocked
+	void block(const unsigned int thread_count) {
+		_running_count = 0;
+		_blocked_count = thread_count;
+		for (unsigned int i = 0; i < thread_count; ++i) {
+			VoxelEngine::get_singleton().push_async_task(ZN_NEW(Task(*this)));
+		}
+		for (unsigned int i = 0; _running_count < thread_count; ++i) {
+			ZN_TEST_ASSERT_MSG(i < 20000, "Threads don't run the tasks");
+			Thread::sleep_usec(500);
+		}
+	}
+
+	void unblock() {
+		for (; _blocked_count > 0; --_blocked_count) {
+			_semaphore.post();
+		}
+		// The threads use this object until then
+		while (_running_count > 0) {
+			Thread::sleep_usec(100);
+		}
+	}
+
+private:
+	class Task : public IThreadedTask {
+	public:
+		Task(ThreadBlocker &blocker) : _blocker(blocker) {}
+
+		void run(ThreadedTaskContext &ctx) override {
+			++_blocker._running_count;
+			_blocker._semaphore.wait();
+			--_blocker._running_count;
+		}
+
+	private:
+		ThreadBlocker &_blocker;
+	};
+
+	Semaphore _semaphore;
+	std::atomic_uint32_t _running_count = { 0 };
+	unsigned int _blocked_count = 0;
+};
+
 Ref<VoxelMesherBlocky> make_mesher_with_materials_and_shadow_occluders() {
 	Ref<VoxelBlockyModelEmpty> air;
 	air.instantiate();
@@ -377,8 +440,15 @@ void test_volume_meshes_show_single_moments() {
 
 		// 8 full chunks. They have shadow occluders where they touch.
 		fill_box(Box3i(Vector3iUtil::create(-chunk_size), Vector3iUtil::create(2 * chunk_size)), 1);
+		ThreadBlocker blocker;
+		const unsigned int thread_count = VoxelEngine::get_singleton().get_thread_count();
 		unsigned int edits_during_meshing = 0;
 		for (int frame = 0; frame < 150; ++frame) {
+			// Tasks copy voxels after the edits below, before and after them in one thread, or mostly before them
+			const unsigned int mode = random.rand() % 3;
+			if (mode < 2) {
+				blocker.block(thread_count - mode);
+			}
 			tester.start_frame();
 			check();
 			for (unsigned int i = random.rand() % 3; i > 0; --i) {
@@ -387,6 +457,7 @@ void test_volume_meshes_show_single_moments() {
 				}
 				edit();
 			}
+			blocker.unblock();
 			Thread::sleep_usec(random.rand() % 2000);
 			VoxelEngine::get_singleton().process();
 			check();

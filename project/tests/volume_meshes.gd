@@ -818,12 +818,18 @@ func _test_interpolation() -> void:
 	for what: String in moves:
 		fractions.clear()
 		paused = what == "paused"
-		for i in 12:
+		var move_count := 0
+		var frames_after := 0
+		while frames_after < 2:
 			await physics_frame
 			# The physics frame before left its transform, this one sets the next
 			transforms[0] = transforms[1]
-			if i < 10:
-				moves[what].call(i)
+			# Slow computers can have less frames between physics frames
+			if move_count < 10 or (fractions.size() <= 10 and move_count < 1000):
+				moves[what].call(move_count)
+				move_count += 1
+			else:
+				frames_after += 1
 			transforms[1] = volume.global_transform
 		paused = false
 		_check(fractions.size() > 10, "only %d frames between physics frames: %s" % [fractions.size(), what])
