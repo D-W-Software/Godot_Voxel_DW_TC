@@ -262,6 +262,8 @@ namespace {
 // In units of `PathVoxels`. The reference has its own definitions, it shares nothing with the tested code.
 constexpr int UNIT = 4096;
 constexpr int GROUND_OVERLAP = 42;
+// With less than that, a moved box surely falls
+constexpr int HANGING_OVERLAP = 40;
 constexpr int SLIDE = 410;
 // Shapes of models are multiples of that
 constexpr int SHAPE_GRID = UNIT / 16;
@@ -584,14 +586,20 @@ public:
 		return { static_cast<int64_t>(cell.x) * 2 * UNIT + gap, static_cast<int64_t>(cell.z) * 2 * UNIT + gap };
 	}
 
-	// 0: beside each other, 1: touching, 2: enough to carry
-	int get_contact(const Body body, const Box &box) const {
+	// Along the axis where it is smaller, in halves of a unit
+	int64_t get_overlap(const Body body, const Box &box) const {
 		const int64_t x = math::min(body.x + 2 * width, 2 * box.max[0]) - math::max(body.x, 2 * box.min[0]);
 		const int64_t z = math::min(body.z + 2 * width, 2 * box.max[2]) - math::max(body.z, 2 * box.min[2]);
-		if (x <= 0 || z <= 0) {
+		return math::min(x, z);
+	}
+
+	// 0: beside each other, 1: touching, 2: enough to carry
+	int get_contact(const Body body, const Box &box) const {
+		const int64_t overlap = get_overlap(body, box);
+		if (overlap <= 0) {
 			return 0;
 		}
-		return x >= 2 * GROUND_OVERLAP && z >= 2 * GROUND_OVERLAP ? 2 : 1;
+		return overlap >= 2 * GROUND_OVERLAP ? 2 : 1;
 	}
 
 	static int get_layer(const int64_t y) {
@@ -846,6 +854,14 @@ public:
 		}
 		if (feet != ground) {
 			return false;
+		}
+		// It may still lie on the edge of something that carried it
+		for (unsigned int i = 0; i < way_boxes.size(); ++i) {
+			if (way_boxes[i].carries && carried_before[i] && way_boxes[i].max[1] > feet &&
+				way_boxes[i].max[1] <= highest_ever &&
+				get_overlap(get_body_at(2 * UNIT), way_boxes[i]) >= 2 * HANGING_OVERLAP) {
+				return false;
+			}
 		}
 		out_feet = feet;
 		out_walk.lowest = lowest;
@@ -2139,6 +2155,41 @@ void test_path_steps_hanging_widths() {
 		test_widths(1, origin, direction);
 	}
 
+	// Nobody hangs at a shelf that was above the head all the time
+	e.reset();
+	e.set(origin, SHELF);
+	e.agent.width = 1.02f;
+	ZN_TEST_ASSERT(get_step(Vector3i(), Vector3i(0, 0, -1)).cell.holds != 0);
+
+	// A shelf beside the way that is touched by that much all the time never carries, so it is in the way of a fall
+	for (const int side : { SHELF_NX, SHELF_PX }) {
+		for (const int first_z : { -1, 0 }) {
+			e.reset();
+			// Ends before the next cell, so the agent doesn't touch it there
+			for (const int x : { 0, 1 }) {
+				e.set(Vector3i(x, 1, 1), CUBE);
+			}
+			e.agent.height = 1.2f;
+			const Vector3i direction(0, 0, -1);
+			const auto set_shelf = [&e, side, first_z](const int id) {
+				for (int z = -1; z <= first_z; ++z) {
+					e.set(Vector3i(side == SHELF_NX ? 0 : 1, 1, z), id);
+				}
+			};
+			for (const float width : { 1.019f, 1.0195f, 1.02f, 1.0201f, 1.0202f }) {
+				e.agent.width = width;
+				set_shelf(AIR);
+				const PathStep step = get_step(origin, direction);
+				ZN_TEST_ASSERT(step.cell.holds != 0 && step.cell.position.y == 0);
+				set_shelf(side);
+				ZN_TEST_ASSERT(get_step(origin, direction).cell.holds == 0);
+			}
+			// Here it falls onto the shelf
+			e.agent.width = 1.0203f;
+			ZN_TEST_ASSERT(get_step(origin, direction).cell.position.y == 1);
+		}
+	}
+
 	// From a cube over a wall
 	e.reset();
 	e.set(Vector3i(1, 2, 0), CUBE);
@@ -2148,6 +2199,16 @@ void test_path_steps_hanging_widths() {
 	e.set(Vector3i(-1, 2, 0), CUBE);
 	e.set(Vector3i(0, 2, 0), LADDER_WITH_BOX);
 	test_widths(0.75f, Vector3i(-1, 3, 0), Vector3i(1, 0, 0));
+
+	// Without the wall, the edge of the cube is between two columns, so the agent doesn't touch it in the next one. The
+	// quicker way for shapes that are as wide as voxels can rely on that.
+	e.set(Vector3i(0, 2, 0), AIR);
+	const unsigned int quick_step_count = e.steps.testing_get_quick_step_count();
+	for (const float width : { 0.77f, 0.7701f, 0.7702f }) {
+		e.agent.width = width;
+		ZN_TEST_ASSERT(get_step(Vector3i(-1, 3, 0), Vector3i(1, 0, 0)).cell.holds != 0);
+	}
+	ZN_TEST_ASSERT(e.steps.testing_get_quick_step_count() > quick_step_count);
 
 	// Nobody hangs at the high part of stairs, because the low part is as wide as a voxel and carries the agent. It has
 	// no place there if it still touches the high part.
