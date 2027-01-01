@@ -161,6 +161,7 @@ struct RawBlock {
 	unsigned int version = 4;
 	Vector3i size = Vector3i(16, 16, 16);
 	uint64_t type = 1;
+	uint64_t color = 0;
 	std::array<VoxelBuffer::Depth, VoxelBuffer::MAX_CHANNELS> depths = VoxelFormat().depths;
 	unsigned int compression = VoxelBuffer::COMPRESSION_UNIFORM;
 	// Metadata of the whole block, then that of voxels. Nothing is written if it is empty.
@@ -191,7 +192,9 @@ struct RawBlock {
 		writer.store_16(size.z);
 		for (unsigned int channel = 0; channel < depths.size(); ++channel) {
 			writer.store_8(compression | (depths[channel] << 4));
-			const uint64_t value = channel == VoxelBuffer::CHANNEL_TYPE ? type : 0;
+			const uint64_t value = channel == VoxelBuffer::CHANNEL_TYPE ? type
+					: channel == VoxelBuffer::CHANNEL_COLOR				? color
+																		: 0;
 			for (unsigned int i = 0; i < (1u << depths[channel]); ++i) {
 				writer.store_8((value >> (8 * i)) & 0xff);
 			}
@@ -915,6 +918,21 @@ void test_volume_serializer_invalid_blocks() {
 	ZN_TEST_ASSERT(load_changed(target, [](RawBlock &b) { b.size_error = -1000; }) == corrupt);
 	ZN_TEST_ASSERT(load_changed(target, [](RawBlock &b) { b.size_error = 0x7fffffff; }) == corrupt);
 
+	// The block serializer would convert this one
+	RawBlock old_version;
+	old_version.version = 3;
+	ZN_TEST_ASSERT(target.load(make_volume({ old_version })) == corrupt);
+
+	// Two channels have each other's depth, so the size is right. The color is also the format of a uniform channel,
+	// for code that expects one at its position.
+	RawBlock swapped_depths;
+	swapped_depths.color = 1;
+	ZN_TEST_ASSERT(swapped_depths.depths[VoxelBuffer::CHANNEL_SDF] == VoxelBuffer::DEPTH_16_BIT);
+	ZN_TEST_ASSERT(swapped_depths.depths[VoxelBuffer::CHANNEL_COLOR] == VoxelBuffer::DEPTH_8_BIT);
+	swapped_depths.depths[VoxelBuffer::CHANNEL_SDF] = VoxelBuffer::DEPTH_8_BIT;
+	swapped_depths.depths[VoxelBuffer::CHANNEL_COLOR] = VoxelBuffer::DEPTH_16_BIT;
+	ZN_TEST_ASSERT(target.load(make_volume({ swapped_depths })) == corrupt);
+
 	// Only air. With metadata it is fine, without it volumes don't keep such blocks.
 	RawBlock air;
 	air.type = 0;
@@ -962,21 +980,15 @@ void test_volume_serializer_invalid_metadata() {
 
 	const Vector3i meta_pos(1, 2, 3);
 	struct L {
-		static Array nest(const unsigned int depth, const bool use_dictionaries) {
-			Array array;
+		// Arrays inside of each other. The innermost one is the given value, which counts too.
+		static Variant nest(const unsigned int depth, const Variant &innermost) {
+			Variant nested = innermost;
 			for (unsigned int i = 1; i < depth; ++i) {
 				Array outer;
-				if (use_dictionaries && i % 2 == 0) {
-					Dictionary dictionary;
-					dictionary[array] = 1;
-					outer.push_back(dictionary);
-					++i;
-				} else {
-					outer.push_back(array);
-				}
-				array = outer;
+				outer.push_back(nested);
+				nested = outer;
 			}
-			return array;
+			return nested;
 		}
 	};
 
@@ -1005,7 +1017,8 @@ void test_volume_serializer_invalid_metadata() {
 		typed_array,
 		typed_key,
 		typed_value,
-		L::nest(101, false),
+		L::nest(101, Array()),
+		L::nest(101, Dictionary()),
 	};
 	{
 		ScopedErrorSilencer error_silencer;
@@ -1090,7 +1103,8 @@ void test_volume_serializer_invalid_metadata() {
 	Array typed_strings;
 	typed_strings.set_typed(Variant::STRING, StringName(), Variant());
 	typed_strings.push_back("a");
-	for (const Variant &v : { Variant(null_array), Variant(typed_strings), Variant(L::nest(100, false)) }) {
+	for (const Variant &v :
+		 { Variant(null_array), Variant(typed_strings), L::nest(100, Array()), L::nest(100, Dictionary()) }) {
 		VolumeHolder holder;
 		holder.tool->set_voxel_metadata(meta_pos, v);
 		const Bytes bytes = holder.save();
@@ -1114,21 +1128,27 @@ void test_volume_serializer_invalid_metadata() {
 }
 
 void test_volume_serializer_limits() {
-	// 20 voxels long, from one block into the next
-	VolumeHolder holder;
-	holder.tool->set_value(1);
-	holder.tool->do_box(Vector3i(5, 0, 0), Vector3i(24, 0, 0));
-	const Bytes bytes = holder.save();
 	VolumeHolder target;
-	target.volume->set_max_size(20);
-	ZN_TEST_ASSERT(target.load(bytes) == OK);
-	target.volume->clear();
-	target.volume->set_max_size(19);
-	{
-		ScopedErrorSilencer error_silencer;
-		ZN_TEST_ASSERT(target.load(bytes) == ERR_PARAMETER_RANGE_ERROR);
+	for (unsigned int axis = 0; axis < 3; ++axis) {
+		// 20 voxels long, from one block into the next
+		Vector3i begin;
+		Vector3i end;
+		begin[axis] = 5;
+		end[axis] = 24;
+		VolumeHolder holder;
+		holder.tool->set_value(1);
+		holder.tool->do_box(begin, end);
+		const Bytes bytes = holder.save();
+		target.volume->set_max_size(20);
+		ZN_TEST_ASSERT(target.load(bytes) == OK);
+		target.volume->clear();
+		target.volume->set_max_size(19);
+		{
+			ScopedErrorSilencer error_silencer;
+			ZN_TEST_ASSERT(target.load(bytes) == ERR_PARAMETER_RANGE_ERROR);
+		}
+		ZN_TEST_ASSERT(target.volume->get_used_box().is_empty());
 	}
-	ZN_TEST_ASSERT(target.volume->get_used_box().is_empty());
 
 	// As many blocks as the maximum size allows: a cube of 18 voxels that starts at the last voxel of a block
 	VolumeHolder cube;

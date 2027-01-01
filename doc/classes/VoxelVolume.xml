@@ -58,13 +58,13 @@
 			<param index="0" name="bytes" type="PackedByteArray" />
 			<description>
 				Replaces all voxels, metadata and [member origin] with those that [method save_to_bytes] returned. Other properties are not in the data and stay as they are. The signals are the same as after an edit: [signal changed] has a box around everything that was there before and that is there now.
-				Returns [constant OK] if it worked. Otherwise it prints an error, and the volume stays as it was:
-				- [constant ERR_FILE_UNRECOGNIZED]: the data is not a volume, or has a version that is not supported.
-				- [constant ERR_FILE_CORRUPT]: the data is damaged or not complete. A checksum finds changes that happened by accident.
-				- [constant ERR_INVALID_PARAMETER]: [member VoxelNode.format] has other depths than the volume that was saved. Voxels are never converted, so set the same format before loading. The depth of [constant VoxelBuffer.CHANNEL_DATA5] doesn't matter.
-				- [constant ERR_PARAMETER_RANGE_ERROR]: the saved volume is larger than [member max_size].
-				- [constant ERR_UNAUTHORIZED]: metadata has something that [method save_to_bytes] would refuse. Objects are never created from the data, so it can't run code.
-				The data can come from somebody else: sizes are checked before memory is reserved for them. Metadata is limited to 16 MiB, but can take about 20 times as much memory once it is loaded, and loading can take several seconds if one block has thousands of entries and some of them are very large. If that matters, limit the size of [param bytes] and how often you load.
+				Returns [code]OK[/code] if it worked. Otherwise it prints an error, and the volume stays as it was:
+				- [code]ERR_FILE_UNRECOGNIZED[/code]: the data is not a volume, or has a version that is not supported.
+				- [code]ERR_FILE_CORRUPT[/code]: the data is damaged or not complete. A checksum finds changes that happened by accident.
+				- [code]ERR_INVALID_PARAMETER[/code]: [member VoxelNode.format] has other depths than the volume that was saved. Voxels are never converted, so set the same format before loading. The depth of [constant VoxelBuffer.CHANNEL_DATA5] doesn't matter.
+				- [code]ERR_PARAMETER_RANGE_ERROR[/code]: the saved volume is larger than [member max_size].
+				- [code]ERR_UNAUTHORIZED[/code]: metadata has something that [method save_to_bytes] would refuse. Objects are never created from the data, so it can't run code.
+				The data can come from somebody else: sizes are checked before memory is reserved for them. Metadata is limited to 16 MiB, but can take about 20 times as much memory once it is loaded, and loading can take several seconds if one block has thousands of entries and some of them are very large. If that matters, limit the size of [code]bytes[/code] and how often you load.
 			</description>
 		</method>
 		<method name="save_to_bytes" qualifiers="const">

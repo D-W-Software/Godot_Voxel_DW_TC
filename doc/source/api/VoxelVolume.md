@@ -103,19 +103,19 @@ Returns `true` if all voxels are air. There can still be metadata, which [get_us
 
 Replaces all voxels, metadata and [origin](VoxelVolume.md#i_origin) with those that [save_to_bytes](VoxelVolume.md#i_save_to_bytes) returned. Other properties are not in the data and stay as they are. The signals are the same as after an edit: [VoxelVolume.changed](VoxelVolume.md#signals) has a box around everything that was there before and that is there now.
 
-Returns [OK](VoxelVolume.md#i_OK) if it worked. Otherwise it prints an error, and the volume stays as it was:
+Returns `OK` if it worked. Otherwise it prints an error, and the volume stays as it was:
 
-- [ERR_FILE_UNRECOGNIZED](VoxelVolume.md#i_ERR_FILE_UNRECOGNIZED): the data is not a volume, or has a version that is not supported.
+- `ERR_FILE_UNRECOGNIZED`: the data is not a volume, or has a version that is not supported.
 
-- [ERR_FILE_CORRUPT](VoxelVolume.md#i_ERR_FILE_CORRUPT): the data is damaged or not complete. A checksum finds changes that happened by accident.
+- `ERR_FILE_CORRUPT`: the data is damaged or not complete. A checksum finds changes that happened by accident.
 
-- [ERR_INVALID_PARAMETER](VoxelVolume.md#i_ERR_INVALID_PARAMETER): [VoxelNode.format](VoxelNode.md#i_format) has other depths than the volume that was saved. Voxels are never converted, so set the same format before loading. The depth of [VoxelBuffer.CHANNEL_DATA5](VoxelBuffer.md#i_CHANNEL_DATA5) doesn't matter.
+- `ERR_INVALID_PARAMETER`: [VoxelNode.format](VoxelNode.md#i_format) has other depths than the volume that was saved. Voxels are never converted, so set the same format before loading. The depth of [VoxelBuffer.CHANNEL_DATA5](VoxelBuffer.md#i_CHANNEL_DATA5) doesn't matter.
 
-- [ERR_PARAMETER_RANGE_ERROR](VoxelVolume.md#i_ERR_PARAMETER_RANGE_ERROR): the saved volume is larger than [max_size](VoxelVolume.md#i_max_size).
+- `ERR_PARAMETER_RANGE_ERROR`: the saved volume is larger than [max_size](VoxelVolume.md#i_max_size).
 
-- [ERR_UNAUTHORIZED](VoxelVolume.md#i_ERR_UNAUTHORIZED): metadata has something that [save_to_bytes](VoxelVolume.md#i_save_to_bytes) would refuse. Objects are never created from the data, so it can't run code.
+- `ERR_UNAUTHORIZED`: metadata has something that [save_to_bytes](VoxelVolume.md#i_save_to_bytes) would refuse. Objects are never created from the data, so it can't run code.
 
-The data can come from somebody else: sizes are checked before memory is reserved for them. Metadata is limited to 16 MiB, but can take about 20 times as much memory once it is loaded, and loading can take several seconds if one block has thousands of entries and some of them are very large. If that matters, limit the size of [param bytes] and how often you load.
+The data can come from somebody else: sizes are checked before memory is reserved for them. Metadata is limited to 16 MiB, but can take about 20 times as much memory once it is loaded, and loading can take several seconds if one block has thousands of entries and some of them are very large. If that matters, limit the size of `bytes` and how often you load.
 
 ### [PackedByteArray](https://docs.godotengine.org/en/stable/classes/class_packedbytearray.html)<span id="i_save_to_bytes"></span> **save_to_bytes**( ) 
 
