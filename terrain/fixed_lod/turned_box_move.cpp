@@ -127,8 +127,12 @@ private:
 	) const;
 	bool find_ground(const Vector3d position, TurnedBoxMoveResult &result) const;
 
-	bool find_exit(const Vector3d position, const Vector3d direction, const double max_distance, double &out_distance)
-			const;
+	bool find_exit(
+			const Vector3d position,
+			const Vector3d direction,
+			const double max_distance,
+			double &out_distance
+	) const;
 	bool is_way_free(const Vector3d position, const Vector3d direction, const double distance) const;
 	bool let_out(Vector3d &position) const;
 
@@ -481,8 +485,8 @@ bool Mover::climb(
 				obstacle_top += max_ground_slope * 1.0001 * top_t;
 
 				// Steps are as high as they are along the normal of the floor
-				const double max_top = frames[obstacle.frame_index].max_step_height / floor.normal.y + margin +
-						STEP_HEIGHT_TOLERANCE;
+				const double max_top =
+						frames[obstacle.frame_index].max_step_height / floor.normal.y + margin + STEP_HEIGHT_TOLERANCE;
 				if (obstacle_top <= previous_top || obstacle_top > max_top || obstacle_top > top ||
 					(falling && wall.position.y + obstacle_top - margin > max_y)) {
 					continue;
@@ -714,9 +718,7 @@ bool Mover::let_out(Vector3d &position) const {
 	}
 
 	double distance;
-	if (find_exit(
-				Vector3d(), Vector3d(0, 1, 0), max_step_height + 2 * margin + STEP_HEIGHT_TOLERANCE, distance
-		)) {
+	if (find_exit(Vector3d(), Vector3d(0, 1, 0), max_step_height + 2 * margin + STEP_HEIGHT_TOLERANCE, distance)) {
 		position = get_vertical(distance);
 		return true;
 	}
@@ -741,8 +743,7 @@ bool Mover::let_out(Vector3d &position) const {
 			LineOverlap overlap;
 			if (get_separation_from(obstacle, Vector3d()).distance >= -settings.tolerance ||
 				!get_line_overlap(get_axes(obstacle), obstacle.shape, Vector3d(), direction, margin, overlap) ||
-				overlap.end <= 0 || overlap.end >= best_distance ||
-				!is_way_free(Vector3d(), direction, overlap.end)) {
+				overlap.end <= 0 || overlap.end >= best_distance || !is_way_free(Vector3d(), direction, overlap.end)) {
 				continue;
 			}
 			const Vector3d corner = direction * overlap.end;
@@ -806,20 +807,19 @@ TurnedBoxMoveResult Mover::move() {
 				const bool vertical = motion.y < -0.000001 * horizontal_length;
 				// Was there ground right below at the start?
 				const double fall = start.y - base.y;
-				const bool falling = vertical &&
-						(slid || !floor.found || fall > (1 + ROUNDING_TOLERANCE) * margin / floor.normal.y);
+				const bool falling =
+						vertical && (slid || !floor.found || fall > (1 + ROUNDING_TOLERANCE) * margin / floor.normal.y);
 				if (!falling || settings.can_climb_when_falling) {
-					result.stepped_up = climb(
-							base,
-							horizontal_motion,
-							floor,
-							falling,
-							walked_along_axes,
-							walls,
-							start.y,
-							pos,
-							result.climbed_height
-					);
+					result.stepped_up =
+							climb(base,
+								  horizontal_motion,
+								  floor,
+								  falling,
+								  walked_along_axes,
+								  walls,
+								  start.y,
+								  pos,
+								  result.climbed_height);
 				}
 			}
 		}

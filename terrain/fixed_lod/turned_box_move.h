@@ -60,11 +60,7 @@ struct TurnedBoxMoveResult {
 };
 
 // Tells if a box at the start position overlaps something
-bool is_overlapping(
-		Span<const TurnedBoxFrame> frames,
-		Span<const TurnedBoxObstacle> obstacles,
-		const double tolerance
-);
+bool is_overlapping(Span<const TurnedBoxFrame> frames, Span<const TurnedBoxObstacle> obstacles, const double tolerance);
 
 TurnedBoxMoveResult move_turned_box(
 		Span<const TurnedBoxFrame> frames,

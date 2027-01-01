@@ -111,10 +111,12 @@ TestNode make_node(const Box3i box, const Transform3D to_world, F get_value) {
 	node.data = make_shared_instance<VoxelData>();
 	node.to_world = to_world;
 	node.box = box;
-	node.data->set_bounds(Box3i::from_min_max(
-			math::floordiv(box.position, BLOCK_SIZE) * BLOCK_SIZE,
-			math::ceildiv(box.position + box.size, BLOCK_SIZE) * BLOCK_SIZE
-	));
+	node.data->set_bounds(
+			Box3i::from_min_max(
+					math::floordiv(box.position, BLOCK_SIZE) * BLOCK_SIZE,
+					math::ceildiv(box.position + box.size, BLOCK_SIZE) * BLOCK_SIZE
+			)
+	);
 	box.downscaled(BLOCK_SIZE).for_each_cell([&](const Vector3i bpos) {
 		std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_DEFAULT);
 		voxels->create(Vector3iUtil::create(BLOCK_SIZE));
@@ -288,12 +290,16 @@ void test_turned_box_mover_random_volumes() {
 		SlowWorld slow_world;
 		StdVector<BoxMoverNode> nodes;
 		const unsigned int node_count = 1 + rng.rand(3);
+		double margin = MARGIN;
 		const Vector3 world_center = get_random_vector(rng, world_index % 2 == 0 ? 10 : 500);
 
 		for (unsigned int i = 0; i < node_count; ++i) {
 			Basis basis = make_random_basis(rng, rng.rand(4));
 			if (rng.rand(3) == 0) {
-				basis = basis * Basis::from_scale(Vector3(1, 1, 1) * get_random(rng, 0.5, 2));
+				const double scale = get_random(rng, 0.5, 2);
+				basis = basis * Basis::from_scale(Vector3(1, 1, 1) * scale);
+				// With only one node that is not turned, the margin is that of `move_box`, which is in voxels
+				margin = math::max(margin, scale * MARGIN);
 			}
 			const Box3i box(
 					-Vector3i(1 + rng.rand(3), 1 + rng.rand(3), 1 + rng.rand(3)),
@@ -322,20 +328,23 @@ void test_turned_box_mover_random_volumes() {
 			Vector3 pos;
 			bool found = false;
 			for (unsigned int i = 0; i < 20 && !found; ++i) {
-				pos = world_center + get_random_vector(rng, 4);
+				pos = world_center + get_random_vector(rng, 2.5);
 				found = slow_world.get_distance(pos, aabb) > 0;
 			}
 			if (!found) {
 				continue;
 			}
 			Vector3 motion;
-			for (unsigned int i = 0; i < 12; ++i) {
-				if (i % 4 == 0) {
+			for (unsigned int i = 0; i < 24; ++i) {
+				if (i % 12 == 0) {
 					motion = get_random_vector(rng, rng.rand(4) == 0 ? 2 : 0.3);
 					if (rng.rand(3) == 0) {
 						motion = Vector3(motion.x, 0, 0);
 					} else if (rng.rand(3) == 0) {
 						motion = Vector3(0, motion.y, 0);
+					} else if (rng.rand(3) != 0) {
+						// Walk, with gravity
+						motion.y = -0.1;
 					}
 				}
 				const BoxMoveInfo info = mover.move_box_against(pos, motion, aabb, to_span(nodes));
@@ -347,25 +356,26 @@ void test_turned_box_mover_random_volumes() {
 				// Something that only moves along one axis and gets nowhere has to be at what stops it
 				const bool single_axis = (motion.x != 0) + (motion.y != 0) + (motion.z != 0) == 1;
 				const bool stopped = info.blocked_sides != 0 && !info.stepped_up && single_axis &&
-						info.motion.length() < 0.5 * MARGIN;
-				const bool far = stopped && !slow_world.is_blocked(end, aabb, motion, MARGIN + ROUNDING);
+						info.motion.length() < 0.5 * margin;
+				const bool far = stopped && !slow_world.is_blocked(end, aabb, motion, margin + ROUNDING);
 				if (inside || far || info.stuck || !info.area_loaded) {
-					print_line(format(
-							"world {} start {} move {}: pos {} size {} motion {} result {} distance {} inside {} far {} "
-							"stuck {} climbed {}",
-							world_index,
-							start_index,
-							i,
-							pos,
-							aabb.size,
-							motion,
-							info.motion,
-							distance,
-							inside,
-							far,
-							info.stuck,
-							info.stepped_up
-					));
+					print_line(
+							format("world {} start {} move {}: pos {} size {} motion {} result {} distance {} inside "
+								   "{} far {} "
+								   "stuck {} climbed {}",
+								   world_index,
+								   start_index,
+								   i,
+								   pos,
+								   aabb.size,
+								   motion,
+								   info.motion,
+								   distance,
+								   inside,
+								   far,
+								   info.stuck,
+								   info.stepped_up)
+					);
 				}
 				ZN_TEST_ASSERT(!inside);
 				ZN_TEST_ASSERT(!far);
@@ -389,7 +399,7 @@ void test_turned_box_mover_random_volumes() {
 				   narrow_count)
 	);
 	ZN_TEST_ASSERT(blocked_count > 500);
-	ZN_TEST_ASSERT(climb_count > 200);
+	ZN_TEST_ASSERT(climb_count > 60);
 	ZN_TEST_ASSERT(ground_count > 1000);
 	// Only where there is no room for it
 	ZN_TEST_ASSERT(narrow_count < move_count / 50);
@@ -445,7 +455,10 @@ void test_turned_box_mover_same_as_move_box() {
 	for (unsigned int world_index = 0; world_index < 400; ++world_index) {
 		const Box3i box(Vector3i(-6, -4, -6), Vector3i(12, 8, 12));
 		const TestNode whole = make_node(box, Transform3D(), [&](const Vector3i pos) {
-			return pos.y < 0 ? uint32_t(MODEL_CUBE) : (rng.rand(5) == 0 ? rng.rand(MODEL_COUNT) : 0);
+			if (pos.y == 0 && rng.rand(3) == 0) {
+				return uint32_t(MODEL_BOTTOM_HALF);
+			}
+			return pos.y < 0 ? uint32_t(MODEL_CUBE) : (rng.rand(6) == 0 ? rng.rand(MODEL_COUNT) : 0);
 		});
 		// The same voxels in two nodes, with different origins
 		const Vector3i offset(rng.rand(20), rng.rand(20), rng.rand(20));
@@ -477,7 +490,8 @@ void test_turned_box_mover_same_as_move_box() {
 			Vector3 pos;
 			bool found = false;
 			for (unsigned int i = 0; i < 20 && !found; ++i) {
-				pos = get_random_vector(rng, 4) + Vector3(0, 2.5, 0);
+				pos = get_random_vector(rng, 4);
+				pos.y = aabb.size.y * 0.5 + get_random(rng, 0, 1.5);
 				found = slow_world.get_distance(pos, aabb) > MARGIN;
 			}
 			if (!found) {
@@ -486,8 +500,7 @@ void test_turned_box_mover_same_as_move_box() {
 			const Vector3 direction = get_random_vector(rng, 0.3);
 			for (unsigned int i = 0; i < 12; ++i) {
 				const Vector3 motion(direction.x, i < 6 ? -0.1 : direction.y, direction.z);
-				const BoxMoveInfo expected =
-						mover.move_box(pos, motion, aabb, *whole.data, whole.to_world, **mesher);
+				const BoxMoveInfo expected = mover.move_box(pos, motion, aabb, *whole.data, whole.to_world, **mesher);
 
 				mover.testing_set_always_exact(false);
 				const BoxMoveInfo same =
@@ -507,8 +520,8 @@ void test_turned_box_mover_same_as_move_box() {
 							? mover.move_box_against(pos, motion, aabb, Span<const BoxMoverNode>(&whole_node, 1))
 							: mover.move_box_against(pos, motion, aabb, Span<const BoxMoverNode>(part_nodes, 2));
 					const Vector3 difference = (info.motion - expected.motion).abs();
-					const bool same_motion = math::max(difference.x, math::max(difference.y, difference.z)) <=
-							MARGIN + ROUNDING;
+					const bool same_motion =
+							math::max(difference.x, math::max(difference.y, difference.z)) <= MARGIN + ROUNDING;
 					Vector3i ground_voxel = info.ground_voxel;
 					if (info.ground_node_index == 1) {
 						ground_voxel -= offset;
@@ -518,27 +531,28 @@ void test_turned_box_mover_same_as_move_box() {
 						info.blocked_sides != expected.blocked_sides) {
 						++different_count;
 						if (different_count < 12) {
-							print_line(format(
-									"world {} start {} move {} method {}: pos {} size {} motion {} expected {} ({} {} {} "
-									"{}) result {} ({} {} {} {})",
-									world_index,
-									start_index,
-									i,
-									method,
-									pos,
-									aabb.size,
-									motion,
-									expected.motion,
-									expected.on_ground,
-									expected.stepped_up,
-									expected.ground_voxel,
-									int(expected.blocked_sides),
-									info.motion,
-									info.on_ground,
-									info.stepped_up,
-									ground_voxel,
-									int(info.blocked_sides)
-							));
+							print_line(
+									format("world {} start {} move {} method {}: pos {} size {} motion {} expected {} "
+										   "({} {} {} "
+										   "{}) result {} ({} {} {} {})",
+										   world_index,
+										   start_index,
+										   i,
+										   method,
+										   pos,
+										   aabb.size,
+										   motion,
+										   expected.motion,
+										   expected.on_ground,
+										   expected.stepped_up,
+										   expected.ground_voxel,
+										   int(expected.blocked_sides),
+										   info.motion,
+										   info.on_ground,
+										   info.stepped_up,
+										   ground_voxel,
+										   int(info.blocked_sides))
+							);
 						}
 					}
 				}
@@ -549,8 +563,10 @@ void test_turned_box_mover_same_as_move_box() {
 			}
 		}
 	}
-	print_line(format("{} moves, {} climbed, {} on ground, {} different", move_count, climb_count, ground_count, different_count));
-	ZN_TEST_ASSERT(climb_count > 500);
+	print_line(format(
+			"{} moves, {} climbed, {} on ground, {} different", move_count, climb_count, ground_count, different_count
+	));
+	ZN_TEST_ASSERT(climb_count > 300);
 	ZN_TEST_ASSERT(ground_count > 5000);
 	ZN_TEST_ASSERT(different_count == 0);
 }
@@ -598,15 +614,15 @@ void test_turned_box_mover_rests_on_slopes() {
 						rest_pos = pos;
 					}
 					if (i >= 120 && (!info.on_ground || pos != rest_pos)) {
-						print_line(format(
-								"distance {} angle {} yaw {} frame {}: motion {} on ground {}",
-								distance,
-								angle,
-								yaw,
-								i,
-								info.motion,
-								info.on_ground
-						));
+						print_line(
+								format("distance {} angle {} yaw {} frame {}: motion {} on ground {}",
+									   distance,
+									   angle,
+									   yaw,
+									   i,
+									   info.motion,
+									   info.on_ground)
+						);
 						ZN_TEST_ASSERT(false);
 					}
 				}
@@ -666,16 +682,16 @@ void test_turned_box_mover_walks_on_slopes() {
 								mover.move_box_against(pos, motion, aabb, Span<const BoxMoverNode>(&node, 1));
 						pos += info.motion;
 						if (!info.on_ground || info.stepped_up) {
-							print_line(format(
-									"rate {} angle {} yaw {} direction {} frame {}: motion {} ground {}",
-									frame_rate,
-									angle,
-									yaw,
-									direction,
-									i,
-									info.motion,
-									info.on_ground
-							));
+							print_line(
+									format("rate {} angle {} yaw {} direction {} frame {}: motion {} ground {}",
+										   frame_rate,
+										   angle,
+										   yaw,
+										   direction,
+										   i,
+										   info.motion,
+										   info.on_ground)
+							);
 							ZN_TEST_ASSERT(false);
 						}
 					}

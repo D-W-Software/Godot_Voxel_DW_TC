@@ -1195,8 +1195,7 @@ bool get_box_axes(const Basis &basis, BoxAxes &out_axes, double &out_scale) {
 	// Not true with NaN
 	if (!(scale > 0 && scale <= std::numeric_limits<double>::max() &&
 		  Math::abs(length_x - scale) <= TOLERANCE * scale && Math::abs(length_y - scale) <= TOLERANCE * scale &&
-		  Math::abs(length_z - scale) <= TOLERANCE * scale &&
-		  Math::abs(math::dot(x, y)) <= TOLERANCE * scale * scale &&
+		  Math::abs(length_z - scale) <= TOLERANCE * scale && Math::abs(math::dot(x, y)) <= TOLERANCE * scale * scale &&
 		  Math::abs(math::dot(y, z)) <= TOLERANCE * scale * scale &&
 		  Math::abs(math::dot(z, x)) <= TOLERANCE * scale * scale)) {
 		return false;
@@ -1506,25 +1505,23 @@ BoxMoveInfo VoxelBoxMover::move_box_against(
 				const size_t first_unloaded = obstacles.size();
 				searched = searched && (terrain.mesher_blocky != nullptr || terrain.has_cubes) &&
 						for_each_unloaded_box(*node.voxels, local_box, [&](const Box3i box) {
-							add_obstacle(
-									node,
-									frame,
-									frame_index,
-									scale,
-									box_center,
-									region,
-									to_vector3d(box.position),
-									to_vector3d(box.size),
-									box.position,
-									false,
-									obstacles
-							);
-						});
+							   add_obstacle(
+									   node,
+									   frame,
+									   frame_index,
+									   scale,
+									   box_center,
+									   region,
+									   to_vector3d(box.position),
+									   to_vector3d(box.size),
+									   box.position,
+									   false,
+									   obstacles
+							   );
+						   });
 				// A box can't be let out of something that is not known
 				searched = searched &&
-						!is_overlapping(
-								to_span(frames), to_span(obstacles).sub(first_unloaded), settings.tolerance
-						);
+						!is_overlapping(to_span(frames), to_span(obstacles).sub(first_unloaded), settings.tolerance);
 			}
 		}
 

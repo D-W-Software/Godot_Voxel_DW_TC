@@ -1,8 +1,8 @@
 #ifndef VOXEL_BOX_MOVE_RESULT_H
 #define VOXEL_BOX_MOVE_RESULT_H
 
-#include "../../util/godot/classes/ref_counted.h"
 #include "../../util/godot/classes/object.h"
+#include "../../util/godot/classes/ref_counted.h"
 #include "../../util/godot/core/class_db.h"
 #include "../../util/math/vector3.h"
 #include "../../util/math/vector3i.h"
