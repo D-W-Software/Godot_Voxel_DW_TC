@@ -735,7 +735,7 @@ same with other functions. All results have to be the same, and it checks no tim
 only runs the scripts. Run it with a release build, as described in "Blocky meshing benchmark":
 
 ```sh
-"<godot.exe>" --headless --path project -s res://tests/area_reads_bench.gd   # --samples=N, --uncompressed, --offset=N
+"<godot.exe>" --headless --path project -s res://tests/area_reads_bench.gd   # --samples=N, --uncompressed, --offset=N, --part=top_voxels, marks or lights
 ```
 
 - "`get_voxel`" calls it for each voxel, from the top of each column down.
@@ -784,6 +784,68 @@ once, were tried for this case. Neither was faster in all of these searches.
 
 The aim was to add the function only if it is at least 5 times as fast as the fastest script. Searches for the ground are 11
 to 20 times as fast, so it was added in spite of that case.
+
+**Marked voxels in a box** (`--part=marks`): a loaded terrain of 160 x 160 x 160 voxels with a few marked voxels, as of
+lamps or machines, and boxes of 32, 64 and 128 voxels per side, which start at a block or inside of one ("+ 5"). In
+"mixed" ground every block has several IDs. In "mostly uniform" ground only the blocks at the surface do. All scripts
+first ask `is_area_editable` for the box, because a copy has generated voxels where the terrain is not loaded.
+
+- "Byte loop" copies the box with `VoxelTool.copy` and goes through the bytes.
+- "`find`" jumps from match to match in the copy with `PackedByteArray.find`, once through the copy for each ID. "Count,
+  find" asks `PackedByteArray.count` first, so it can stop at the last match.
+- "`remap_values`, find" turns all searched IDs into one with `VoxelBuffer.remap_values`, and then searches once.
+- "Pieces of 16" and "pieces of 32" copy and search cubes of that size one after the other, and skip uniform ones.
+
+As above, all of them only work if the voxels of the terrain have no ID above 255.
+
+Results (2026-12-31, same computer and build, medians of 3 runs with 15 samples each, 3 for the byte loop) for a box of
+32 x 32 x 32 voxels with 10 marked ones, which all have the same ID. Other programs used between 13% and 82% of the
+processor. "Native" was a function that searches the blocks without copying them and skips uniform ones. It is not in the
+fork. "Factor" compares it with the fastest script, here always "`find`", with the lowest and highest run in parentheses:
+
+| Voxels | Ground | Byte loop | `find` | Pieces of 16 | Native | Factor |
+|---|---|---|---|---|---|---|
+| 8 bit | mixed | 958 us | 17 us | 20 us | 17 us | x1.0 (1.0-1.1) |
+| 8 bit | mostly uniform | 963 us | 19 us | 21 us | 6.3 us | x3.0 (2.9-3.0) |
+| 16 bit | mixed | 1093 us | 32 us | 34 us | 19 us | x1.6 (1.6-1.7) |
+| 16 bit | mostly uniform | 990 us | 43 us | 43 us | 7.1 us | x6.0 (6.0-6.1) |
+
+**The function was not added.** The aim was at least 5 times as fast as the fastest script in all four cases, and only one
+reaches it. If the box starts inside of a block, the factors are x0.9, x2.3, x1.2 and x4.3 in the same order. It gained
+more in some other searches, up to 34 times with 8 IDs in a larger box of mostly uniform ground, but with 4 IDs in mixed
+ground it was slower than the fastest script.
+
+What scripts can do today:
+
+- **One ID:** copy the box and use `find`.
+- **Several IDs:** use `remap_values` first. In the box of 32 it takes 26 to 40% less time than `find` with 4 IDs, and 56
+  to 65% less with 8.
+- **Large boxes:** in a box of 128 that starts at a block, "pieces of 16" takes 41 to 56% less time than `find` with one
+  ID. In a box of 64 it often takes longer.
+
+**Light at many points** (`--part=lights`): a loaded terrain of 128 x 128 x 128 voxels with light sources, and random
+points, either in 32 x 32 x 32 voxels ("near") or anywhere in the terrain ("spread"). The script has to know which points
+are not loaded, because they look like dark ones.
+
+- "Single calls" asks `is_area_editable` and `get_voxel_light` for each point, and `get_voxel_light_color` with colors.
+- "One check" asks `is_area_editable` once for the area with all points, then `get_voxel` for each, with a tool whose
+  channel is `CHANNEL_DATA5`. That gives sky light in the highest 4 bits and block light in the lowest 4, or 4 bits each
+  for sky, red, green and blue with colored light.
+- "Copy" copies that channel of the whole area once, and reads the bytes.
+
+Results (2026-12-31, same computer and build, medians of 3 runs with 15 samples each). "Native" was a function that reads
+all points with one call and locks each block once. It is not in the fork:
+
+| Light | 500 points | Single calls | One check | Copy | Native | Single calls / native |
+|---|---|---|---|---|---|---|
+| plain | near | 296 us | 166 us | 55 us | 15 us | x20.2 (19.3-20.4) |
+| plain | spread | 316 us | 184 us | 1397 us | 64 us | x4.96 (4.89-5.01) |
+| colored | near | 468 us | 167 us | 73 us | 15 us | x31.4 (30.7-31.5) |
+| colored | spread | 485 us | 183 us | 3412 us | 64 us | x7.57 (7.57-7.86) |
+
+**The function was not added.** The aim was at least 5 times as fast as single calls in all four cases, and one is just
+below. Compared with the fastest script, it was only 2.9 to 4.9 times as fast. Scripts can use "copy" for many points near
+each other, and "one check" otherwise, which takes 42 to 64% less time than single calls with 500 points.
 
 ### Save benchmark
 
