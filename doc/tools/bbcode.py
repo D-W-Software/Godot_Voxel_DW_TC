@@ -182,6 +182,12 @@ def parse_text(text, begin_pos, nodes): # -> pos
                 # print("ERROR, parse_tag didn't succeed")
                 # Append failed tag as text
                 nodes.append(NodeText(text[open_bracket_pos : end_pos]))
+            elif nodes[-1].name == "codeblock" and not nodes[-1].closing:
+                # Brackets in code are not tags
+                code_end_pos = text.find("[/codeblock]", pos)
+                if code_end_pos != -1:
+                    nodes.append(NodeText(text[pos : code_end_pos]))
+                    pos = code_end_pos
         
         else:
             # No remaining tags

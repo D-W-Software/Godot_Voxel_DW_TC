@@ -102,6 +102,25 @@ those of the first visit. The CI test job runs it; it prints `VIEWER BOX OK`:
 "<godot.exe>" --headless --path project -s res://tests/viewer_box_change.gd
 ```
 
+### Changed bounds
+
+`project/tests/bounds_shrink.gd` shrinks and grows the bounds of a `VoxelTerrain` with mesh blocks of 16 and 32 voxels.
+It checks with a ray that the ground has sides at the new edges, that instances outside are removed and come back, and
+that the light of a lamp outside does not stay inside. The CI test job runs it; it prints `BOUNDS SHRINK OK`:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/bounds_shrink.gd
+```
+
+`project/tests/instance_bounds.gd` compares the instances after such changes (count and positions, multimesh items and
+scenes) with those of a new terrain that has the same bounds. It also checks that removed instances stay removed and
+saved ones are not lost, when blocks are edited, saved, unloaded or still loading while the bounds are smaller, and that
+blocks without a surface do not wait for instances. The same CI step runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/instance_bounds.gd   # prints "Instance bounds test passed", exit code 0
+```
+
 ### Block signals test
 
 `project/tests/block_signals.gd` fills a `VoxelTerrain` with `try_set_block_data`, as multiplayer clients do, moves the
@@ -122,6 +141,93 @@ gives one callback and that the right instances are left. The CI test job runs i
 
 ```sh
 "<godot.exe>" --headless --path project -s res://tests/instance_removal_callbacks.gd   # prints "Instance removal callbacks test passed", exit code 0
+```
+
+### Instance removal saves test
+
+`project/tests/instance_removal_saves.gd` removes instances of a `VoxelInstancer` through their bodies and scenes, with
+persistent items, unloads the blocks and loads them again. It checks that the removed instances stay away, that the
+others are back, and that removal callbacks get the position of the instance. It runs with `VoxelTerrain` and both
+streaming systems of `VoxelLodTerrain`, mesh blocks of 16 and 32 voxels, LOD 0 and 1, negative positions, and instances
+that `offset_along_normal` moves across the middle or out of the block that spawns them. It needs Godot 4.5
+or newer (`Logger`). `-- N` only runs case N. The CI test job runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/instance_removal_saves.gd   # prints "Instance removal saves test passed", exit code 0
+```
+
+### Instance regeneration test
+
+`project/tests/instance_regeneration.gd` changes the generator of an item of a `VoxelInstancer`, with and without removed
+instances, and moves scenes to another part of their mesh block. It checks that edited blocks keep their instances (the
+same nodes for scenes), that the others get the new ones, that an item added later is in every block, and that scenes
+which moved are saved once, stay away when they are removed, and do not get into another stream. It runs with
+`VoxelTerrain` and both streaming systems of `VoxelLodTerrain`, mesh blocks of 16 and 32 voxels, LOD 0 and 1, bodies and
+scenes. It needs Godot 4.5 or newer (`Logger`). `-- N` only runs case N. The CI test job runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/instance_regeneration.gd   # prints "Instance regeneration test passed", exit code 0
+```
+
+### Instance item changes test
+
+`project/tests/instance_item_changes.gd` adds an item with saved instances to the library of a `VoxelInstancer` while
+blocks are loaded, with and without a generator, replaces it, or changes its LOD and changes it back. It checks that its
+saved instances are there, and that none are lost when edits of this item and of another one are saved before the change,
+while the instances are loading, and after it. It runs with `VoxelTerrain` and both streaming systems of
+`VoxelLodTerrain`, mesh blocks of 16 and 32 voxels, `VoxelStreamSQLite` and `VoxelStreamMemory`, bodies and scenes. It
+needs Godot 4.5 or newer (`Logger`). `-- N` only runs case N. The CI test job runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/instance_item_changes.gd   # prints "Instance item changes test passed", exit code 0
+```
+
+### Instance read errors test
+
+`project/tests/instance_read_errors.gd` makes reading or writing saved instances of a `VoxelInstancer` fail for some
+time, for all items or only one, removes instances meanwhile, and checks that the saved instances and the edits are both
+there once the stream works again, and after loading what was saved. It also damages the instances in a database and
+checks that these blocks can be saved again, changes the stream while it can not be read, and removes instances while they
+are loading normally. It runs with `VoxelTerrain` and both streaming systems of `VoxelLodTerrain`, and mesh blocks of 16
+and 32 voxels. It needs Godot 4.5 or newer (`Logger`). It prints errors about the database on purpose. `-- N` only runs
+case N. The CI test job runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/instance_read_errors.gd   # prints "Instance read errors test passed", exit code 0
+```
+
+### Unreadable blocks test
+
+`project/tests/unreadable_blocks.gd` uses a `VoxelStreamScript` that fails to read one block for some time, by returning
+an error, by returning an invalid result, or because of a script error. It checks that the block stays unloaded and can
+not be edited meanwhile, that `get_statistics` tells it, and that the block has its saved voxels afterwards. It also
+checks that a multiplayer client only gets the block once the server could read it (UDP port 29605), and that a stream
+without `_load_voxel_block` lets the generator make the blocks. It needs Godot 4.5 or newer (`Logger`), and causes a
+script error on purpose. The CI test job runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/unreadable_blocks.gd   # prints "Unreadable blocks test passed", exit code 0
+```
+
+### Instance area removal test
+
+`project/tests/instance_area_removal.gd` removes instances of a `VoxelInstancer` in spheres
+(`remove_instances_in_sphere`) and by editing the terrain, then unloads the blocks and loads them from the file. It checks
+that the right instances are removed, that all others are where they were, that removal callbacks get the position of the
+instance, and that bodies which only exist near the camera (`collision_distance`) are where the instances are. It runs with
+`VoxelTerrain` and both streaming systems of `VoxelLodTerrain`, mesh blocks of 16 and 32 voxels, LOD 0 and 1, scenes, and
+multimesh items with and without bodies. It also edits the terrain while the instances around it are still loading, then
+saves or unloads the blocks, and checks that saved instances are not lost, and that edits of a blocky terrain keep its
+scenes. With the blocky and the cubes mesher, edits of the air must remove nothing, and digging must remove exactly the
+instances that lost their ground, on cubes, slabs, overhangs, posts, sides and the floor of a pool, on models that reach
+several voxels out of theirs (also into the next block), and on models slightly smaller than their voxel. Results of older
+loads that arrive last, and items that are there while another one still loads, are tested too; this needs a build with
+`voxel_tests=yes`. Edits where voxels are loaded but instances are not must keep the saved ones, with
+`VoxelStreamSQLite` and `VoxelStreamMemory`. It must pass with and without a renderer (`--headless`). It needs Godot 4.5
+or newer (`Logger`). `-- N` only runs case N. The CI test job runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/instance_area_removal.gd   # prints "Instance area removal test passed", exit code 0
 ```
 
 ### Light API test
@@ -150,13 +256,17 @@ with it is not, and that the shadow of leaves moves with the wind. It can save s
 
 `project/tests/light_updates.gd` checks that light follows library and mesher changes, that edits are not meshed before
 their light is computed, that they get it soon while blocks around them load or are edited all the time, that blocks
-beside constant edits are lit within a fixed number of lighting tasks, that edits
+beside constant edits are lit within a fixed number of lighting tasks, that the region nearest to a viewer is lit
+first, also after the viewer moved and in tall terrains, that edits
 which change no visible light (and voxel metadata) mesh nothing else, that light
-is not sent to multiplayer clients (two peers on localhost, UDP ports 29571 and 29574), that colored light mixes across
+is not sent to multiplayer clients (two peers on localhost, on a free UDP port), that colored light mixes across
 block borders and can be switched while blocks load, that blocks with colored light are saved to region files, and that
 mesh blocks hidden by occlusion culling keep casting shadows.
 `-- --only=library,edit,loading,unchanged,colored,multiplayer,shadows` picks parts, which can run at the same time in
-separate processes. The CI test job runs it:
+separate processes, as can several runs of the whole test. `--threads=1` runs it with one voxel thread. It does not
+depend on the speed of the computer: where the order of events matters, a generator script holds lighting tasks and
+loading blocks until the test releases them, and waits only fail after 60 seconds, telling where and what lighting was
+doing. The CI test job runs it:
 
 ```sh
 "<godot.exe>" --headless --path project -s res://tests/light_updates.gd   # prints "Light updates test passed", exit code 0
@@ -178,13 +288,176 @@ sky lights it, also when it changes while blocks load. The CI test job runs it:
 they are still there when their block loads again but don't go to another stream, that
 `VoxelSaveCompletionTracker.has_failed` reports failures until the blocks are saved, and that script streams still work.
 It also checks that edits of which the newest save failed are still there when an older one worked, and that
-`VoxelTerrain` saves them when saving is requested again. It runs with
+voxels and instances that could not be saved are saved by the next `save_modified_blocks()`, once, with the newest
+change, and that no copy of them is left in memory then. It runs with
 `VoxelTerrain` and `VoxelLodTerrain`. It prints errors about blocks that could not be saved on purpose. The
 CI test job runs it:
 
 ```sh
 "<godot.exe>" --headless --path project -s res://tests/failed_saves.gd   # prints "Failed saves test passed", exit code 0
 ```
+
+### Save unloaded instances test
+
+`project/tests/save_unloaded_instances.gd` changes instances of a `VoxelInstancer`, unloads their block while the stream
+is busy, then calls `save_modified_blocks()`. Once its tracker is complete, another connection to the database must find
+the changes. It runs with `VoxelTerrain` and `VoxelLodTerrain`. The CI test job runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/save_unloaded_instances.gd   # prints "Save unloaded instances test passed", exit code 0
+```
+
+### Save then kill test
+
+`project/tests/save_then_kill.gd` starts a second Godot that edits blocks, unloads some of them, saves, waits for the
+tracker, writes a marker file and kills itself. The first one then looks for the edits in the files. It runs with
+`VoxelStreamSQLite` and `VoxelStreamRegionFiles`, and with `VoxelTerrain` and `VoxelLodTerrain`. It shows that saves
+survive a killed process, not that they survive a power failure. The CI test job runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/save_then_kill.gd   # prints "Save then kill test passed", exit code 0
+```
+
+### Box mover example test
+
+`project/tests/box_mover_example.gd` runs the code of "Move and slide" in `doc/source/blocky_terrain.md`: a character waits
+until the terrain is loaded, falls on the ground, walks up two steps of half a block, stops at a wall and jumps. It also
+uses the falling option of `VoxelBoxMover` from a script. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/box_mover_example.gd   # prints "Box mover example test passed", exit code 0
+```
+
+### Box move result test
+
+`project/tests/box_move_result.gd` uses `VoxelBoxMover.move_box` from a script: standing, climbing, hitting a ceiling, one
+result for several boxes, and calls that can't work, which print errors on purpose. It also checks that 10,000 calls create
+no objects. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/box_move_result.gd   # prints "Box move result test passed", exit code 0
+```
+
+### Box move batch test
+
+`project/tests/box_move_batch.gd` uses `VoxelBoxMover.move_boxes` from a script: all results and flags are those of
+`move_box`, arrays that the script keeps don't change, 1,000 calls create no objects, and calls that can't work, which
+print errors on purpose, leave an empty batch. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/box_move_batch.gd   # prints "Box move batch test passed", exit code 0
+```
+
+### Top voxels test
+
+`project/tests/top_voxels.gd` uses `VoxelToolTerrain.get_top_voxels` from a script: results before and after loading, after
+edits and outside of the bounds, the example of the class reference, and calls that can't work, which print errors on
+purpose. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/top_voxels.gd   # prints "Top voxels test passed", exit code 0
+```
+
+### Path table test
+
+`project/tests/path_table.gd` runs the example of `doc/classes/VoxelPathTable.xml` and uses a `VoxelPathTable` from a
+script: `changed` is emitted once for each real change, and not for equal, invalid or default values, and a saved table
+is the same after loading. It prints errors on purpose. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/path_table.gd   # prints "Path table test passed", exit code 0
+```
+
+### Path search benchmark
+
+`test_path_search_bench` (`tests/voxel/test_path_search.cpp`) searches between the corners of a world of 48 x 24 x 48
+voxels with hills made of full and half blocks, and walls with gaps. The agent is 1 or 2 wide and 1.8 high, climbs 1 and
+drops 3. It cannot climb ladders or swim. "Without a way" has the target in the air, so everything that can be reached is
+visited. It prints the median time of a search, including the copy of the blocks, and checks no times. Run it with a
+release build, as described in "Blocky meshing benchmark", with `--include=test_path_search_bench`.
+
+Windows, MSVC, Ryzen 7 5800X, Godot 4.7.2, 9 runs of each build, alternating (2026-12-30). "Before" is the first version
+of the search, with the same results. Median of the runs, with the lowest and highest run in parentheses. Two other
+programs used one hardware thread each, so the benchmark ran on a core of its own.
+
+| Agent, target | Cells visited | Before, us per search | After, us per search | After, ns per cell |
+|---|---|---|---|---|
+| 1 wide, with a way | 1007 | 1083 (1068-1093) | 804 (800-812) | 798 |
+| 1 wide, without a way | 1969 | 2028 (2010-2461) | 1517 (1504-1624) | 770 |
+| 2 wide, with a way | 1127 | 2044 (2026-2510) | 1384 (1367-1417) | 1227 |
+| 2 wide, without a way | 1830 | 3212 (3181-3637) | 2197 (2171-2209) | 1200 |
+
+### Pathfinder test
+
+`project/tests/pathfinder.gd` uses `VoxelPathfinder` from a script: settings of agents with limits, saving and damaged
+data, a terrain and table saved in a scene, a terrain, table, agent, mesher or library that is missing or freed, every
+status that a script can get, changes of the table and the library between searches, four threads that search at once, a
+generator that searches while it generates blocks, and the examples of the class references. The character of one example
+walks along whole paths with `VoxelBoxMover`. It prints errors on purpose. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/pathfinder.gd   # prints "Pathfinder test passed", exit code 0
+```
+
+### Path requests test
+
+`project/tests/path_search.gd` requests paths with `VoxelPathfinder.request_path`, with one and with four threads. 500
+random requests must give the same results as `find_path` and one signal each. It checks the order of priorities, that
+low ones are not left out, the limit of signals per frame, cancelling at any time, and handlers that request, cancel,
+change the terrain, or remove or free the pathfinder. It lowers the number of threads while requests wait. During
+searches, it edits and unloads the terrain, changes its stream, generator, mesher and library, and frees the terrain or
+the pathfinder. It also uses two terrains at once, saves and loads while a single thread searches, and runs the second
+example of the class reference. It has no camera. It prints errors on purpose. `--rounds=N` repeats the parts with
+random timing more often, `--seed=N` changes the random numbers. CI runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/path_search.gd   # prints "Path search test passed", exit code 0
+```
+
+### Path search demo
+
+`project/examples/path_search/path_search.tscn` shows 50 agents of three sizes that search paths with `VoxelPathfinder` and
+walk along them with `VoxelBoxMover`, in a small world with everything a `VoxelPathTable` can describe. The top of
+`path_search.gd` tells what clicks do. With `--check` it checks itself for 5000 steps: a gap in a wall is closed, also
+between a search and its result, a closed room is opened, and voxels are put in the way of agents. Each agent must reach
+at least 3 targets, find another way when it has to, never get stuck and never touch what it must not. It waits for
+results that take more than 30 steps, so it does not depend on the speed of the computer. `--seed=N` gives the agents
+other targets, `--threads=N` sets the number of voxel threads. `project/tests/path_search_demo.gd` first runs the example of
+`doc/source/navigation.md`, then this check. CI runs it:
+
+```sh
+"<godot.exe>" --path project res://examples/path_search/path_search.tscn   # opens a window
+"<godot.exe>" --headless --path project res://examples/path_search/path_search.tscn -- --check   # prints "Path search demo check passed", exit code 0
+"<godot.exe>" --headless --path project -s res://tests/path_search_demo.gd -- --check   # with the example of the manual
+```
+
+### Path requests benchmark
+
+`project/tests/path_search_bench.gd` uses the generator of the terrain benchmark, without rendering. It measures 50
+requests in one frame on an idle terrain at 60 frames per second (paths stay in about 48 x 24 x 48 voxels), how long
+loading everything within 320 voxels takes with and without 50 requests per second, in turn, and how long freeing the
+last terrain takes with a full queue. It checks no times. Run it with a release build, as described in "Blocky meshing
+benchmark". `--threads=N` sets the number of voxel threads, `--rounds=N` how often each is measured, and
+`--only=idle,load,free` picks some.
+
+```sh
+timeout 300 "<godot.exe>" --headless --path project -s res://tests/path_search_bench.gd
+```
+
+Windows, MSVC, Ryzen 7 5800X (16 hardware threads, 8 voxel threads, so 4 for searches), Godot 4.7.2, 5 runs
+(2026-12-30). Medians of each run, from the lowest to the highest, with the lowest and highest single value in
+parentheses. Two other programs were running, one of which used one hardware thread.
+
+| Measured | Time in ms |
+|---|---|
+| 50 requests, targets on the ground: main thread in the slowest frame | 0.084-0.088 (0.070-0.193) |
+| Until all are answered, with 8 signals per frame | 117 (100-117) |
+| 50 requests, everything visited: main thread in the slowest frame | 0.073-0.081 (0.066-0.115) |
+| Until all are answered | 117 (117) |
+| Loading without requests | 1820-1844 (1785-1902) |
+| Loading with 50 requests per second | 1819-1839 (1807-1871) |
+| Freeing the last terrain, empty queue | 2.9-3.6 (2.6-30.8) |
+| Freeing the last terrain, 1000 requests in the queue | 5.4-6.2 (5.0-6.6) |
 
 ### LOD reset after an edit test
 
@@ -223,6 +496,16 @@ neighbor blocks. Cases: `VoxelTerrain` without and with light and LOD 0 of `Voxe
 
 ```sh
 "<godot.exe>" --headless --path project -s res://tests/connected_textures_edits.gd   # prints "Connected textures edits test passed", exit code 0
+```
+
+### Fluid limit test
+
+`project/tests/blocky_fluid_limit.gd` bakes both kinds of blocky library with 255 and with 256 fluids. It checks that only
+the second one prints errors, one for each model of the last fluid, that nothing is drawn for these models, and that the
+first and the last supported fluid are drawn. It prints these errors on purpose. The CI test job runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/blocky_fluid_limit.gd   # prints "Blocky fluid limit test passed", exit code 0
 ```
 
 ### Terrain benchmark
@@ -357,6 +640,192 @@ With groups, 12 runs, next to the same cubes without a group:
 | clusters (worst case) | off, on | 574.2 (567.4-595.8) | 2266.1 (2252.7-2330.9) | x3.9 | the same |
 | clusters (worst case) | on, on | 705.8 (698.8-712.3) | 2406.4 (2374.8-2439.9) | x3.4 | the same |
 
+### Box mover benchmark
+
+`test_box_mover_bench` (`tests/voxel/test_box_mover.cpp`) counts how many moves of `VoxelBoxMover` are done per
+millisecond, with the code in use (`get_motion`, then `move_box` as "with report") and with a copy of the code from before
+voxels were read under one lock (`tests/voxel/old_box_mover.*`). The terrain is loaded and nothing else uses it. It prints the median of 15 runs of 20 ms
+for a box of 0.6 x 1.8 x 0.6 and one of 3 x 3 x 3, walking, walking without anything in the way sideways, and in the air,
+and checks no times. Run it with a release
+build, as described in "Blocky meshing benchmark", with `--include=test_box_mover_bench`.
+
+`project/tests/box_mover_bench.gd` moves 200 boxes over new ground while a viewer flies at 40 m/s in a straight line, with
+light on. Boxes too far behind are placed ahead of the viewer again, on loaded ground. It prints the longest frame and what
+took time in it, and the longest and average time of all moves in a frame. It only uses `get_motion`, so it also runs with
+older builds. With `--move-boxes`, it moves all boxes with one call of `move_boxes` instead. It takes about 25 s:
+
+```sh
+timeout 120 "<godot.exe>" --headless --path project -s res://tests/box_mover_bench.gd   # --view, --fly-seconds, --boxes, --no-light, --move-boxes
+```
+
+Results (release builds on Windows, 16 hardware threads, headless), as median (lowest-highest). An unrelated program used
+about one hardware thread during all runs. Unit benchmark, 5 runs, in moves per millisecond:
+
+| Box | Old code | New code | Ratio |
+|---|---|---|---|
+| 0.6 x 1.8 x 0.6, walking | 1101 (1081-1110) | 1863 (1855-1867) | x1.7 |
+| 0.6 x 1.8 x 0.6, in the air | 1573 (1542-1583) | 2140 (2111-2156) | x1.4 |
+| 3 x 3 x 3, walking | 185 (180-186) | 1251 (1249-1258) | x6.8 |
+| 3 x 3 x 3, in the air | 243 (238-245) | 1638 (1635-1651) | x6.7 |
+
+What `move_box` costs compared with `get_motion`, measured later, 6 runs. Reporting what the box touched takes 14 to 49 ns
+per move. `get_motion` is as fast as before `move_box` was added:
+
+| Box | `get_motion` | `move_box` | Cost |
+|---|---|---|---|
+| 0.6 x 1.8 x 0.6, walking | 1758 (1715-1766) | 1660 (1635-1666) | 6% |
+| 0.6 x 1.8 x 0.6, in the air | 2118 (2077-2140) | 2056 (1980-2060) | 3% |
+| 3 x 3 x 3, walking | 1286 (1268-1298) | 1210 (1191-1220) | 6% |
+| 3 x 3 x 3, in the air | 1688 (1667-1707) | 1648 (1616-1664) | 2% |
+
+Flight benchmark, 6 runs with each build, alternating, in ms. The time of the moves includes the script that calls them:
+
+| | Before | After |
+|---|---|---|
+| All 200 moves in a frame, average | 0.267 (0.267-0.270) | 0.172 (0.171-0.173) |
+| All 200 moves in a frame, longest | 0.670 (0.569-0.846) | 0.503 (0.417-0.603) |
+| Frame, average | 0.326 (0.325-0.329) | 0.227 (0.226-0.231) |
+| 99.9% of frames are shorter than | 1.46 (1.44-1.50) | 1.22 (1.18-1.23) |
+| Longest frame | 3.13 (2.97-3.60) | 2.88 (2.58-3.10) |
+| Moves in the longest frame | 0.48 (0.46-0.52) | 0.30 (0.29-0.31) |
+
+The longest frame is hardly better, and the runs overlap. It is caused by the terrain's own process (2.2 to 3.0 ms of it),
+not by the moves.
+
+Climbing steps at any speed was measured later in the same way, with 7 runs of each build, alternating, in moves per
+millisecond. "Before" is the new code of the first table:
+
+| Box | Before | After | Change |
+|---|---|---|---|
+| 0.6 x 1.8 x 0.6, walking | 1877 (1835-1885) | 1782 (1755-1786) | -5% |
+| 0.6 x 1.8 x 0.6, walking without steps | 1884 (1868-1903) | 1792 (1765-1807) | -5% |
+| 0.6 x 1.8 x 0.6, in the air | 2142 (2118-2171) | 2101 (2084-2120) | -2% |
+| 3 x 3 x 3, walking | 1257 (1244-1264) | 1289 (1283-1301) | +3% |
+| 3 x 3 x 3, walking without steps | 1269 (1249-1271) | 1303 (1296-1318) | +3% |
+| 3 x 3 x 3, in the air | 1644 (1628-1661) | 1691 (1683-1695) | +3% |
+
+The small box needs about 27 ns more per move on the ground. This is not from climbing, but from keeping the margin and
+from calculating relative to the voxel of the box, also far from the origin. The large box gains more from looking up the
+model of air only once.
+
+Moving all boxes with one call was measured later with the flight benchmark, 6 runs each, alternating, in ms. Two other
+programs were open. The time of the moves includes the script:
+
+| | Before the box movement work | `get_motion` in a loop | `move_boxes` |
+|---|---|---|---|
+| All 200 moves in a frame, average | 0.266 (0.256-0.276) | 0.197 (0.194-0.201) | 0.159 (0.156-0.160) |
+| All 200 moves in a frame, longest | 0.597 (0.555-9.804) | 0.491 (0.435-0.716) | 0.386 (0.331-0.579) |
+| Frame, average | 0.319 (0.308-0.326) | 0.246 (0.240-0.249) | 0.205 (0.203-0.210) |
+| 99.9% of frames are shorter than | 1.45 (1.39-1.51) | 1.22 (1.19-1.27) | 1.10 (1.07-1.13) |
+| Longest frame | 3.47 (3.13-10.26) | 2.93 (2.81-3.15) | 2.97 (2.75-3.18) |
+| Moves in the longest frame | 0.47 (0.44-9.80) | 0.34 (0.31-0.39) | 0.25 (0.24-0.27) |
+
+`move_boxes` takes 19% less time than the loop, because the script makes one call instead of 200. The longest frame is not
+shorter with it: the terrain's own process causes most of it. In one run of the oldest build, a frame had 9.8 ms of moves;
+the cause is not known.
+
+A single `get_motion` became 1.5 to 2.6% slower when `move_boxes` was added (6 runs of each build, alternating), and 7% for
+the 3 x 3 x 3 box in the air (1668 to 1556 moves per millisecond). That is 8 to 43 ns per move.
+
+### Area reads benchmark
+
+`project/tests/area_reads_bench.gd` searches the highest matching voxel of each of 64 x 64 columns of 256 voxels, in hills
+with caves, ore and plants made from fixed seeds. It compares `VoxelToolTerrain.get_top_voxels` with scripts that do the
+same with other functions. All results have to be the same, and it checks no times. Without `get_top_voxels`, it
+only runs the scripts. Run it with a release build, as described in "Blocky meshing benchmark":
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/area_reads_bench.gd   # --samples=N, --uncompressed, --offset=N
+```
+
+- "`get_voxel`" calls it for each voxel, from the top of each column down.
+- "Byte loop" copies the area with `VoxelTool.copy` and goes through the bytes.
+- The fastest scripts run almost no line for each voxel: they copy the area in layers from the top down, turn all searched
+  IDs into one with `VoxelBuffer.remap_values`, and jump from match to match with `PackedByteArray.rfind`. Which height of
+  the layers is the fastest differs, so 16, 32, 64 and 128 are measured, and the table has the best one. These scripts only
+  work if the voxels of the terrain have no ID above 255, and they don't notice what is not loaded.
+
+Results (2026-12-31, release build on Windows, MSVC, 16 hardware threads, Godot 4.7.2, headless). Median of 3 runs with 15
+samples each (3 for the first two scripts). Other programs used between 6% and 66% of the processor, which changes times
+by up to 1.8, and the factors much less. "Factor" compares with the fastest script, with the lowest and highest run in
+parentheses:
+
+| Voxels | Searched values | `get_voxel` | Byte loop | Fastest script | `get_top_voxels` | Factor |
+|---|---|---|---|---|---|---|
+| 8 bit | solid (197 values) | 124 ms | 29 ms | 2078 us | 103 us | x20.2 (20.0-20.3) |
+| 8 bit | ground (4 values) | 106 ms | 29 ms | 1998 us | 136 us | x14.8 (14.1-15.1) |
+| 8 bit | ground and 4 absent (8 values) | 115 ms | 27 ms | 2053 us | 101 us | x20.2 (18.9-20.3) |
+| 8 bit | grass | 122 ms | 28 ms | 1494 us | 128 us | x11.7 (11.2-11.7) |
+| 8 bit | ore | 187 ms | 45 ms | 1241 us | 232 us | x5.3 (5.3-5.4) |
+| 8 bit | ore and 7 absent (8 values) | 184 ms | 47 ms | 1767 us | 448 us | x4.0 (3.9-4.1) |
+| 8 bit | ore and 79 absent (80 values) | 178 ms | 46 ms | 1759 us | 445 us | x4.1 (3.9-4.2) |
+| 8 bit | absent | 216 ms | 49 ms | 750 us | 92 us | x8.1 (7.0-8.3) |
+| 8 bit | 8 absent | 225 ms | 57 ms | 1304 us | 546 us | x2.4 (2.3-2.5) |
+| 8 bit | 80 absent | 242 ms | 53 ms | 1299 us | 558 us | x2.3 (2.2-2.4) |
+| 16 bit | solid (3997 values) | 100 ms | 27 ms | 2104 us | 123 us | x17.1 (13.6-18.5) |
+| 16 bit | ground (4 values) | 110 ms | 30 ms | 2288 us | 189 us | x12.1 (11.9-14.4) |
+| 16 bit | ground and 4 absent (8 values) | 106 ms | 28 ms | 2214 us | 115 us | x19.8 (19.3-19.9) |
+| 16 bit | grass | 138 ms | 34 ms | 2308 us | 157 us | x14.7 (13.8-14.8) |
+| 16 bit | ore | 178 ms | 43 ms | 2195 us | 314 us | x7.0 (7.0-7.8) |
+| 16 bit | ore and 7 absent (8 values) | 186 ms | 45 ms | 2666 us | 514 us | x5.2 (5.0-5.4) |
+| 16 bit | ore and 79 absent (80 values) | 189 ms | 49 ms | 2656 us | 514 us | x5.2 (5.1-5.3) |
+| 16 bit | absent | 254 ms | 58 ms | 1587 us | 119 us | x13.0 (12.5-13.4) |
+| 16 bit | 8 absent | 258 ms | 59 ms | 2008 us | 618 us | x3.2 (3.2-3.6) |
+| 16 bit | 80 absent | 223 ms | 58 ms | 1976 us | 620 us | x3.2 (3.2-3.2) |
+
+"Solid" is everything but air and plants, and "absent" values are nowhere in the terrain. With `--offset=5`, so that the
+area starts inside of blocks, factors are up to 27% lower (one ore in 8 bit: x4.8). With uniform blocks that are not
+compressed, they stay about the same.
+
+**Where it gains little:** if there are more than 4 values and most columns have none of them, or only deep in the
+ground, the function is 2.2 to 5.4 times as fast as the best script. It then looks at most voxels one by one. Up to 4
+values are compared with many voxels at once instead. Remembering values that don't match, and comparing more values at
+once, were tried for this case. Neither was faster in all of these searches.
+
+The aim was to add the function only if it is at least 5 times as fast as the fastest script. Searches for the ground are 11
+to 20 times as fast, so it was added in spite of that case.
+
+### Save benchmark
+
+`project/tests/save_bench.gd` edits one voxel in each of 2048 blocks, calls `save_modified_blocks()` and measures the
+time of the call and of all frames until its tracker completes, at 60 frames per second, several times. The first save of
+the process is reported on its own: it takes longer, probably because its memory was never used before. It checks no times. Run it with a release
+build, as described in "Blocky meshing benchmark", in several processes, with nothing else using the processor. Each
+takes about 10 s:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/save_bench.gd -- --saves 5   # prints "Save benchmark finished", exit code 0
+```
+
+`--light` turns light on and places light sources, `--lods` uses `VoxelLodTerrain` with smooth voxels, and
+`--region-files` saves to region files instead of a database. `--refused` lets the database refuse all blocks first, then
+measures the call that saves them again. It prints thousands of errors, so write its output to a file: through a pipe it
+can take several times longer. `--loading` lets another terrain load empty blocks all the time, and prints for how long that
+pauses while the first one saves.
+
+Windows, MSVC, Ryzen 7 5800X, Godot 4.7.2, headless, SQLite, 8 processes of each kind, alternating (2026-12-31). Another
+program was running. Median in ms, with the lowest and highest value in parentheses. There are no instances.
+
+| | Saves | Longest frame, first save | Longest frame, 5 later saves | The call, later saves | Until the tracker completes, later saves |
+|---|---|---|---|---|---|
+| `VoxelTerrain`, light off | 2048 | 7.3 (6.5-8.1) | 2.8 (2.6-3.2) | 2.7 (2.6-3.2) | 118 (102-134) |
+| `VoxelTerrain`, light on | 2048 | 14.4 (13.9-14.9) | 6.2 (5.9-6.6) | 6.1 (5.8-6.5) | 118 (117-136) |
+| `VoxelLodTerrain` | 2344 | 8.1 (7.8-8.2) | 3.5 (3.2-3.9) | 3.5 (3.1-3.8) | 169 (151-202) |
+
+The longest frame is always the one with the call, which copies the blocks on the main thread. `VoxelLodTerrain` also
+saves 296 blocks of the other LODs, which the edits change too.
+
+With `--loading`, on the same computer (2026-12-31): the call comes 150 ms after the other terrain began to load 74,000
+empty blocks, so that the tasks get sorted while saves are waiting. Without urgent saves (see
+`util/tasks/threaded_task_runner.*` below), the tracker completed only after all of these had loaded.
+
+| | Processes | Loading pauses, in total | Loading pauses, longest | Until the tracker completes |
+|---|---|---|---|---|
+| `VoxelTerrain`, 2048 saves | 6 | 131 (123-151) | 17 (11-55) | 152 (136-169) |
+| `VoxelLodTerrain`, 2344 saves | 3 | 200 (183-221) | 28 (20-37) | 220 (203-236) |
+
+Times without any load of 1 ms or more count as pauses. In between, a few loads still run.
+
 ### Light texture benchmark
 
 `project/tests/light_texture_bench.gd` compares ways to upload voxel light around the camera to a texture, with
@@ -384,7 +853,7 @@ arm64, with the unit tests compiled in, then runs the tests.
 On Android arm64, `voxel.gdextension-release` gives debug exports the `template_debug` library, which has no editor code
 (`android.debug.arm64`), and the Android editor the `editor` one (`android.debug.editor.arm64`). Both have the `debug`
 feature tag, and Godot picks the entry with the most matching tags. On the other platforms, Android x86_64 included, debug
-exports use the `editor` library. macOS and iOS have entries from upstream, but this fork does not build their libraries.
+exports use the `editor` library. This fork does not build libraries for macOS and iOS, so they have no entries.
 
 The `test` job waits for the build matrix but needs only the Linux editor build: it
 runs even when another build failed, and fails if the `libvoxel-linux-x86_64-single-editor` artifact is missing.
@@ -398,7 +867,73 @@ gh run list -R D-W-Software/Godot_Voxel_DW_TC --workflow extension_ci.yml --bran
 gh run download <run-id> -R D-W-Software/Godot_Voxel_DW_TC -n libvoxel
 ```
 
-`extension_release.yml` (by hand) builds without tests and packages the addon as `GodotVoxelExtension`.
+### Addon package
+
+`extension_release.yml` (when a release is published, or by hand on any branch or tag) builds all libraries of one commit
+without tests and without a compilation cache, makes the addon, checks it, and tests it in an empty project. On a branch
+it is a trial that publishes nothing, and shows the release notes in its summary. For releases, see below. It does not
+cancel a CI run of the same branch:
+
+```sh
+gh workflow run extension_release.yml -R D-W-Software/Godot_Voxel_DW_TC --ref <branch or tag>
+gh run download <run-id> -R D-W-Software/Godot_Voxel_DW_TC -n GodotVoxelExtension
+sha256sum -c GodotVoxelExtension.zip.sha256
+```
+
+`GodotVoxelExtension.zip` can be unpacked in the root of a project. It contains only `addons/zylann.voxel/`: `bin/`,
+`editor/icons/`, `voxel.gdextension` and its `.uid`, `LICENSE.md`, `THIRD_PARTY_LICENSES.txt`, and `VERSION.txt` with the
+version (the tag, or "development build"), the commit, the commit of godot-cpp and the oldest Godot version.
+
+- `.github/scripts/package_addon.sh` lists what belongs in it, and refuses it if: a library does not contain the hash of
+  the commit, or contains the unit tests; a library is missing, or not named in `voxel.gdextension-release`; an Android
+  library is not aligned to 16 KB; a folder in `thirdparty/` is neither listed with its license nor marked as not
+  included; `compatibility_minimum` is not the Godot version that godot-cpp was generated for.
+- `.github/scripts/test_package_addon.sh` (Linux) checks these errors with small prepared files.
+- `.github/scripts/test_addon.sh` unpacks the archive in an empty project and runs `addon_check/addon_check.gd` with the
+  debug library, then with the release library: right commit, meshes, and an edit that is saved and read again. It runs
+  with the newest stable Godot on Windows and Linux (x86_64, arm64), and with the oldest one on Linux x86_64. It needs
+  the path of Godot in `GODOT`: `bash .github/scripts/test_addon.sh GodotVoxelExtension.zip windows.x86_64`.
+
+### Releases
+
+When a release `vX.Y.Z` is published on GitHub, `extension_release.yml` starts by itself. After about the time of a full
+build, its page has two more files, `voxel-tools-dw-X.Y.Z.zip` and `voxel-tools-dw-X.Y.Z.zip.sha256`, and below its text
+the part of the version from `RELEASE_NOTES.md`. A release with both files is complete, because the checksum comes last.
+
+Before publishing, start a trial on the release branch: it builds and tests the same, and shows the notes.
+
+Nothing is published unless every build, check and test succeeded, the tag still points to the commit that was built, and
+`RELEASE_NOTES.md` of the tagged commit has a right part for the version. To correct notes later, change the file on a
+branch and start the workflow there with `notes_for`: it builds nothing and only replaces the notes. They are between two
+hidden lines, `<!-- release-notes:start -->` and `<!-- release-notes:end -->`, and the rest of the text stays as it is.
+
+```sh
+# Do again, or for the first time, what publishing a release does
+gh workflow run extension_release.yml -R D-W-Software/Godot_Voxel_DW_TC --ref v1.2.3
+# Only the notes of v1.2.3, from RELEASE_NOTES.md of dev
+gh workflow run extension_release.yml -R D-W-Software/Godot_Voxel_DW_TC --ref dev -f notes_for=v1.2.3
+```
+
+| What happened | What to do |
+|---|---|
+| No run started | Start it by hand on the tag. It uses the workflow of the tagged commit, so this needs a tag made after the workflow was added. |
+| A build, check or test failed, or the upload broke off | "Re-run failed jobs" on the page of the run. Files that are half there are replaced. |
+| "points to ..., but the addon was built from ..." | The tag was moved. Start a new run on the tag. |
+| "has no part" | The notes are missing in the tagged commit. The files can't be attached by the workflow: attach them by hand from the artifact `GodotVoxelExtension` of the run, under the names above and with a new checksum (it contains the name), and add the notes with `notes_for`. |
+| "the markers of the notes are broken" | Edit the text of the release: remove both hidden lines, or restore the missing one. Then "Re-run failed jobs". |
+| The run says "complete already" | Nothing was replaced, on purpose: two builds are not the same byte for byte, and people may use the file. To replace it, start by hand on the tag with `-f replace_files=true`. |
+| A run was cancelled while it waited | Runs for the same release wait for each other, but GitHub keeps only one waiting. Start it again if the release is not complete. |
+
+A run on a tag does not change notes that are on the page already, so it can't undo a correction.
+
+The repository must not use immutable releases (a setting of GitHub): files can't be added to those after publishing. With
+them, the release would have to be a draft first, get its files, and be published last.
+
+Only the jobs `publish` and `notes` can write (`contents: write`). The scripts are in `.github/scripts/`:
+`release_plan.sh` decides what a run does, `release_notes.sh` makes the text, `release_files.sh` has the rules for files
+that are there already, and `release_page.sh` is the only one that changes a release. `test_release.sh` tests them with a
+fake GitHub, in `extension_ci.yml` and at the start of each run. To see the text for a version:
+`bash .github/scripts/release_notes.sh show v1.2.3 RELEASE_NOTES.md`.
 
 `linux.yml` and `windows.yml` build a whole Godot with the voxel module, against the newest stable Godot.
 
@@ -423,13 +958,22 @@ pull request into `dev`. Never rebase `dev` or `master`.
 
 One line per patch: what, why, and whether it should go upstream.
 
-- CI keeps per-platform artifacts 30 days and runs the unit and scene tests with the Windows editor build; the test
+- CI keeps per-platform artifacts 30 days and runs the unit and scene tests with the Linux editor build; the test
   runner takes `--include`/`--exclude`; `thirdparty/godot-cpp` and `doc_data.gen.cpp` ignored
   (`.github/workflows/extension_builds.yml`, `project/tests/runner.gd`, `.gitignore`). `.github/scripts/run_scene_test.sh`
   runs the scene tests with a time limit and fails on script errors. Upstream: no (fork-specific).
 - `terrain/fixed_lod/voxel_terrain.cpp`: in the "Cancel missing blocks" loop, a block that was never requested no longer makes the update return early and skip the remaining blocks for that frame (`return` -> `continue`). Bug fix: send upstream.
+- `storage/voxel_data.*`, `terrain/variable_lod/voxel_lod_terrain_update_*_streaming.cpp`, `tests/voxel/test_dropped_mesh_tasks.*`: `VoxelLodTerrain` loads all blocks of every LOD inside its bounds, and none outside. Boxes of LOD 1 and higher were clipped to bounds in blocks of LOD 0. With bounds away from the origin, blocks were not loaded: with clipbox streaming their meshes were missing, with octree streaming meshes did not show the saved voxels. With bounds around the origin, octree streaming loaded blocks outside. `view_area` and `unview_area` no longer clip boxes, their callers do, so blocks are unloaded with the box they were loaded with: they leaked when bounds changed around a viewer, in `VoxelTerrain` too. With clipbox streaming, viewers out of range of the bounds no longer keep blocks at their edge loaded. Bug fix: send upstream.
+- `terrain/variable_lod/voxel_lod_terrain.*`, `doc/classes/VoxelLodTerrain.xml`, `tests/voxel/test_dropped_mesh_tasks.*`: the LOD count of a `VoxelLodTerrain` can change after its bounds are set and while blocks load. The bounds that were set are kept, and rounded again when the LOD count or the mesh block size changes, so the order of these properties does not matter and bounds shrink again with a lower LOD count. Before, a higher LOD count left bounds that were no multiple of the largest block: with clipbox streaming, meshes were missing and development builds stopped at an assertion. Blocks that are loading are requested again. Before, clipbox streaming counted viewers twice in them, so they were never unloaded, and blocks of a LOD that was removed while they loaded never loaded again. In full load mode, saved blocks are loaded again too, they stayed missing. Blocks whose save is in progress or failed are taken from the saving cache instead, because loading can run before their save, and editing old voxels would then overwrite the new ones. For the same reason `VoxelStreamSQLite` (`streams/sqlite/voxel_stream_sqlite.cpp`, `tests/voxel/test_stream_sqlite.*`) writes its cache to the database before it loads all blocks. Bug fix: send upstream.
+  - `terrain/variable_lod/voxel_lod_terrain.cpp`, `terrain/variable_lod/voxel_lod_terrain_update_task.cpp`, `terrain/variable_lod/voxel_lod_terrain_update_data.h`: blocks also follow the bounds and the mesh block size when these change. When bounds grow, meshes at the old edge are updated, in streaming mode once the voxels around them are loaded; they ignored saved and generated voxels outside the old bounds. When bounds shrink while voxels are loading, meshes no longer wait for voxels outside the new bounds, and meshes at the new edge are updated; they looked as if the voxels outside still existed. With octree streaming, blocks outside smaller bounds are unloaded, after their edits are given to the stream; they stayed loaded and visible. With clipbox streaming, changing the mesh block size no longer counts viewers twice in blocks of voxels, which were never unloaded then. Meshes requested before the mesh block size changed are ignored; they were shown with the wrong size until the new ones were ready. Detail textures that finish later than their mesh are not covered. Bug fix: send upstream.
+  - `terrain/variable_lod/voxel_lod_terrain_update_octree_streaming.cpp`, `terrain/variable_lod/voxel_lod_terrain_update_data.h`, `terrain/variable_lod/voxel_lod_terrain.cpp`, `doc/classes/VoxelLodTerrain.xml`: octree streaming unloads all voxels that viewers leave behind, after their edits are given to the stream. Voxels of the last LOD were never unloaded. They now have their own box, one octree larger than the area of octrees so they don't load again and again when a viewer moves back and forth, and large enough to keep the parents of the other LODs. Voxels of the other LODs stayed loaded if the viewer jumped away in the frame in which the mesh block size changed, if they were still loading when the viewer left, in a layer of blocks at the edge with mesh blocks of 32 voxels (also if the size changed to 16 later), and if they were loaded again to update the mesh of a parent LOD further away. Without a stream, edits in the last LOD are now lost when their blocks unload, as in the other LODs and with clipbox streaming, also if there is no viewer for one update. To keep them, use a stream (`VoxelStreamMemory` keeps them in memory) or full load mode. Mesh updates of removed blocks of the last LOD are cancelled; they printed an assertion error, for example if a viewer left right after an edit. Bug fix: send upstream.
 - `terrain/variable_lod/voxel_lod_terrain*`, `streams/load_block_data_task.cpp`, `tests/voxel/test_voxel_lod_terrain_loading.*`: `VoxelLodTerrain` loads blocks whose loading or generating task was dropped for being too far from viewers. They stayed marked as loading, so the area kept a low level of detail, or stayed empty, until the terrain restarted. With octree streaming they are requested again once a viewer is close enough for the task not to be dropped again. With clipbox streaming only generating after a load was affected: it now gets the cancellation token of the load. Bug fix: send upstream.
-- `terrain/fixed_lod/voxel_terrain.*`, `terrain/variable_lod/voxel_lod_terrain*`, `engine/priority_dependency.*`, `engine/voxel_engine.h`, `meshers/mesh_block_task.cpp`, `tests/voxel/test_dropped_mesh_tasks.*`: blocks get their mesh even if its task was dropped for being too far from viewers. They stayed without it, or with an old one, until something else updated them. `VoxelTerrain`, and `VoxelLodTerrain` with octree streaming, request the mesh again if the block is still needed. With clipbox streaming, all mesh tasks now have the cancellation token of their block, so distance does not drop them: updates after edits, and updates of a parent LOD that is shown again after its children unload, had none. `VoxelLodTerrain` gives tasks the positions of viewers before each update, like `VoxelTerrain`: tasks were dropped when the first terrain and a viewer were added in the same frame. The drop distance of these mesh tasks, and of all tasks of `VoxelTerrain`, is never less than the distance at which they were requested, so a needed block is not dropped and requested over and over. That happened to corners of the area around viewers with a small view distance, which never loaded. Bug fix: send upstream.
+  - `terrain/variable_lod/voxel_lod_terrain.cpp`, `terrain/variable_lod/voxel_lod_terrain_update_*_streaming.cpp`, `terrain/variable_lod/voxel_lod_terrain_update_data.h`, `tests/voxel/test_dropped_mesh_tasks.*`: with `threaded_update_enabled`, a block that finishes loading while the update task handles moving viewers gets the right viewer count. Both sides checked what is loading, and changed blocks after releasing the lock. A block could stay loaded without any viewer, or, with clipbox streaming, unload while a second viewer still needed it. `loading_blocks_mutex` now stays locked in between; it is always taken before the locks of `VoxelData`. Octree streaming no longer loads a block again if it arrives while octrees request missing blocks. Test builds have a hook (`LoadingTestHook`) to run one side in the middle of the other. Bug fix: send upstream.
+  - `terrain/variable_lod/voxel_lod_terrain.*`, `terrain/variable_lod/voxel_lod_terrain_update_task.*`, `terrain/variable_lod/voxel_lod_terrain_update_data.h`, `tests/voxel/test_dropped_mesh_tasks.*`: with `threaded_update_enabled`, settings can change while the update task still waits in the queue of the thread pool. `wait_for_end_of_task` only waited for a task that was already running. It now runs a queued one itself, and the thread pool skips it later. Before, changing the mesh block size stopped at an assertion, and in full load mode meshes could be missing after the terrain restarted. The default setting is not affected. Bug fix: send upstream.
+- `terrain/fixed_lod/voxel_terrain.*`, `terrain/variable_lod/voxel_lod_terrain*`, `engine/priority_dependency.*`, `engine/voxel_engine.h`, `meshers/mesh_block_task.cpp`, `tests/voxel/test_dropped_mesh_tasks.*`: blocks get their mesh even if its task was dropped for being too far from viewers. They stayed without it, or with an old one, until something else updated them. `VoxelTerrain`, and `VoxelLodTerrain` with octree streaming, request the mesh again if the block is still needed. With clipbox streaming, all mesh tasks now have the cancellation token of their block, so distance does not drop them: updates after edits, and updates of a parent LOD that is shown again after its children unload, had none. `VoxelLodTerrain` gives tasks the positions of viewers before each update, like `VoxelTerrain`: tasks were dropped when the first terrain and a viewer were added in the same frame. The drop distance of these mesh tasks, and of all tasks of `VoxelTerrain`, is never less than the distance at which they were requested, so a needed block is not dropped and requested over and over. That happened to corners of the area around viewers with a small view distance, which never loaded. Changing the mesher of a `VoxelLodTerrain` while blocks wait for a mesh requests them again, also if their voxels changed since the first request: they stayed without a mesh, and later edits did not update them. Blocks whose voxels are still loading keep waiting for them, whatever asks for their mesh: with clipbox streaming, a parent LOD can be shown before its voxels are loaded, and updating all meshes, a generated area or the mesher then made its mesh without the saved voxels, which stayed invisible. Detail textures are requested again too. Bug fix: send upstream.
+  - `terrain/fixed_lod/voxel_terrain.*`, `tests/voxel/test_dropped_mesh_tasks.*`, `project/tests/bounds_shrink.gd`, CI test job: `VoxelTerrain` updates meshes, collision shapes and light at the edge when its bounds change. When bounds shrank, blocks at the new edge had no side there and kept the light that came from outside. Meshes no longer wait for voxels or light outside smaller bounds: they were never updated again, also after edits. Blocks away from the changed edges are not updated; if meshes show light, one more layer of them is meshed again next to blocks that were lit again. Bug fix: send upstream (light is only in this fork).
+  - `terrain/fixed_lod/voxel_terrain.*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `terrain/instancing/voxel_instancer.*`, `terrain/instancing/load_instance_block_task.*`, `terrain/instancing/kept_instance_layer.h`, `project/tests/instance_bounds.gd`, CI test job: instances of a `VoxelTerrain` are the same after its bounds changed as in a new terrain with these bounds. The instancer was only told when a mesh appeared or disappeared, so mesh blocks that the bounds cut or extended (mesh blocks of 32 voxels) kept their old instances, in the air or missing. In mesh blocks right next to the edge, the mesh changes too, and with it a few of the generated instances. Now the instances of each mesh block that is updated because of the bounds are saved if they were modified, and load again with the new mesh. Data blocks with edited instances keep them, also without a stream or if the item is not persistent; only what leaves the bounds without being saved is generated again. In a mesh block that the bounds cut, nothing is generated, loaded or saved outside of them, so saved instances there stay in the stream. Edits and `remove_instances_in_sphere` also apply to blocks that wait to load again. The first bounds are not a change, and blocks without a mesh do not wait. Limits: instances at the edge can disappear for a few frames, their scenes are created again, a scene that a script moved out of the bounds is lost when its mesh block is cut, and a mesh block that has no surface left inside of the bounds forgets which instances were removed if that is not saved. `VoxelLodTerrain` is unchanged. Bug fix: send upstream.
+  - `terrain/fixed_lod/voxel_terrain.cpp`, `meshers/mesh_block_task.cpp`, `tests/voxel/test_dropped_mesh_tasks.*`: mesh blocks of 32 voxels appear if the first of their 8 blocks of voxels does not exist, but others do. With `VoxelTerrain`, that is the case if bounds start in the middle of them: they never appeared in debug builds, nor in any build without a generator. With `VoxelLodTerrain` without a generator, it is the case if the stream does not have that block. Bug fix: send upstream.
 - `terrain/variable_lod/voxel_lod_terrain.cpp`, `project/tests/lod_reset_after_edit.gd`, CI test job: `VoxelLodTerrain` forgets the edits it did not process yet when it drops its voxels. Setting the stream, generator, format, streaming system, full load mode or LOD count in the same frame as an edit crashed, because the next update looked for the edited blocks. Bug fix: send upstream.
 - `terrain/variable_lod/voxel_lod_terrain_update_task.cpp`, `terrain/variable_lod/voxel_lod_terrain_update_clipbox_streaming.cpp`, `project/tests/lod_reset_after_edit.gd`: in full load mode, `VoxelLodTerrain` does not process viewers until all blocks are loaded. With clipbox streaming, an update during loading recorded the viewers' boxes without creating mesh blocks, so nothing was meshed until a viewer moved. With octree streaming, meshes made during loading did not show the saved blocks. Clipbox streaming also updates meshes that become active if their voxels changed while they waited for their siblings to load: such edits stayed invisible, in any mode. Bug fixes: send upstream.
 - GDExtension fixes found by the unit tests. Bug fixes: send upstream.
@@ -439,19 +983,34 @@ One line per patch: what, why, and whether it should go upstream.
   - `util/godot/classes/directory.cpp`: `erase_directory_contents_recursive` also erases hidden files (used by the tests only).
 - `register_types.cpp`: `--exclude_voxel_tests=a,b` skips tests of `--run_voxel_tests` (module). `tests/util/test_spatial_lock.cpp`, `test_threaded_task_runner.cpp`, `tests/voxel/test_edition_funcs.cpp`, `test_voxel_graph.cpp`: fixed GCC warnings (a ` .` ends drawing lines that ended with a backslash).
 - `util/tasks/threaded_task_runner.cpp`, `tests/util/test_threaded_task_runner.*`: a thread that could not check the queue of new tasks, because another thread was using it, tries again after a short time instead of going to sleep. Tasks could stay without a thread, and `wait_for_all_tasks` could wait forever. Bug fix: send upstream.
+  - `util/tasks/threaded_task_runner.*`, `util/tasks/task_priority.h`, `constants/voxel_constants.h`, `streams/block_save_tracker.*`, `streams/save_block_data_task.cpp`, `streams/flush_stream_task.cpp`, `terrain/instancing/load_instance_block_task.h`, `doc/classes/VoxelNode.xml`, `doc/classes/VoxelSaveCompletionTracker.xml`, `tests/util/test_threaded_task_runner.*`, `tests/voxel/test_voxel_terrain_saving.*`, `project/tests/save_bench.gd`: the tracker of `save_modified_blocks` completes while a viewer keeps moving and blocks are loading all the time. Loads have a higher priority than saves, and tasks added since the runner last sorted its tasks (every 200 ms) run first, so saves could wait for as long as new blocks were requested. Now tasks with `TaskPriority::BAND3_URGENT_MIN` or more in `band3` are urgent: once they are sorted, tasks added later run after them. Saves a tracker waits for (`BlockSaveTracker::is_awaited`), also those queued before the call, and `FlushStreamTask` are urgent. Loading pauses while they run. It can take 200 ms, until the next sort, before saves that were already waiting become urgent. Other saves, and the order without urgent tasks, are as before. Tasks without a priority have the highest one, so they still come before urgent ones when sorted. Loading instances was the only serial task like that; it now has a priority below urgent tasks and still above other loads. Bug fix: send upstream.
   - `util/thread/*` (and the files above): in the GDExtension build, voxel threads start through a method pointer instead of a method name. Godot looked the name up in `ClassDB` from the new thread while the main thread registered the editor classes, and `ClassDB::register_extension_class` does not take the lock that readers use (seen in 4.4.1 and 4.7.2), so a thread sometimes did not start and the program hung at exit. `wait_for_all_tasks` now reports threads that did not start and does not wait for them (`Thread::has_failed_to_start`). Bug fix: send upstream; the missing lock should be reported to Godot.
+  - `util/tasks/threaded_task_runner.*`, `tests/util/test_threaded_task_runner.*`: `wait_for_all_tasks` could return while a task was still running. It looks at the threads one after another, so it missed a task that moved to a thread it had already seen waiting: one that a running task added, or a postponed one. Now all tasks that were added must also have completed, or been cancelled or taken out. The runner counted these already, so running tasks costs nothing more. Tasks added from outside of the runner meanwhile are still not waited for, for example by the GPU task runner. With `VOXEL_TESTS`, a callback lets tests make things happen between two threads. Bug fix: send upstream.
 - `storage/voxel_buffer.cpp`, `tests/voxel/test_voxel_buffer.*`: `VoxelBuffer::equals` compares the metadata values of both buffers; it compared each value with itself, so different values at the same positions went unnoticed. `VoxelBuffer::clear`, and so `create`, also clears block metadata, like voxel metadata. A block saved without metadata that was loaded into a used buffer kept the block metadata of the previous block. Scripts must set block metadata after `create`, `clear` or `VoxelFormat.configure_buffer`, because these now clear it (`VoxelTool.copy` is affected too, it configures the destination buffer). Bug fix: send upstream.
 - `terrain/fixed_lod/voxel_terrain.*`, `streams/save_block_data_task.*`, `engine/voxel_engine.h`, `streams/region/voxel_stream_region_files.*`, `streams/sqlite/voxel_stream_sqlite.cpp`, `streams/voxel_stream.h`, `terrain/fixed_lod/voxel_terrain_multiplayer_synchronizer.cpp`, `tests/voxel/test_voxel_terrain_saving.*`: a `VoxelTerrain` block being saved stays in memory until its newest version is written, and a failed save (reported by the region and SQLite streams) keeps the block in memory. The next `save_modified_blocks`, or `save_block`, saves it again (`BlockSaveTracker::is_failed`), unless a newer version is waiting to be saved; before, it was only saved after another edit. Blocks waiting to be saved, or that failed, also stay when the terrain restarts with the same stream (`restart_stream`, another generator or format), so the block does not load without its last edit; another stream forgets them. Edits could be lost when a block was saved twice or reloaded before its save was written. With `light_enabled`, a block reloaded before its save is written is copied without its light, which a lighting task may still be writing, and lit again. Edited blocks that unload are saved whenever the stream can run; with `automatic_loading_enabled` off, or on a multiplayer client, they piled up in memory and were never saved. Clients with a `VoxelTerrainMultiplayerSynchronizer` now discard them, because the server owns the blocks; the terrain remembers whether it is a client when the peer is closed (`terrain/fixed_lod/voxel_terrain_multiplayer_synchronizer.*`, `doc/classes/VoxelTerrain.xml`, `project/tests/multiplayer_blocks.gd`). Bug fix: send upstream.
   - `streams/voxel_stream_cache.*`, `streams/sqlite/*`, `doc/classes/VoxelStreamSQLite.xml`, `tests/voxel/test_stream_sqlite.*`, `.github/scripts/run_voxel_tests.sh`: `VoxelStreamSQLite` keeps blocks in its cache until the transaction that writes them is committed, and tries again at the next flush. They were lost when a flush failed, and an error of one block also skipped the next one. Saving without a database path reports an error for each block. Saving only the voxels of a block no longer erases its saved instances. Blocks that cannot be written before the path changes are dropped with an error instead of going to the new database. Bug fix: send upstream.
-  - `streams/voxel_stream.*`, `streams/save_block_data_task.*`, `streams/block_save_tracker.*`, `engine/streaming_dependency.h`, `streams/region/*`, `streams/sqlite/voxel_stream_sqlite.*`, `util/tasks/async_dependency_tracker.h`, `terrain/voxel_node.cpp`, `terrain/voxel_save_completion_tracker.*`, `terrain/instancing/*`, `terrain/*/voxel*_terrain.*`, `terrain/variable_lod/voxel_lod_terrain_update_*`, `generators/generate_block_task.cpp`, `generators/multipass/generate_block_multipass_cb_task.cpp`, their class references, `tests/voxel/test_voxel_terrain_saving.*`, `project/tests/failed_saves.gd`, CI test job: `VoxelStream::flush` returns if it worked. Scripts get the result from `VoxelStream.try_flush`, and `VoxelSaveCompletionTracker.has_failed` tells if a tracked save or its flush failed, or if any other block of the terrain is still not saved because its last save failed (`VoxelStream.flush` still returns nothing in scripts, so script streams that have such a method compile). `VoxelInstancer` keeps instances in memory until their newest version is saved, also those saved while their block stays loaded, and forgets them, like voxels, when the stream changes. They were lost when their save failed, and unsaved ones went to the new stream. `VoxelLodTerrain` keeps voxels in the same way; any older confirmation removed them. `BlockSaveTracker` knows the pending and failed saves of a terrain: an older save no longer overwrites a newer one, for voxels and instances of both terrains, also when the terrain restarts meanwhile. Output of a generator (`save_generator_output`) no longer overwrites an edit (the saving task first looks if the stream has the block), and is not reported as a failure. Bug fix: send upstream.
+  - `streams/voxel_stream.*`, `streams/save_block_data_task.*`, `streams/block_save_tracker.*`, `streams/flush_stream_task.*`, `engine/streaming_dependency.h`, `engine/voxel_engine.cpp`, `streams/region/*`, `streams/sqlite/voxel_stream_sqlite.*`, `util/tasks/async_dependency_tracker.*`, `terrain/voxel_node.cpp`, `streams/voxel_save_completion_tracker.*`, `terrain/instancing/*`, `terrain/*/voxel*_terrain.*`, `terrain/variable_lod/voxel_lod_terrain_update_*`, `generators/generate_block_task.cpp`, `generators/multipass/generate_block_multipass_cb_task.cpp`, their class references, `tests/voxel/test_voxel_terrain_saving.*`, `project/tests/failed_saves.gd`, `project/tests/save_unloaded_instances.gd`, `project/tests/save_then_kill.gd`, `project/tests/save_bench.gd`, CI test job: `VoxelStream::flush` returns if it worked. Scripts get the result from `VoxelStream.try_flush`, and `VoxelSaveCompletionTracker.has_failed` tells if a tracked save or its flush failed, or if any other block of the terrain is still not saved because its last save failed (`VoxelStream.flush` still returns nothing in scripts, so script streams that have such a method compile). `VoxelInstancer` keeps instances in memory until their newest version is saved, also those saved while their block stays loaded, and forgets them, like voxels, when the stream changes. They were lost when their save failed, and unsaved ones went to the new stream. `VoxelLodTerrain` keeps voxels in the same way; any older confirmation removed them. It also keeps them when it restarts with the same stream (`restart_stream`, another generator, format or streaming system, full load mode turned on or off; `tests/voxel/test_dropped_mesh_tasks.*`), so blocks do not load without edits whose save is in progress or failed; another stream forgets them. An update task still in the queue when the stream, generator or LOD count changes does nothing: it saved blocks to the previous stream, and requested blocks that never arrived. `BlockSaveTracker` knows the pending and failed saves of a terrain: an older save no longer overwrites a newer one, for voxels and instances of both terrains, also when the terrain restarts meanwhile. Output of a generator (`save_generator_output`) no longer overwrites an edit (the saving task first looks if the stream has the block), and is not reported as a failure. The tracker of `save_modified_blocks` waits for all pending saves of the terrain and its instancer, also those of blocks that unloaded before the call, then for one flush of the stream, also if nothing was modified: `BlockSaveTracker::add_group` remembers which saves it waits for, and the last of them flushes in the same task. `FlushStreamTask` flushes if there is none. Before, only blocks modified at the time of the call were tracked, and without any, nothing was flushed, so a complete tracker did not mean that everything was in the files. A tracked block without voxels no longer aborts the tracker. `VoxelStreamSQLite::flush` does nothing if its cache is empty, so it doesn't fail or create a database for nothing. The next `save_modified_blocks` of a `VoxelLodTerrain` saves voxels again that the stream refused, of all LODs, also if their block unloaded (`save_refused_blocks_again`), unless a newer version was requested since; before, only another edit did that, and `has_failed` stayed `true`. Bug fix: send upstream.
+  - `streams/sqlite/*`, `streams/voxel_stream.*`, `streams/load_all_blocks_data_task.cpp`, `doc/classes/VoxelLodTerrain.xml`, `tests/voxel/test_stream_sqlite.*`, `tests/voxel/sqlite_file_simulator.h`, `tests/voxel/test_voxel_terrain_saving.*`: a full load of a `VoxelStreamSQLite` uses the blocks that are still in its cache instead of flushing them first, so they are not missing or older if the database is locked. If the database can't be read, `FullLoadingResult::result` is `RESULT_ERROR`, the load does not count as complete, and the terrain can't be edited, instead of generating blocks that were saved. An error when opening a database is no longer taken for a new database, which added a second row of metadata, after which nobody could open it. Damaged instances no longer drop the voxels of their block. Bug fix: send upstream.
+  - `streams/region/*`, `util/godot/file_utils.*`, `util/godot/classes/file_access.h`, `doc/classes/VoxelStream.xml`, `doc/classes/VoxelStreamRegionFiles.xml`, `doc/classes/VoxelSaveCompletionTracker.xml`, `doc/source/streams.md`, `tests/voxel/test_region_file.*`, `tests/voxel/file_write_blocker.*`, `common.py`, `tests/voxel/test_voxel_terrain_saving.*`, `.github/scripts/run_voxel_tests.sh`: `VoxelStreamRegionFiles` tells when a block or header could not be written, for example because the disk is full. Each block is flushed when it is saved, then the error of the file and its length are checked. A block that failed counts as missing in the file until it is saved again, and moving sectors continues where it stopped. A region that can't be written stays open. A region file or metadata file that exists but can't be opened is never replaced with a new one, and if it can't be read, loading its blocks fails instead of generating them. Files that end too early no longer crash. The stream closes the region that was opened first when there are too many; it closed the newest one. The format of the files does not change. Bug fix: send upstream.
+  - `streams/load_block_data_task.*`, `terrain/unreadable_blocks.*`, `terrain/fixed_lod/voxel_terrain.*`, `terrain/variable_lod/voxel_lod_terrain.*`, `terrain/variable_lod/voxel_lod_terrain_update_*`, `engine/voxel_engine.h`, `streams/voxel_stream_script.cpp`, `common.py`, the class references of both terrains, `VoxelStream` and `VoxelStreamScript`, `doc/source/streams.md`, `tests/voxel/test_unreadable_blocks.*`, `project/tests/unreadable_blocks.gd`, `.github/scripts/run_voxel_tests.sh`, CI test job: a block that the stream fails to read stays unloaded, and is read again after 0.5 s, then after a longer time following each failure, up to 5 s, as long as viewers need it. It was loaded as an empty block, which could be edited and saved over the real one. `get_statistics` of both terrains has the number of these blocks (`unreadable_blocks`), and one error tells about all new ones, at most every 5 s. In a `VoxelTerrain`, the light of blocks below does not wait for them. A `VoxelStreamScript` without `_load_voxel_block` finds no block, instead of failing. Saved instances are used if reading the instances worked, not if reading the voxels did. Bug fix: send upstream.
+  - `streams/region/voxel_stream_region_files.cpp`, `doc/classes/VoxelStreamRegionFiles.xml`, `tests/voxel/test_region_file.*`, `.github/scripts/run_voxel_tests.sh`: `VoxelStreamRegionFiles.convert_files` leaves out blocks that it can't read, instead of saving them as empty blocks, and prints an error with the numbers of blocks that could not be read or saved. It also keeps the depths of the channels; they were not set, so no block could be converted. Bug fix: send upstream.
+  - `streams/region/*`, `doc/classes/VoxelStreamRegionFiles.xml`, `doc/source/specs/region_format_v3.md`, `tests/voxel/test_region_file.*`, `.github/scripts/run_voxel_tests.sh`: `VoxelStreamRegionFiles.convert_files` can make blocks smaller; the new files had no blocks. Larger blocks are right at negative positions, and voxel metadata is kept when the size of blocks changes. Settings that region files can't store are refused with an error before anything is renamed or written, in `convert_files`, in the properties (`region_size_po2` 1 to 7, `block_size_po2` 1 to 6, `sector_size` 256 to 65535) and, because the depths of channels are not known earlier, when the first block of a new directory is saved (`RegionFormat::get_max_sectors_per_block`). They crashed, or wrote files that could not be read. A directory with unsupported settings from an older version gets no new region files. A block that takes more than 255 sectors because of its metadata is refused instead of crashing, and so is a block that would make a file larger than 4 GB, which was written over other blocks (`RegionFile::has_room_for_block`). If converting can't start, the directory keeps or gets back its name and the stream can still be used. Directories that end with `/` can be converted. The format of the files does not change. Bug fix: send upstream.
+  - `streams/sqlite/copy_database_task.*`, `streams/sqlite/database_copy.*`, `streams/sqlite/connection.*`, `streams/sqlite/voxel_stream_sqlite.*`, `util/io/file_functions.*`, `engine/voxel_engine.cpp`, `common.py`, `doc/classes/VoxelStreamSQLite.xml`, `doc/classes/VoxelSaveCompletionTracker.xml`, `doc/source/streams.md`, `tests/voxel/test_sqlite_database_copy.*`, `tests/voxel/sqlite_file_simulator.h`, `tests/voxel/file_write_blocker.*`, `.github/scripts/run_voxel_tests.sh`: `VoxelStreamSQLite.copy_database` writes a consistent copy of the database into another file while the terrain keeps running, for example as a backup, and returns a `VoxelSaveCompletionTracker`. An urgent I/O task flushes the cache, copies all pages in one step with the backup functions of SQLite into a temporary file, then replaces the target in one step, so an earlier copy stays as it is if anything fails. It refuses the database itself as target, however the path is written, and a target beside which SQLite left files of an earlier copy, because it would apply them to the new one. Nothing is copied if the cache can't be flushed, or if the path of the stream changed meanwhile. `VoxelSaveCompletionTracker` moved from `terrain/` to `streams/`. Upstream: maybe.
 - `storage/funcs.cpp`, `tests/voxel/test_storage_funcs.*`, `tests/voxel/test_voxel_buffer.*`: `get_3d_array_transform_origin` gives the right origin when a basis moves all three axes (X to Y to Z to X). It looked at the wrong axis, so `transform_3d_array_zxy` could write outside of the destination. Bug fix: send upstream.
 - `storage/voxel_buffer.cpp`, `tests/voxel/test_voxel_buffer.*`: turning and mirroring voxel buffers which are not cubes gives them the right size, voxels and metadata positions. Bug fix: send upstream.
 - `terrain/instancing/voxel_instancer.*`, `terrain/instancing/voxel_instancer_rigidbody.cpp`, `doc/classes/VoxelInstanceLibraryMultiMeshItem.xml`, `project/tests/instance_removal_callbacks.gd`, CI test job: `VoxelInstancer` runs the removal behaviors of items (callback or scene) when an operation has removed all its instances. They ran in the middle of it, so a callback that removed more instances, edited the terrain, unloaded blocks or removed the item gave wrong or repeated removals, or a crash. A removal scene that is missing no longer crashes release builds. Bug fix: send upstream.
+  - `terrain/instancing/voxel_instancer.*`, `terrain/instancing/voxel_instance_generator.cpp`, `streams/instance_data.*`, `tests/voxel/test_voxel_instancer.*`, `project/tests/instance_removal_saves.gd`, CI test job: instances removed through their body or scene are saved in the data block that has them. The block was found from the position alone, so the wrong one was saved at LOD 1 and above, or for an instance outside of the block that spawned it (`VoxelInstanceGenerator.offset_along_normal`), and the instance came back. Removal callbacks get the right position at each LOD and with mesh blocks of 32 voxels. With mesh blocks of 32 voxels, `VoxelInstanceGenerator` skips instances in the parts of a block that are loaded from a save by their final position, the one they are saved with. It used the position on the ground, so instances moved across the middle of the block by `offset_along_normal` or by snapping to the generator were twice there, or missing, after loading. In a block of which only a part was saved, this changes the instances of the other parts: they are now the same as before anything was edited. Saved instances that are outside of their block keep their position, up to 8 times the size of the block; it wrapped around to the other side (the format has no negative positions, so these move to the side of the block). Files have the same format: older saves load as they are, without the removals that were never saved. Bug fix: send upstream.
+  - `terrain/instancing/voxel_instancer.*`, `terrain/instancing/voxel_instance_component.h`, `terrain/instancing/load_instance_block_task.cpp`, `streams/voxel_stream_memory.cpp`, `tests/voxel/test_voxel_instancer.*`, `project/tests/instance_regeneration.gd`, CI test job: when the instances of an item are generated again because its generator or the up mode changes, blocks that were edited keep their instances, also those edited since they were loaded (for persistent items). Edits that were loaded from a save count for every item, also for items that are not persistent. Blocks that are created for an item at that moment (it was added, its LOD or the library changed) load its saved instances and generate the rest, see the entry with `instance_item_changes.gd`. With mesh blocks of 32 voxels, only the edited parts are kept; edited parts were mixed up before, so removed instances came back. Existing scenes are used again instead of staying at their old place. An item added at runtime is also generated in blocks whose edits were loaded from a save; it was missing there. With mesh blocks of 32 voxels, a scene that a script moves to another part of its block is no longer lost or loaded twice when one of the two parts was edited, and no longer comes back when `remove_instances_in_sphere` or an edit of the terrain removes it there. When the stream of the terrain changes, edits and moved scenes of the previous stream do not get into the new one. `VoxelStreamMemory` gives back the instances it saved. Results of loading tasks are added to their queue under its lock. Files have the same format. Bug fix: send upstream.
+  - `terrain/instancing/voxel_instancer.*`, `terrain/instancing/*_task.*`, `streams/instance_data.h`, `streams/save_block_data_task.*`, `util/godot/classes/multimesh.*`, `doc/classes/VoxelNode.xml`, `doc/classes/VoxelSaveCompletionTracker.xml`, `tests/voxel/test_voxel_instancer.*`, `project/tests/instance_area_removal.gd`, CI test job: `VoxelInstancer` works without a renderer (`--headless`, for example a dedicated server). Godot does not store the transforms of multimeshes there, and the instancer read them back from it. So when a block with persistent multimesh items was edited and saved, all their instances were saved at the origin of their block. `remove_instances_in_sphere`, edits of the terrain, removal callbacks and items with a `collision_distance` used the wrong positions too. The instancer now keeps its own copy of the transforms, only without a renderer (48 bytes per instance); with one, nothing is copied. Also, with and without a renderer: scenes are removed when an edit takes away their ground in every mesh block, not only in the first one at the origin of the terrain (this includes scenes that a script placed in the air, if they are inside the box of the edit; for terrains without SDF, see below); an edit near a block of a scene item that has no scenes prints no error; and with mesh blocks of 32 voxels, an edit saves the instances of the whole mesh block. Only the parts it touched were saved, and because the mesh changed, the instances of the other parts were at other places after loading. So one edit now freezes the instances of all persistent items in the whole mesh block, at each LOD where it is loaded: if the generator of an item changes in a later version of a project, these blocks keep the old instances (items added to the library later are still generated). When a generator changes at runtime, items that are not persistent keep their instances in all of such a mesh block too, if its edits were loaded from a save. Mesh blocks next to an edit that it does not touch are not marked, although their mesh can change at the border. The exceptions are those where it removed instances that were on a large model (see the entry about terrains without SDF). Blocks whose instances are still loading are no longer saved, because they looked as if they had none, so an edit there overwrote the saved ones: `save_modified_blocks` leaves them for the next save or until they unload, and completes without them. If only some items of a block are loading, the others are saved, and the saved instances of the loading ones are kept (from the cache of unfinished saves, or read from the stream by the saving task). When their instances are there, the ones that lost their ground in the meantime are removed, also if the block unloads first and loads again later. This is not remembered if the terrain or the stream goes away first; then saved instances are all there again after loading, even over removed ground. If a block unloads and loads again before the first load is done, late results of the first load are ignored, also when the second one was faster; they could bring back removed instances. Who is affected: worlds that were edited and saved by a process without a renderer. Blocks saved that way keep the wrong positions, this patch does not repair them. The format of the files does not change. Bug fix: send upstream.
+  - `terrain/instancing/voxel_instancer.*`, `doc/classes/VoxelInstanceLibraryItem.xml`, `project/tests/instance_area_removal.gd`: an edit no longer overwrites saved instances where none are loaded. An edit marks the instance blocks it touches as modified at every LOD that has items, also where voxels are loaded but no mesh block is (viewers that do not require visuals, which is enough with `VoxelTerrain` even if they require collisions, as on a dedicated server; an edit between loading the voxels and the first mesh; or `VoxelLodTerrain.full_load_mode_enabled`). These blocks were saved without instances, so the saved ones were lost and generated again. They are not saved anymore, and their instances stay as they are, even over removed ground. If only some items of a block are there, the saved instances of the others are kept too. Blocks whose instances were all removed are still saved as empty. Bug fix: send upstream.
+  - `terrain/instancing/voxel_instancer.*`, `terrain/instancing/voxel_instance_library.cpp`, `terrain/instancing/load_instance_block_task.*`, `streams/instance_data.*`, `streams/save_block_data_task.*`, `doc/classes/VoxelInstanceLibraryItem.xml`, `tests/voxel/test_voxel_instancer.*`, `project/tests/instance_item_changes.gd`, CI test job: saved instances of an item are not lost when it is added to the library or its LOD changes while blocks are loaded. Such an item was generated in all these blocks without looking into the stream, or not shown without a generator, and the next save of a block replaced its saved instances. Now they load in the background like those of new blocks, so they appear some frames later and not at once. Blocks that are still loading when the generator or the up mode changes start loading again, with the surface they had, so this also works where the terrain has no mesh to show and only collisions. Saving a block also keeps what the stream has for every item that is not loaded there: items that are at another LOD now or not in the library were dropped before. Only items of the library that are not persistent (anymore) at this LOD are still dropped. For that, each save of an instance block first reads it from the stream. If that fails, the save fails, and nothing is overwritten. When the LOD of an item changes, its unsaved edits are saved first; they were lost. An item that replaces another one in the library no longer uses its generator in blocks that load later, and neither does one that is added after `VoxelInstanceLibrary.clear`. Rotation and scale of saved instances are rounded in a way that loading and saving again does not change them; before, instances turned by about a degree each time. Files have the same format. Known limits: edits of the terrain do not change saved instances of items that are not there, so these can be over removed ground. What happens when saved instances are damaged or can not be read is in the next entry. Adding an item or changing its LOD starts one loading task per mesh block. Bug fix: send upstream.
+  - `terrain/instancing/voxel_instancer.*`, `terrain/instancing/load_instance_block_task.cpp`, `terrain/instancing/instancer_task_output_queue.h`, `streams/voxel_stream.h`, `streams/instance_data.*`, `streams/compressed_data.cpp`, `streams/save_block_data_task.cpp`, `streams/sqlite/*`, `doc/classes/VoxelNode.xml`, `doc/classes/VoxelSaveCompletionTracker.xml`, `tests/voxel/test_voxel_instancer.*`, `tests/voxel/test_stream_sqlite.*`, `.github/scripts/run_voxel_tests.sh`, `project/tests/instance_read_errors.gd`, CI test job: saved instances are not lost when the stream can not read them for some time, for example because another program locks the database. Such a block counted as never saved, so its instances were generated, and the next save replaced the saved ones. Now its items stay in the loading state, which is never saved, and an error is printed for each block (again if it unloads and loads again; the stream prints its own errors at each attempt). While there are such blocks, one of them is tried again after 0.5 s, then less and less often, up to every 30 s; when it works, all others load. Edits of the terrain and `remove_instances_in_sphere` take effect when the instances are there, also if the block unloads first. For `remove_instances_in_sphere`, this is now the case in every block that is loading: the sphere was forgotten there, and the instances appeared later. Up to 1024 spheres are remembered per block; more are ignored there, with a warning (printed once). If only some items of a block are not known, the others are loaded and can be edited. Instances that could not be saved are saved again by the next `save_modified_blocks`, also if their block unloaded; before, only another edit did that. If the data of a block is certainly damaged (`InstancesQueryData::is_damaged`), waiting does not help: an error is printed, and the block is like one that was never saved, so it can be saved again. Before, each save of it failed. Decoding instances checks the size of the data before it reads it, so that damaged data can not cause reads outside of it. Decompressing (also voxels) checks that the size can be read, and refuses sizes that the data can't produce: more than 255 times its size with LZ4, 32768 times with ZSTD. Other damage is only found if it makes decoding fail: there is no checksum, so wrong positions or IDs are not noticed. A block with more than 255 items, or more than 65535 instances of an item, fails to save with an error, and the saved one stays. The counts wrapped around, and the block could not be read anymore. After an error, `VoxelStreamSQLite` also failed to read the next block with the same connection. When the database is locked, it no longer waits for each instance block of a query, only for the first one. Known limits: edits around instances that can not be read are only in memory. They are lost if the game quits or the stream changes before reading works (the saved instances stay), and `VoxelSaveCompletionTracker.has_failed` does not tell about them. Generated instances and items that are not persistent are not shown either in such a block. So if the database can not be opened at all, for example because its folder is missing, no instances appear, while generated ones did before. Data with an unknown version, compression or format can come from a newer version of the module, so it is not replaced: these instances are never shown, and edits there are not saved. Only `VoxelStreamSQLite` tells if data is damaged. Bug fix: send upstream.
+  - `terrain/instancing/instance_ground_finder.*`, `terrain/instancing/voxel_instancer.*`, `meshers/blocky/blocky_model_bounds.*`, `meshers/blocky/blocky_baked_library.h`, `meshers/blocky/voxel_blocky_library_base.cpp`, `doc/classes/VoxelInstancer.xml`, `tests/voxel/test_voxel_instancer.*`, `project/tests/instance_area_removal.gd`: in terrains without SDF, an edit removes only the instances that lost their ground. It looked like air everywhere, so every multimesh instance in the box of the edit was removed, and scenes never were. With `VoxelMesherBlocky` and `VoxelMesherCubes`, an instance now has ground if a voxel that is not empty touches the position on the surface where it was placed (the class reference of `VoxelInstancer` has the details). Voxels are read in chunks, once per edit, and what is not loaded counts as ground. Instances up to one voxel away from the edit are checked too, because those on top of a removed voxel are not in its box. If the library has models larger than their voxel, this distance is that of the largest one within the limit below, blocks that far from the edit are checked too, and the bounds of these models are ground. The bounds of all models together are computed when the library is baked; before that, all instances stay. They are limited to 128 voxels, counting one more along each axis. Models that do not fit in are too large to look for them around each instance, so instances near a voxel with such a model are kept, with a warning. They are also kept if voxels within the reach of such a model are not loaded, or if that reach covers more than 512 chunks of 16x16x16 voxels (inside the bounds of the terrain). Known limit: on terrains that do not store generated voxels (the default of `VoxelLodTerrain`), looking for models that are too large runs the generator on the main thread for each chunk in range, once per edit. With large models, instances can also be removed in mesh blocks next to the edit. All data blocks of these are then saved (8 with mesh blocks of 32 voxels), and their instances are not generated again. Other meshers without SDF keep all instances. Nothing changes with SDF. Bug fix: send upstream.
 - `engine/voxel_engine_gd.cpp`: the `voxel/threads/*` project settings are read with `get_setting_with_override`, so feature-tag overrides such as `.mobile` apply. Bug fix: send upstream.
 - `engine/voxel_engine_gd.cpp`, `doc/classes/VoxelEngine.xml`: `VoxelEngine.get_main_thread_time_budget_usec` / `set_main_thread_time_budget_usec` are bound and documented, so scripts can change the main-thread time budget at runtime. Send upstream.
 - Mesh block connectivity (cave culling data): the blocky mesher flood fills each block's open voxels (anything but a full opaque cube) and stores which of its six faces see each other as a 15-bit mask, `VoxelMesher::Output::connectivity_mask`, kept on `VoxelMeshBlockVT` by `VoxelTerrain` at each remesh (`meshers/blocky/blocky_connectivity.*`, `voxel_mesher_blocky.cpp`, `voxel_mesher.h`, per-model opacity baked in `blocky_baked_library.h` / `voxel_blocky_library_base.cpp`, `voxel_terrain.cpp`, `voxel_mesh_block_vt.h`, `tests/voxel/test_blocky_connectivity.*`). Buffers taller than 32 voxels without padding (`build_mesh` accepts them) get the "all faces connected" mask, without an error. Why: hiding blocks the camera cannot see through open space. Upstream: maybe, together with the hiding step (it is only useful with it).
 - Block light and sky light (`storage/voxel_light.*`, `terrain/fixed_lod/voxel_terrain.*`, `meshers/blocky/voxel_blocky_model*`, `meshers/blocky/blocky_baked_library.h`, `doc/classes/VoxelTerrain.xml`, `doc/classes/VoxelBlockyModel.xml`, `tests/voxel/test_voxel_light.*`): `VoxelBlockyModel.light_emission` / `light_opacity` (0-15; `VoxelBlockyModelEmpty` defaults to opacity 0) and `VoxelTerrain.light_enabled` (off by default; nothing runs when off). Light lives in `CHANNEL_DATA5` (sky light high 4 bits, block light low 4 bits) and is computed with breadth-first removal/addition queues on voxel threads, after a block loads (its meshing waits for it) and after edits (`post_edit_area`, so `VoxelTool` edits), relighting only what can change and remeshing the blocks whose light changed. Unloaded space above loaded blocks counts as open sky, unless the generator gives surface heights (`VoxelGenerator::get_surface_heights`) and the voxel is below them: scripts with `_get_surface_heights`, and `VoxelGeneratorFlat` and the generators based on `VoxelGeneratorHeightmap` when they generate `CHANNEL_TYPE` (`generators/voxel_generator*`, `generators/simple/*`, `tests/voxel/test_surface_heights.*`). Its `step` gives heights at lower levels of detail, one per voxel column, never lower than the voxels generated there; scripts are then asked for one column at a time, so they need no change. `VoxelTerrain.light_surface_heights_enabled` (on by default, scene test `project/tests/light_surface_heights.gd`) turns the use of surface heights in lighting off, for terrains lower than what the generator makes; a lighting task asks for the heights of each block column once. Lighting runs in parallel tasks (up to half the voxel threads) over regions of 8x8 block columns whose footprints (2 blocks of padding) never overlap, so two tasks never write the same light; nearest blocks and edits first, at most 64 blocks a task, top down (a block waits for the block above while that one is loading or unlit; blocks not lit yet count as missing, not as dark). A task works on copies of the blocks it touches, taking each block's lock only to copy it and to write back a changed block, so voxel reads, meshing and viewer box changes never wait for light to spread. `block_light_changed` is emitted time-sliced (only if connected); `get_statistics()` has `light_*` keys and `meshed_blocks`. Why: with one task holding a write lock over its whole area, view 320 meshed 69 blocks in 2 s instead of 6000 and viewer box changes stalled up to 226 ms (see Terrain benchmark). **Light is recomputed, not saved:** `VoxelTerrain` saves blocks without the light channel and lights loaded blocks like generated ones, so saves stay small and light rules can change without migrating worlds. **Colored light** (`VoxelTerrain.colored_light_enabled`, off by default; `VoxelBlockyModel.light_color`): the channel then has 16 bits per voxel (4 each for sky, red, green, blue); the depth of the channel tells the format, and blocks of both formats can be side by side after switching, so read light with `light::get_levels` or `light::unpack`, and copy the channel with `light::copy_light_from`. The three colors spread in one pass (measured on 448 generated blocks of 16x16x16 with colored lamps: 0.66 ms a block, three passes 1.02 ms, light without color 0.39 ms); uncolored light keeps its own 8-bit code path. Saved and sent blocks always get the default 8-bit light channel, because region files refuse blocks of another format. Blocks reloaded before their save is written are copied without light (`may_light_be_written`), as a lighting task may still change its values and depth. Pasting skips the light channel on a terrain that computes light, and between buffers of different light formats (`has_different_light_formats`). Meshes only get the strongest color for now. Why: caves lit by the world itself instead of a box around the player (`docs/voxel_engine_audit.md`). Upstream: maybe, as an optional feature; `VoxelLodTerrain` is not covered.
-- Light fixes (2026-12-21; `terrain/fixed_lod/voxel_terrain*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `storage/voxel_light.*`, `meshers/blocky/blocky_baked_library.h`, `meshers/blocky/voxel_blocky_library_base.cpp`, `doc/classes/VoxelTerrain.xml`, `project/tests/light_updates.gd`): baking the library or replacing the mesher lights everything again if emission or opacity changed (`BakedLibrary::bake_id`); with `light_enabled`, an edit is meshed when its light is done, or after 100 ms (it used to be meshed at once too, showing dark faces for a moment); `VoxelTerrainMultiplayerSynchronizer` neither sends nor overwrites light, and copies blocks under a lock (lighting tasks may be writing them); cancelled lighting tasks keep their area reserved until they end; the oldest edits are lit first, and those that wait for running tasks keep their area free, so less important regions around them do not start before them; blocks next in line that edits passed 4 times go before edits once, so blocks beside an area edited all the time are lit too; blocks whose light was removed and came back the same are neither written, reported nor meshed again (`LightGrid::write_back` compares), voxel metadata edits (`post_edit_area` with `update_mesh` false) start no lighting, and if the mesher does not read the light channel only meshes that were waiting for light are updated after it; `VoxelTerrain.occlusion_culling_keep_shadows` (on by default) keeps hidden blocks as shadow casters, so sunlight does not leak (benchmark at view 192, culling on, without -> with: surface 516 -> 664 draw calls, cave 585 -> 841). Upstream: with the light channel and occlusion culling.
+- Light fixes (2026-12-21; `terrain/fixed_lod/voxel_terrain*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `storage/voxel_light.*`, `meshers/blocky/blocky_baked_library.h`, `meshers/blocky/voxel_blocky_library_base.cpp`, `doc/classes/VoxelTerrain.xml`, `project/tests/light_updates.gd`): baking the library or replacing the mesher lights everything again if emission or opacity changed (`BakedLibrary::bake_id`); with `light_enabled`, an edit is meshed when its light is done, or after 100 ms (it used to be meshed at once too, showing dark faces for a moment); `VoxelTerrainMultiplayerSynchronizer` neither sends nor overwrites light, and copies blocks under a lock (lighting tasks may be writing them); cancelled lighting tasks keep their area reserved until they end; the oldest edits are lit first, and those that wait for running tasks keep their area free, so less important regions around them do not start before them; blocks next in line that edits passed 4 times go before edits once, so blocks beside an area edited all the time are lit too; each region without edits belongs to the viewer closest to its center, and for each viewer, the nearest of its regions that has blocks ready to be lit also keeps its area free while it waits for running tasks without edits, so it does not wait until the regions around it are all lit; distances to viewers are horizontal, as regions are whole columns of blocks; blocks whose light was removed and came back the same are neither written, reported nor meshed again (`LightGrid::write_back` compares), voxel metadata edits (`post_edit_area` with `update_mesh` false) start no lighting, and if the mesher does not read the light channel only meshes that were waiting for light are updated after it; `VoxelTerrain.occlusion_culling_keep_shadows` (on by default) keeps hidden blocks as shadow casters, so sunlight does not leak (benchmark at view 192, culling on, without -> with: surface 516 -> 664 draw calls, cave 585 -> 841). Upstream: with the light channel and occlusion culling.
 - Order of transparent faces (`meshers/blocky/blocky_face_sorter.*`, `tests/voxel/test_blocky_face_sorter.*`): `FaceSorter` orders the faces of a transparent surface from far to near for a camera position, and reports the axis-aligned planes at which the order can change (nothing to sort if all faces are in one plane). It orders by the Manhattan distance between voxels, then compares the bounds of faces inside the same voxel, which is right where distances to the centers of faces are not; its header explains why, and the limits. Nothing uses it yet: `VoxelTerrain` does not sort faces. Upstream: could be sent once terrains use it.
 - `terrain/fixed_lod/voxel_terrain_multiplayer_synchronizer.*`, `terrain/fixed_lod/voxel_terrain.cpp`, `project/tests/multiplayer_blocks.gd`, CI test job: `VoxelTerrainMultiplayerSynchronizer` queues the positions of the blocks to send and serializes them when it sends them, skipping blocks the peer no longer needs. They were serialized when queued, while edits are sent at once: an edit in between reached the client before the block, was ignored, and the client kept the old voxels. `VoxelTerrain::get_viewers_in_area` skips viewers removed since the terrain last processed: `send_area` and `get_viewer_network_peer_ids_in_area` looked them up and crashed. The latter also returns an empty array without an error when no viewer is in the area. Bug fixes: send upstream.
 - `engine/voxel_engine.*`: the GPU task runner (and its local `RenderingDevice`) starts when the first GPU task is pushed, no longer when the first terrain is processed. Why: creating that device on its thread while the main thread rendered deadlocked both (Windows, Vulkan: the terrain benchmark froze in its second frame at view 96-192, every run); projects without GPU features never create it now. GPU users can still hit it on their first GPU task (not seen in the windowed `test_normalmap_render_gpu`). Upstream: yes, as a bug report (root cause may be in Godot's local device creation).
@@ -464,10 +1023,29 @@ One line per patch: what, why, and whether it should go upstream.
 - Light for scripts (`edition/voxel_tool*.*`, `terrain/fixed_lod/voxel_terrain.cpp`, `constants/voxel_string_names.*`, `doc/classes/VoxelTool.xml`, `doc/classes/VoxelTerrain.xml`, `project/tests/light_api.gd`, CI test job): `VoxelTool.get_voxel_light(pos) -> Vector2i` (sky, block; implemented by `VoxelToolTerrain` and `VoxelToolBuffer`), `VoxelTool.get_voxel_light_color(pos) -> Color` (block light color) and the `VoxelTerrain.block_light_changed(position)` signal, emitted once per data block when a lighting pass finishes, for newly lit blocks and blocks whose light changed. Why: gameplay (spawning, growth, visibility) reads the same light the mesher shows. Upstream: maybe, with the light channel.
 - `terrain/fixed_lod/voxel_terrain.*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `util/godot/direct_mesh_instance.*`, `doc/classes/VoxelTerrain.xml`, `tests/voxel/test_voxel_terrain_visibility_range.*`: `VoxelTerrain.mesh_visibility_range` (mesh blocks, 0 = off): mesh blocks further from the camera than this are not drawn but stay loaded, with collisions, and reappear when the camera comes closer. Applied as the visibility range end of each block's mesh and shadow-occluder instances, so the renderer culls them with no per-frame work. Why: phones can stream and keep collisions wider than they draw (audit, cave culling and streaming). Upstream: maybe (small, optional).
 - `terrain/fixed_lod/voxel_terrain.*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `doc/classes/VoxelTerrain.xml`, `project/tests/viewer_box_change.gd`, `project/tests/mesh_block_unload.gd`, `.github/workflows/extension_builds.yml`: viewer box changes are time-sliced. Mesh blocks that lose their last mesh/collision viewer are hidden (collision disabled) right away, and with no viewer left they also stop counting as loaded in that frame (`mesh_block_exited`, `is_area_meshed`, instances), so a block viewed again must be meshed again first. They are freed later, unless viewed again first: a sixteenth of `VoxelEngine`'s main-thread time budget per frame (0.5 ms by default), and always at least 1/64 of the backlog so the queue drains whatever the budget and signal handlers take; `block_unloaded` signals are emitted the same way (a block loaded again, or set again with `try_set_block_data`, gets its pending `block_unloaded` before `block_loaded`, which `try_set_block_data` emits for blocks that were not loaded; scene test `project/tests/block_signals.gd`); cancelled loads and unloaded mesh blocks are no longer searched out of `_blocks_pending_load` / `_blocks_pending_update` (stale entries are skipped). Which blocks end up loaded does not change. Why: crossing a block line froze the main thread for several ms on phones (audit, cave culling and streaming). Upstream: yes.
-- Mesh results that are out of date (`terrain/fixed_lod/voxel_terrain.*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `meshers/mesh_block_task.*`, `engine/voxel_engine.h`, `tests/voxel/test_voxel_terrain_mesh_requests.*`): mesh requests of `VoxelTerrain` are numbered, and a result older than the one a block already has is ignored (it could replace a newer mesh, collider and occlusion culling data, because tasks finish in any order). When collision viewers come back to a block, only the result of a request made since then makes it count as meshed (`is_area_meshed`). A block whose mesh task has not started yet does not get a second one: the task will read the latest voxels. It still gets one if a data block was replaced, if the mesher or generator changed, or if a mesh or collider is now needed that the task does not make. `VoxelLodTerrain` is unchanged. Upstream: yes.
+- Mesh results that are out of date (`terrain/fixed_lod/voxel_terrain.*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `meshers/mesh_block_task.*`, `engine/voxel_engine.h`, `terrain/variable_lod/voxel_lod_terrain*`, `tests/voxel/test_voxel_terrain_mesh_requests.*`, `tests/voxel/test_voxel_lod_terrain_mesh_requests.*`): mesh requests of `VoxelTerrain` are numbered, and a result older than the one a block already has is ignored (it could replace a newer mesh, collider and occlusion culling data, because tasks finish in any order). When collision viewers come back to a block, only the result of a request made since then makes it count as meshed (`is_area_meshed`). A block whose mesh task has not started yet does not get a second one: the task will read the latest voxels. It still gets one if a data block was replaced, if the mesher or generator changed, or if a mesh or collider is now needed that the task does not make. `VoxelLodTerrain` numbers its requests and ignores older results too, with both streaming systems: an edit done while an older mesh task was running could disappear when that task finished last. There, a block only counts as up to date (`is_area_meshed`) after the result of its last request, but octrees can already show a hidden block with an older one, so that edits that go on do not keep LODs from changing. With octree streaming, two other cases that left edits invisible are fixed. A shown block at the edge of the area where voxels are loaded, whose update is cancelled, is now updated or replaced by its parent LOD, instead of keeping its old mesh. A shown block is not meshed while voxels inside it are unloaded, which can happen with mesh blocks bigger than data blocks: they are loaded first, otherwise saved voxels would disappear until then. A shown block beside voxels that were unloaded is meshed at once, so its edits are visible even if those voxels never load, then again when they are loaded: its border kept showing generated voxels instead of saved ones. With mesh blocks bigger than data blocks, a parent LOD waits for its own voxels before it is meshed, not only for those around it. Upstream: yes.
 - `register_types.cpp`, `.github/workflows/extension_strip_checks.yml`: `ZN_ControlSizer` is registered only with the instancer, whose sources define it, so the Windows editor build links with `voxel_instancer=no`; the strip check fails on undefined symbols. Upstream: yes.
 - `generators/multipass/voxel_generator_multipass_cb.cpp`, `tests/voxel/test_voxel_generator_multipass_cb.*`: `VoxelGeneratorMultipassCB.debug_generate_test_column` no longer looks up the pass after the last one, which crashed with the maximum number of passes. Bug fix: send upstream.
 - Tangents of blocky models (`meshers/blocky/blocky_tangents.*`, `voxel_blocky_model_mesh.cpp`, `voxel_mesher_blocky.cpp`, `blocky_lod_skirts.h`, `doc/classes/VoxelBlockyLibraryBase.xml`, `tests/voxel/test_blocky_tangents.*`): meshes without tangents get normalized ones per vertex, with the sign Godot uses, in the editor and in exported projects. Godot adds placeholder tangents that don't follow UVs to such meshes, and these were used as they are; for meshes without any, tangents were all zero in the editor, and export templates read past the end of an empty array. The mesher gives default tangents to vertices without any (fluids) when others in the same surface have some, because Godot refuses surfaces with only some of them. Bug fix: send upstream.
 - `terrain/instancing/voxel_instance_generator.cpp`, `doc/classes/VoxelInstanceGenerator.xml`, `tests/voxel/test_voxel_instancer.*`: the texture filter of `VoxelInstanceGenerator` ignores `CUSTOM1` if it is not 2 floats per vertex, as `VoxelMesherTransvoxel` writes it. Why: blocky meshes with `shader_data_enabled` have bytes there, which were read as texture indices and weights. Upstream: maybe.
 - `meshers/blocky/voxel_blocky_model_cube.*`, `storage/voxel_format_gd.cpp`, `storage/voxel_buffer_gd.cpp`: `VoxelBlockyModelCube.set_tile`/`get_tile` and `VoxelFormat.set_channel_depth` print an error on invalid enum values instead of crashing, and `VoxelBuffer.create_3d_texture_from_sdf_zxy` returns null (`update_3d_texture_from_sdf_zxy` leaves the texture alone) when the format or channel depth is not supported. Bug fix: send upstream.
 - `edition/raycast.cpp`, `tests/voxel/test_raycast.*`: blocky raycasts return the nearest collision box of a model instead of the first one in its list, and raycasts on scaled terrains return the distance in world units and a normal of length 1, perpendicular to the surface. With `VoxelMesherCubes`, the normal points away from the surface instead of into the voxel. Bug fix: send upstream.
+- `terrain/voxel_a_star_grid_3d.*`, `doc/classes/VoxelAStarGrid3D.xml`, `tests/voxel/test_voxel_a_star_grid_3d.*`: `VoxelAStarGrid3D` reads each chunk of voxels at most once per search. Chunks with only one kind of voxel, such as air, were read again at each query. Paths are the same. The class reference says what counts where nothing is loaded. Bug fix: send upstream.
+- `.github/workflows/extension_release.yml`, `.github/workflows/extension_builds.yml` (inputs `use_cache`, `concurrency_group`), `.github/scripts/*addon*`, `.github/licenses/`, `voxel.gdextension-release`, `doc/source/getting_the_module.md`: the addon is packaged from a list of files, with licenses and version, checked and tested in an empty project (see "Addon package"). `voxel.gdextension-release` has no entries for macOS and iOS, and asks for Godot 4.6, below which godot-cpp refuses to load. Fork only.
+- `.github/workflows/extension_release.yml` (`plan`, `publish`, `notes`), `.github/workflows/extension_ci.yml` (`release_scripts`), `.github/scripts/release_*.sh`, `.github/scripts/test_release.sh`, `RELEASE_NOTES.md`: publishing a release attaches the finished addon and adds what projects must change to its text (see "Releases"). Upstream: no (fork-specific).
+- `storage/voxel_data.*` (`get_voxels_in_box`), `terrain/fixed_lod/voxel_box_mover.*`, `doc/classes/VoxelBoxMover.xml`, `tests/voxel/test_box_mover.*`, `tests/voxel/old_box_mover.*`, `project/tests/box_mover_bench.gd`: `VoxelBoxMover` reads the voxels of a move with `VoxelData::get_voxels_in_box`, at once and under one lock for up to 4 x 4 x 4 blocks, instead of taking two or three locks for each voxel. It clips the search to the bounds, reads the library under its lock, and reuses its buffers instead of allocating. Reading this way does not change results; climbing steps, below, does. Generators are never called under a lock. The class reference says that cubes meshers work too, and that voxels that are not loaded count as air. Upstream: maybe.
+- `terrain/fixed_lod/voxel_box_mover.*`, `doc/classes/VoxelBoxMover.xml`, `doc/source/blocky_terrain.md`, `tests/voxel/test_box_mover.*`, `project/tests/box_mover_example.gd`: whether a box of `VoxelBoxMover` climbs a step no longer depends on its speed or the number of calls per second, low steps under overhangs are climbed if the box fits, and a motion always ends at least 0.001 voxels away from what is in its way, so rounding can't put the box into it. `set_falling_step_climbing_enabled` (off by default) lets falling boxes step onto an edge they would just miss. Far from the origin (from 16384), the margin grows with the distance between two positions. The example of the manual works in Godot 4, and a test runs it (see "Box mover example test"). What changes for existing projects:
+  - With step climbing, slow boxes climb too, also steps under overhangs.
+  - Boxes no longer climb in the air when they move up or down a little, nor when they move at under 3 degrees to a wall.
+  - A climb can go up to 0.0015 voxels farther than asked, and other motions can end up to 0.001 earlier (more than 16384 units from the origin, both grow with the margin).
+  - Upstream: maybe.
+- `terrain/fixed_lod/voxel_box_move_result.*`, `terrain/fixed_lod/voxel_box_mover.*`, `register_types.cpp`, `config.py`, `doc/classes/VoxelBoxMoveResult.xml`, `doc/classes/VoxelBoxMover.xml`, `doc/source/blocky_terrain.md`, `tests/voxel/test_box_mover.*`, `project/tests/box_move_result.gd`: `VoxelBoxMover.move_box` returns the same motion as `get_motion` and fills a `VoxelBoxMoveResult`, which scripts create once: whether the box is on ground, on which voxel and where, which sides were blocked, how far it climbed, and whether all voxels searched were loaded. `get_motion` gives the same results as before. The example of the manual uses it. Upstream: maybe.
+- `terrain/fixed_lod/voxel_box_move_batch.*`, `doc/tools/bbcode.py`, `terrain/fixed_lod/voxel_box_mover.*`, `register_types.cpp`, `config.py`, `doc/classes/VoxelBoxMoveBatch.xml`, `doc/classes/VoxelBoxMover.xml`, `doc/source/blocky_terrain.md`, `tests/voxel/test_box_mover.*`, `project/tests/box_move_batch.gd`, `project/tests/box_mover_bench.gd`: `VoxelBoxMover.move_boxes` moves many boxes in one call, in the thread that calls it, with the same results as `move_box`. It fills packed arrays of a `VoxelBoxMoveBatch`, which scripts create once. They are not allocated again as long as the number of boxes stays the same and no script holds them. Terrain, mesher and transforms are looked up once for all boxes, but each box takes its own lock. `doc/tools/bbcode.py` no longer takes brackets in code blocks for tags. Upstream: maybe.
+- `terrain/pathfinding/`, `common.py`, `register_types.cpp`, `config.py`, `misc/fuzzer_config.txt`, `doc/classes/VoxelPathTable.xml`, `tests/voxel/test_path_table.*`, `project/tests/path_table.gd`: `VoxelPathTable` is a resource that tells for each voxel ID what it means for agents that search a path: kind, cost, group and cost nearby. What is not set follows from the collision boxes and fluids of the models. `PathVoxelsCache` turns it and the baked library into a `PathVoxels`, which never changes, is shared between threads, and only has whole numbers. It is built again after the library was baked or the table changed. `VoxelPathfinder` uses it. Upstream: maybe.
+- `terrain/pathfinding/path_voxel_reader.*`, `terrain/pathfinding/path_steps.*`, `storage/voxel_data.*` (`get_voxels_in_box`), `common.py`, `tests/voxel/test_path_steps.*`: C++ code that tells where an agent of any size can stand, and which steps lead from there. `PathVoxelReader` copies the blocks of a terrain when they are first needed, with one short lock for each. For blocks that come from the generator, `get_voxels_in_box` has an optional buffer to generate them as a whole. `PathSteps` has the rules for standing, walking, climbing, swimming and costs, described at the top of `path_steps.cpp`. Agents only swim at the surface: they never touch a liquid voxel with more liquid right above, even if they are too low to touch that too. Closed voxels stop nobody, so a step is refused if the agent would fall into one before it climbs. A diagonal step is refused if a liquid at one of its corners is above the voxel of the lower feet, and if the agent falls beside a box that would carry it only for a single moment. It only calculates with whole numbers, so results are the same everywhere. The tests compare it with a slow reference in random worlds, and move a box along each step with `VoxelBoxMover`. If the box mover changes, these tests tell if the steps can still be walked. `PathSearch` uses it. It is not exposed to scripts. Upstream: maybe.
+- `terrain/pathfinding/path_search.*`, `terrain/pathfinding/voxel_pathfinder.*`, `terrain/pathfinding/voxel_path_agent.*`, `terrain/pathfinding/voxel_path_result.*`, `terrain/pathfinding/path_cost_conversion.h`, `terrain/pathfinding/path_steps.*`, `common.py`, `register_types.cpp`, `config.py`, `misc/fuzzer_config.txt`, `doc/classes/`, `tests/voxel/test_path_search.*`, `project/tests/pathfinder.gd`: `VoxelPathfinder.find_path` gives the cheapest path between two points of a `VoxelTerrain` for a `VoxelPathAgent` of any size, or the path to the nearest place it can reach, as a `VoxelPathResult`. `PathSearch` is an A* search without nodes, described at the top of `path_search.cpp`. It only calculates with whole numbers, can run in parts, has limits for visited cells, distances and blocks, and keeps its buffers for the next search unless they are larger than 8 MB. Results tell which voxels they depend on. The tests compare it with a search that visits everything, in random worlds. Refusing group 0 also refuses voxels without settings, air included. Models with a mesh are open until they get collision boxes or a kind. Upstream: maybe.
+- `terrain/pathfinding/path_search_queue.*`, `terrain/pathfinding/voxel_pathfinder.*`, `constants/voxel_string_names.*`, `common.py`, `doc/classes/VoxelPathfinder.xml`, `tests/voxel/test_path_search_queue.*`, `project/tests/path_search.gd`, `project/tests/path_search_bench.gd`: `VoxelPathfinder.request_path` searches in the threads of `VoxelEngine`, with priorities, and the signal `path_completed` gives the results on the main thread, a few per frame. Each pathfinder has its own `PathSearchQueue`, which it shares with its tasks. They take the most important request, or the oldest one every eighth time, and let other tasks run after each 1000 cells. Requests of a terrain that is freed or gets another stream or generator end with `STATUS_CANCELLED`, and freeing it does not wait for them. The runner of the threads is not changed. Upstream: maybe.
+- Path search demo (`project/examples/path_search/`, `doc/source/navigation.md`, `project/README.md`, `project/tests/path_search_demo.gd`, CI test job): a scene with 50 agents of three sizes that find their ways through a small world while it is edited, and a section of the manual about `VoxelPathfinder`: an example, kinds of voxels, limits, paths after edits and servers. Upstream: maybe, with the path search.
+- `storage/voxel_area_reader.*`, `edition/voxel_tool_terrain.*`, `common.py`, `doc/classes/VoxelToolTerrain.xml`, `tests/voxel/test_voxel_area_reader.*`, `project/tests/top_voxels.gd`, `project/tests/area_reads_bench.gd`: `VoxelToolTerrain.get_top_voxels` gives the highest voxel of each column of an area that has one of the given values, with its height, for maps, weather and finding places on the ground. It says which columns are not loaded instead of calling the generator. `read_loaded_block` in `voxel_area_reader.h` locks one block at a time for reading and gives its voxels without copying them, or its only value if it is uniform. It does not depend on terrain nodes, so other searches can use it. See "Area reads benchmark" for how much faster it is than scripts. Upstream: maybe.
+- `meshers/blocky/blocky_baked_library.h`, `tests/voxel/test_blocky_baked_library.*`: baking a `VoxelBlockyLibrary` again gives the same models as baking a new one. Before, a model could keep what the one with the same ID had: a removed model still got random ticks and stopped `VoxelBoxMover`, a model that replaced a fluid was still a fluid, one that replaced a cube still had full sides, which hid what is behind it with occlusion culling, and cut sides could have the shape of older neighbors. Lists of vertices and boxes keep their memory. Bug fix: send upstream.
+- Fluids of blocky libraries (`meshers/blocky/voxel_blocky_model_fluid.cpp`, `meshers/blocky/blocky_baked_library.h`, `meshers/blocky/voxel_blocky_model.h`, `doc/classes/VoxelBlockyLibraryBase.xml`, `tests/voxel/test_blocky_baked_library.*`, `project/tests/blocky_fluid_limit.gd`, CI test job): two fixes, for `VoxelBlockyLibrary` and `VoxelBlockyTypeLibrary`. Baking a library again forgets the highest level each fluid had before. It could only grow, so fluids were drawn too low once the model with the highest level was removed, changed, or belonged to another fluid. And a library can have 255 fluids, not 256: the index of the last one means "no fluid", so its models were not drawn and there was no error. Now they get the error, which says what happens to them, and are empty. Bug fix: send upstream.

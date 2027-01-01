@@ -1,67 +1,243 @@
-
 # Generates a GDExtension release package of the plugin.
+# Fork: one commit, built without a cache and without tests, checked and tested in an empty project.
+# On a version tag with a published release, it then attaches the addon to the release and adds its notes to the text.
+# Everywhere else it is a trial that publishes nothing. See "Addon package" and "Releases" in FORK.md.
 
 name: 🚢 Make GDExtension release package
 on:
+  # Uses this file as it is in the tagged commit. The inputs below are empty then.
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      replace_files:
+        description: "On a version tag: replace the files of a release that is complete already"
+        required: false
+        type: boolean
+        default: false
+      notes_for:
+        description: "Version tag, like v0.2.1: build nothing, only update the notes of this release from RELEASE_NOTES.md of the chosen branch"
+        required: false
+        type: string
+        default: ""
 
+# Runs that change the same release wait for each other, trials on branches don't. GitHub keeps only one waiting run: a
+# third one cancels the second.
+concurrency:
+  group: extension-release-${{ inputs.notes_for || (github.ref_type == 'tag' && github.ref_name) || github.run_id }}
+  cancel-in-progress: false
+
+# Only the jobs `publish` and `notes` can write
+permissions:
+  contents: read
+
+# Names and texts from outside (tag, inputs, text of the release) reach scripts only as environment variables or files,
+# never with an expression inside `run`: there, they could contain commands.
 
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-22.04
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the release scripts
+        shell: bash
+        run: bash .github/scripts/test_release.sh
+
+      - name: Decide what to do
+        id: plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          NOTES_FOR: ${{ inputs.notes_for }}
+          REPLACE_FILES: ${{ inputs.replace_files }}
+        run: |
+          plan="$(bash .github/scripts/release_plan.sh)"
+          echo "$plan"
+          echo "$plan" >> "$GITHUB_OUTPUT"
+
+      - name: Show the notes
+        if: ${{ steps.plan.outputs.mode == 'trial' }}
+        shell: bash
+        run: |
+          echo "(The text that the release has already stays here.)" > "$RUNNER_TEMP/text"
+          versions="$(bash .github/scripts/release_notes.sh list RELEASE_NOTES.md)"
+          for version in $versions; do
+            bash .github/scripts/release_notes.sh show "$version" RELEASE_NOTES.md "$RUNNER_TEMP/text" > "$RUNNER_TEMP/new_text"
+            { echo "## Trial: text of the release $version"; echo; cat "$RUNNER_TEMP/new_text"; echo; } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      # Not an error yet: the addon is still built and tested, so it can be downloaded. `publish` then fails.
+      - name: Look for the notes
+        if: ${{ steps.plan.outputs.mode == 'release' }}
+        shell: bash
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          bash .github/scripts/release_notes.sh show "$TAG" RELEASE_NOTES.md > /dev/null ||
+            echo "::warning::The notes of $TAG are missing or wrong, so nothing will be published."
+
   build_binaries:
+    needs: [plan]
+    if: ${{ needs.plan.outputs.mode == 'trial' || needs.plan.outputs.mode == 'release' }}
     uses: ./.github/workflows/extension_builds.yml
     # The godot-cpp ref is defined once, in .github/actions/godot-cpp/action.yml.
+    with:
+      with_tests: no
+      use_cache: false
+      # Neither cancels a CI run of the same branch, nor is cancelled by one
+      concurrency_group: release-${{ github.run_id }}
 
   dist:
     runs-on: ubuntu-22.04
     needs: [build_binaries]
+    outputs:
+      oldest_godot: ${{ steps.package.outputs.oldest_godot }}
 
     steps:
       # Clone our repo
       - uses: actions/checkout@v4
 
+      - name: Checkout GodotCpp
+        uses: ./.github/actions/godot-cpp
+
+      - name: Test the package script
+        shell: bash
+        run: bash .github/scripts/test_package_addon.sh
+
       # Get builds
-      # Downloads all artifacts
       - uses: actions/download-artifact@v4
         with:
-          pattern: libvoxel
-          path: project/addons/zylann.voxel/bin
+          name: libvoxel
+          path: libraries
 
-      # Fix downloaded builds:
-      # download-artifact does not just download the file we want:
-      # it also creates a folder of the same name, and then puts the contents in it.
-      # See https://github.com/actions/download-artifact/issues/141
-      # In the present case, we want the contents instead of the folder.
-      - name: "Fix downloaded artifacts"
+      - name: Package
+        id: package
+        shell: bash
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'development build' }}
+          COMMIT: ${{ github.sha }}
         run: |
-          cd project/addons/zylann.voxel/bin
-          mv -v libvoxel/* .
-          rm -d libvoxel
-
-      # Copy license
-      - name: "Copy license"
-        run: |
-          cp LICENSE.md project/addons/zylann.voxel
-
-      # Setup GDExtension file
-      - name: "Setup GDExtension file"
-        run: |
-          cd project/addons/zylann.voxel
-          mv voxel.gdextension-release voxel.gdextension
-
-      # Remove unwanted files because upload-artifacts cannot filter files that go in the archive.
-      # The goal is to get an archive that can be decompressed at the root of a Godot project, 
-      # and have only necessary files go in matching directories. This is how the asset library works (otherwise the
-      # user has to remember to manually choose the right path to the addons/ folder)
-      - name: "Filter files"
-        # Delete all files in `project/` except the `addons` folder
-        run: |
-          cd project
-          find -maxdepth 1 -type f -delete
-          rm -r tests
-          ls -l
+          bash .github/scripts/package_addon.sh libraries package
+          unzip -l package/GodotVoxelExtension.zip
+          version_file=package/addons/zylann.voxel/VERSION.txt
+          echo "oldest_godot=$(sed -n 's/^Oldest Godot version: //p' "$version_file")" >> "$GITHUB_OUTPUT"
 
       # Make package
       - uses: actions/upload-artifact@v4
         with:
           name: GodotVoxelExtension
-          path: project
+          path: |
+            package/GodotVoxelExtension.zip
+            package/GodotVoxelExtension.zip.sha256
+          if-no-files-found: error
+
+  test:
+    name: Test ${{ matrix.platform }} ${{ matrix.arch }}, ${{ matrix.godot }} Godot
+    needs: [dist]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: windows, arch: x86_64, os: windows-latest, godot: newest, file: win64.exe }
+          - { platform: linux, arch: x86_64, os: ubuntu-22.04, godot: newest, file: linux.x86_64 }
+          - { platform: linux, arch: arm64, os: ubuntu-22.04-arm, godot: newest, file: linux.arm64 }
+          - { platform: linux, arch: x86_64, os: ubuntu-22.04, godot: oldest, file: linux.x86_64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the addon
+        uses: actions/download-artifact@v4
+        with:
+          name: GodotVoxelExtension
+          path: package
+
+      - name: Resolve Godot version
+        id: godot
+        uses: ./.github/actions/godot-version
+        with:
+          pin: ${{ matrix.godot == 'oldest' && format('{0}-stable', needs.dist.outputs.oldest_godot) || '' }}
+
+      - name: Get Godot
+        shell: bash
+        env:
+          GODOT_TAG: ${{ steps.godot.outputs.tag }}
+          GODOT_FILE: ${{ matrix.file }}
+        run: |
+          temp="${RUNNER_TEMP//\\//}"
+          name="Godot_v${GODOT_TAG}_${GODOT_FILE}"
+          bash .github/actions/retry.sh curl -fsSLo "$temp/godot.zip" "https://github.com/godotengine/godot/releases/download/${GODOT_TAG}/${name}.zip"
+          bash .github/scripts/unpack_zip.sh "$temp/godot.zip" "$temp/godot"
+          # On Windows, only this one waits and prints
+          name="${name/win64.exe/win64_console.exe}"
+          echo "GODOT=$temp/godot/$name" >> "$GITHUB_ENV"
+
+      - name: Test the addon in an empty project
+        shell: bash
+        run: |
+          (cd package && sha256sum -c GodotVoxelExtension.zip.sha256)
+          bash .github/scripts/test_addon.sh package/GodotVoxelExtension.zip ${{ matrix.platform }}.${{ matrix.arch }}
+
+  publish:
+    name: Publish
+    needs: [plan, build_binaries, dist, test]
+    # Without a function like `always()`, a job never runs if one it needs failed, was cancelled or was skipped. Written
+    # out as well, because this job changes a public page.
+    if: >-
+      ${{ needs.plan.outputs.mode == 'release'
+      && needs.plan.result == 'success'
+      && needs.build_binaries.result == 'success'
+      && needs.dist.result == 'success'
+      && needs.test.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Get the addon
+        uses: actions/download-artifact@v4
+        with:
+          name: GodotVoxelExtension
+          path: package
+
+      - name: Attach the addon and its notes to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ github.sha }}
+          # Empty if a release started this
+          REPLACE_FILES: ${{ inputs.replace_files }}
+        run: bash .github/scripts/release_page.sh publish package
+
+  notes:
+    name: Update the notes
+    needs: [plan]
+    if: ${{ needs.plan.outputs.mode == 'notes' && needs.plan.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Update the notes of the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: bash .github/scripts/release_page.sh notes

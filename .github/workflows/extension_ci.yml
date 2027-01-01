@@ -15,3 +15,18 @@ jobs:
 
       # float-precisions: [single, double]
       with_tests: yes
+
+  # Fork: the scripts that change the page of a release, with a fake GitHub. See "Releases" in FORK.md.
+  release_scripts:
+    name: Release scripts
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the release scripts
+        shell: bash
+        run: |
+          bash .github/scripts/test_release.sh
+          bash .github/scripts/release_notes.sh list RELEASE_NOTES.md

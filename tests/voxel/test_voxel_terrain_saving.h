@@ -7,6 +7,7 @@ void test_voxel_terrain_older_save_completes_before_reload();
 void test_voxel_terrain_older_save_does_not_overwrite_newer();
 void test_voxel_terrain_reload_block_saved_while_loaded();
 void test_voxel_terrain_failed_save_keeps_edit();
+void test_voxel_terrain_failed_write_of_region_file();
 void test_voxel_terrain_failed_save_is_saved_again();
 void test_voxel_terrain_retried_save_does_not_overwrite_newer();
 void test_voxel_terrain_restart_keeps_pending_saves();
@@ -19,17 +20,39 @@ void test_voxel_terrain_reload_while_saving_with_light();
 void test_block_save_tracker();
 void test_block_save_tracker_is_failed();
 void test_block_save_tracker_forgets_saved_blocks();
+void test_block_save_tracker_groups();
+void test_block_save_tracker_overlapping_groups();
+void test_block_save_tracker_failed_groups();
+void test_voxel_terrain_save_flushes_once();
+void test_voxel_terrain_save_without_voxels_still_flushes();
+void test_voxel_terrain_removed_while_saving();
 void test_voxel_terrain_failed_save_is_reported_until_saved();
 void test_voxel_terrain_older_save_after_restart_does_not_overwrite_newer();
 void test_voxel_terrain_generator_output_does_not_overwrite_edit();
 void test_voxel_terrain_generator_output_does_not_change_failures();
 void test_voxel_terrain_save_without_voxels_fails();
 void test_voxel_lod_terrain_older_save_does_not_overwrite_newer();
+void test_voxel_terrain_saves_refused_blocks_again();
+void test_voxel_lod_terrain_saves_refused_lod_again();
+void test_voxel_terrain_refused_blocks_do_not_overwrite_newer();
+void test_voxel_terrain_older_save_does_not_overwrite_refused_block();
+void test_voxel_terrain_refused_blocks_do_not_go_to_another_stream();
+void test_voxel_terrain_save_while_loading_goes_on();
+void test_voxel_terrain_reload_while_urgent_save_waits();
+void test_save_task_priority();
 #ifdef VOXEL_ENABLE_INSTANCER
 void test_older_instances_save_does_not_overwrite_newer();
 #endif
 #ifdef VOXEL_ENABLE_SQLITE
 void test_voxel_terrain_failed_flush_is_reported();
+void test_voxel_terrain_save_includes_unloaded_blocks();
+void test_voxel_terrain_save_writes_cached_blocks();
+void test_voxel_terrain_changes_while_saving();
+void test_voxel_terrains_save_to_the_same_stream();
+void test_voxel_stream_sqlite_flush_without_cached_blocks();
+void test_voxel_terrain_save_again_after_failed_flush();
+void test_voxel_terrain_save_after_failed_automatic_flush();
+void test_voxel_lod_terrain_full_load_of_locked_database();
 #endif
 
 } // namespace zylann::voxel::tests

@@ -6,6 +6,10 @@ Inherited by: [VoxelGeneratorImage](VoxelGeneratorImage.md), [VoxelGeneratorNois
 
 Base class for several basic height-based generators.
 
+## Description: 
+
+If [channel](VoxelGeneratorHeightmap.md#i_channel) is [VoxelBuffer.CHANNEL_TYPE](VoxelBuffer.md#i_CHANNEL_TYPE), this generator tells lighting where the ground is (fork addition, see [VoxelTerrain.light_surface_heights_enabled](VoxelTerrain.md#i_light_surface_heights_enabled)): caves are dark even when the ground above them is not loaded. It assumes that the ground blocks light, and that heights stay between [height_start](VoxelGeneratorHeightmap.md#i_height_start) and [height_start](VoxelGeneratorHeightmap.md#i_height_start) + [height_range](VoxelGeneratorHeightmap.md#i_height_range). With a negative [height_range](VoxelGeneratorHeightmap.md#i_height_range), or an image or curve outside 0 to 1, it takes the ground for higher than it is, so open ground can be dark while the blocks above it are not loaded.
+
 ## Properties: 
 
 
@@ -42,4 +46,4 @@ Scale applied to the signed distance field when using a smooth terrain configura
 
 Offsets height generation along the X and Z axes.
 
-_Generated on Aug 20, 2026_
+_Generated on Dec 29, 2026_

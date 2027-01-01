@@ -23,6 +23,11 @@ public:
 
 	void init_cache();
 
+	// Fork patch: how many chunks were read from the voxel data since `init_cache`, for tests
+	unsigned int get_read_chunk_count() const {
+		return _read_chunk_count;
+	}
+
 protected:
 	bool is_solid(Vector3i pos) override;
 
@@ -54,6 +59,8 @@ private:
 
 	// Temporary buffer used to read voxels from the main voxel storage
 	VoxelBuffer _voxel_buffer;
+
+	unsigned int _read_chunk_count = 0;
 };
 
 // Godot-facing API for voxel grid A* pathfinding. Suitable for blocky terrains.

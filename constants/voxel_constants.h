@@ -2,6 +2,7 @@
 #define VOXEL_CONSTANTS_H
 
 #include "../util/math/constants.h"
+#include "../util/tasks/task_priority.h"
 #include <cstdint>
 
 namespace zylann::voxel::constants {
@@ -66,6 +67,10 @@ static const uint8_t TASK_PRIORITY_SAVE_BAND2 = 9;
 static const uint8_t TASK_PRIORITY_DETAIL_TEXTURES_BAND2 = 8; // After meshes
 
 static const uint8_t TASK_PRIORITY_BAND3_DEFAULT = 10;
+// Fork patch: for tasks that must not wait until there is nothing else to do. Loading is paused while such I/O tasks
+// are waiting, so use it for a limited number of tasks only.
+static const uint8_t TASK_PRIORITY_BAND3_URGENT = TaskPriority::BAND3_URGENT_MIN;
+static_assert(TASK_PRIORITY_BAND3_DEFAULT < TASK_PRIORITY_BAND3_URGENT);
 
 } // namespace zylann::voxel::constants
 

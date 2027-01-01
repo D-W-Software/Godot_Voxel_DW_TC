@@ -1,12 +1,15 @@
 #include "load_instance_block_task.h"
 #include "../../engine/buffered_task_scheduler.h"
 #include "../../streams/instance_data.h"
+#include "../../streams/save_block_data_task.h"
 #include "../../util/containers/container_funcs.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/array_mesh.h"
+#include "../../util/io/log.h"
 #include "../../util/math/box3i.h"
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
+#include "../../util/string/format.h"
 #include "generate_instances_block_task.h"
 #include "instancer_quick_reloading_cache.h"
 
@@ -25,7 +28,11 @@ LoadInstanceChunkTask::LoadInstanceChunkTask(
 		const uint8_t lod_index,
 		const uint8_t instance_block_size,
 		const uint8_t data_block_size,
-		const UpMode up_mode
+		const UpMode up_mode,
+		const uint32_t load_id,
+		StdVector<uint16_t> &&pending_layer_ids,
+		const uint8_t octants_in_bounds,
+		StdVector<KeptInstanceLayer> &&kept_layers
 ) :
 		_output_queue(output_queue),
 		_stream(stream),
@@ -39,7 +46,11 @@ LoadInstanceChunkTask::LoadInstanceChunkTask(
 		_lod_index(lod_index),
 		_instance_block_size(instance_block_size),
 		_data_block_size(data_block_size),
-		_up_mode(up_mode) //
+		_up_mode(up_mode),
+		_load_id(load_id),
+		_pending_layer_ids(std::move(pending_layer_ids)),
+		_octants_in_bounds(octants_in_bounds),
+		_kept_layers(std::move(kept_layers)) //
 {
 #ifdef DEBUG_ENABLED
 	ZN_ASSERT(_output_queue != nullptr);
@@ -62,6 +73,20 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 
 	StdVector<Layer> layers;
 
+	// Results are only needed for these
+	StdVector<uint16_t> requested_layer_ids = _pending_layer_ids;
+
+	for (KeptInstanceLayer &kept_layer : _kept_layers) {
+		if (!contains(to_span_const(requested_layer_ids), kept_layer.layer_id)) {
+			continue;
+		}
+		Layer layer;
+		layer.id = kept_layer.layer_id;
+		layer.edited_mask = _instance_block_size == _data_block_size ? 0xff : kept_layer.octant_mask;
+		layer.transforms = std::move(kept_layer.transforms);
+		layers.push_back(std::move(layer));
+	}
+
 	// Try loading saved blocks
 	if (_stream.is_valid()) {
 		ZN_PROFILE_SCOPE();
@@ -81,6 +106,9 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 			query.result = VoxelStream::RESULT_BLOCK_NOT_FOUND;
 			++query_count;
 		});
+
+		// Data blocks that could not be read, one bit each. Only the items in `query.data` are known, if there is any.
+		uint8_t unread_octants = 0;
 
 		{
 			unsigned int stream_queries_count = 0;
@@ -123,9 +151,79 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 
 			_stream->load_instance_blocks(to_span(stream_queries, stream_queries_count));
 
+			// Blocks in the cache can lack items that were not loaded when they were saved
+			for (unsigned int query_index = 0; query_index < query_count; ++query_index) {
+				VoxelStream::InstancesQueryData &query = queries[query_index];
+				if (query.data != nullptr &&
+					!load_instance_layers_to_keep(**_stream, query.position_in_blocks, query.lod_index, *query.data)) {
+					unread_octants |= (1 << query_index);
+				}
+			}
+
 			for (unsigned int i = 0; i < stream_queries_count; ++i) {
 				const unsigned int octant_index = stream_queries_octant_indices[i];
 				queries[octant_index] = std::move(stream_queries[i]);
+
+				VoxelStream::InstancesQueryData &query = queries[octant_index];
+				if (query.result == VoxelStream::RESULT_ERROR) {
+					if (query.is_damaged) {
+						// Nothing can be saved from it, so it is like a block that was never saved
+						ZN_PRINT_ERROR(
+								format("Saved instances at block {} lod {} are damaged, they can't be loaded.",
+									   query.position_in_blocks,
+									   static_cast<int>(query.lod_index))
+						);
+					} else {
+						unread_octants |= (1 << octant_index);
+						query.data = nullptr;
+					}
+				}
+			}
+		}
+
+		// Items that can have saved instances we don't know about must not be loaded or generated, because saving them
+		// later would overwrite these instances
+		const uint8_t octants_to_check = unread_octants & _octants_in_bounds;
+		for (size_t i = 0; octants_to_check != 0 && i < requested_layer_ids.size();) {
+			const uint16_t layer_id = requested_layer_ids[i];
+			size_t layer_index;
+			const bool has_layer = find(to_span_const(layers), layer_index, [layer_id](const Layer &layer) {
+				return layer.id == layer_id;
+			});
+
+			bool is_unknown = false;
+			for (unsigned int octant_index = 0; octant_index < query_count; ++octant_index) {
+				const uint8_t octant_bit = 1 << octant_index;
+				if ((octants_to_check & octant_bit) == 0 ||
+					(has_layer && (layers[layer_index].edited_mask & octant_bit) != 0)) {
+					continue;
+				}
+				const InstanceBlockData *data = queries[octant_index].data.get();
+				is_unknown = is_unknown || data == nullptr ||
+						(!data->has_layer(layer_id) && !contains(to_span_const(data->layer_ids_to_drop), layer_id));
+			}
+			if (!is_unknown) {
+				++i;
+				continue;
+			}
+
+			if (has_layer) {
+				layers[layer_index] = std::move(layers.back());
+				layers.pop_back();
+			}
+			requested_layer_ids[i] = requested_layer_ids.back();
+			requested_layer_ids.pop_back();
+			unordered_remove_value(_pending_layer_ids, layer_id);
+
+			InstanceLoadingTaskOutput o;
+			o.load_id = _load_id;
+			o.layer_id = layer_id;
+			o.read_failed = true;
+			o.edited_mask = 0;
+			o.render_block_position = _render_grid_position;
+			{
+				MutexLock mlock(_output_queue->mutex);
+				_output_queue->results.push_back(std::move(o));
 			}
 		}
 
@@ -136,6 +234,11 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 		// Populate layers from what we found in stream
 		for (unsigned int octant_index = 0; octant_index < query_count; ++octant_index) {
 			const VoxelStream::InstancesQueryData &query = queries[octant_index];
+
+			if ((_octants_in_bounds & (1 << octant_index)) == 0) {
+				// Stays in the stream
+				continue;
+			}
 
 			if (query.result == VoxelStream::RESULT_BLOCK_FOUND) {
 				if (query.data == nullptr) {
@@ -156,6 +259,9 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 
 				for (const InstanceBlockData::LayerData &loaded_layer_data : query.data->layers) {
 					const int layer_id = loaded_layer_data.id;
+					if (!contains(to_span_const(requested_layer_ids), loaded_layer_data.id)) {
+						continue;
+					}
 					size_t layer_index;
 
 					// Not using a hashmap here, this array is usually small
@@ -169,6 +275,11 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 					}
 
 					Layer &layer = layers[layer_index];
+
+					if ((layer.edited_mask & (1 << octant_index)) != 0) {
+						// Kept, which is more recent
+						continue;
+					}
 
 					if (query_count > 1) {
 						// Mark octant as modified so the generator may skip it
@@ -200,7 +311,9 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 	}
 
 	// Generate the rest
-	if (_mesh_arrays.size() != 0 && _library.is_valid()) {
+	const bool has_vertices =
+			_mesh_arrays.size() != 0 && PackedVector3Array(_mesh_arrays[ArrayMesh::ARRAY_VERTEX]).size() != 0;
+	if (has_vertices && _library.is_valid()) {
 		ZN_PROFILE_SCOPE();
 
 		// TODO Cache memory
@@ -211,7 +324,8 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 			BufferedTaskScheduler &task_scheduler = BufferedTaskScheduler::get_for_current_thread();
 
 			for (const VoxelInstanceLibrary::PackedItem &item : items) {
-				if (item.generator.is_valid()) {
+				if (item.generator.is_valid() &&
+					contains(to_span_const(requested_layer_ids), static_cast<uint16_t>(item.id))) {
 					size_t layer_index;
 					// Not using a hashmap here, this array is usually small
 					const int layer_id = item.id;
@@ -223,6 +337,7 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 					}
 
 					Layer &layer = layers[layer_index];
+					layer.edited_mask |= static_cast<uint8_t>(~_octants_in_bounds);
 					if (layer.edited_mask == 0xff) {
 						// Nothing to generate
 						continue;
@@ -235,6 +350,7 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 						// we figure out how to make VoxelStream I/Os parallel enough)
 						GenerateInstancesBlockTask *task = ZN_NEW(GenerateInstancesBlockTask);
 						task->mesh_block_grid_position = _render_grid_position;
+						task->load_id = _load_id;
 						task->layer_id = item.id;
 						task->mesh_block_size = static_cast<int>(_instance_block_size) << _lod_index;
 						task->lod_index = _lod_index;
@@ -249,6 +365,7 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 						task->output_queue = _output_queue;
 
 						task_scheduler.push_main_task(task);
+						unordered_remove_value(_pending_layer_ids, static_cast<uint16_t>(item.id));
 					}
 
 					// We delegated the rest of loading to another task so we remove it from our list.
@@ -264,13 +381,29 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 	// Post results
 	for (Layer &layer : layers) {
 		InstanceLoadingTaskOutput o;
+		o.load_id = _load_id;
 		o.layer_id = layer.id;
+		unordered_remove_value(_pending_layer_ids, o.layer_id);
 		// Will normally be full
 		o.edited_mask = layer.edited_mask;
 		o.render_block_position = _render_grid_position;
 		o.transforms = std::move(layer.transforms);
 		{
-			MutexLock(_output_queue->mutex);
+			MutexLock mlock(_output_queue->mutex);
+			_output_queue->results.push_back(std::move(o));
+		}
+	}
+
+	// Layers without anything to load or to generate
+	for (const uint16_t layer_id : _pending_layer_ids) {
+		InstanceLoadingTaskOutput o;
+		o.load_id = _load_id;
+		o.layer_id = layer_id;
+		o.nothing_to_load = true;
+		o.edited_mask = 0;
+		o.render_block_position = _render_grid_position;
+		{
+			MutexLock mlock(_output_queue->mutex);
 			_output_queue->results.push_back(std::move(o));
 		}
 	}

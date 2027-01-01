@@ -13,6 +13,10 @@ namespace zylann::godot {
 // This API can be confusing so I made a wrapper
 int get_visible_instance_count(const MultiMesh &mm);
 
+// Tells if transforms can be read back from multimeshes. Without a renderer (for example with `--headless`), Godot does
+// not store them.
+bool are_multimesh_transforms_stored();
+
 } // namespace zylann::godot
 
 #endif // ZN_GODOT_MULTIMESH_H

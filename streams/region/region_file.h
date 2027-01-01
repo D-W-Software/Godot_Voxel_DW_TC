@@ -29,6 +29,8 @@ struct RegionFormat {
 	bool has_palette = false;
 
 	bool validate() const;
+	// Fork patch: how many sectors a block can take if it does not compress and has no metadata
+	uint64_t get_max_sectors_per_block() const;
 	bool verify_block(const VoxelBuffer &block) const;
 };
 
@@ -76,16 +78,20 @@ public:
 	RegionFile();
 	~RegionFile();
 
+	// Returns `ERR_FILE_NOT_FOUND` if there is no such file, or if creating it was not completed. All other errors mean
+	// that there may be blocks in it, and the file is not changed then.
 	Error open(const String &fpath, bool create_if_not_found);
 	Error close();
 	bool is_open() const;
-	// Returns false if the header could not be written
+	// Returns false if something could not be written. The next call tries it again.
 	bool flush();
 
 	bool set_format(const RegionFormat &format);
 	const RegionFormat &get_format() const;
 
 	Error load_block(const Vector3i position, VoxelBuffer &out_block);
+	// If this fails, the file no longer has the block. If it returns `ERR_INVALID_DATA`, the block does not fit into
+	// the file, which was not changed.
 	Error save_block(
 			const Vector3i position,
 			const VoxelBuffer &block,
@@ -107,9 +113,19 @@ private:
 
 	unsigned int get_block_index_in_header(const Vector3i &rpos) const;
 	uint32_t get_sector_count_from_bytes(uint32_t size_in_bytes) const;
+	bool has_room_for_block(size_t size_in_bytes, uint32_t replaced_sector_count) const;
 
 	void pad_to_sector_size(FileAccess &f);
-	void remove_sectors_from_block(Vector3i block_pos, unsigned int p_sector_count);
+	bool remove_sectors_from_block(Vector3i block_pos, unsigned int p_sector_count);
+
+	// Fork patch: failed writes.
+	// After one, the handle keeps its error, sectors may be partially moved, or the data of a block may be unusable.
+	// This brings the file back into a state where blocks can be saved. Returns false if it still can't be written.
+	bool repair();
+	bool reopen_after_error();
+	bool continue_sector_removal();
+	bool get_current_sector_index(const RegionBlockInfo &block_info, uint32_t &out_index) const;
+	bool is_block_unusable(const Vector3i position) const;
 
 	bool migrate_to_latest(FileAccess &f);
 	bool migrate_from_v2_to_v3(FileAccess &f, RegionFormat &format);
@@ -141,6 +157,24 @@ private:
 	// and which position their block is. The same block can span multiple sectors.
 	// This is essentially a reverse table of `Header::blocks`.
 	StdVector<Vector3u16> _sectors;
+
+	// Sectors being removed from a block. While `active`, sectors after that block are moved, and neither `_sectors`
+	// nor the header are changed yet.
+	struct SectorRemoval {
+		bool active = false;
+		Vector3i block_position;
+		uint32_t sector_count = 0;
+		// Next sector to move. It is still at its old place, those before it are at the new one.
+		uint32_t next_sector = 0;
+	};
+
+	SectorRemoval _sector_removal;
+	// Blocks that could not be written over their previous version. They have sectors, but count as missing.
+	StdVector<Vector3i> _unusable_blocks;
+	bool _handle_has_error = false;
+	// Neither the old nor the new version of the format can be read, because converting it failed in the middle
+	bool _migration_failed = false;
+
 	uint32_t _blocks_begin_offset;
 	String _file_path;
 };

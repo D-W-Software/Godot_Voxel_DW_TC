@@ -11,6 +11,7 @@
 #include "../../util/godot/core/gdvirtual.h"
 #include "../../util/godot/memory.h"
 #include "../../util/math/box3i.h"
+#include "../unreadable_blocks.h"
 #include "../voxel_data_block_enter_info.h"
 #include "../voxel_mesh_map.h"
 #include "../voxel_node.h"
@@ -158,6 +159,10 @@ public:
 
 	void set_bounds(Box3i box);
 	Box3i get_bounds() const;
+	// Fork patch: bounds that loaded blocks are based on. New bounds apply in the next update.
+	Box3i get_applied_bounds() const {
+		return _last_bounds_in_voxels;
+	}
 
 	void restart_stream() override;
 	void remesh_all_blocks() override;
@@ -292,6 +297,7 @@ private:
 	void flush_queued_data_block_unloaded(Vector3i bpos);
 	// void make_data_block_dirty(Vector3i bpos);
 	void try_schedule_mesh_update(VoxelMeshBlockVT &block);
+	void update_blocks_at_changed_bounds();
 	void try_schedule_mesh_update_from_data(const Box3i &box_in_voxels);
 
 	// Fork patch: lighting
@@ -318,6 +324,7 @@ private:
 
 	void save_all_modified_blocks(bool with_copy, std::shared_ptr<AsyncDependencyTracker> tracker) override;
 	void get_viewer_pos_and_direction(Vector3 &out_pos, Vector3 &out_direction) const;
+	void process_unreadable_blocks();
 	void send_data_load_requests();
 	void queue_failed_saves();
 	void consume_block_data_save_requests(
@@ -385,6 +392,8 @@ private:
 	};
 
 	StdVector<PairedViewer> _paired_viewers;
+	// Fork patch: bounds when viewers were last processed, to detect when they change
+	Box3i _last_bounds_in_voxels;
 
 	// Voxel storage. Using a shared_ptr so threaded tasks can use it safely.
 	std::shared_ptr<VoxelData> _data;
@@ -414,6 +423,9 @@ private:
 	// Blocks that should be loaded on the next process call.
 	// The order in that list does not matter.
 	StdVector<Vector3i> _blocks_pending_load;
+	// Fork patch: blocks of `_loading_blocks` that the stream could not read. They stay there until they are read.
+	UnreadableBlocks _unreadable_blocks;
+	UnreadableBlocksReport _unreadable_blocks_report;
 	// Block meshes that should be updated on the next process call.
 	// The order in that list does not matter.
 	// Fork patch: unloaded blocks are not searched out of it; entries of blocks that are gone or no longer in the

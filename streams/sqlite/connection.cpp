@@ -304,7 +304,10 @@ bool Connection::open(const char *fpath, const BlockLocation::CoordinateFormat p
 		}
 	} else if (version == VERSION_LATEST) {
 		if (!prepare(
-					db, &_save_meta_statement, "INSERT INTO meta VALUES (:version, :block_size_po2, :coordinate_format)"
+					db,
+					&_save_meta_statement,
+					"INSERT INTO meta SELECT :version, :block_size_po2, :coordinate_format "
+					"WHERE NOT EXISTS (SELECT 1 FROM meta)"
 			)) {
 			return false;
 		}
@@ -332,7 +335,13 @@ bool Connection::open(const char *fpath, const BlockLocation::CoordinateFormat p
 	}
 
 	// Is the database setup?
-	Meta meta = load_meta();
+	// Fork patch: if this can't be read, the database must not be treated like a new one. It would get metadata a
+	// second time, maybe with another coordinate format.
+	Meta meta;
+	if (!load_meta(meta)) {
+		close();
+		return false;
+	}
 	if (meta.version == -1) {
 		// Setup database
 		meta.version = VERSION_LATEST;
@@ -344,7 +353,12 @@ bool Connection::open(const char *fpath, const BlockLocation::CoordinateFormat p
 			channel.used = true;
 			channel.depth = VoxelBuffer::DEPTH_16_BIT;
 		}
-		save_meta(meta);
+		// Another connection can set up the database at the same time, so use what is stored in the end
+		if (!save_meta(meta) || !load_meta(meta) || meta.version == -1) {
+			ZN_PRINT_ERROR(format("Could not set up database at path \"{}\"", fpath));
+			close();
+			return false;
+		}
 	} else {
 		if (meta.version > VERSION_LATEST) {
 			ZN_PRINT_ERROR(format(
@@ -429,6 +443,11 @@ bool Connection::end_transaction() {
 		return false;
 	}
 	return true;
+}
+
+bool Connection::begin_read_transaction() {
+	// The lock is only taken when something is read
+	return begin_transaction() && load_version() != -1;
 }
 
 bool Connection::rollback_transaction() {
@@ -572,6 +591,8 @@ VoxelStream::ResultCode Connection::load_block(
 		}
 		if (rc != SQLITE_DONE) {
 			ERR_PRINT(sqlite3_errmsg(db));
+			// Otherwise the reset before the next block would report this error again, and that block would fail
+			sqlite3_reset(get_block_statement);
 			return VoxelStream::RESULT_ERROR;
 		}
 		break;
@@ -637,7 +658,9 @@ bool Connection::load_all_blocks(
 			break;
 
 		} else {
-			ERR_PRINT(String("Unexpected SQLite return code: {0}; errmsg: {1}").format(rc, sqlite3_errmsg(db)));
+			ZN_PRINT_ERROR(format("Unexpected SQLite return code: {}; errmsg: {}", rc, sqlite3_errmsg(db)));
+			// Otherwise the next reset would report this error again
+			sqlite3_reset(load_all_blocks_statement);
 			return false;
 		}
 	}
@@ -684,7 +707,9 @@ bool Connection::load_all_block_keys(
 			break;
 
 		} else {
-			ERR_PRINT(String("Unexpected SQLite return code: {0}; errmsg: {1}").format(rc, sqlite3_errmsg(db)));
+			ZN_PRINT_ERROR(format("Unexpected SQLite return code: {}; errmsg: {}", rc, sqlite3_errmsg(db)));
+			// Otherwise the next reset would report this error again
+			sqlite3_reset(load_all_block_keys_statement);
 			return false;
 		}
 	}
@@ -702,27 +727,30 @@ int Connection::load_version() {
 		return -1;
 	}
 
-	int version = -1;
+	// If there is no row, this database is probably not setup.
+	int version = VERSION_LATEST;
 
 	rc = sqlite3_step(load_version_statement);
 	if (rc == SQLITE_ROW) {
 		version = sqlite3_column_int(load_version_statement, 0);
-		// The query is still ongoing, we'll need to step one more time to complete it
+	}
+	// The query is still ongoing, we'll need to step one more time to complete it.
+	// Fork patch: there can be several rows, see `load_meta`
+	while (rc == SQLITE_ROW) {
 		rc = sqlite3_step(load_version_statement);
-	} else {
-		// There was no row. This database is probably not setup.
-		return VERSION_LATEST;
 	}
 
 	if (rc != SQLITE_DONE) {
 		ZN_PRINT_ERROR(sqlite3_errmsg(db));
+		// Otherwise the next reset would report this error again
+		sqlite3_reset(load_version_statement);
 		return -1;
 	}
 
 	return version;
 }
 
-Connection::Meta Connection::load_meta() {
+bool Connection::load_meta(Meta &out_meta) {
 	sqlite3 *db = _db;
 	sqlite3_stmt *load_meta_statement = _load_meta_statement;
 	sqlite3_stmt *load_channels_statement = _load_channels_statement;
@@ -730,7 +758,7 @@ Connection::Meta Connection::load_meta() {
 	int rc = sqlite3_reset(load_meta_statement);
 	if (rc != SQLITE_OK) {
 		ERR_PRINT(sqlite3_errmsg(db));
-		return Meta();
+		return false;
 	}
 
 	TransactionScope transaction(*this);
@@ -755,27 +783,43 @@ Connection::Meta Connection::load_meta() {
 		// The query is still ongoing, we'll need to step one more time to complete it
 		rc = sqlite3_step(load_meta_statement);
 
+		// Fork patch: databases can have several rows, because of errors that were not handled when opening them. The
+		// first one is the oldest. If others differ, blocks could have been saved with either coordinate format, and
+		// there is no way to tell which one a key uses.
+		while (rc == SQLITE_ROW) {
+			const bool same_format = meta.version == VERSION_V0 ||
+					sqlite3_column_int(load_meta_statement, 2) == static_cast<int>(meta.coordinate_format);
+			ZN_ASSERT_RETURN_V_MSG(
+					sqlite3_column_int(load_meta_statement, 0) == meta.version &&
+							sqlite3_column_int(load_meta_statement, 1) == meta.block_size_po2 && same_format,
+					false,
+					"The metadata of the database has several rows with different formats"
+			);
+			rc = sqlite3_step(load_meta_statement);
+		}
+
 	} else if (rc == SQLITE_DONE) {
 		// There was no row. This database is probably not setup.
-		return Meta();
+		out_meta = Meta();
+		return true;
 	}
 	if (rc != SQLITE_DONE) {
 		ERR_PRINT(sqlite3_errmsg(db));
-		return Meta();
+		return false;
 	}
 
-	ZN_ASSERT_RETURN_V(!invalid_version, Meta());
+	ZN_ASSERT_RETURN_V(!invalid_version, false);
 
 	ZN_ASSERT_RETURN_V_MSG(
 			meta.coordinate_format >= 0 && meta.coordinate_format < BlockLocation::FORMAT_COUNT,
-			Meta(),
+			false,
 			format("Invalid coordinate format: {}", meta.coordinate_format)
 	);
 
 	rc = sqlite3_reset(load_channels_statement);
 	if (rc != SQLITE_OK) {
 		ERR_PRINT(sqlite3_errmsg(db));
-		return Meta();
+		return false;
 	}
 
 	while (true) {
@@ -798,15 +842,16 @@ Connection::Meta Connection::load_meta() {
 		}
 		if (rc != SQLITE_DONE) {
 			ERR_PRINT(sqlite3_errmsg(db));
-			return Meta();
+			return false;
 		}
 		break;
 	}
 
-	return meta;
+	out_meta = meta;
+	return true;
 }
 
-void Connection::save_meta(Meta meta) {
+bool Connection::save_meta(Meta meta) {
 	sqlite3 *db = _db;
 	sqlite3_stmt *save_meta_statement = _save_meta_statement;
 	sqlite3_stmt *save_channel_statement = _save_channel_statement;
@@ -814,33 +859,39 @@ void Connection::save_meta(Meta meta) {
 	int rc = sqlite3_reset(save_meta_statement);
 	if (rc != SQLITE_OK) {
 		ERR_PRINT(sqlite3_errmsg(db));
-		return;
+		return false;
 	}
 
-	TransactionScope transaction(*this);
+	if (!begin_transaction()) {
+		return false;
+	}
 
 	rc = sqlite3_bind_int(save_meta_statement, 1, meta.version);
 	if (rc != SQLITE_OK) {
 		ERR_PRINT(sqlite3_errmsg(db));
-		return;
+		return false;
 	}
 	rc = sqlite3_bind_int(save_meta_statement, 2, meta.block_size_po2);
 	if (rc != SQLITE_OK) {
 		ERR_PRINT(sqlite3_errmsg(db));
-		return;
+		return false;
 	}
 	if (meta.version == VERSION_LATEST) {
 		rc = sqlite3_bind_int(save_meta_statement, 3, meta.coordinate_format);
 		if (rc != SQLITE_OK) {
 			ZN_PRINT_ERROR(sqlite3_errmsg(db));
-			return;
+			return false;
 		}
 	}
 
 	rc = sqlite3_step(save_meta_statement);
 	if (rc != SQLITE_DONE) {
 		ERR_PRINT(sqlite3_errmsg(db));
-		return;
+		return false;
+	}
+	if (sqlite3_changes(db) == 0) {
+		// Another connection was faster
+		return end_transaction();
 	}
 
 	for (unsigned int channel_index = 0; channel_index < meta.channels.size(); ++channel_index) {
@@ -853,26 +904,28 @@ void Connection::save_meta(Meta meta) {
 		rc = sqlite3_reset(save_channel_statement);
 		if (rc != SQLITE_OK) {
 			ERR_PRINT(sqlite3_errmsg(db));
-			return;
+			return false;
 		}
 
 		rc = sqlite3_bind_int(save_channel_statement, 1, channel_index);
 		if (rc != SQLITE_OK) {
 			ERR_PRINT(sqlite3_errmsg(db));
-			return;
+			return false;
 		}
 		rc = sqlite3_bind_int(save_channel_statement, 2, channel.depth);
 		if (rc != SQLITE_OK) {
 			ERR_PRINT(sqlite3_errmsg(db));
-			return;
+			return false;
 		}
 
 		rc = sqlite3_step(save_channel_statement);
 		if (rc != SQLITE_DONE) {
 			ERR_PRINT(sqlite3_errmsg(db));
-			return;
+			return false;
 		}
 	}
+
+	return end_transaction();
 }
 
 bool Connection::migrate_from_v0_to_v1() {
@@ -927,6 +980,43 @@ bool Connection::migrate_from_v0_to_v1() {
 	}
 
 	_meta.version = VERSION_V1;
+	return true;
+}
+
+bool Connection::copy_to_new_file(const char *fpath) {
+	ZN_PROFILE_SCOPE();
+	ZN_ASSERT_RETURN_V(_db != nullptr, false);
+
+	sqlite3 *dst_db = nullptr;
+	int rc = sqlite3_open_v2(fpath, &dst_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+	if (rc == SQLITE_OK) {
+		sqlite3_busy_timeout(dst_db, TRANSACTION_BUSY_TIMEOUT_MS);
+		// The file is deleted if anything fails, so nothing ever has to be rolled back
+		rc = sqlite3_exec(dst_db, "PRAGMA journal_mode=OFF", nullptr, nullptr, nullptr);
+	}
+	if (rc == SQLITE_OK) {
+		sqlite3_backup *backup = sqlite3_backup_init(dst_db, "main", _db, "main");
+		if (backup == nullptr) {
+			rc = sqlite3_errcode(dst_db);
+		} else {
+			// All pages in one step, so it is one read transaction. Between several steps others could write, and
+			// copying would begin again each time.
+			const int step_rc = sqlite3_backup_step(backup, -1);
+			rc = sqlite3_backup_finish(backup);
+			if (rc == SQLITE_OK && step_rc != SQLITE_DONE) {
+				// According to the documentation, `sqlite3_backup_finish` does not report that a database was locked
+				rc = step_rc;
+			}
+		}
+	}
+	const int close_rc = sqlite3_close(dst_db);
+	if (rc == SQLITE_OK) {
+		rc = close_rc;
+	}
+	if (rc != SQLITE_OK) {
+		ZN_PRINT_ERROR(format("Could not copy the database to \"{}\": {}", fpath, sqlite3_errstr(rc)));
+		return false;
+	}
 	return true;
 }
 

@@ -15,6 +15,7 @@ void VoxelAStarGrid3DInternal::init_cache() {
 	_grid_chunk_states.resize_no_init(_grid_cache.size());
 	_grid_chunk_states.fill(false);
 	_voxel_buffer.create(Vector3iUtil::create(Chunk::SIZE));
+	_read_chunk_count = 0;
 
 	// const Box3i region = get_region();
 	// for (int y = region.pos.y; y < region.pos.y + region.size.y; ++y) {
@@ -52,6 +53,7 @@ bool VoxelAStarGrid3DInternal::is_solid(Vector3i pos) {
 		const VoxelBuffer::ChannelId channel_index = VoxelBuffer::CHANNEL_TYPE;
 		const Vector3i copy_origin = (cpos << Chunk::SIZE_PO2) + get_region().position;
 		data->copy(copy_origin, _voxel_buffer, 1 << channel_index, false);
+		++_read_chunk_count;
 
 		if (_voxel_buffer.get_channel_compression(channel_index) == VoxelBuffer::COMPRESSION_UNIFORM) {
 			if (_voxel_buffer.get_voxel(0, 0, 0, channel_index) != 0) {
@@ -89,10 +91,10 @@ bool VoxelAStarGrid3DInternal::is_solid(Vector3i pos) {
 					ZN_PRINT_ERROR("Unhandled channel depth");
 					break;
 			}
-
-			_grid_chunk_states.set(chunk_loc);
 		}
 
+		// Fork patch: also when the chunk is uniform. Those were read again at each query.
+		_grid_chunk_states.set(chunk_loc);
 		_grid_cache[chunk_loc] = chunk;
 	}
 

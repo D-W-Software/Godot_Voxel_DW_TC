@@ -86,6 +86,7 @@ void VoxelInstanceLibrary::clear() {
 	});
 
 	_items.clear();
+	update_packed_items();
 
 	// notify_property_list_changed();
 }
@@ -273,9 +274,9 @@ void VoxelInstanceLibrary::set_item(int id, Ref<VoxelInstanceLibraryItem> item) 
 			it->second = item;
 
 			item->add_listener(this, id);
+			// Listeners can start tasks that use them
+			update_packed_items();
 			notify_listeners(id, IInstanceLibraryItemListener::CHANGE_ADDED);
-
-			// TODO Update packed item?
 		}
 	}
 }

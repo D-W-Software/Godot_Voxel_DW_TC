@@ -60,6 +60,11 @@ public:
 	bool begin_transaction();
 	bool end_transaction();
 
+	// Begins a transaction, and makes sure that everything read in it shows the current state of the database, even if
+	// others write into it meanwhile. `begin_transaction` alone would show the state at the time of the first query.
+	// Returns false if the database can't be read. `rollback_transaction` has to be used after that.
+	bool begin_read_transaction();
+
 	// Rolls back a transaction that may still be active on this connection, and clears leftover error state on the
 	// transaction statements. Use this to recover a connection after `begin_transaction` or `end_transaction`
 	// failed, so it can be reused. Returns false if the connection could not be recovered, in which case it must not
@@ -100,10 +105,18 @@ public:
 
 	void migrate_to_latest_version();
 
+	// Fork patch: writes everything that is committed in the database into a new file, as it is at one moment. Other
+	// connections can read meanwhile, but have to wait to commit, unless the database uses a write-ahead log (what is
+	// in that log is copied too). No transaction must be active. If this returns false, the new file is not usable and
+	// has to be deleted.
+	bool copy_to_new_file(const char *fpath);
+
 private:
 	int load_version();
-	Meta load_meta();
-	void save_meta(Meta meta);
+	// Returns false if the database could not be read, or is not valid. The version is -1 if there is no metadata yet.
+	bool load_meta(Meta &out_meta);
+	// Does nothing if the database has metadata already. Returns false if it could not be written.
+	bool save_meta(Meta meta);
 	bool migrate_to_next_version();
 	bool migrate_from_v0_to_v1();
 

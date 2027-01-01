@@ -7,23 +7,29 @@ Singleton holding common settings and handling voxel processing tasks in backgro
 ## Methods: 
 
 
-Return                                                                              | Signature                                                                                                                 
------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------
-[Dictionary](https://docs.godotengine.org/en/stable/classes/class_dictionary.html)  | [get_stats](#i_get_stats) ( ) const                                                                                       
-[int](https://docs.godotengine.org/en/stable/classes/class_int.html)                | [get_thread_count](#i_get_thread_count) ( ) const                                                                         
-[bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)              | [get_threaded_graphics_resource_building_enabled](#i_get_threaded_graphics_resource_building_enabled) ( ) const           
-[String](https://docs.godotengine.org/en/stable/classes/class_string.html)          | [get_version_edition](#i_get_version_edition) ( ) const                                                                   
-[String](https://docs.godotengine.org/en/stable/classes/class_string.html)          | [get_version_git_hash](#i_get_version_git_hash) ( ) const                                                                 
-[int](https://docs.godotengine.org/en/stable/classes/class_int.html)                | [get_version_major](#i_get_version_major) ( ) const                                                                       
-[int](https://docs.godotengine.org/en/stable/classes/class_int.html)                | [get_version_minor](#i_get_version_minor) ( ) const                                                                       
-[int](https://docs.godotengine.org/en/stable/classes/class_int.html)                | [get_version_patch](#i_get_version_patch) ( ) const                                                                       
-[String](https://docs.godotengine.org/en/stable/classes/class_string.html)          | [get_version_status](#i_get_version_status) ( ) const                                                                     
-[Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html)      | [get_version_v](#i_get_version_v) ( ) const                                                                               
-[void](#)                                                                           | [run_tests](#i_run_tests) ( [Dictionary](https://docs.godotengine.org/en/stable/classes/class_dictionary.html) options )  
-[void](#)                                                                           | [set_thread_count](#i_set_thread_count) ( [int](https://docs.godotengine.org/en/stable/classes/class_int.html) count )    
+Return                                                                              | Signature                                                                                                                                              
+----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)                | [get_main_thread_time_budget_usec](#i_get_main_thread_time_budget_usec) ( ) const                                                                      
+[Dictionary](https://docs.godotengine.org/en/stable/classes/class_dictionary.html)  | [get_stats](#i_get_stats) ( ) const                                                                                                                    
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)                | [get_thread_count](#i_get_thread_count) ( ) const                                                                                                      
+[bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)              | [get_threaded_graphics_resource_building_enabled](#i_get_threaded_graphics_resource_building_enabled) ( ) const                                        
+[String](https://docs.godotengine.org/en/stable/classes/class_string.html)          | [get_version_edition](#i_get_version_edition) ( ) const                                                                                                
+[String](https://docs.godotengine.org/en/stable/classes/class_string.html)          | [get_version_git_hash](#i_get_version_git_hash) ( ) const                                                                                              
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)                | [get_version_major](#i_get_version_major) ( ) const                                                                                                    
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)                | [get_version_minor](#i_get_version_minor) ( ) const                                                                                                    
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)                | [get_version_patch](#i_get_version_patch) ( ) const                                                                                                    
+[String](https://docs.godotengine.org/en/stable/classes/class_string.html)          | [get_version_status](#i_get_version_status) ( ) const                                                                                                  
+[Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html)      | [get_version_v](#i_get_version_v) ( ) const                                                                                                            
+[void](#)                                                                           | [run_tests](#i_run_tests) ( [Dictionary](https://docs.godotengine.org/en/stable/classes/class_dictionary.html) options )                               
+[void](#)                                                                           | [set_main_thread_time_budget_usec](#i_set_main_thread_time_budget_usec) ( [int](https://docs.godotengine.org/en/stable/classes/class_int.html) usec )  
+[void](#)                                                                           | [set_thread_count](#i_set_thread_count) ( [int](https://docs.godotengine.org/en/stable/classes/class_int.html) count )                                 
 <p></p>
 
 ## Method Descriptions
+
+### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_get_main_thread_time_budget_usec"></span> **get_main_thread_time_budget_usec**( ) 
+
+Returns how much time, in microseconds, the voxel engine may spend each frame on the main thread to process time-spread tasks (such as uploading meshes to the renderer). Its initial value comes from the project setting `voxel/threads/main/time_budget_ms`.
 
 ### [Dictionary](https://docs.godotengine.org/en/stable/classes/class_dictionary.html)<span id="i_get_stats"></span> **get_stats**( ) 
 
@@ -99,8 +105,12 @@ Gets the major (x), minor (y) and patch (z) version numbers of the voxel engine 
 
 Runs internal unit tests. This function is only available if the voxel engine is compiled with `voxel_tests=true`.
 
+### [void](#)<span id="i_set_main_thread_time_budget_usec"></span> **set_main_thread_time_budget_usec**( [int](https://docs.godotengine.org/en/stable/classes/class_int.html) usec ) 
+
+Sets how much time, in microseconds, the voxel engine may spend each frame on the main thread to process time-spread tasks (such as uploading meshes to the renderer). Lower values reduce frame time spikes but make terrain appear more slowly. This overrides the project setting `voxel/threads/main/time_budget_ms` at runtime.
+
 ### [void](#)<span id="i_set_thread_count"></span> **set_thread_count**( [int](https://docs.godotengine.org/en/stable/classes/class_int.html) count ) 
 
 Sets the number of threads to be used internally by the `ThreadedTaskRunner`. Setting this can cause lagging, and it might take some time until the number of threads actually matches the given value.
 
-_Generated on Aug 20, 2026_
+_Generated on Dec 29, 2026_

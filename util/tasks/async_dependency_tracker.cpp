@@ -8,14 +8,22 @@ AsyncDependencyTracker::AsyncDependencyTracker() :
 		_count(0), _aborted(false), _tasks_have_started(false), _count_was_set(false) {}
 
 AsyncDependencyTracker::AsyncDependencyTracker(int initial_count) :
-		_count(initial_count), _aborted(false), _tasks_have_started(false), _count_was_set(true) {}
-
-AsyncDependencyTracker::AsyncDependencyTracker(
-		int initial_count, Span<IThreadedTask *> next_tasks, ScheduleNextTasksCallback scheduler_cb) :
 		_count(initial_count),
 		_aborted(false),
 		_tasks_have_started(false),
 		_count_was_set(true),
+		_total_count(initial_count) {}
+
+AsyncDependencyTracker::AsyncDependencyTracker(
+		int initial_count,
+		Span<IThreadedTask *> next_tasks,
+		ScheduleNextTasksCallback scheduler_cb
+) :
+		_count(initial_count),
+		_aborted(false),
+		_tasks_have_started(false),
+		_count_was_set(true),
+		_total_count(initial_count),
 		_next_tasks_schedule_callback(scheduler_cb) {
 	//
 	ZN_ASSERT(scheduler_cb != nullptr);
@@ -48,6 +56,7 @@ void AsyncDependencyTracker::set_count(int count) {
 	ZN_ASSERT_MSG(_count_was_set == false, "Count must not be set twice");
 	ZN_ASSERT_MSG(_tasks_have_started == false, "Count must not be set after scheduling tasks");
 	_count = count;
+	_total_count = count;
 	_count_was_set = true;
 }
 

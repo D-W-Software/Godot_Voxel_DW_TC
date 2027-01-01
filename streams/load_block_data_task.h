@@ -52,6 +52,8 @@ private:
 	uint8_t _block_size;
 	bool _has_run = false;
 	bool _too_far = false;
+	// Fork patch
+	bool _read_failed = false;
 #ifdef VOXEL_ENABLE_INSTANCER
 	bool _request_instances = false;
 #endif

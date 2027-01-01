@@ -47,7 +47,15 @@ const char *to_string(FileResult res);
 
 Error check_directory_created(const String &p_directory_path);
 
-void insert_bytes(FileAccess &f, size_t count, size_t temp_chunk_size = 512);
+// Returns `ERR_FILE_CANT_WRITE` if the file could not be made larger. Nothing was moved then, so it can be tried again.
+// Returns `ERR_FILE_CORRUPT` if something failed after that.
+Error insert_bytes(FileAccess &f, size_t count, size_t temp_chunk_size = 512);
+
+// Tells if everything written with this handle arrived in the file, which must be open for reading too, and have at
+// least the given length then, in bytes. Moves the position in the file.
+// `FileAccess::flush` does not tell if it failed. If this returns false, the error stays set until the file is opened
+// again, so use another handle to try again.
+bool flush_and_check(FileAccess &f, const uint64_t expected_length);
 
 } // namespace zylann::godot
 

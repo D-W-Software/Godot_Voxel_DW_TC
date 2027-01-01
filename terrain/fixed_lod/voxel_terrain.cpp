@@ -12,8 +12,10 @@
 #include "../../storage/voxel_buffer_gd.h"
 #include "../../storage/voxel_data.h"
 #include "../../storage/voxel_light.h"
+#include "../../streams/flush_stream_task.h"
 #include "../../streams/load_block_data_task.h"
 #include "../../streams/save_block_data_task.h"
+#include "../../streams/voxel_save_completion_tracker.h"
 #include "../../util/containers/container_funcs.h"
 #include "../../util/godot/classes/base_material_3d.h" // For property hint in release mode in GDExtension...
 #include "../../util/godot/classes/camera_3d.h"
@@ -25,6 +27,7 @@
 #include "../../util/godot/classes/scene_tree.h"
 #include "../../util/godot/classes/script.h"
 #include "../../util/godot/classes/shader_material.h"
+#include "../../util/godot/classes/time.h"
 #include "../../util/godot/classes/viewport.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/string.h"
@@ -37,7 +40,6 @@
 #include "../../util/tasks/threaded_task.h"
 #include "../viewer_position.h"
 #include "../voxel_data_block_enter_info.h"
-#include "../voxel_save_completion_tracker.h"
 #include "voxel_terrain_multiplayer_synchronizer.h"
 
 #ifdef TOOLS_ENABLED
@@ -1061,8 +1063,10 @@ bool VoxelTerrain::is_light_pending_in_area(const Box3i &data_blocks_box) const 
 	if (_light_unlit_blocks.empty()) {
 		return false;
 	}
+	// Fork patch: blocks outside the bounds are unloaded, even if they are still in the queue
+	const Box3i box = data_blocks_box.clipped(_data->get_bounds().downscaled(get_data_block_size()));
 	bool pending = false;
-	data_blocks_box.for_each_cell([this, &pending](Vector3i bpos) {
+	box.for_each_cell([this, &pending](Vector3i bpos) {
 		if (!pending && _light_unlit_blocks.find(bpos) != _light_unlit_blocks.end()) {
 			pending = true;
 		}
@@ -1178,10 +1182,13 @@ void VoxelTerrain::start_light_tasks() {
 	const int bs_po2 = get_data_block_size_pow2();
 	const int padding = light::get_relight_padding_in_blocks(get_data_block_size());
 
-	// Viewer positions in data blocks
+	// Viewer positions in data blocks, all at height 0: regions are whole columns and are lit from the top down, so
+	// only the horizontal distance to them matters. Otherwise, a region could seem far because its blocks are above or
+	// below.
 	StdVector<Vector3i> viewer_positions;
 	for (const PairedViewer &viewer : _paired_viewers) {
-		viewer_positions.push_back(viewer.state.local_position_voxels >> bs_po2);
+		const Vector3i vpos = viewer.state.local_position_voxels >> bs_po2;
+		viewer_positions.push_back(Vector3i(vpos.x, 0, vpos.z));
 	}
 	const auto distance_sq = [&viewer_positions](Vector3i bpos) {
 		int64_t d = std::numeric_limits<int64_t>::max();
@@ -1189,6 +1196,16 @@ void VoxelTerrain::start_light_tasks() {
 			d = math::min(d, (bpos - vpos).length_squared());
 		}
 		return viewer_positions.empty() ? 0 : d;
+	};
+	const auto get_nearest_viewer_index = [&viewer_positions](Vector3i bpos) {
+		size_t nearest_index = 0;
+		for (size_t i = 1; i < viewer_positions.size(); ++i) {
+			if ((bpos - viewer_positions[i]).length_squared() <
+				(bpos - viewer_positions[nearest_index]).length_squared()) {
+				nearest_index = i;
+			}
+		}
+		return nearest_index;
 	};
 
 	// Columns of blocks a task reads and writes to light blocks of a region: the region's columns, padded
@@ -1199,8 +1216,12 @@ void VoxelTerrain::start_light_tasks() {
 	// Tells if nothing above a block is still to be loaded or lit
 	const auto is_block_above_done = [this](Vector3i bpos) {
 		const Vector3i above = bpos + Vector3i(0, 1, 0);
+		// Blocks that the stream can't read might never load
 		return _light_unlit_blocks.find(above) == _light_unlit_blocks.end() &&
-				_loading_blocks.find(above) == _loading_blocks.end();
+				(_loading_blocks.find(above) == _loading_blocks.end() || _unreadable_blocks.has(above));
+	};
+	const auto has_ready_blocks = [&is_block_above_done](const LightRegionQueue &queue) {
+		return std::find_if(queue.blocks.begin(), queue.blocks.end(), is_block_above_done) != queue.blocks.end();
 	};
 
 	// Regions by priority: those that edits passed too often, then edits from the oldest, then the nearest
@@ -1209,17 +1230,13 @@ void VoxelTerrain::start_light_tasks() {
 		CandidateType type;
 		int64_t priority;
 		Vector3i key;
+		size_t nearest_viewer_index;
 	};
 	StdVector<Candidate> candidates;
 	const int region_half = (1 << LIGHT_REGION_SIZE_PO2) / 2;
 	for (const auto &it : _light_queues) {
 		const Vector3i key = it.first;
-		Vector3i center = key * (1 << LIGHT_REGION_SIZE_PO2) + Vector3i(region_half, 0, region_half);
-		if (!it.second.blocks.empty()) {
-			center.y = it.second.blocks.front().y;
-		} else if (!viewer_positions.empty()) {
-			center.y = viewer_positions[0].y;
-		}
+		const Vector3i center = key * (1 << LIGHT_REGION_SIZE_PO2) + Vector3i(region_half, 0, region_half);
 		CandidateType type = CANDIDATE_EDITED;
 		int64_t priority = 0;
 		if (it.second.boxes.empty()) {
@@ -1231,7 +1248,7 @@ void VoxelTerrain::start_light_tasks() {
 			const uint32_t age = _light_next_edit_id - it.second.edits_to_mesh.front();
 			priority = -int64_t(age);
 		}
-		candidates.push_back(Candidate{ type, priority, key });
+		candidates.push_back(Candidate{ type, priority, key, get_nearest_viewer_index(center) });
 	}
 	std::sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) {
 		if (a.type != b.type) {
@@ -1243,9 +1260,14 @@ void VoxelTerrain::start_light_tasks() {
 		return a.key < b.key;
 	});
 
-	// Parts of the terrain kept free for edits and overdue regions that wait for running tasks. Otherwise, less
-	// important regions around them could start again and again, and the edits would wait until these are all lit.
+	// Parts of the terrain kept free for edits, overdue regions, and the nearest region of each viewer, that wait for
+	// running tasks. Otherwise, less important regions around them could start again and again, and they would wait
+	// until these are all lit.
 	StdVector<Box3i> reserved_footprints;
+	// For each viewer, whether the nearest region with blocks that can be lit now was found, among the regions no other
+	// viewer is closer to. Only that one is kept free, so other tasks can still run at the same time.
+	StdVector<bool> found_nearest_regions;
+	found_nearest_regions.resize(math::max<size_t>(viewer_positions.size(), 1), false);
 	StdVector<Box3i> started_edit_footprints;
 	StdVector<Vector3i> missing_blocks;
 
@@ -1263,15 +1285,25 @@ void VoxelTerrain::start_light_tasks() {
 			footprint.merge_with(box.downscaled(get_data_block_size()).padded(padding));
 		}
 		bool overlaps = false;
+		bool overlaps_task_without_edits = false;
 		for (const LightRunningTask &running : _light_tasks) {
 			if (light_footprints_overlap(running.footprint, footprint)) {
 				overlaps = true;
-				break;
+				if (running.edits_to_mesh.empty()) {
+					overlaps_task_without_edits = true;
+					break;
+				}
 			}
 		}
 		if (overlaps) {
 			if (candidate.type != CANDIDATE_WAITING) {
 				reserved_footprints.push_back(footprint);
+			} else if (!found_nearest_regions[candidate.nearest_viewer_index] && has_ready_blocks(queue)) {
+				found_nearest_regions[candidate.nearest_viewer_index] = true;
+				// If it only waits for edits, regions beyond can be lit meanwhile: how often edits go first is limited
+				if (overlaps_task_without_edits) {
+					reserved_footprints.push_back(footprint);
+				}
 			}
 			continue;
 		}
@@ -1334,11 +1366,9 @@ void VoxelTerrain::start_light_tasks() {
 		// The ready blocks of the nearest columns, each column from the top down, so a block is never taken without
 		// a ready block above it
 		if (ready.size() > LIGHT_TASK_MAX_BLOCKS) {
-			// Horizontal distance, at the height of the first viewer
-			const int vy = viewer_positions.empty() ? 0 : viewer_positions[0].y;
-			std::sort(ready.begin(), ready.end(), [&distance_sq, vy](const Vector3i &a, const Vector3i &b) {
-				const int64_t da = distance_sq(Vector3i(a.x, vy, a.z));
-				const int64_t db = distance_sq(Vector3i(b.x, vy, b.z));
+			std::sort(ready.begin(), ready.end(), [&distance_sq](const Vector3i &a, const Vector3i &b) {
+				const int64_t da = distance_sq(Vector3i(a.x, 0, a.z));
+				const int64_t db = distance_sq(Vector3i(b.x, 0, b.z));
 				if (da != db) {
 					return da < db;
 				}
@@ -1402,6 +1432,8 @@ void VoxelTerrain::start_light_tasks() {
 		queue.times_passed_by_edits = 0;
 		if (candidate.type == CANDIDATE_EDITED) {
 			started_edit_footprints.push_back(footprint);
+		} else if (candidate.type == CANDIDATE_WAITING) {
+			found_nearest_regions[candidate.nearest_viewer_index] = true;
 		}
 		if (queue.blocks.empty()) {
 			_light_queues.erase(it);
@@ -1444,7 +1476,7 @@ void VoxelTerrain::start_light_tasks() {
 			continue;
 		}
 		LightRegionQueue &queue = it->second;
-		if (std::find_if(queue.blocks.begin(), queue.blocks.end(), is_block_above_done) == queue.blocks.end()) {
+		if (!has_ready_blocks(queue)) {
 			continue;
 		}
 		next_footprints.push_back(footprint);
@@ -1515,6 +1547,61 @@ void VoxelTerrain::try_schedule_mesh_update(VoxelMeshBlockVT &mesh_block) {
 		mesh_block.is_waiting_for_light = false;
 		_blocks_pending_update.push_back(mesh_block.position);
 	}
+}
+
+// Fork patch: when bounds shrink, light and meshes at the new edge were made with voxels that no longer exist, or
+// meshes still wait for voxels that will not be loaded. When bounds grow, they update when the voxels around them are
+// loaded.
+void VoxelTerrain::update_blocks_at_changed_bounds() {
+	const Box3i bounds_in_voxels = _data->get_bounds();
+	if (bounds_in_voxels == _last_bounds_in_voxels) {
+		return;
+	}
+	ZN_PROFILE_SCOPE();
+	if (_last_bounds_in_voxels.is_empty()) {
+		// First update, nothing was made with other bounds
+		_last_bounds_in_voxels = bounds_in_voxels;
+		return;
+	}
+	const Box3i old_bounds_in_blocks = _last_bounds_in_voxels.downscaled(get_data_block_size());
+	const Box3i new_bounds_in_blocks = bounds_in_voxels.downscaled(get_data_block_size());
+	_last_bounds_in_voxels = bounds_in_voxels;
+
+	if (_light_enabled) {
+		// Before meshes, so they wait for it. Lighting a block also updates the light that came through it.
+		_data->for_each_block_position([this, old_bounds_in_blocks, new_bounds_in_blocks](const Vector3i bpos) {
+			const Box3i old_box = Box3i(bpos, Vector3i(1, 1, 1)).padded(1).clipped(old_bounds_in_blocks);
+			if (!new_bounds_in_blocks.contains(old_box)) {
+				queue_light_block(bpos);
+			}
+		});
+	}
+
+	if (_mesher.is_null()) {
+		return;
+	}
+	const int factor = get_mesh_block_size() / get_data_block_size();
+
+	_mesh_map.for_each_block([this, old_bounds_in_blocks, new_bounds_in_blocks, factor](VoxelMeshBlockVT &block) {
+		const Box3i data_box = Box3i(block.position * factor, Vector3iUtil::create(factor)).padded(1);
+		if (data_box.clipped(old_bounds_in_blocks) != data_box.clipped(new_bounds_in_blocks)) {
+			// Instances depend on the mesh, and some can be outside, or missing in the area that was added
+			block.instancer_mesh_request = VoxelMeshBlockVT::NO_MESH_REQUEST;
+#ifdef VOXEL_ENABLE_INSTANCER
+			// If a part was cut off, instances have to go before edits see no ground there. Otherwise they stay until
+			// the new mesh is there.
+			// Without a mesh, there are no instances, unless they are kept since the last change.
+			const Box3i old_box = data_box.padded(-1).clipped(old_bounds_in_blocks);
+			if (_instancer != nullptr && block.mesh_viewers.get() > 0 &&
+				(block.has_mesh() || _instancer->is_mesh_block_reloading(block.position, 0)) && !old_box.is_empty() &&
+				!new_bounds_in_blocks.contains(old_box)) {
+				_instancer->on_mesh_block_exit_before_reload(block.position, 0);
+				block.is_instancer_exited = true;
+			}
+#endif
+			try_schedule_mesh_update(block);
+		}
+	});
 }
 
 void VoxelTerrain::view_mesh_block(Vector3i bpos, bool mesh_flag, bool collision_flag) {
@@ -1717,21 +1804,17 @@ void VoxelTerrain::save_all_modified_blocks(bool with_copy, std::shared_ptr<Asyn
 
 #ifdef VOXEL_ENABLE_INSTANCER
 	if (stream.is_valid() && _instancer != nullptr && stream->supports_instance_blocks()) {
-		_instancer->save_all_modified_blocks(task_scheduler, tracker, true);
+		_instancer->save_all_modified_blocks(task_scheduler, nullptr, false);
 	}
 #endif
 
-	consume_block_data_save_requests(
-			task_scheduler,
-			tracker,
-			// Require all data we just gathered to be written to disk if the stream uses a cache. So if the
-			// game crashes or gets killed after all tasks are done, data won't be lost.
-			true
-	);
+	consume_block_data_save_requests(task_scheduler, nullptr, false);
 
 	if (tracker != nullptr) {
-		// Using buffered count instead of `_blocks_to_save` because it can also contain tasks from VoxelInstancer
-		tracker->set_count(task_scheduler.get_io_count());
+		// Fork patch: also tracks saves that were already pending, for example of blocks that unloaded. Then requires
+		// all data to be written to disk if the stream uses a cache. So if the game crashes or gets killed after all
+		// tasks are done, data won't be lost.
+		track_saves_and_flush(_streaming_dependency, tracker, task_scheduler);
 	}
 
 	// Schedule all tasks
@@ -1820,8 +1903,9 @@ void VoxelTerrain::set_instancer(VoxelInstancer *instancer) {
 
 void VoxelTerrain::get_meshed_block_positions(StdVector<Vector3i> &out_positions) const {
 	_mesh_map.for_each_block([&out_positions](const VoxelMeshBlockVT &mesh_block) {
-		// Fork patch: blocks without mesh viewers are hidden, their mesh only waits to be freed
-		if (mesh_block.has_mesh() && mesh_block.mesh_viewers.get() > 0) {
+		// Fork patch: blocks without mesh viewers are hidden, their mesh only waits to be freed. Blocks that
+		// exited because bounds changed will enter again.
+		if (mesh_block.has_mesh() && mesh_block.mesh_viewers.get() > 0 && !mesh_block.is_instancer_exited) {
 			out_positions.push_back(mesh_block.position);
 		}
 	});
@@ -1896,6 +1980,8 @@ Dictionary VoxelTerrain::_b_get_statistics() const {
 	d["occlusion_culled_blocks"] = occlusion_culled_blocks;
 	d["occlusion_culled_shadow_blocks"] = occlusion_culled_shadow_blocks;
 
+	// Fork patch
+	d["unreadable_blocks"] = int64_t(_unreadable_blocks.size());
 	d["dropped_block_loads"] = _stats.dropped_block_loads;
 	d["dropped_block_meshs"] = _stats.dropped_block_meshs;
 	d["updated_blocks"] = _stats.updated_blocks;
@@ -1988,6 +2074,7 @@ void VoxelTerrain::stop_streamer() {
 	// VoxelEngine::get_singleton().set_volume_stream(_volume_id, Ref<VoxelStream>());
 	// VoxelEngine::get_singleton().set_volume_generator(_volume_id, Ref<VoxelGenerator>());
 	_loading_blocks.clear();
+	_unreadable_blocks.clear();
 	_blocks_pending_load.clear();
 	_quick_reloading_blocks.clear();
 
@@ -2050,6 +2137,7 @@ void VoxelTerrain::reset_map() {
 	clear_mesh_map();
 
 	_loading_blocks.clear();
+	_unreadable_blocks.clear();
 	_blocks_pending_load.clear();
 	_blocks_pending_update.clear();
 	_blocks_to_save.clear();
@@ -2317,6 +2405,27 @@ void request_block_load(
 }
 
 } // namespace
+
+// Fork patch: requests again the blocks that the stream could not read, after a while
+void VoxelTerrain::process_unreadable_blocks() {
+	const uint64_t now = Time::get_singleton()->get_ticks_msec();
+	_unreadable_blocks_report.process(now);
+
+	if (_unreadable_blocks.size() == 0) {
+		return;
+	}
+	_unreadable_blocks.remove_unneeded([this](const Vector3i bpos) { //
+		return _loading_blocks.find(bpos) != _loading_blocks.end();
+	});
+	// While loading is off, these requests wait in `_blocks_pending_load`, like others
+	_unreadable_blocks.process_due_blocks(now, [this](const Vector3i bpos) {
+		LoadingBlock &loading_block = _loading_blocks.find(bpos)->second;
+		if (!loading_block.load_request_pending) {
+			loading_block.load_request_pending = true;
+			_blocks_pending_load.push_back(bpos);
+		}
+	});
+}
 
 void VoxelTerrain::send_data_load_requests() {
 	ZN_PROFILE_SCOPE();
@@ -2817,6 +2926,8 @@ void VoxelTerrain::process_viewers() {
 		}
 	}
 
+	update_blocks_at_changed_bounds();
+
 	// We no longer need unpaired viewers.
 	for (size_t i = 0; i < unpaired_viewer_indexes.size(); ++i) {
 		// Iterating backward so indexes of paired viewers that need removal will not change because of the removal
@@ -2842,6 +2953,8 @@ void VoxelTerrain::process_viewers() {
 		consume_block_data_save_requests(task_scheduler, nullptr, false);
 		task_scheduler.flush();
 	}
+
+	process_unreadable_blocks();
 
 	// It's possible the user didn't set a stream yet, or it is turned off
 	if (can_load_blocks) {
@@ -3029,6 +3142,15 @@ void VoxelTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob) {
 
 	const Vector3i block_pos = ob.position;
 
+	// Fork patch: the block stays in `_loading_blocks`, so it is not loaded for anyone
+	if (ob.read_failed) {
+		if (_loading_blocks.find(block_pos) != _loading_blocks.end() &&
+			_unreadable_blocks.add_failure(block_pos, Time::get_singleton()->get_ticks_msec())) {
+			_unreadable_blocks_report.add(block_pos, ob.lod_index);
+		}
+		return;
+	}
+
 	if (ob.dropped) {
 		if (_loading_blocks.find(block_pos) == _loading_blocks.end()) {
 			// We are no longer expecting this block, ignore
@@ -3071,6 +3193,7 @@ void VoxelTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob) {
 
 		// Now we got the block. If we still have to drop it, the cause will be an error.
 		_loading_blocks.erase(loading_block_it);
+		_unreadable_blocks.remove(block_pos);
 	}
 
 	ZN_ASSERT_RETURN(ob.voxels != nullptr);
@@ -3170,6 +3293,7 @@ bool VoxelTerrain::try_set_block_data(Vector3i position, std::shared_ptr<VoxelBu
 
 	// Cancel loading version if any
 	_loading_blocks.erase(position);
+	_unreadable_blocks.remove(position);
 
 	VoxelDataBlock block(voxel_data, 0);
 	// TODO How to set the `edited` flag? Does it matter in use cases for this function?
@@ -3277,8 +3401,12 @@ void VoxelTerrain::process_meshing() {
 #ifdef DEBUG_ENABLED
 		// We must have picked up a valid data block
 		{
-			const Vector3i anchor_pos = data_box.position + Vector3i(1, 1, 1);
-			ZN_ASSERT_CONTINUE(_data->has_block(anchor_pos, 0));
+			// Fork patch: any of them, because bounds can start in the middle of the mesh block
+			bool has_data_block = false;
+			data_box.padded(-1).for_each_cell([this, &has_data_block](const Vector3i bpos) {
+				has_data_block = has_data_block || _data->has_block(bpos, 0);
+			});
+			ZN_ASSERT_CONTINUE(has_data_block);
 		}
 #endif
 
@@ -3299,6 +3427,10 @@ void VoxelTerrain::process_meshing() {
 		if (mesh_block->is_collision_outdated &&
 			mesh_block->collision_mesh_request == VoxelMeshBlockVT::NO_MESH_REQUEST) {
 			mesh_block->collision_mesh_request = request_number;
+		}
+		if (mesh_block->instancer_mesh_request == VoxelMeshBlockVT::NO_MESH_REQUEST && require_visual &&
+			_data->has_all_blocks_in_area(data_box, 0)) {
+			mesh_block->instancer_mesh_request = request_number;
 		}
 		if (merged) {
 			mesh_block->is_in_update_list = false;
@@ -3467,7 +3599,31 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 		}
 #endif
 	}
-	if (ob.surfaces.surfaces.size() > 0 && mesh.is_valid() && (!block->has_mesh() || block->is_instancer_exited)) {
+	// Fork patch: when bounds changed, instances load again, but not with a mesh from before
+	const bool is_mesh_in_bounds = ob.request_number >= block->instancer_mesh_request;
+#ifdef VOXEL_ENABLE_INSTANCER
+	const bool is_mesh_up_to_date = is_last_request && !block->is_in_update_list && !block->is_waiting_for_light;
+	if (_instancer != nullptr && mesh.is_null() && ob.visual_was_required && is_mesh_in_bounds && is_mesh_up_to_date &&
+		_instancer->is_mesh_block_reloading(ob.position, ob.lod) && block->is_instancer_exited) {
+		// No surface is left, and no edit is about to make one. Same as if the ground was removed.
+		_instancer->on_mesh_block_reload_canceled(ob.position, ob.lod);
+		block->is_instancer_reload_canceled = true;
+	}
+#endif
+	if (is_mesh_in_bounds) {
+#ifdef VOXEL_ENABLE_INSTANCER
+		if (_instancer != nullptr && block->instancer_mesh_request != 0 && mesh.is_valid() && block->has_mesh() &&
+			!block->is_instancer_exited) {
+			_instancer->on_mesh_block_exit_before_reload(ob.position, ob.lod);
+			block->is_instancer_exited = true;
+		}
+#endif
+		block->instancer_mesh_request = 0;
+	} else if (!block->has_mesh()) {
+		block->is_instancer_exited = true;
+	}
+	if (ob.surfaces.surfaces.size() > 0 && mesh.is_valid() && is_mesh_in_bounds &&
+		(!block->has_mesh() || block->is_instancer_exited)) {
 		block->is_instancer_exited = false;
 		// TODO The mesh could come from an edited region!
 		// We would have to know if specific voxels got edited, or different from the generator
@@ -3481,6 +3637,11 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 					ob.surfaces.collision_surface.submesh_vertex_end,
 					ob.surfaces.collision_surface.submesh_index_end
 			);
+			if (block->is_instancer_reload_canceled && !is_mesh_up_to_date) {
+				// Ground of this mesh can be gone already
+				_instancer->on_mesh_block_edited_before_enter(ob.position, ob.lod);
+			}
+			block->is_instancer_reload_canceled = false;
 		}
 #endif
 	}

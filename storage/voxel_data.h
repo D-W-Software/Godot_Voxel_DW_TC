@@ -109,6 +109,26 @@ public:
 	VoxelSingleValue get_voxel(Vector3i pos, unsigned int channel_index, VoxelSingleValue defval) const;
 	bool try_set_voxel(uint64_t value, Vector3i pos, unsigned int channel_index);
 
+	// Fork addition: largest box `get_voxels_in_box` can read, in blocks along each axis.
+	static constexpr int MAX_READ_BOX_SIZE_IN_BLOCKS = 4;
+
+	// Fork addition: reads all voxels of a box at once, in ZXY order. Each gets the lowest 32 bits of what `get_voxel`
+	// returns (with the SDF channel, the bits of the `float`). `dst` must have the size of the box.
+	// Voxels stored in memory at LOD0 are all read under the same lock, so edits are seen either completely or not at
+	// all. Others (from the generator, or from a higher LOD) are obtained afterwards one by one, without holding a
+	// lock. The part of the box that is within the bounds can touch up to `MAX_READ_BOX_SIZE_IN_BLOCKS` blocks along
+	// each axis. Split larger boxes, so writers don't have to wait for long. Returns true if all of the box is loaded
+	// at LOD0. Without streaming, that is if the full load is completed. Outside of the bounds counts as loaded.
+	// With `generated_block`, blocks that are known to come from the generator are generated as a whole into it, one
+	// after the other, instead of voxel by voxel. That is faster if most of the voxels of a block are needed.
+	bool get_voxels_in_box(
+			const Box3i box,
+			const unsigned int channel,
+			const uint32_t defval,
+			Span<uint32_t> dst,
+			VoxelBuffer *generated_block = nullptr
+	) const;
+
 	float get_voxel_f(Vector3i pos, unsigned int channel_index) const;
 	bool try_set_voxel_f(const real_t value, const Vector3i pos, const unsigned int channel_index);
 
@@ -301,7 +321,7 @@ public:
 			StdVector<Vector3i> &out_missing
 	) const;
 
-	// Gets missing blocks out of the given area in block coordinates.
+	// Gets missing blocks out of the given area, in block coordinates of the LOD.
 	// If the area intersects the outside of the bounds, it will be clipped.
 	void get_missing_blocks(Box3i p_blocks_box, unsigned int lod_index, StdVector<Vector3i> &out_missing) const;
 
@@ -337,6 +357,10 @@ public:
 	////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	// Reference-counted API (LOD0 only)
 	// Data blocks have a reference count that can be optionally used.
+
+	// Fork patch: boxes are in block coordinates of the LOD and are not clipped, so callers must clip them to the
+	// bounds. Clipping here would use the current bounds, so if they changed, blocks viewed before would never be
+	// unviewed.
 
 	// Increases the reference count of loaded blocks in the area.
 	// Returns positions where blocks were loaded, and where they were missing.

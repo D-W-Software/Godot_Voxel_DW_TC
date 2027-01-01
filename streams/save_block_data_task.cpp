@@ -2,11 +2,13 @@
 #include "../engine/voxel_engine.h"
 #include "../generators/generate_block_task.h"
 #include "../storage/voxel_buffer.h"
+#include "../util/containers/container_funcs.h"
 #include "../util/godot/core/string.h"
 #include "../util/io/log.h"
 #include "../util/profiling.h"
 #include "../util/string/format.h"
 #include "../util/tasks/async_dependency_tracker.h"
+#include "flush_stream_task.h"
 #include <atomic>
 
 namespace zylann::voxel {
@@ -42,6 +44,32 @@ SaveBlockDataTask::SaveBlockDataTask(
 }
 
 #ifdef VOXEL_ENABLE_INSTANCER
+
+bool load_instance_layers_to_keep(VoxelStream &stream, Vector3i block_pos, uint8_t lod, InstanceBlockData &data) {
+	if (!data.keep_other_layers) {
+		return true;
+	}
+	VoxelStream::InstancesQueryData query{ nullptr, block_pos, lod, VoxelStream::RESULT_BLOCK_NOT_FOUND };
+	stream.load_instance_blocks(Span<VoxelStream::InstancesQueryData>(&query, 1));
+	if (query.result == VoxelStream::RESULT_ERROR) {
+		if (!query.is_damaged) {
+			return false;
+		}
+		ZN_PRINT_ERROR(format(
+				"Saved instances at block {} lod {} are damaged, they can't be kept.", block_pos, static_cast<int>(lod)
+		));
+	}
+	if (query.result == VoxelStream::RESULT_BLOCK_FOUND && query.data != nullptr) {
+		for (InstanceBlockData::LayerData &layer : query.data->layers) {
+			if (!data.has_layer(layer.id) && !contains(to_span_const(data.layer_ids_to_drop), layer.id)) {
+				data.layers.push_back(std::move(layer));
+			}
+		}
+	}
+	data.keep_other_layers = false;
+	data.layer_ids_to_drop.clear();
+	return true;
+}
 
 SaveBlockDataTask::SaveBlockDataTask(
 		VolumeID p_volume_id,
@@ -104,16 +132,11 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 
 	if (_save_voxels) {
 		if (_voxels == nullptr) {
+			// Fork patch: not returning, so trackers complete and the stream still gets flushed
 			_save_failed = true;
-			_stream_dependency->save_tracker->end_save({ _position, _lod, _save_instances }, _save_id, false);
-			if (_tracker != nullptr) {
-				_tracker->abort();
-			}
 			ZN_PRINT_ERROR("Voxels to save shouldn't be null");
-			return;
-		}
 
-		if (should_write(**stream)) {
+		} else if (should_write(**stream)) {
 			VoxelBuffer voxels_copy(VoxelBuffer::ALLOCATOR_POOL);
 			// Note, we are not locking voxels here. This is supposed to be done at the time this task is scheduled.
 			// If this is not a copy, it means the map it came from is getting unloaded anyways.
@@ -146,20 +169,29 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 					"Saving instance block {} lod {} with data {}", _position, static_cast<int>(_lod), _instances.get()
 			));
 
-			// Not all streams report a result when saving, so it is a success unless they tell otherwise
-			VoxelStream::InstancesQueryData instances_query{
-				std::move(_instances), _position, _lod, VoxelStream::RESULT_BLOCK_FOUND
-			};
-			stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&instances_query, 1));
+			if (_instances != nullptr && !load_instance_layers_to_keep(**stream, _position, _lod, *_instances)) {
+				// Saving would overwrite them
+				_save_failed = true;
 
-			_save_failed = instances_query.result == VoxelStream::RESULT_ERROR;
+			} else {
+				// Not all streams report a result when saving, so it is a success unless they tell otherwise
+				VoxelStream::InstancesQueryData instances_query{
+					std::move(_instances), _position, _lod, VoxelStream::RESULT_BLOCK_FOUND
+				};
+				stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&instances_query, 1));
+
+				_save_failed = instances_query.result == VoxelStream::RESULT_ERROR;
+			}
 		}
 	}
 #endif
 
 	// Before completing the tracker, so they agree
+	StdVector<std::shared_ptr<AsyncDependencyTracker>> trackers_to_flush;
 	if (!_is_generator_output) {
-		_stream_dependency->save_tracker->end_save({ _position, _lod, _save_instances }, _save_id, !_save_failed);
+		trackers_to_flush = _stream_dependency->save_tracker->end_save(
+				{ _position, _lod, _save_instances }, _save_id, !_save_failed
+		);
 	}
 
 	if (_tracker != nullptr) {
@@ -175,13 +207,21 @@ void SaveBlockDataTask::run(zylann::ThreadedTaskContext &ctx) {
 		_tracker->post_complete();
 	}
 
+	// Fork patch: this was the last save these trackers waited for. Flushing here instead of in another task, because
+	// other I/O tasks could run before it, and waiting for all tasks can miss a task that is added by the last one.
+	for (const std::shared_ptr<AsyncDependencyTracker> &tracker : trackers_to_flush) {
+		flush_stream_and_complete(**stream, *tracker);
+	}
+
 	_has_run = true;
 }
 
 TaskPriority SaveBlockDataTask::get_priority() {
 	TaskPriority p;
 	p.band2 = constants::TASK_PRIORITY_SAVE_BAND2;
-	p.band3 = constants::TASK_PRIORITY_BAND3_DEFAULT;
+	// Fork patch: otherwise a tracker could wait for as long as blocks are loading
+	const bool is_urgent = !_is_generator_output && _stream_dependency->save_tracker->is_awaited(_save_id);
+	p.band3 = is_urgent ? constants::TASK_PRIORITY_BAND3_URGENT : constants::TASK_PRIORITY_BAND3_DEFAULT;
 	return p;
 }
 

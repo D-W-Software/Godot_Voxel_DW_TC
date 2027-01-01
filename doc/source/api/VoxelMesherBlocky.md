@@ -62,7 +62,7 @@ Library of models that will be used by this mesher. If you are using a mesher wi
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_light_enabled"></span> **light_enabled** = false
 
-If enabled, the mesher reads block light and sky light from [VoxelBuffer.CHANNEL_DATA5](VoxelBuffer.md#i_CHANNEL_DATA5) (see [VoxelTerrain.light_enabled](VoxelTerrain.md#i_light_enabled), which computes it) and writes them to the `CUSTOM0` vertex attribute, as 2 floats per vertex ([Mesh.ARRAY_CUSTOM_RG_FLOAT](https://docs.godotengine.org/en/stable/classes/class_mesh.html#class-mesh-constant-ARRAY-CUSTOM-RG-FLOAT)): `CUSTOM0.r` is sky light and `CUSTOM0.g` is block light, both from 0 (dark) to 1 (level 15). `COLOR` is unchanged (model color times ambient occlusion), so materials that ignore light keep working.
+If enabled, the mesher reads block light and sky light from [VoxelBuffer.CHANNEL_DATA5](VoxelBuffer.md#i_CHANNEL_DATA5) (see [VoxelTerrain.light_enabled](VoxelTerrain.md#i_light_enabled), which computes it) and writes them to the `CUSTOM0` vertex attribute, as 2 floats per vertex ([Mesh.ARRAY_CUSTOM_RG_FLOAT](https://docs.godotengine.org/en/stable/classes/class_mesh.html#class-mesh-constant-ARRAY-CUSTOM-RG-FLOAT)): `CUSTOM0.r` is sky light and `CUSTOM0.g` is block light, both from 0 (dark) to 1 (level 15). If the light has a color (see [VoxelTerrain.colored_light_enabled](VoxelTerrain.md#i_colored_light_enabled)), block light is the level of its strongest color channel. `COLOR` is unchanged (model color times ambient occlusion), so materials that ignore light keep working.
 
 Light is smoothed like ambient occlusion: each corner of a face averages the light of the 4 voxels touching it in front of the face, skipping voxels whose [VoxelBlockyModel.light_opacity](VoxelBlockyModel.md#i_light_opacity) is 15 (they always hold 0) and the diagonal voxel when both voxels beside it are such; vertices inside a face blend its corners bilinearly. Geometry inside a voxel (not on its sides) takes the light of its voxel, or the brightest of its 6 neighbors if the voxel blocks all light. LOD skirts get full sky light and no block light.
 
@@ -92,7 +92,7 @@ If enabled, the mesher writes data about the voxel of each vertex to the `CUSTOM
 
 - B: ambient occlusion, from 0 (black) to 1 (not darkened). This is what vertex colors are multiplied by if [occlusion_in_color](VoxelMesherBlocky.md#i_occlusion_in_color) is on. It is always 1 if [occlusion_enabled](VoxelMesherBlocky.md#i_occlusion_enabled) is off, on geometry inside a voxel (not on its sides), and on LOD skirts.
 
-- A: [VoxelBlockyModel.light_emission](VoxelBlockyModel.md#i_light_emission), divided by 15
+- A: [VoxelBlockyModel.light_emission](VoxelBlockyModel.md#i_light_emission), divided by 15. It does not depend on [VoxelBlockyModel.light_color](VoxelBlockyModel.md#i_light_color).
 
 `CUSTOM2` has the format [Mesh.ARRAY_CUSTOM_RGBA8_SNORM](https://docs.godotengine.org/en/stable/classes/class_mesh.html#class-mesh-constant-ARRAY-CUSTOM-RGBA8-SNORM):
 
@@ -156,4 +156,4 @@ Configures a way to apply color from voxel data.
 
 *(This method has no documentation)*
 
-_Generated on Dec 23, 2026_
+_Generated on Dec 29, 2026_

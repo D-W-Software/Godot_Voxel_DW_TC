@@ -25,6 +25,7 @@ public:
 
 	StringName block_loaded;
 	StringName block_light_changed; // Fork patch
+	StringName path_completed; // Fork patch
 	StringName block_unloaded;
 
 	StringName mesh_block_entered;

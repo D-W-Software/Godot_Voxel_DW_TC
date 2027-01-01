@@ -11,10 +11,16 @@
 namespace zylann::voxel::CompressedData {
 
 bool decompress_lz4(MemoryReader &f, Span<const uint8_t> src, StdVector<uint8_t> &dst) {
+	const uint32_t header_size = sizeof(uint8_t) + sizeof(uint32_t);
+	ZN_ASSERT_RETURN_V(src.size() > header_size, false);
+
 	const int64_t decompressed_size = f.get_32();
 	ZN_ASSERT_RETURN_V(decompressed_size >= 0, false);
-
-	const int header_size = sizeof(uint8_t) + sizeof(uint32_t);
+	// LZ4 can't compress more than this. Otherwise damaged data could ask for gigabytes of memory.
+	const int64_t max_compression_ratio = 255;
+	ZN_ASSERT_RETURN_V(
+			decompressed_size <= static_cast<int64_t>(src.size() - header_size) * max_compression_ratio, false
+	);
 
 	dst.resize(decompressed_size);
 
@@ -35,11 +41,18 @@ bool decompress_lz4(MemoryReader &f, Span<const uint8_t> src, StdVector<uint8_t>
 	return true;
 }
 
+// Only used with ZSTD
 bool decompress_gd(MemoryReader &f, StdVector<uint8_t> &dst, const FileAccess::CompressionMode mode) {
+	ZN_ASSERT_RETURN_V(f.data.size() - f.pos >= sizeof(uint32_t), false);
 	const int64_t decompressed_size = f.get_32();
 	ZN_ASSERT_RETURN_V(decompressed_size >= 0, false);
 
 	const Span<const uint8_t> src_comp = f.data.sub(f.pos);
+	// ZSTD can't compress more than this: blocks have up to 128 Kb of data, and take at least 4 bytes. Otherwise
+	// damaged data could ask for gigabytes of memory.
+	const int64_t max_compression_ratio = 128 * 1024 / 4;
+	ZN_ASSERT_RETURN_V(decompressed_size <= static_cast<int64_t>(src_comp.size()) * max_compression_ratio, false);
+
 	PackedByteArray pba_src;
 	pba_src.resize(src_comp.size());
 	zylann::godot::copy_to(pba_src, src_comp);
@@ -62,6 +75,7 @@ bool decompress_gd(MemoryReader &f, StdVector<uint8_t> &dst, const FileAccess::C
 bool decompress(Span<const uint8_t> src, StdVector<uint8_t> &dst) {
 	ZN_PROFILE_SCOPE();
 
+	ZN_ASSERT_RETURN_V(src.size() > 0, false);
 	MemoryReader f(src, ENDIANNESS_LITTLE_ENDIAN);
 
 	const Compression comp = static_cast<Compression>(f.get_8());

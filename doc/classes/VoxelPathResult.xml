@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VoxelPathResult" inherits="RefCounted" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Path found by a [VoxelPathfinder].
+	</brief_description>
+	<description>
+		Tells if a path was found, where it goes and how the agent gets from point to point. All positions and boxes are in the space of the terrain, in voxels.
+		[codeblock]
+		# Opens doors along a path. `open_door` is a function of the project.
+		func open_doors(result: VoxelPathResult) -&gt; void:
+			var points := result.get_points()
+			var actions := result.get_actions()
+			for i in range(1, points.size()):
+				if actions[i] &amp; VoxelPathResult.FLAG_PASSES_CLOSED:
+					open_door(points[i - 1], points[i])
+				if actions[i] &amp; VoxelPathResult.ACTION_MASK == VoxelPathResult.ACTION_CLIMB:
+					print("Climbs to ", points[i])
+		[/codeblock]
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_actions" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<description>
+				Gets how each point is reached from the one before. The first one, where the path starts, is [constant ACTION_WALK]. Each value is an [enum Action], and can have [constant FLAG_PASSES_CLOSED] added. Use [constant ACTION_MASK] to get the action alone.
+			</description>
+		</method>
+		<method name="get_cost" qualifiers="const">
+			<return type="float" />
+			<description>
+				Gets the cost of the path. It is its length in voxels, sideways plus up and down, where each step is multiplied with the costs of the voxels it leads to, and nearby costs are added. See [VoxelPathTable].
+			</description>
+		</method>
+		<method name="get_path_box" qualifiers="const">
+			<return type="AABB" />
+			<description>
+				Gets a box with all voxels the path itself depends on. If voxels are changed outside of it, the path can still be used, but there may be a better one. It has no size if there is no path.
+			</description>
+		</method>
+		<method name="get_points" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				Gets the positions of the feet, which is the middle of the bottom of the agent, from the start to the end. The first one is where the agent stands in the middle of its voxels, not the exact position the search was started with. If the path is partial, it ends at the place nearest to the target. It is empty with [constant STATUS_NO_START] and [constant STATUS_CANCELLED].
+			</description>
+		</method>
+		<method name="get_searched_box" qualifiers="const">
+			<return type="AABB" />
+			<description>
+				Gets a box with all voxels that can have changed the result. If voxels are only changed outside of it, the same search gives the same result again.
+			</description>
+		</method>
+		<method name="get_status" qualifiers="const">
+			<return type="int" enum="VoxelPathResult.Status" />
+			<description>
+				Gets if the target was reached, and why not.
+			</description>
+		</method>
+		<method name="get_visited_cell_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Gets how many places the search looked at. The time it takes grows with it. See [member VoxelPathAgent.max_visited_cells].
+			</description>
+		</method>
+		<method name="is_partial" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Tells if there is a path that does not reach the target. This is so with [constant STATUS_PARTIAL] and [constant STATUS_LIMIT].
+			</description>
+		</method>
+	</methods>
+	<constants>
+		<constant name="STATUS_FOUND" value="0" enum="Status">
+			The path leads to the target.
+		</constant>
+		<constant name="STATUS_PARTIAL" value="1" enum="Status">
+			The target can't be reached. The path leads to the place nearest to it.
+		</constant>
+		<constant name="STATUS_LIMIT" value="2" enum="Status">
+			The target was not reached, and one of the limits ended the search or kept it from a step: those of the [VoxelPathAgent], or 1024 blocks of 16x16x16 voxels. The path leads to the place nearest to the target among those that were visited.
+		</constant>
+		<constant name="STATUS_NO_START" value="3" enum="Status">
+			There is no place to stand at the start. There is no path.
+		</constant>
+		<constant name="STATUS_CANCELLED" value="4" enum="Status">
+			The search could not be started or was stopped. There is no path.
+		</constant>
+		<constant name="ACTION_WALK" value="0" enum="Action">
+			Walks at about the same height. It can also go down by up to [member VoxelPathAgent.max_step_up].
+		</constant>
+		<constant name="ACTION_STEP_UP" value="1" enum="Action">
+			Walks to a place that is higher.
+		</constant>
+		<constant name="ACTION_DROP" value="2" enum="Action">
+			Walks off an edge and falls, by more than [member VoxelPathAgent.max_step_up].
+		</constant>
+		<constant name="ACTION_CLIMB" value="3" enum="Action">
+			Climbs up, down or sideways.
+		</constant>
+		<constant name="ACTION_SWIM" value="4" enum="Action">
+			Swims at the surface of a liquid, or from there to ground beside it.
+		</constant>
+		<constant name="ACTION_MASK" value="15">
+			The bits of [method get_actions] that have the [enum Action].
+		</constant>
+		<constant name="FLAG_PASSES_CLOSED" value="16">
+			Added to an action if the agent touches a voxel of [constant VoxelPathTable.KIND_CLOSED] on the way to that point or there, such as a door that has to be opened. It is not added for voxels it already touched at the point before.
+		</constant>
+	</constants>
+</class>

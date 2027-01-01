@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VoxelBoxMoveBatch" inherits="RefCounted" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Tells what many boxes touched when they were moved with [method VoxelBoxMover.move_boxes].
+	</brief_description>
+	<description>
+		Create it once and give it to each call of [method VoxelBoxMover.move_boxes], which overwrites everything in it. Each array has the results of all boxes, in the order in which the boxes were given. They are the same as those of [VoxelBoxMoveResult].
+		[codeblock]
+		var _box_mover := VoxelBoxMover.new()
+		var _batch := VoxelBoxMoveBatch.new()
+		var _positions := PackedVector3Array()
+		var _velocities := PackedVector3Array()
+		var _motions := PackedVector3Array()
+		# Position relative to the character, and size. All characters are the same.
+		var _box := PackedVector3Array([Vector3(-0.4, -0.9, -0.4), Vector3(0.8, 1.8, 0.8)])
+
+		func _physics_process(delta: float) -&gt; void:
+			_motions.resize(_positions.size())
+			for i in _positions.size():
+				_velocities[i].y -= GRAVITY * delta
+				_motions[i] = _velocities[i] * delta
+
+			_box_mover.move_boxes(_positions, _motions, _box, terrain, _batch)
+
+			# These variables are local, so the arrays are not kept until the next call
+			var results := _batch.get_motions()
+			var flags := _batch.get_flags()
+			for i in _positions.size():
+				if not (flags[i] &amp; VoxelBoxMoveBatch.FLAG_AREA_LOADED):
+					# Wait for the ground to load
+					_velocities[i] = Vector3.ZERO
+					continue
+				_positions[i] += results[i]
+				if flags[i] &amp; (VoxelBoxMoveBatch.FLAG_ON_GROUND | VoxelBoxMoveBatch.FLAG_ON_CEILING):
+					_velocities[i].y = 0.0
+		[/codeblock]
+		The arrays are used again for the next call, and only allocated again if the number of boxes changes. If a script still holds one of them during the next call, for example in a member variable, the script keeps the old results, and Godot has to copy that array. To avoid this, get the arrays after each call and store them in local variables. Changing an array does not change the batch.
+		The arrays are empty before the first call, and if the boxes could not be moved because of an error. They are also empty while [method VoxelBoxMover.move_boxes] runs, which only matters to generators that run scripts. Don't use the same batch in several threads at the same time.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_climbed_heights" qualifiers="const">
+			<return type="PackedFloat32Array" />
+			<description>
+				Gets how far each box climbed up a step, in world units. See [method VoxelBoxMoveResult.get_climbed_height].
+			</description>
+		</method>
+		<method name="get_flags" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<description>
+				Gets what each box touched, as a combination of [enum Flags].
+			</description>
+		</method>
+		<method name="get_ground_positions" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				Gets the point on the ground below each box, in world space. It is zero for boxes without [constant FLAG_ON_GROUND]. See [method VoxelBoxMoveResult.get_ground_position].
+			</description>
+		</method>
+		<method name="get_ground_voxels" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<description>
+				Gets the position of the voxel that carries each box, in the space of the terrain. There are three numbers per box, X, Y and Z. They are zero for boxes without [constant FLAG_ON_GROUND]. See [method VoxelBoxMoveResult.get_ground_voxel].
+				[codeblock]
+				var ground_voxels := _batch.get_ground_voxels()
+				var voxel := Vector3i(ground_voxels[i * 3], ground_voxels[i * 3 + 1], ground_voxels[i * 3 + 2])
+				[/codeblock]
+			</description>
+		</method>
+		<method name="get_motions" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				Gets by how much to move each box, in world space. These are the motions that [method VoxelBoxMover.get_motion] would return.
+			</description>
+		</method>
+	</methods>
+	<constants>
+		<constant name="FLAG_BLOCKED_NEGATIVE_X" value="1" enum="Flags" is_bitfield="true">
+			Something was in the way towards negative X. This and the next five flags have the same values as [enum VoxelBoxMoveResult.Side]. See [method VoxelBoxMoveResult.get_blocked_sides].
+		</constant>
+		<constant name="FLAG_BLOCKED_POSITIVE_X" value="2" enum="Flags" is_bitfield="true">
+			Something was in the way towards positive X.
+		</constant>
+		<constant name="FLAG_BLOCKED_NEGATIVE_Y" value="4" enum="Flags" is_bitfield="true">
+			Something was in the way at the bottom. To know if the box stands on something, use [constant FLAG_ON_GROUND].
+		</constant>
+		<constant name="FLAG_BLOCKED_POSITIVE_Y" value="8" enum="Flags" is_bitfield="true">
+			Something was in the way at the top.
+		</constant>
+		<constant name="FLAG_BLOCKED_NEGATIVE_Z" value="16" enum="Flags" is_bitfield="true">
+			Something was in the way towards negative Z.
+		</constant>
+		<constant name="FLAG_BLOCKED_POSITIVE_Z" value="32" enum="Flags" is_bitfield="true">
+			Something was in the way towards positive Z.
+		</constant>
+		<constant name="FLAG_ON_GROUND" value="64" enum="Flags" is_bitfield="true">
+			Something carries the box at the end of the motion. See [method VoxelBoxMoveResult.is_on_ground].
+		</constant>
+		<constant name="FLAG_ON_CEILING" value="128" enum="Flags" is_bitfield="true">
+			Something above shortened the motion. A box has this flag exactly if it has [constant FLAG_BLOCKED_POSITIVE_Y]. See [method VoxelBoxMoveResult.is_on_ceiling].
+		</constant>
+		<constant name="FLAG_CLIMBED" value="256" enum="Flags" is_bitfield="true">
+			The box climbed a step. This is what [method VoxelBoxMover.has_stepped_up] tells after moving only this box.
+		</constant>
+		<constant name="FLAG_AREA_LOADED" value="512" enum="Flags" is_bitfield="true">
+			All voxels searched for the box are loaded. See [method VoxelBoxMoveResult.is_area_loaded].
+		</constant>
+	</constants>
+</class>

@@ -69,6 +69,10 @@ public:
 		uint8_t lod_index;
 		// Same as in `VoxelQueryData`
 		ResultCode result;
+		// Only with `RESULT_ERROR` when loading. If true, the block was read, but what is saved can't be decoded and
+		// never will be, so it may be replaced. Otherwise the error can go away, and saving the block could lose
+		// instances.
+		bool is_damaged = false;
 	};
 #endif
 
@@ -107,6 +111,8 @@ public:
 			unsigned int lod;
 		};
 		StdVector<Block> blocks;
+		// Fork patch: streams set `RESULT_ERROR` if saved blocks could not be read. There are no blocks then.
+		ResultCode result = RESULT_BLOCK_FOUND;
 	};
 
 	virtual bool supports_loading_all_blocks() const {

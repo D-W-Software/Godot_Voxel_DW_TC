@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VoxelPathTable" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Tells what each voxel ID means for agents that search a path.
+	</brief_description>
+	<description>
+		Has settings for each voxel ID, for terrains with [VoxelMesherBlocky]. Only IDs that need something special have to be set: the others are solid if their model has collision boxes, liquid if they are a fluid, and open otherwise (see [constant KIND_AUTO]). It only holds these settings, and can be saved as a resource.
+		[codeblock]
+		# Voxel IDs, which are indices of the models in the library
+		const DIRT_PATH = 2
+		const LADDER = 3
+		const FENCE = 4
+		const DOOR = 5
+		const CACTUS = 6
+		const LAVA = 7
+
+		const GROUP_DOORS = 1
+
+		func create_path_table() -&gt; VoxelPathTable:
+			var table := VoxelPathTable.new()
+
+			# Walking on it costs half as much, so agents make a detour to use it
+			table.set_voxel_cost(DIRT_PATH, 0.5)
+
+			table.set_voxel_kind(LADDER, VoxelPathTable.KIND_CLIMBABLE)
+
+			# Its collision box is higher than a voxel, so that nobody jumps over it
+			table.set_voxel_kind(FENCE, VoxelPathTable.KIND_CLOSED)
+
+			# Has its own group, so that each agent can have its own cost for doors
+			table.set_voxel_kind(DOOR, VoxelPathTable.KIND_CLOSED)
+			table.set_voxel_group(DOOR, GROUP_DOORS)
+
+			# Better keep a distance
+			table.set_voxel_nearby_cost(CACTUS, 4.0)
+
+			table.set_voxel_kind(LAVA, VoxelPathTable.KIND_FORBIDDEN)
+			return table
+		[/codeblock]
+		Collision boxes are those of [member VoxelBlockyModel.collision_aabbs]. Only [VoxelBlockyModelCube] has one by default, so models with a mesh are open until they get boxes or another kind. Changes of models count after [method VoxelBlockyLibraryBase.bake].
+		Boxes are cut off at the voxel they belong to, because [VoxelBoxMover] too only looks at the voxels that a box touches. Voxels with taller boxes, such as fences, should be [constant KIND_CLOSED]. Positions of boxes are rounded to 1/4096 of a voxel, and costs to 1/1000.
+		With [VoxelMesherCubes], every voxel that has a color other than 0 is a solid cube with a cost of 1, and the settings are not used. Other meshers are not supported.
+		Setters print an error and change nothing if a value is not in its range. [signal Resource.changed] is emitted when something really changed.
+		Set it as [member VoxelPathfinder.table] to use it. [VoxelPathAgent] tells what the agent can do.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="clear">
+			<return type="void" />
+			<description>
+				Gives all voxel IDs their default settings. [member collision_mask] stays as it is.
+			</description>
+		</method>
+		<method name="get_voxel_cost" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Gets the cost of a voxel ID. See [method set_voxel_cost].
+			</description>
+		</method>
+		<method name="get_voxel_group" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Gets the group of a voxel ID. See [method set_voxel_group].
+			</description>
+		</method>
+		<method name="get_voxel_kind" qualifiers="const">
+			<return type="int" enum="VoxelPathTable.Kind" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Gets the kind that was set for a voxel ID. This is [constant KIND_AUTO] if none was set, and not the kind that follows from the model.
+			</description>
+		</method>
+		<method name="get_voxel_nearby_cost" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Gets the nearby cost of a voxel ID. See [method set_voxel_nearby_cost].
+			</description>
+		</method>
+		<method name="set_voxel_cost">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<param index="1" name="cost" type="float" />
+			<description>
+				Sets by how much to multiply the length of steps onto or through a voxel, from 0.1 to 100. It is 1 by default. The cost is rounded to 1/1000. IDs go from 0 to 65535.
+			</description>
+		</method>
+		<method name="set_voxel_group">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<param index="1" name="group" type="int" />
+			<description>
+				Sets the group of a voxel ID, from 0 to 31. It is 0 by default. Groups are for voxels that some agents treat differently: an agent can have its own cost for each group, or refuse it. IDs go from 0 to 65535.
+			</description>
+		</method>
+		<method name="set_voxel_kind">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<param index="1" name="kind" type="int" enum="VoxelPathTable.Kind" />
+			<description>
+				Sets what a voxel ID is. It is [constant KIND_AUTO] by default. IDs go from 0 to 65535, and don't need to have a model.
+			</description>
+		</method>
+		<method name="set_voxel_nearby_cost">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<param index="1" name="cost" type="float" />
+			<description>
+				Sets the cost that is added to steps into cells beside a voxel, from 0 to 100. It is 0 by default. With it, agents keep a distance to dangerous voxels if there is another way. The cost is rounded to 1/1000. IDs go from 0 to 65535.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="collision_mask" type="int" setter="set_collision_mask" getter="get_collision_mask" default="4294967295">
+			Only collision boxes of models with at least one of these bits in [member VoxelBlockyModel.collision_mask] count, as with [method VoxelBoxMover.set_collision_mask]. Other models are treated as if they had no boxes: with [constant KIND_AUTO] they are open or liquid, and with [constant KIND_SOLID] they are a full cube.
+		</member>
+	</members>
+	<constants>
+		<constant name="KIND_AUTO" value="0" enum="Kind">
+			Solid if the model has collision boxes, liquid if it is a [VoxelBlockyModelFluid] without boxes, and open otherwise. IDs without a model are open.
+		</constant>
+		<constant name="KIND_OPEN" value="1" enum="Kind">
+			No obstacle and no ground. Its collision boxes are ignored.
+		</constant>
+		<constant name="KIND_SOLID" value="2" enum="Kind">
+			An obstacle, and ground to stand on. It has the shape of its collision boxes, or is a full cube if it has none.
+		</constant>
+		<constant name="KIND_CLIMBABLE" value="3" enum="Kind">
+			Holds agents that can climb. If it has collision boxes, they still are obstacles and ground.
+		</constant>
+		<constant name="KIND_LIQUID" value="4" enum="Kind">
+			Only for agents that can swim. If it has collision boxes, they still are obstacles and ground.
+		</constant>
+		<constant name="KIND_CLOSED" value="5" enum="Kind">
+			A full cube that nobody stands on, such as a fence or a shut door. Agents that may pass closed voxels go through it as if it was open.
+		</constant>
+		<constant name="KIND_FORBIDDEN" value="6" enum="Kind">
+			A full cube that agents never touch and never stand on.
+		</constant>
+	</constants>
+</class>

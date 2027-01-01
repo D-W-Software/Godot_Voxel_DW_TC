@@ -347,7 +347,8 @@ void process_viewers(
 								// To account for meshes requiring neighbor data chunks.
 								// It technically breaks the subdivision rule (where every parent block always has 8
 								// children), but it should only matter in areas where meshes must actually spawn
-								.padded(1)
+								// Fork patch: without meshes, no voxels are needed at the edge of the bounds
+								.padded(mesh_box.is_empty() ? 0 : 1)
 								.clipped(volume_bounds_in_data_blocks);
 
 				paired_viewer.state.data_box_per_lod[lod_index] = data_box;
@@ -552,7 +553,8 @@ void process_data_blocks_sliding_box(
 			// 		state.clipbox_streaming.lod_distance_in_data_chunks_previous_update, data_block_size_po2, lod_index)
 			// 									.clipped(bounds_in_data_blocks);
 
-			if (!new_data_box.intersects(bounds_in_data_blocks) && !prev_data_box.intersects(bounds_in_data_blocks)) {
+			// Fork patch: the previous box can be outside the bounds if they changed, and still has to be unloaded
+			if (!new_data_box.intersects(bounds_in_data_blocks) && prev_data_box.is_empty()) {
 				// If this box doesn't intersect either now or before, there is no chance a smaller one will
 				break;
 			}
@@ -562,13 +564,22 @@ void process_data_blocks_sliding_box(
 				if (can_load) {
 					tls_missing_blocks.clear();
 
+					// Fork patch: locked before looking for blocks, otherwise the main thread could load the missing
+					// ones before their viewers are counted
+					MutexLock mlock(lod.loading_blocks_mutex);
+
 					new_data_box.difference(prev_data_box, [&data, lod_index](Box3i box_to_load) {
 						data.view_area(box_to_load, lod_index, &tls_missing_blocks, nullptr, nullptr);
 					});
 
+#ifdef VOXEL_TESTS
+					state.loading_test_hook.run(
+							VoxelLodTerrainUpdateData::LoadingTestHook::STEP_VIEW, lod.loading_blocks_mutex
+					);
+#endif
+
 					{
 						ZN_PROFILE_SCOPE_NAMED("Add loading blocks");
-						MutexLock mlock(lod.loading_blocks_mutex);
 						for (const Vector3i bpos : tls_missing_blocks) {
 							add_loading_block(lod, bpos, lod_index, data_blocks_to_load);
 						}
@@ -582,6 +593,9 @@ void process_data_blocks_sliding_box(
 
 					const unsigned int to_save_index0 = blocks_to_save != nullptr ? blocks_to_save->size() : 0;
 
+					// Fork patch: locked before looking for blocks, see above
+					MutexLock mlock(lod.loading_blocks_mutex);
+
 					prev_data_box.difference(new_data_box, [&data, blocks_to_save, lod_index](Box3i box_to_remove) {
 						data.unview_area(
 								box_to_remove,
@@ -592,6 +606,12 @@ void process_data_blocks_sliding_box(
 						);
 					});
 
+#ifdef VOXEL_TESTS
+					state.loading_test_hook.run(
+							VoxelLodTerrainUpdateData::LoadingTestHook::STEP_UNVIEW, lod.loading_blocks_mutex
+					);
+#endif
+
 					if (blocks_to_save != nullptr && blocks_to_save->size() > to_save_index0) {
 						add_unloaded_saving_blocks(lod, to_span(*blocks_to_save).sub(to_save_index0));
 					}
@@ -599,7 +619,6 @@ void process_data_blocks_sliding_box(
 					// Remove loading blocks regardless of refcount (those were loaded and had their refcount reach
 					// zero)
 					if (tls_found_blocks_positions.size() > 0) {
-						MutexLock mlock(lod.loading_blocks_mutex);
 						for (const Vector3i bpos : tls_found_blocks_positions) {
 							// emit_data_block_unloaded(bpos);
 
@@ -611,7 +630,6 @@ void process_data_blocks_sliding_box(
 
 					// Remove refcount from loading blocks, and cancel loading if it reaches zero
 					if (tls_missing_blocks.size() > 0) {
-						MutexLock mlock(lod.loading_blocks_mutex);
 						for (const Vector3i bpos : tls_missing_blocks) {
 							unreference_data_block_from_loading_lists(
 									lod.loading_blocks, data_blocks_to_load, bpos, lod_index
@@ -1120,7 +1138,8 @@ void process_viewer_mesh_blocks_sliding_box(
 		// 		state.clipbox_streaming.lod_distance_in_mesh_chunks_previous_update, mesh_block_size_po2, lod_index)
 		// 									.clipped(bounds_in_mesh_blocks);
 
-		if (!new_mesh_box.intersects(bounds_in_mesh_blocks) && !prev_mesh_box.intersects(bounds_in_mesh_blocks)) {
+		// Fork patch: the previous box can be outside the bounds if they changed, and still has to be unloaded
+		if (!new_mesh_box.intersects(bounds_in_mesh_blocks) && prev_mesh_box.is_empty()) {
 			// If this box doesn't intersect either now or before, there is no chance a smaller one will
 			break;
 		}

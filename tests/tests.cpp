@@ -15,6 +15,7 @@
 #include "util/test_threaded_task_runner.h"
 
 #include "voxel/test_block_serializer.h"
+#include "voxel/test_blocky_baked_library.h"
 #include "voxel/test_blocky_connected_textures.h"
 #include "voxel/test_blocky_connectivity.h"
 #include "voxel/test_blocky_face_sorter.h"
@@ -22,15 +23,23 @@
 #include "voxel/test_blocky_shader_data.h"
 #include "voxel/test_blocky_side_connections.h"
 #include "voxel/test_blocky_tangents.h"
+#include "voxel/test_box_mover.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_dropped_mesh_tasks.h"
 #include "voxel/test_edition_funcs.h"
 #include "voxel/test_huge_areas.h"
 #include "voxel/test_mesh_block_visibility.h"
 #include "voxel/test_octree.h"
+#include "voxel/test_path_search.h"
+#include "voxel/test_path_search_queue.h"
+#include "voxel/test_path_steps.h"
+#include "voxel/test_path_table.h"
 #include "voxel/test_raycast.h"
 #include "voxel/test_region_file.h"
 #include "voxel/test_storage_funcs.h"
+#include "voxel/test_unreadable_blocks.h"
+#include "voxel/test_voxel_a_star_grid_3d.h"
+#include "voxel/test_voxel_area_reader.h"
 #include "voxel/test_voxel_blocky_model_cube.h"
 #include "voxel/test_voxel_buffer.h"
 #include "voxel/test_voxel_data_map.h"
@@ -39,6 +48,7 @@
 #include "voxel/test_voxel_instancer.h"
 #include "voxel/test_voxel_light.h"
 #include "voxel/test_voxel_lod_terrain_loading.h"
+#include "voxel/test_voxel_lod_terrain_mesh_requests.h"
 #include "voxel/test_voxel_mesher_cubes.h"
 #include "voxel/test_voxel_terrain_mesh_requests.h"
 #include "voxel/test_voxel_terrain_saving.h"
@@ -60,6 +70,7 @@
 #endif
 
 #ifdef VOXEL_ENABLE_SQLITE
+#include "voxel/test_sqlite_database_copy.h"
 #include "voxel/test_stream_sqlite.h"
 #endif
 
@@ -147,12 +158,125 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_dropped_mesh_tasks_viewer_comes_back_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_viewer_comes_back_clipbox);
 	VOXEL_TEST(test_dropped_mesh_tasks_reload);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesher_change_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesher_change_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesher_change_clipbox_lods);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesher_change_after_update_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesher_change_after_update_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesher_change_after_update_clipbox_lods);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesher_change_before_loading_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_generator_change);
 	VOXEL_TEST(test_dropped_mesh_tasks_small_view_distance);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_around_origin_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_above_origin_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_far_from_origin_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_around_origin_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_above_origin_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_far_from_origin_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_change_fixed_lod);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_change_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_change_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_grown_bounds_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_grown_bounds_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_grown_bounds_generated_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_grown_bounds_generated_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_grown_bounds_generated_full_load_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_grown_bounds_generated_full_load_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_shrunk_bounds_while_loading_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_shrunk_bounds_while_loading_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_shrunk_bounds_while_meshing_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_shrunk_bounds_while_meshing_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_changed_bounds_fixed_lod);
+	VOXEL_TEST(test_dropped_mesh_tasks_changed_bounds_inside_mesh_block_fixed_lod);
+	VOXEL_TEST(test_dropped_mesh_tasks_changed_bounds_without_generator_fixed_lod);
+	VOXEL_TEST(test_dropped_mesh_tasks_missing_blocks_without_generator);
+	VOXEL_TEST(test_dropped_mesh_tasks_shrunk_bounds_while_loading_fixed_lod);
+	VOXEL_TEST(test_dropped_mesh_tasks_shrunk_bounds_while_lighting_fixed_lod);
+	VOXEL_TEST(test_dropped_mesh_tasks_grown_bounds_leave_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_leave_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_leave_while_loading_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_leave_after_edit_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_grown_bounds_leave_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_leave_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_leave_while_loading_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_leave_after_edit_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_edit_behind_viewer_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesh_block_size_change_leave_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_join_behind_viewer_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_move_in_last_lod_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_change_full_load);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_change_while_loading_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_change_while_loading_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesh_block_size_change_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesh_block_size_change_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesh_block_size_change_while_loading_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesh_block_size_change_while_loading_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesh_block_size_change_two_viewers_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesh_block_size_change_while_meshing_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_mesh_block_size_change_while_meshing_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_unsaved_edits_outside_bounds_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_unsaved_edits_outside_bounds_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_change_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_change_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_raised_while_loading_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_lowered_while_loading_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_raised_while_loading_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_lowered_while_loading_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_change_full_load);
+	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_change_full_load_while_saving);
+	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_change_full_load_failed_save);
+	VOXEL_TEST(test_dropped_mesh_tasks_restart_while_saving);
+	VOXEL_TEST(test_dropped_mesh_tasks_restart_failed_save);
+	VOXEL_TEST(test_dropped_mesh_tasks_restart_full_load_old_content);
+	VOXEL_TEST(test_dropped_mesh_tasks_restart_full_load_mode_change);
+	VOXEL_TEST(test_dropped_mesh_tasks_restart_with_fewer_lods);
+	VOXEL_TEST(test_dropped_mesh_tasks_queued_update_settings);
+	VOXEL_TEST(test_dropped_mesh_tasks_queued_update_mesh_block_size);
+	VOXEL_TEST(test_dropped_mesh_tasks_queued_update_restart_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_queued_update_restart_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_queued_update_destroyed_terrain);
+	VOXEL_TEST(test_dropped_mesh_tasks_restart_releases_saved_blocks);
+	VOXEL_TEST(test_dropped_mesh_tasks_unsaved_edits_do_not_go_to_another_stream);
+	VOXEL_TEST(test_dropped_mesh_tasks_restart_before_queued_update);
+	VOXEL_TEST(test_dropped_mesh_tasks_lod_count_and_bounds_order);
+	VOXEL_TEST(test_dropped_mesh_tasks_bounds_missing_blocks);
 	VOXEL_TEST(test_dropped_mesh_tasks_far_lod_block);
 	VOXEL_TEST(test_dropped_mesh_tasks_far_parent_lod_clipbox);
 	VOXEL_TEST(test_dropped_mesh_tasks_remesh_while_loading_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_saved_voxels_remesh_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_saved_voxels_generated_area_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_saved_voxels_mesher_change_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_saved_voxels_remesh_and_mesher_change_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_saved_voxels_leave_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_saved_voxels_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_leave_after_drop_octree);
 	VOXEL_TEST(test_dropped_mesh_tasks_leave_after_updates_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_leave_while_applying_load_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_leave_while_applying_load_octree);
+	VOXEL_TEST(test_dropped_mesh_tasks_apply_load_while_leaving_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_join_while_applying_load_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_apply_load_while_joining_clipbox);
+	VOXEL_TEST(test_dropped_mesh_tasks_apply_load_while_requesting_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_is_ignored_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_is_ignored_clipbox);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_is_ignored_while_loading_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_split_while_editing_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_join_while_editing_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_queued_last_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_queued_last_clipbox);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_does_not_validate_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_does_not_validate_clipbox);
+	VOXEL_TEST(test_voxel_lod_terrain_older_mesh_result_keeps_visuals_clipbox);
+	VOXEL_TEST(test_voxel_lod_terrain_edit_far_block_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_edit_far_big_mesh_block_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_edit_far_block_beside_split_block_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_edit_far_block_while_parent_loads_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_edit_beside_unloaded_block_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_edit_far_block_beside_unloaded_block_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_hide_block_beside_unloaded_block_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_edit_partly_unloaded_block_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_bounds_away_from_origin_octree);
+	VOXEL_TEST(test_voxel_lod_terrain_parent_shows_saved_edit_octree);
 	VOXEL_TEST(test_voxel_terrain_mesh_visibility_range_property);
 	VOXEL_TEST(test_voxel_terrain_older_mesh_result_is_ignored);
 	VOXEL_TEST(test_voxel_terrain_older_mesh_result_does_not_validate_collision);
@@ -161,10 +285,29 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_terrain_dropped_mesh_task_with_later_edits);
 	VOXEL_TEST(test_voxel_terrain_mesh_after_reload);
 	VOXEL_TEST(test_voxel_mesh_block_visibility_range);
+	VOXEL_TEST(test_unreadable_blocks_schedule);
+	VOXEL_TEST(test_unreadable_blocks_report);
+	VOXEL_TEST(test_load_block_data_task_results);
+	VOXEL_TEST(test_terrain_unreadable_block);
+	VOXEL_TEST(test_terrain_always_unreadable_block);
+	VOXEL_TEST(test_terrain_all_blocks_unreadable);
+	VOXEL_TEST(test_terrain_unreadable_block_leaves_view);
+	VOXEL_TEST(test_terrain_unreadable_block_stream_change);
+	VOXEL_TEST(test_terrain_unreadable_block_outside_new_bounds);
+	VOXEL_TEST(test_terrain_unreadable_block_lod_count_change);
+	VOXEL_TEST(test_terrain_unreadable_block_waiting_to_be_saved);
+	VOXEL_TEST(test_voxel_lod_terrain_late_answer_about_unreadable_block);
+	VOXEL_TEST(test_voxel_terrain_unreadable_block_set_directly);
+	VOXEL_TEST(test_voxel_terrain_unreadable_block_while_loading_is_off);
+	VOXEL_TEST(test_voxel_terrain_light_below_unreadable_block);
+#ifdef VOXEL_ENABLE_SQLITE
+	VOXEL_TEST(test_terrain_locked_database);
+#endif
 	VOXEL_TEST(test_voxel_terrain_older_save_completes_before_reload);
 	VOXEL_TEST(test_voxel_terrain_older_save_does_not_overwrite_newer);
 	VOXEL_TEST(test_voxel_terrain_reload_block_saved_while_loaded);
 	VOXEL_TEST(test_voxel_terrain_failed_save_keeps_edit);
+	VOXEL_TEST(test_voxel_terrain_failed_write_of_region_file);
 	VOXEL_TEST(test_voxel_terrain_failed_save_is_saved_again);
 	VOXEL_TEST(test_voxel_terrain_retried_save_does_not_overwrite_newer);
 	VOXEL_TEST(test_voxel_terrain_restart_keeps_pending_saves);
@@ -177,17 +320,39 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_block_save_tracker);
 	VOXEL_TEST(test_block_save_tracker_is_failed);
 	VOXEL_TEST(test_block_save_tracker_forgets_saved_blocks);
+	VOXEL_TEST(test_block_save_tracker_groups);
+	VOXEL_TEST(test_block_save_tracker_overlapping_groups);
+	VOXEL_TEST(test_block_save_tracker_failed_groups);
+	VOXEL_TEST(test_voxel_terrain_save_flushes_once);
+	VOXEL_TEST(test_voxel_terrain_save_without_voxels_still_flushes);
+	VOXEL_TEST(test_voxel_terrain_removed_while_saving);
 	VOXEL_TEST(test_voxel_terrain_failed_save_is_reported_until_saved);
 	VOXEL_TEST(test_voxel_terrain_older_save_after_restart_does_not_overwrite_newer);
 	VOXEL_TEST(test_voxel_terrain_generator_output_does_not_overwrite_edit);
 	VOXEL_TEST(test_voxel_terrain_generator_output_does_not_change_failures);
 	VOXEL_TEST(test_voxel_terrain_save_without_voxels_fails);
 	VOXEL_TEST(test_voxel_lod_terrain_older_save_does_not_overwrite_newer);
+	VOXEL_TEST(test_voxel_terrain_saves_refused_blocks_again);
+	VOXEL_TEST(test_voxel_lod_terrain_saves_refused_lod_again);
+	VOXEL_TEST(test_voxel_terrain_refused_blocks_do_not_overwrite_newer);
+	VOXEL_TEST(test_voxel_terrain_older_save_does_not_overwrite_refused_block);
+	VOXEL_TEST(test_voxel_terrain_refused_blocks_do_not_go_to_another_stream);
+	VOXEL_TEST(test_voxel_terrain_save_while_loading_goes_on);
+	VOXEL_TEST(test_voxel_terrain_reload_while_urgent_save_waits);
+	VOXEL_TEST(test_save_task_priority);
 #ifdef VOXEL_ENABLE_INSTANCER
 	VOXEL_TEST(test_older_instances_save_does_not_overwrite_newer);
 #endif
 #ifdef VOXEL_ENABLE_SQLITE
 	VOXEL_TEST(test_voxel_terrain_failed_flush_is_reported);
+	VOXEL_TEST(test_voxel_terrain_save_includes_unloaded_blocks);
+	VOXEL_TEST(test_voxel_terrain_save_writes_cached_blocks);
+	VOXEL_TEST(test_voxel_terrain_changes_while_saving);
+	VOXEL_TEST(test_voxel_terrains_save_to_the_same_stream);
+	VOXEL_TEST(test_voxel_stream_sqlite_flush_without_cached_blocks);
+	VOXEL_TEST(test_voxel_terrain_save_again_after_failed_flush);
+	VOXEL_TEST(test_voxel_terrain_save_after_failed_automatic_flush);
+	VOXEL_TEST(test_voxel_lod_terrain_full_load_of_locked_database);
 #endif
 	VOXEL_TEST(test_encode_weights_packed_u16);
 	VOXEL_TEST(test_copy_3d_region_zxy);
@@ -230,9 +395,16 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_graph_4_default_weights);
 	VOXEL_TEST(test_island_finder);
 	VOXEL_TEST(test_unordered_remove_if);
+	VOXEL_TEST(test_instance_data_positions_outside_of_block);
+	VOXEL_TEST(test_instance_data_positions_far_from_block);
 	VOXEL_TEST(test_instance_data_serialization);
+	VOXEL_TEST(test_instance_data_saved_many_times);
+	VOXEL_TEST(test_instance_data_damaged);
+	VOXEL_TEST(test_instance_data_of_newer_version);
+	VOXEL_TEST(test_instance_data_too_large);
 	VOXEL_TEST(test_transform_3d_array_zxy);
 	VOXEL_TEST(test_transform_3d_array_zxy_all_bases);
+	VOXEL_TEST(test_voxel_a_star_grid_3d_reads_chunks_once);
 	VOXEL_TEST(test_octree_update);
 	VOXEL_TEST(test_octree_find_in_box);
 	VOXEL_TEST(test_get_curve_monotonic_sections);
@@ -250,6 +422,27 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_region_file);
 	VOXEL_TEST(test_voxel_stream_region_files);
 	VOXEL_TEST(test_voxel_stream_region_files_lods);
+	VOXEL_TEST(test_region_file_failed_writes);
+	VOXEL_TEST(test_region_file_failed_header);
+	VOXEL_TEST(test_region_file_failed_creation);
+	VOXEL_TEST(test_region_file_truncated);
+	VOXEL_TEST(test_region_file_failed_migration);
+	VOXEL_TEST(test_region_file_failed_opening);
+	VOXEL_TEST(test_voxel_stream_region_files_close_oldest);
+	VOXEL_TEST(test_voxel_stream_region_files_failed_closing);
+	VOXEL_TEST(test_voxel_stream_region_files_failed_closing_of_all);
+	VOXEL_TEST(test_voxel_stream_region_files_failed_metadata);
+	VOXEL_TEST(test_voxel_stream_region_files_failed_opening_of_metadata);
+	VOXEL_TEST(test_voxel_stream_region_files_failed_loading);
+	VOXEL_TEST(test_voxel_stream_region_files_failed_conversion);
+	VOXEL_TEST(test_voxel_stream_region_files_conversion);
+	VOXEL_TEST(test_voxel_stream_region_files_repeated_conversion);
+	VOXEL_TEST(test_voxel_stream_region_files_refused_conversion);
+	VOXEL_TEST(test_voxel_stream_region_files_unsupported_settings);
+	VOXEL_TEST(test_voxel_stream_region_files_limits);
+	VOXEL_TEST(test_voxel_stream_region_files_too_large_blocks);
+	VOXEL_TEST(test_region_file_full);
+	VOXEL_TEST(test_voxel_stream_region_files_unsupported_metadata);
 #ifdef VOXEL_ENABLE_FAST_NOISE_2
 	VOXEL_TEST(test_fast_noise_2_basic);
 	VOXEL_TEST(test_fast_noise_2_empty_encoded_node_tree);
@@ -258,6 +451,9 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_flat_map);
 	VOXEL_TEST(test_expression_parser);
 	VOXEL_TEST(test_voxel_mesher_cubes);
+	VOXEL_TEST(test_blocky_library_bake_again);
+	VOXEL_TEST(test_blocky_library_bake_fluids_again);
+	VOXEL_TEST(test_blocky_library_too_many_fluids);
 	VOXEL_TEST(test_blocky_connectivity_pair_bits);
 	VOXEL_TEST(test_blocky_connectivity);
 	VOXEL_TEST(test_blocky_connectivity_tall_buffer);
@@ -317,6 +513,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_threaded_task_runner_debug_names);
 	VOXEL_TEST(test_threaded_task_runner_wake_up);
 	VOXEL_TEST(test_threaded_task_runner_failed_thread_start);
+	VOXEL_TEST(test_threaded_task_runner_wait_for_added_tasks);
+	VOXEL_TEST(test_threaded_task_runner_wait_for_postponed_tasks);
+	VOXEL_TEST(test_threaded_task_runner_wait_for_random_tasks);
+	VOXEL_TEST(test_threaded_task_runner_urgent_tasks);
+	VOXEL_TEST(test_threaded_task_runner_urgent_tasks_sorted_again);
+	VOXEL_TEST(test_threaded_task_runner_urgent_tasks_after_maximum_priority);
+	VOXEL_TEST(test_threaded_task_runner_urgent_serial_tasks);
+	VOXEL_TEST(test_threaded_task_runner_order_without_urgent_tasks);
 	VOXEL_TEST(test_task_priority_values);
 #ifdef VOXEL_ENABLE_MESH_SDF
 	VOXEL_TEST(test_voxel_mesh_sdf_issue463);
@@ -340,14 +544,50 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_stream_sqlite_coordinate_format);
 	VOXEL_TEST(test_voxel_stream_sqlite_transaction_recovery);
 	VOXEL_TEST(test_voxel_stream_sqlite_flush_failure);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_cached_blocks);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_while_write_locked);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_while_read_locked);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_with_failed_read);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_without_path);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_while_flushing);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_with_flush_before_reading);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_with_flush_while_reading);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_with_damaged_page);
+	VOXEL_TEST(test_voxel_stream_sqlite_failed_lock_while_opening);
+	VOXEL_TEST(test_voxel_stream_sqlite_failed_lock_while_creating);
+	VOXEL_TEST(test_voxel_stream_sqlite_create_with_several_connections);
+	VOXEL_TEST(test_voxel_stream_sqlite_several_meta_rows);
 	VOXEL_TEST(test_voxel_stream_sqlite_flush_block_failure);
 	VOXEL_TEST(test_voxel_stream_sqlite_change_path_after_flush_failure);
 	VOXEL_TEST(test_voxel_stream_sqlite_no_database_path);
+	VOXEL_TEST(test_sqlite_database_copy_cached_blocks);
+	VOXEL_TEST(test_sqlite_database_copy_between_saves);
+	VOXEL_TEST(test_sqlite_database_copy_while_loads_wait);
+	VOXEL_TEST(test_sqlite_database_copy_invalid_paths);
+	VOXEL_TEST(test_sqlite_database_copy_to_itself);
+	VOXEL_TEST(test_sqlite_database_copy_of_missing_database);
+	VOXEL_TEST(test_sqlite_database_copy_while_locked);
+	VOXEL_TEST(test_sqlite_database_copy_to_full_disk);
+	VOXEL_TEST(test_sqlite_database_copy_with_io_errors);
+	VOXEL_TEST(test_sqlite_database_copy_failed_replacement);
+	VOXEL_TEST(test_sqlite_database_copy_beside_files_of_earlier_copy);
+	VOXEL_TEST(test_sqlite_database_copy_of_write_ahead_log);
+	VOXEL_TEST(test_sqlite_database_copy_while_another_connection_writes);
+	VOXEL_TEST(test_sqlite_database_copy_after_changing_path);
+	VOXEL_TEST(test_sqlite_database_copy_after_releasing_stream);
+	VOXEL_TEST(test_sqlite_database_copy_twice_at_once);
+	VOXEL_TEST(test_sqlite_database_copy_during_another_copy);
+	VOXEL_TEST(test_sqlite_database_copy_task_never_run);
 	VOXEL_TEST(test_voxel_stream_cache_erase_blocks);
 #ifdef VOXEL_ENABLE_INSTANCER
 	VOXEL_TEST(test_voxel_stream_sqlite_instances_kept_when_saving_voxels);
 	VOXEL_TEST(test_voxel_stream_sqlite_save_empty_instances);
 	VOXEL_TEST(test_voxel_stream_sqlite_instances_after_flush_failure);
+	VOXEL_TEST(test_voxel_stream_sqlite_damaged_instances);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_cached_instances);
+	VOXEL_TEST(test_voxel_stream_sqlite_load_all_with_damaged_instances);
+	VOXEL_TEST(test_voxel_stream_sqlite_locked_while_loading_instances);
+	VOXEL_TEST(test_voxel_stream_sqlite_too_many_instances);
 #endif
 #endif
 	VOXEL_TEST(test_sdf_hemisphere);
@@ -374,6 +614,89 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_raycast_bounds);
 	VOXEL_TEST(test_raycast_blocky_solid_outside_bounds);
 	VOXEL_TEST(test_voxel_tool_do_box_huge);
+	VOXEL_TEST(test_top_voxels_random);
+	VOXEL_TEST(test_top_voxels_block_borders);
+	VOXEL_TEST(test_top_voxels_read_count);
+	VOXEL_TEST(test_top_voxels_no_generator_call);
+	VOXEL_TEST(test_top_voxels_huge_boxes);
+	VOXEL_TEST(test_top_voxels_deep_channels);
+	VOXEL_TEST(test_top_voxels_during_edits);
+	VOXEL_TEST(test_top_voxels_during_loading);
+	VOXEL_TEST(test_voxel_data_get_voxels_in_box);
+	VOXEL_TEST(test_voxel_data_get_voxels_in_box_consistency);
+	VOXEL_TEST(test_voxel_data_get_voxels_in_box_unloading);
+	VOXEL_TEST(test_voxel_data_get_voxels_in_box_generator_edits);
+	VOXEL_TEST(test_box_mover_same_results);
+	VOXEL_TEST(test_box_mover_huge_areas);
+	VOXEL_TEST(test_box_mover_keeps_buffers);
+	VOXEL_TEST(test_box_mover_nested_in_generator);
+	VOXEL_TEST(test_box_mover_steps_at_any_speed);
+	VOXEL_TEST(test_box_mover_too_high_steps);
+	VOXEL_TEST(test_box_mover_steps_under_overhangs);
+	VOXEL_TEST(test_box_mover_step_directions);
+	VOXEL_TEST(test_box_mover_keeps_margin);
+	VOXEL_TEST(test_box_mover_does_not_enter_walls);
+	VOXEL_TEST(test_box_mover_random_worlds);
+	VOXEL_TEST(test_box_mover_random_worlds_falling_option);
+	VOXEL_TEST(test_box_mover_falling_onto_edges);
+	VOXEL_TEST(test_box_mover_far_from_origin);
+	VOXEL_TEST(test_box_mover_reports_ground);
+	VOXEL_TEST(test_box_mover_reports_sides);
+	VOXEL_TEST(test_box_mover_reports_loaded_area);
+	VOXEL_TEST(test_box_mover_batch_same_results);
+	VOXEL_TEST(test_box_mover_batch_box_count);
+	VOXEL_TEST(test_box_mover_batch_keeps_arrays);
+	VOXEL_TEST(test_box_mover_batch_nested_in_generator);
+	VOXEL_TEST(test_box_mover_bench);
+	VOXEL_TEST(test_path_voxel_reader);
+	VOXEL_TEST(test_path_voxel_reader_generator_edits);
+	VOXEL_TEST(test_path_voxel_reader_keeps_buffers);
+	VOXEL_TEST(test_path_search_examples);
+	VOXEL_TEST(test_path_search_order);
+	VOXEL_TEST(test_path_search_start_and_target);
+	VOXEL_TEST(test_path_search_surface);
+	VOXEL_TEST(test_path_search_limits);
+	VOXEL_TEST(test_path_search_cancel);
+	VOXEL_TEST(test_path_search_keeps_buffers);
+	VOXEL_TEST(test_path_search_far_away);
+	VOXEL_TEST(test_path_search_random_worlds);
+	VOXEL_TEST(test_path_search_cheap_voxels);
+	VOXEL_TEST(test_path_search_similar_costs);
+	VOXEL_TEST(test_path_search_boxes);
+	VOXEL_TEST(test_path_search_bench);
+	VOXEL_TEST(test_path_search_queue_order);
+	VOXEL_TEST(test_path_search_queue_low_priorities);
+	VOXEL_TEST(test_path_search_queue_parts);
+	VOXEL_TEST(test_path_search_queue_cancel);
+	VOXEL_TEST(test_path_search_queue_replaced_terrain);
+	VOXEL_TEST(test_path_search_queue_task_count);
+	VOXEL_TEST(test_path_search_queue_threads);
+	VOXEL_TEST(test_path_search_queue_threads_short);
+	VOXEL_TEST(test_path_steps_examples);
+	VOXEL_TEST(test_path_steps_hold);
+	VOXEL_TEST(test_path_steps_costs);
+	VOXEL_TEST(test_path_steps_narrow_gaps);
+	VOXEL_TEST(test_path_steps_beside_closed);
+	VOXEL_TEST(test_path_steps_liquid_at_corner);
+	VOXEL_TEST(test_path_steps_liquid_at_corner_of_slabs);
+	VOXEL_TEST(test_path_steps_short_touch);
+	VOXEL_TEST(test_path_steps_far_away);
+	VOXEL_TEST(test_path_steps_keeps_buffers);
+	VOXEL_TEST(test_path_steps_box);
+	VOXEL_TEST(test_path_steps_invalid_agents);
+	VOXEL_TEST(test_path_steps_random_worlds);
+	VOXEL_TEST(test_path_table_auto_kind);
+	VOXEL_TEST(test_path_table_chosen_kinds);
+	VOXEL_TEST(test_path_table_boxes);
+	VOXEL_TEST(test_path_table_collision_mask);
+	VOXEL_TEST(test_path_table_costs_and_groups);
+	VOXEL_TEST(test_path_table_invalid_arguments);
+	VOXEL_TEST(test_path_table_saving);
+	VOXEL_TEST(test_path_table_damaged_data);
+	VOXEL_TEST(test_path_voxels_cache_updates);
+	VOXEL_TEST(test_path_voxels_cache_replaced_models);
+	VOXEL_TEST(test_path_voxels_cache_meshers);
+	VOXEL_TEST(test_path_voxels_cache_threads);
 #ifdef VOXEL_ENABLE_MESH_SDF
 	VOXEL_TEST(test_stamp_sdf_huge);
 #endif
@@ -387,8 +710,15 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_transvoxel_issue772);
 #endif
 #ifdef VOXEL_ENABLE_INSTANCER
+	VOXEL_TEST(test_voxel_stream_memory_instances);
+	VOXEL_TEST(test_instance_layers_to_keep);
+	VOXEL_TEST(test_instance_layers_to_keep_with_failed_read);
+	VOXEL_TEST(test_instance_loading_with_failed_read);
+	VOXEL_TEST(test_instance_ground_finder);
+	VOXEL_TEST(test_instance_ground_finder_models);
 	VOXEL_TEST(test_instance_generator_material_filter_issue774);
 	VOXEL_TEST(test_instance_generator_material_filter_unexpected_data);
+	VOXEL_TEST(test_instance_generator_octants);
 #endif
 	VOXEL_TEST(test_fnl_fixed_values);
 	VOXEL_TEST(test_spot_noise);

@@ -34,9 +34,13 @@
 			<return type="VoxelSaveCompletionTracker" />
 			<description>
 				Requests saving of all modified voxels. Saving is asynchronous and will complete some time in the future. If the game quits, the engine will ensure saving tasks get completed before the application shuts down.
-				Use the returned tracker object to know when saving has completed. However, saves occurring after calling this method won't be tracked by this object.
-				Note that blocks getting unloaded as the viewer moves around can also trigger saving tasks, independently from this function. Additionally, this will only have an effect if the stream setup on this terrain supports saving.
-				Saving can fail. [VoxelTerrain] keeps voxels that could not be saved in memory, and calling this method again tries to save them again. It does not try by itself. They are lost if the terrain is freed or gets another [member stream], but not when it reloads with the same one, for example because [member generator] changes. See [VoxelSaveCompletionTracker] for how to check that everything is written before quitting.
+				Use the returned tracker object to know when saving has completed. It also waits for saves of this terrain that were already pending, for example because blocks unloaded as the viewer moved around, and then for one flush of the stream, even if nothing was modified. However, saves occurring after calling this method won't be tracked by this object. Output of the generator (see [member VoxelStream.save_generator_output]) is not tracked either, because it can be generated again.
+				The saves the tracker waits for, and the flush, run before other tasks that use streams, so it also completes while a viewer moves and blocks are loading all the time. Loading pauses until then and continues afterwards. How long depends on the number of blocks to save and on the stream. Saves that no tracker waits for have a lower priority than loading.
+				The flush writes everything the stream has cached, but if several terrains use the same stream, call this for each of them.
+				Copying the modified blocks happens on the main thread during the call, so it takes longer the more blocks are modified. Writing them doesn't.
+				This will only have an effect if the stream setup on this terrain supports saving.
+				Instances of a [VoxelInstancer] that are still loading are not saved, and the tracker completes without them. The stream keeps the ones it has. Edits of the terrain around them take effect once they are loaded, and are saved the next time. The same goes for instances that the stream can't read at the moment, for example because another program locks its file. Loading them is tried again until it works. Until then, items that can't be read have no instances there, not even generated ones.
+				Saving can fail. The terrain keeps voxels that could not be saved in memory, [VoxelInstancer] does the same with instances, and calling this method again tries to save them again. They are not saved again without this call, unless they are modified again. They are lost if the terrain is freed or gets another [member stream], but not when it reloads with the same one, for example because [member generator] changes. See [VoxelSaveCompletionTracker] for how to check that everything is written before quitting.
 			</description>
 		</method>
 	</methods>
@@ -62,7 +66,7 @@
 		</member>
 		<member name="stream" type="VoxelStream" setter="set_stream" getter="get_stream">
 			Primary source of persistent voxel data. If left unassigned, the whole volume will use the generator.
-			Assigning another stream reloads the terrain. Changes that were not saved are lost, both voxels and instances, so call [method save_modified_blocks] first to keep them.
+			Assigning another stream reloads the terrain. Changes that were not saved are lost, both voxels and instances, so call [method save_modified_blocks] first to keep them. This also happens when assigning [code]null[/code] and then the same stream again.
 		</member>
 	</members>
 	<constants>

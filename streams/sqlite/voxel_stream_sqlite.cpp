@@ -1,11 +1,17 @@
 #include "voxel_stream_sqlite.h"
+#include "../../engine/voxel_engine.h"
+#include "../../util/godot/classes/directory.h"
 #include "../../util/godot/classes/project_settings.h"
 #include "../../util/godot/core/string.h"
 #include "../../util/profiling.h"
 #include "../../util/string/format.h"
 #include "../../util/string/std_string.h"
+#include "../../util/tasks/async_dependency_tracker.h"
 #include "../compressed_data.h"
+#include "../voxel_save_completion_tracker.h"
 #include "connection.h"
+#include "copy_database_task.h"
+#include "database_copy.h"
 
 #ifdef ZN_GODOT
 #include "../../util/godot/core/class_db.h"
@@ -364,18 +370,29 @@ void VoxelStreamSQLite::load_instance_blocks(Span<VoxelStream::InstancesQueryDat
 
 		const ResultCode res = con->load_block(loc, temp_compressed_block_data, sqlite::Connection::INSTANCES);
 
+		if (res == RESULT_ERROR && !con->can_continue_transaction()) {
+			// The database is locked. Each of the other blocks would wait for it again until the timeout.
+			for (; i < blocks_to_load.size(); ++i) {
+				out_blocks[blocks_to_load[i]].result = RESULT_ERROR;
+			}
+			break;
+		}
+
 		if (res == RESULT_BLOCK_FOUND) {
 			StdVector<uint8_t> &temp_block_data = get_tls_temp_block_data();
 
 			if (!CompressedData::decompress(to_span_const(temp_compressed_block_data), temp_block_data)) {
 				ERR_PRINT("Failed to decompress instance block");
 				q.result = RESULT_ERROR;
+				// Otherwise it can come from a newer version
+				q.is_damaged = temp_compressed_block_data[0] < CompressedData::COMPRESSION_COUNT;
 				continue;
 			}
 			q.data = make_unique_instance<InstanceBlockData>();
-			if (!deserialize_instance_block_data(*q.data, to_span_const(temp_block_data))) {
+			if (!deserialize_instance_block_data(*q.data, to_span_const(temp_block_data), &q.is_damaged)) {
 				ERR_PRINT("Failed to deserialize instance block");
 				q.result = RESULT_ERROR;
+				q.data = nullptr;
 				continue;
 			}
 		}
@@ -418,6 +435,12 @@ void VoxelStreamSQLite::save_instance_blocks(Span<VoxelStream::InstancesQueryDat
 			continue;
 		}
 
+		// Not when flushing, because the block would stay in the cache, and each flush would fail
+		if (q.data != nullptr && !can_serialize_instance_block_data(*q.data)) {
+			q.result = RESULT_ERROR;
+			continue;
+		}
+
 		_cache.save_instance_block(q.position_in_blocks, q.lod_index, std::move(q.data));
 		q.result = RESULT_BLOCK_FOUND;
 		if (_block_keys_cache_enabled) {
@@ -431,6 +454,51 @@ void VoxelStreamSQLite::save_instance_blocks(Span<VoxelStream::InstancesQueryDat
 
 #endif
 
+namespace {
+
+// Copy of what the cache has for one block. Data can be null if it was removed.
+struct CachedBlock {
+	VoxelStream::FullLoadingResult::Block block;
+	bool has_voxels = false;
+	bool has_instances = false;
+};
+
+typedef FixedArray<StdUnorderedMap<Vector3i, CachedBlock>, constants::MAX_LOD> CachedBlocks;
+
+void copy_cache(const VoxelStreamCache &cache, CachedBlocks &dst) {
+	cache.for_each_block([&dst](const VoxelStreamCache::Block &src) {
+		CachedBlock &cached_block = dst[src.lod][src.position];
+		cached_block.block.position = src.position;
+		cached_block.block.lod = src.lod;
+		cached_block.has_voxels = src.has_voxels;
+		if (src.has_voxels && !src.voxels_deleted) {
+			cached_block.block.voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
+			src.voxels.copy_to(*cached_block.block.voxels, true);
+		}
+#ifdef VOXEL_ENABLE_INSTANCER
+		cached_block.has_instances = src.has_instances;
+		if (src.has_instances && src.instances != nullptr) {
+			cached_block.block.instances_data = make_unique_instance<InstanceBlockData>();
+			src.instances->copy_to(*cached_block.block.instances_data);
+		}
+#endif
+		return true;
+	});
+}
+
+bool is_empty(const VoxelStream::FullLoadingResult::Block &block) {
+#ifdef VOXEL_ENABLE_INSTANCER
+	if (block.instances_data != nullptr) {
+		return false;
+	}
+#endif
+	return block.voxels == nullptr;
+}
+
+} // namespace
+
+// Fork patch: blocks in the cache are newer than those of the database, and are used instead. They can't be written
+// before, because the database could be locked by another program.
 void VoxelStreamSQLite::load_all_blocks(FullLoadingResult &result) {
 	ZN_PROFILE_SCOPE();
 
@@ -440,17 +508,34 @@ void VoxelStreamSQLite::load_all_blocks(FullLoadingResult &result) {
 		case ConnectionResult::SUCCESS:
 			break;
 		case ConnectionResult::NOT_CONFIGURED:
+			// Nothing can have been saved
 			return;
 		default:
+			result.result = RESULT_ERROR;
 			return;
 	}
 
 	sqlite::Connection *con = con_res.connection;
 
-	const ScopeRecycle con_scope(this, con);
+	ScopeRecycle con_scope(this, con);
+
+	CachedBlocks cached_blocks;
+	{
+		// Blocks leave the cache once they are in the database. This must not happen in between, otherwise they could
+		// be missing in both, or the copy could be older than what is in the database.
+		MutexLock flush_lock(_flush_mutex);
+		if (!con->begin_read_transaction()) {
+			ZN_PRINT_ERROR("VoxelStreamSQLite: failed to begin transaction, blocks were not loaded");
+			result.result = RESULT_ERROR;
+			con_scope.broken = !recover_after_failed_transaction(*con);
+			return;
+		}
+		copy_cache(_cache, cached_blocks);
+	}
 
 	struct Context {
 		FullLoadingResult &result;
+		CachedBlocks &cached_blocks;
 	};
 
 	// Using local function instead of a lambda for quite stupid reason admittedly:
@@ -472,40 +557,76 @@ void VoxelStreamSQLite::load_all_blocks(FullLoadingResult &result) {
 				return;
 			}
 
-			FullLoadingResult::Block result_block;
+			CachedBlock cached_block;
+			if (location.lod < ctx->cached_blocks.size()) {
+				StdUnorderedMap<Vector3i, CachedBlock> &cached_blocks_lod = ctx->cached_blocks[location.lod];
+				auto it = cached_blocks_lod.find(location.position);
+				if (it != cached_blocks_lod.end()) {
+					cached_block = std::move(it->second);
+					cached_blocks_lod.erase(it);
+				}
+			}
+
+			FullLoadingResult::Block result_block = std::move(cached_block.block);
 			result_block.position = location.position;
 			result_block.lod = location.lod;
 
-			if (voxel_data.size() > 0) {
+			if (voxel_data.size() > 0 && !cached_block.has_voxels) {
 				std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
 				ERR_FAIL_COND(!BlockSerializer::decompress_and_deserialize(voxel_data, *voxels));
 				result_block.voxels = voxels;
 			}
 
 #ifdef VOXEL_ENABLE_INSTANCER
-			if (instances_data.size() > 0) {
+			if (instances_data.size() > 0 && !cached_block.has_instances) {
 				StdVector<uint8_t> &temp_block_data = get_tls_temp_block_data();
+				result_block.instances_data = make_unique_instance<InstanceBlockData>();
+				// Fork patch: if this fails, voxels of the block are still loaded. Otherwise the terrain would generate
+				// them, and edits would be saved over the stored ones.
 				if (!CompressedData::decompress(instances_data, temp_block_data)) {
 					ERR_PRINT("Failed to decompress instance block");
-					return;
-				}
-				result_block.instances_data = make_unique_instance<InstanceBlockData>();
-				if (!deserialize_instance_block_data(*result_block.instances_data, to_span_const(temp_block_data))) {
+					result_block.instances_data = nullptr;
+				} else if (!deserialize_instance_block_data(
+								   *result_block.instances_data, to_span_const(temp_block_data)
+						   )) {
 					ERR_PRINT("Failed to deserialize instance block");
-					return;
+					result_block.instances_data = nullptr;
 				}
 			}
 #endif
 
-			ctx->result.blocks.push_back(std::move(result_block));
+			if (!is_empty(result_block)) {
+				ctx->result.blocks.push_back(std::move(result_block));
+			}
 		}
 	};
 
 	// Had to suffix `_outer`,
 	// because otherwise GCC thinks it shadows a variable inside the local function/captureless lambda
-	Context ctx_outer{ result };
-	const bool request_result = con->load_all_blocks(&ctx_outer, L::process_block_func);
-	ERR_FAIL_COND(request_result == false);
+	Context ctx_outer{ result, cached_blocks };
+	if (!con->load_all_blocks(&ctx_outer, L::process_block_func)) {
+		ZN_PRINT_ERROR("VoxelStreamSQLite: failed to read all blocks");
+		result.blocks.clear();
+		result.result = RESULT_ERROR;
+		con_scope.broken = !recover_after_failed_transaction(*con);
+		return;
+	}
+
+	if (con->end_transaction() == false) {
+		// The transaction only read data, and results were already copied out above, so they remain valid.
+		// Only the connection needs attention.
+		ZN_PRINT_ERROR("VoxelStreamSQLite: failed to end read transaction, recovering the connection");
+		con_scope.broken = !recover_after_failed_transaction(*con);
+	}
+
+	// Add blocks that are not in the database yet
+	for (StdUnorderedMap<Vector3i, CachedBlock> &cached_blocks_lod : cached_blocks) {
+		for (auto it = cached_blocks_lod.begin(); it != cached_blocks_lod.end(); ++it) {
+			if (!is_empty(it->second.block)) {
+				result.blocks.push_back(std::move(it->second.block));
+			}
+		}
+	}
 }
 
 int VoxelStreamSQLite::get_used_channels_mask() const {
@@ -534,6 +655,12 @@ bool VoxelStreamSQLite::flush_cache() {
 }
 
 bool VoxelStreamSQLite::flush() {
+	if (_cache.get_indicative_block_count() == 0) {
+		// Fork patch: blocks only leave the cache once they are committed, so all of them are written. Terrains flush
+		// at each save, also if nothing changed. This must not create a database, wait for one that is locked, or fail
+		// if there is none.
+		return true;
+	}
 	if (!flush_cache()) {
 		ZN_PRINT_ERROR("VoxelStreamSQLite: flush did not complete");
 		return false;
@@ -552,7 +679,7 @@ void VoxelStreamSQLite::flush_cache_if_full() {
 	}
 }
 
-// This function does not lock any mutex for internal use.
+// This function only locks `_flush_mutex` for internal use.
 // Returns false if some blocks were not written, in which case the connection may need to be recovered before reuse
 // (see `recover_after_failed_transaction`). Blocks only leave the cache once the transaction that wrote them is
 // committed.
@@ -561,6 +688,7 @@ bool VoxelStreamSQLite::flush_cache_to_connection(sqlite::Connection *p_connecti
 	ZN_PRINT_VERBOSE(format("VoxelStreamSQLite: Flushing cache ({} elements)", _cache.get_indicative_block_count()));
 
 	ERR_FAIL_COND_V(p_connection == nullptr, false);
+	MutexLock flush_lock(_flush_mutex);
 	if (p_connection->begin_transaction() == false) {
 		// Nothing was written or dropped at this point: cached blocks are retained, so a later flush will retry
 		// them. Detailed reporting is left to callers, which know their context.
@@ -705,10 +833,17 @@ VoxelStreamSQLite::ConnectionResult VoxelStreamSQLite::get_connection() {
 	}
 	if (_block_keys_cache_enabled) {
 		RWLockWrite wlock(_block_keys_cache.rw_lock);
-		con->load_all_block_keys(&_block_keys_cache, [](void *ctx, BlockLocation loc) {
+		const bool success = con->load_all_block_keys(&_block_keys_cache, [](void *ctx, BlockLocation loc) {
 			BlockKeysCache *cache = static_cast<BlockKeysCache *>(ctx);
 			cache->add_no_lock(loc.position, loc.lod);
 		});
+		if (!success) {
+			// Fork patch: blocks without a key count as not found, so they would be generated, and saved over the
+			// stored ones. The next connection reads the keys again. Those that were read already are valid.
+			ZN_PRINT_ERROR("VoxelStreamSQLite: failed to read the keys of blocks");
+			delete con;
+			return { nullptr, ConnectionResult::ERROR };
+		}
 	}
 	return { con, ConnectionResult::SUCCESS };
 }
@@ -823,6 +958,85 @@ bool VoxelStreamSQLite::copy_blocks_to_other_sqlite_stream(Ref<VoxelStreamSQLite
 	return success;
 }
 
+Ref<VoxelSaveCompletionTracker> VoxelStreamSQLite::copy_database(String path) {
+	std::shared_ptr<AsyncDependencyTracker> tracker = make_shared_instance<AsyncDependencyTracker>(1);
+	Ref<VoxelSaveCompletionTracker> completion_tracker = VoxelSaveCompletionTracker::create(tracker, nullptr);
+
+	StdString database_path;
+	{
+		MutexLock lock(_connection_mutex);
+		database_path = _globalized_connection_path;
+	}
+
+	// Godot functions are not used in the task, because `ProjectSettings` and the working directory can change
+	const String globalized_path = ProjectSettings::get_singleton()->globalize_path(path);
+	StdString target_path;
+
+	bool valid = false;
+	if (path.is_empty()) {
+		ZN_PRINT_ERROR("Could not copy the database, the path of the copy is empty.");
+	} else if (database_path.empty()) {
+		ZN_PRINT_ERROR("Could not copy the database, the stream has no database path.");
+	} else {
+		target_path = get_full_database_path(zylann::godot::to_std_string(globalized_path));
+		const String full_path = zylann::godot::to_godot(target_path);
+		if (target_path.empty() || globalized_path.get_file().is_empty() ||
+			!zylann::godot::directory_exists(full_path.get_base_dir()) || zylann::godot::directory_exists(full_path)) {
+			ZN_PRINT_ERROR(
+					format("Could not copy the database to \"{}\", that is not a file in an existing directory.",
+						   zylann::godot::to_std_string(path))
+			);
+		} else {
+			valid = check_copy_target(database_path, target_path);
+		}
+	}
+
+	if (!valid) {
+		tracker->set_failed();
+		tracker->post_complete();
+		return completion_tracker;
+	}
+
+	VoxelEngine::get_singleton().push_async_io_task(
+			ZN_NEW(CopyDatabaseTask(Ref<VoxelStreamSQLite>(this), database_path, target_path, tracker))
+	);
+	return completion_tracker;
+}
+
+bool VoxelStreamSQLite::copy_database_now(const StdString &database_path, const StdString &target_path) {
+	ZN_PROFILE_SCOPE();
+
+	// Opening a connection would create an empty database, which would then replace an earlier copy
+	if (_cache.get_indicative_block_count() == 0 && !database_file_exists(database_path)) {
+		ZN_PRINT_ERROR(format("Could not copy the database, \"{}\" does not exist.", database_path));
+		return false;
+	}
+
+	const ConnectionResult con_res = get_connection();
+	if (con_res.connection == nullptr) {
+		ZN_PRINT_ERROR(format("Could not copy the database, \"{}\" can't be opened.", database_path));
+		return false;
+	}
+	sqlite::Connection *con = con_res.connection;
+	ScopeRecycle con_scope(this, con);
+	{
+		// Keeps the path from changing during the flush: blocks for the new database could get into the previous one.
+		// If it changes later, this connection still belongs to the database we have to copy.
+		MutexLock lock(_connection_mutex);
+		if (_globalized_connection_path != database_path || database_path != con->get_opened_file_path()) {
+			ZN_PRINT_ERROR("Could not copy the database, the database path of the stream has changed.");
+			return false;
+		}
+		if (_cache.get_indicative_block_count() > 0 && !flush_cache_to_connection(con)) {
+			ZN_PRINT_ERROR("Could not copy the database, cached blocks could not be written into it.");
+			con_scope.broken = !recover_after_failed_transaction(*con);
+			return false;
+		}
+	}
+
+	return sqlite::copy_database(*con, target_path);
+}
+
 void VoxelStreamSQLite::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_database_path", "path"), &VoxelStreamSQLite::set_database_path);
 	ClassDB::bind_method(D_METHOD("get_database_path"), &VoxelStreamSQLite::get_database_path);
@@ -836,6 +1050,8 @@ void VoxelStreamSQLite::_bind_methods() {
 	ClassDB::bind_method(
 			D_METHOD("get_preferred_coordinate_format"), &VoxelStreamSQLite::get_preferred_coordinate_format
 	);
+
+	ClassDB::bind_method(D_METHOD("copy_database", "path"), &VoxelStreamSQLite::copy_database);
 
 	BIND_ENUM_CONSTANT(COORDINATE_FORMAT_INT64_X16_Y16_Z16_L16);
 	BIND_ENUM_CONSTANT(COORDINATE_FORMAT_INT64_X19_Y19_Z19_L7);

@@ -4,7 +4,7 @@ Getting Voxel Tools
 This project exists in two editions:
 
 - [Module](#module): bundled as a custom build of Godot Engine and custom export templates. This is the primary way it was developped for a long time.
-- [GDExtension](#gdextension): a native add-on that can be added to your project, and will work with an official build of Godot (4.4.1 or later). This is more recent so it had less testing so far.
+- [GDExtension](#gdextension): a native add-on that can be added to your project, and will work with an official build of Godot (4.6 or later). This is more recent so it had less testing so far.
 
 Each one comes with its own advantages and drawbacks, but generally offer the same functionality.
 
@@ -135,9 +135,7 @@ You can check which platforms are provided by the extension in the config file a
 
 - Windows x86_64
 - Linux x86_64
-- Mac OS x86_64 (universal)
-- Mac OS arm64 (universal)
-- iOS arm64
+- Linux arm64
 - Android x86_64
 - Android arm64
 

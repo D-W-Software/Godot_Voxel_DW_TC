@@ -23,6 +23,7 @@ Type                                                                            
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)                                | [connect_group](#i_connect_group)            | 0                                          
 [PackedVector2Array](https://docs.godotengine.org/en/stable/classes/class_packedvector2array.html)  | [connect_uv_offsets](#i_connect_uv_offsets)  | PackedVector2Array(0, 0, 0, 0, 0, 0, 0, 0) 
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)                              | [culls_neighbors](#i_culls_neighbors)        | true                                       
+[Color](https://docs.godotengine.org/en/stable/classes/class_color.html)                            | [light_color](#i_light_color)                | Color(1, 1, 1, 1)                          
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)                                | [light_emission](#i_light_emission)          | 0                                          
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)                                | [light_opacity](#i_light_opacity)            | 15                                         
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)                              | [lod_skirts_enabled](#i_lod_skirts_enabled)  | true                                       
@@ -103,6 +104,10 @@ All surfaces of a side get the same offsets, each added to its own UVs. So if a 
 
 If enabled, this voxel culls the faces of its neighbors. Disabling can be useful for denser transparent voxels, such as foliage.
 
+### [Color](https://docs.godotengine.org/en/stable/classes/class_color.html)<span id="i_light_color"></span> **light_color** = Color(1, 1, 1, 1)
+
+Color of the light emitted by voxels of this model, used when [VoxelTerrain.colored_light_enabled](VoxelTerrain.md#i_colored_light_enabled) is on. The level of each color channel is [light_emission](VoxelBlockyModel.md#i_light_emission) times that channel, rounded, from 0 to 15. If the light has a color other than black, its strongest channel keeps at least level 1. Alpha is ignored.
+
 ### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_light_emission"></span> **light_emission** = 0
 
 Light emitted by voxels of this model, from 0 (none) to 15 (brightest). Used when [VoxelTerrain.light_enabled](VoxelTerrain.md#i_light_enabled) is on: the light spreads through neighbor voxels, losing at least 1 level per voxel, and is stored as block light in the light channel (see [VoxelTerrain.light_enabled](VoxelTerrain.md#i_light_enabled)).
@@ -165,4 +170,4 @@ Enables or disables mesh-based collision on a specific surface. It allows a mode
 
 Gets the 90-degree rotation ID that will be applied to the model when the library is baked. This is a number representing one of 24 possible 90-degree rotations. You can also use [rotate_90](VoxelBlockyModel.md#i_rotate_90).
 
-_Generated on Dec 23, 2026_
+_Generated on Dec 29, 2026_

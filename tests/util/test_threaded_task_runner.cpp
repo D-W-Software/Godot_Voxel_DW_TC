@@ -12,6 +12,7 @@
 #include "../../util/string/format.h"
 #include "../../util/tasks/threaded_task_runner.h"
 #include "../../util/testing/test_macros.h"
+#include "../../util/thread/mutex.h"
 #include "../../util/thread/semaphore.h"
 #include "../../util/thread/thread.h"
 
@@ -495,6 +496,572 @@ void test_threaded_task_runner_failed_thread_start() {
 		L::wait_for_all_tasks(runner);
 		ZN_TEST_ASSERT(run_count == task_count);
 		ZN_TEST_ASSERT(L::dequeue_tasks(runner) == task_count);
+	}
+}
+
+namespace {
+
+// Makes a task move from the last thread to the first one while `wait_for_all_tasks` looks at the threads: after it saw
+// that the first one waits, and before it looks at the last one. There are two threads.
+class MovingTaskTester {
+public:
+	enum Mode { //
+		// The task in the last thread adds another one, which the first thread takes
+		MODE_ADDED,
+		// The task in the last thread is postponed, and the first thread takes it. No task is added.
+		MODE_POSTPONED
+	};
+
+	MovingTaskTester(Mode p_mode) : _mode(p_mode) {}
+
+	void run() {
+		_runner.set_name("Moving task test");
+		_runner.set_thread_count(LAST_THREAD + 1);
+		_runner.testing_set_wait_callback(on_look_at_thread, this);
+
+		// Each of them needs its own thread
+		_runner.enqueue(ZN_NEW(HoldingTask(*this)), false);
+		_runner.enqueue(ZN_NEW(HoldingTask(*this)), false);
+
+		_runner.wait_for_all_tasks();
+
+		ZN_TEST_ASSERT_MSG(_moved, "The test did not make the task move");
+		ZN_TEST_ASSERT_MSG(_moved_task_ended, "Waiting for all tasks ended while a task was running");
+
+		const uint32_t expected_task_count = _mode == MODE_ADDED ? 3 : 4;
+		uint32_t task_count = 0;
+		_runner.dequeue_completed_tasks([&task_count](IThreadedTask *task) {
+			ZN_DELETE(task);
+			++task_count;
+		});
+		ZN_TEST_ASSERT(task_count == expected_task_count);
+	}
+
+private:
+	static const uint32_t FIRST_THREAD = 0;
+	static const uint32_t LAST_THREAD = 1;
+
+	// Keeps both threads busy until they are ready. Then the first thread has nothing to do anymore.
+	class HoldingTask : public IThreadedTask {
+	public:
+		MovingTaskTester &tester;
+
+		HoldingTask(MovingTaskTester &p_tester) : tester(p_tester) {}
+
+		void run(ThreadedTaskContext &ctx) override {
+			++tester._held_thread_count;
+			wait_until([this]() { return tester._held_thread_count == 2; });
+
+			if (ctx.thread_index == FIRST_THREAD) {
+				wait_until([this]() { return tester._last_thread_ready.load(); });
+
+			} else if (tester._mode == MODE_ADDED) {
+				tester._last_thread_ready = true;
+				wait_until([this]() { return tester._move_requested.load(); });
+				tester._runner.enqueue(ZN_NEW(MovingTask(tester)), false);
+				wait_until([this]() { return tester._moved_task_started.load(); });
+
+			} else {
+				tester._runner.enqueue(ZN_NEW(CompanionTask(tester)), false);
+			}
+		}
+	};
+
+	// Postponed until the moving task got its new thread. A thread only takes one postponed task at a time, so while
+	// the last thread runs this one, the first thread can take the other.
+	class CompanionTask : public IThreadedTask {
+	public:
+		MovingTaskTester &tester;
+		bool added_moving_task = false;
+
+		CompanionTask(MovingTaskTester &p_tester) : tester(p_tester) {}
+
+		void run(ThreadedTaskContext &ctx) override {
+			if (!added_moving_task) {
+				added_moving_task = true;
+				tester._runner.enqueue(ZN_NEW(MovingTask(tester)), false);
+			}
+			if (!tester._moved_task_started) {
+				ctx.status = ThreadedTaskContext::STATUS_POSTPONED;
+			}
+		}
+	};
+
+	class MovingTask : public IThreadedTask {
+	public:
+		MovingTaskTester &tester;
+
+		MovingTask(MovingTaskTester &p_tester) : tester(p_tester) {}
+
+		void run(ThreadedTaskContext &ctx) override {
+			if (tester._mode == MODE_POSTPONED) {
+				// The last thread has the companion too, so there is no task in any queue now
+				tester._last_thread_ready = true;
+				wait_until([this]() { return tester._move_requested.load(); });
+
+				if (ctx.thread_index != FIRST_THREAD) {
+					ctx.status = ThreadedTaskContext::STATUS_POSTPONED;
+					return;
+				}
+			}
+			tester._moved_task_started = true;
+			wait_until([this]() { return tester._moved_task_released.load(); });
+			tester._moved_task_ended = true;
+		}
+	};
+
+	static void on_look_at_thread(void *userdata, uint32_t thread_index) {
+		MovingTaskTester &self = *static_cast<MovingTaskTester *>(userdata);
+
+		if (thread_index == FIRST_THREAD) {
+			if (self._moved) {
+				// It looks at the threads again, so it did not miss the task
+				self._moved_task_released = true;
+			}
+			return;
+		}
+		if (self._moved) {
+			return;
+		}
+
+		// The first thread was just seen waiting
+		self._move_requested = true;
+		wait_until([&self]() {
+			if (self._mode == MODE_POSTPONED && self._runner.testing_is_thread_waiting(FIRST_THREAD)) {
+				self._runner.testing_wake_up_thread();
+			}
+			return self._moved_task_started.load();
+		});
+		wait_until([&self]() { return self._runner.testing_is_thread_waiting(LAST_THREAD); });
+		self._moved = true;
+	}
+
+	// The time limit only matters if the test would never end otherwise
+	template <typename F>
+	static void wait_until(F condition) {
+		const uint64_t time_before = Time::get_singleton()->get_ticks_msec();
+		while (!condition()) {
+			ZN_TEST_ASSERT_MSG(Time::get_singleton()->get_ticks_msec() - time_before < 60'000, "The test is stuck");
+			std::this_thread::yield();
+		}
+	}
+
+	const Mode _mode;
+	std::atomic_uint32_t _held_thread_count = { 0 };
+	std::atomic_bool _last_thread_ready = { false };
+	std::atomic_bool _move_requested = { false };
+	std::atomic_bool _moved_task_started = { false };
+	std::atomic_bool _moved_task_released = { false };
+	std::atomic_bool _moved_task_ended = { false };
+	// Only used by the thread that waits for all tasks
+	bool _moved = false;
+	// Destroyed first, because its threads use the rest
+	ThreadedTaskRunner _runner;
+};
+
+} // namespace
+
+// `wait_for_all_tasks` must not miss a task that a running task added while it looks at the threads.
+void test_threaded_task_runner_wait_for_added_tasks() {
+	// Threads can wake up once more for tasks that already ran, and then the order can be another one. So do it often.
+	for (unsigned int i = 0; i < 20; ++i) {
+		MovingTaskTester tester(MovingTaskTester::MODE_ADDED);
+		tester.run();
+	}
+}
+
+// Same with a task that is postponed and continues in another thread.
+void test_threaded_task_runner_wait_for_postponed_tasks() {
+	for (unsigned int i = 0; i < 20; ++i) {
+		MovingTaskTester tester(MovingTaskTester::MODE_POSTPONED);
+		tester.run();
+	}
+}
+
+// Tasks that add tasks, are postponed, cancelled or taken out: none may be left when `wait_for_all_tasks` returns.
+void test_threaded_task_runner_wait_for_random_tasks() {
+	struct Shared {
+		ThreadedTaskRunner runner;
+		std::atomic_uint32_t added_count = { 0 };
+		std::atomic_uint32_t running_count = { 0 };
+		std::atomic_bool wait_returned = { false };
+		std::atomic_bool ran_too_late = { false };
+	};
+
+	// Gives a task that was taken out back to the runner
+	class ReturningTask : public IThreadedTask {
+	public:
+		Shared &shared;
+		IThreadedTask *taken_out_task;
+
+		ReturningTask(Shared &p_shared, IThreadedTask *p_task) : shared(p_shared), taken_out_task(p_task) {}
+
+		void run(ThreadedTaskContext &ctx) override {
+			std::this_thread::yield();
+			shared.runner.enqueue(taken_out_task, false);
+		}
+	};
+
+	class RandomTask : public IThreadedTask {
+	public:
+		Shared &shared;
+		RandomPCG rng;
+		const unsigned int depth;
+		bool cancelled = false;
+
+		RandomTask(Shared &p_shared, uint32_t seed, unsigned int p_depth) : shared(p_shared), depth(p_depth) {
+			rng.seed(seed);
+			// Not later, because a postponed task that is cancelled never ends
+			cancelled = rng.rand() % 8 == 0;
+		}
+
+		static void add(Shared &p_shared, uint32_t p_seed, unsigned int p_depth) {
+			++p_shared.added_count;
+			p_shared.runner.enqueue(ZN_NEW(RandomTask(p_shared, p_seed, p_depth)), p_seed % 4 == 0);
+		}
+
+		void run(ThreadedTaskContext &ctx) override {
+			++shared.running_count;
+			check_time();
+
+			for (uint32_t i = rng.rand() % 4; i > 0; --i) {
+				std::this_thread::yield();
+			}
+
+			const uint32_t action = rng.rand() % 4;
+			if (action == 0) {
+				ctx.status = ThreadedTaskContext::STATUS_POSTPONED;
+
+			} else if (action == 1) {
+				// Nothing of this task may be used after it was given away
+				Shared &s = shared;
+				ctx.status = ThreadedTaskContext::STATUS_TAKEN_OUT;
+				++s.added_count;
+				check_time();
+				--s.running_count;
+				s.runner.enqueue(ZN_NEW(ReturningTask(s, this)), false);
+				return;
+
+			} else if (depth > 0) {
+				for (uint32_t i = rng.rand() % 3; i > 0; --i) {
+					add(shared, rng.rand(), depth - 1);
+				}
+			}
+
+			check_time();
+			--shared.running_count;
+		}
+
+		bool is_cancelled() override {
+			return cancelled;
+		}
+
+	private:
+		void check_time() {
+			if (shared.wait_returned) {
+				shared.ran_too_late = true;
+			}
+		}
+	};
+
+	struct L {
+		static void run_rounds(uint32_t thread_count, uint32_t round_count) {
+			Shared shared;
+			shared.runner.set_name("Random task test");
+			shared.runner.set_thread_count(thread_count);
+			// Sort often, because this also removes cancelled tasks
+			shared.runner.set_priority_update_period(0);
+
+			RandomPCG rng;
+			rng.seed(thread_count);
+
+			for (uint32_t round_index = 0; round_index < round_count; ++round_index) {
+				shared.added_count = 0;
+				shared.wait_returned = false;
+
+				for (uint32_t i = 1 + rng.rand() % 8; i > 0; --i) {
+					RandomTask::add(shared, rng.rand(), 6);
+				}
+
+				shared.runner.wait_for_all_tasks();
+				shared.wait_returned = true;
+
+				ZN_TEST_ASSERT(shared.running_count == 0);
+
+				uint32_t ended_count = 0;
+				shared.runner.dequeue_completed_tasks([&ended_count](IThreadedTask *task) {
+					ZN_DELETE(task);
+					++ended_count;
+				});
+				ZN_TEST_ASSERT(ended_count == shared.added_count);
+				ZN_TEST_ASSERT(!shared.ran_too_late);
+			}
+		}
+	};
+
+	L::run_rounds(1, 200);
+	L::run_rounds(2, 200);
+	L::run_rounds(16, 200);
+}
+
+namespace {
+
+// Runs tasks that write their name into a string, and controls when the runner sorts them
+class OrderTester {
+public:
+	// Tasks with the same gate wait in `run` until it opens
+	struct Gate {
+		std::atomic_uint32_t arrived_count = { 0 };
+		std::atomic_bool open = { false };
+	};
+
+	struct Task : public IThreadedTask {
+		OrderTester *tester = nullptr;
+		char name = 0;
+		TaskPriority priority;
+		std::atomic_bool cancelled = { false };
+		std::shared_ptr<Gate> gate;
+		// These are added when this task runs, before it ends
+		StdVector<Task *> next_serial_tasks;
+
+		void run(ThreadedTaskContext &ctx) override {
+			tester->log(name);
+			for (Task *task : next_serial_tasks) {
+				tester->add(task, true);
+			}
+			if (gate != nullptr) {
+				++gate->arrived_count;
+				while (!gate->open) {
+					Thread::sleep_usec(100);
+				}
+			}
+		}
+
+		TaskPriority get_priority() override {
+			return priority;
+		}
+
+		bool is_cancelled() override {
+			return cancelled;
+		}
+	};
+
+	OrderTester(const unsigned int thread_count) {
+		_runner.set_thread_count(thread_count);
+		// Occupies the serial group until `sort_and_wait`. The runner has only one task to choose from here.
+		_first_gate = make_shared_instance<Gate>();
+		add(create('.', TaskPriority(), _first_gate), true);
+		wait_for_arrivals(*_first_gate, 1);
+	}
+
+	Task *create(const char name, const TaskPriority priority, std::shared_ptr<Gate> gate = nullptr) {
+		Task *task = ZN_NEW(Task);
+		task->tester = this;
+		task->name = name;
+		task->priority = priority;
+		task->gate = gate;
+		return task;
+	}
+
+	void add(Task *task, const bool serial) {
+		++_added_count;
+		_runner.enqueue(task, serial);
+	}
+
+	// Lets the runner sort all tasks added so far, then not again until the next call. Returns when a task has arrived
+	// at `gate`, so that task must be one that runs first. All threads must be waiting at a gate.
+	void sort_and_wait(Gate &gate) {
+		sort_and_wait(*_first_gate, gate);
+	}
+
+	// The same after the first time, when the thread that will sort waits at `previous_gate`
+	void sort_and_wait(Gate &previous_gate, Gate &gate) {
+		// The threads don't read the period while they wait
+		_runner.set_priority_update_period(0);
+		wait_for_next_tick();
+		previous_gate.open = true;
+		wait_for_arrivals(gate, 1);
+		_runner.set_priority_update_period(0xffffffff);
+	}
+
+	static void wait_for_arrivals(const Gate &gate, const unsigned int count) {
+		for (unsigned int i = 0; i < MAX_WAIT_MSEC && gate.arrived_count < count; ++i) {
+			Thread::sleep_usec(1000);
+		}
+		ZN_TEST_ASSERT(gate.arrived_count == count);
+	}
+
+	unsigned int get_log_size() {
+		MutexLock mlock(_mutex);
+		return _log.size();
+	}
+
+	// Waits for all tasks, and returns the names of those that ran in order
+	StdString finish() {
+		unsigned int completed_count = 0;
+		for (unsigned int i = 0; i < MAX_WAIT_MSEC && completed_count < _added_count; ++i) {
+			_runner.dequeue_completed_tasks([&completed_count](IThreadedTask *task) {
+				ZN_DELETE(task);
+				++completed_count;
+			});
+			Thread::sleep_usec(1000);
+		}
+		ZN_TEST_ASSERT(completed_count == _added_count);
+		MutexLock mlock(_mutex);
+		return _log;
+	}
+
+private:
+	static constexpr unsigned int MAX_WAIT_MSEC = 10'000;
+
+	static void wait_for_next_tick() {
+		const uint64_t begin = Time::get_singleton()->get_ticks_msec();
+		while (Time::get_singleton()->get_ticks_msec() == begin) {
+			Thread::sleep_usec(100);
+		}
+	}
+
+	void log(const char name) {
+		MutexLock mlock(_mutex);
+		_log += name;
+	}
+
+	ThreadedTaskRunner _runner;
+	std::shared_ptr<Gate> _first_gate;
+	std::atomic_uint32_t _added_count = { 0 };
+	StdString _log;
+	Mutex _mutex;
+};
+
+const uint8_t URGENT = TaskPriority::BAND3_URGENT_MIN;
+const uint8_t NOT_URGENT = URGENT - 1;
+
+} // namespace
+
+// Tasks added between two sorts must not run before urgent ones that the last sort has found
+void test_threaded_task_runner_urgent_tasks() {
+	OrderTester tester(1);
+	std::shared_ptr<OrderTester::Gate> gate = make_shared_instance<OrderTester::Gate>();
+
+	// Added before the others, so without a sort they would run last
+	OrderTester::Task *urgent_1 = tester.create('1', TaskPriority(1, 0, 0, URGENT));
+	OrderTester::Task *urgent_2 = tester.create('2', TaskPriority(2, 0, 0, URGENT));
+	// Also when an urgent task adds them
+	urgent_2->next_serial_tasks.push_back(tester.create('z', TaskPriority(0, 0, 0, NOT_URGENT)));
+	OrderTester::Task *cancelled = tester.create('X', TaskPriority(3, 0, 0, URGENT));
+	cancelled->cancelled = true;
+	tester.add(urgent_1, true);
+	tester.add(cancelled, true);
+	tester.add(urgent_2, true);
+	tester.add(tester.create('3', TaskPriority(3, 0, 0, URGENT), gate), true);
+	tester.add(tester.create('a', TaskPriority(1, 255, 255, NOT_URGENT)), true);
+	tester.add(tester.create('b', TaskPriority(2, 255, 255, NOT_URGENT)), true);
+	tester.sort_and_wait(*gate);
+
+	tester.add(tester.create('x', TaskPriority(0, 0, 0, NOT_URGENT)), true);
+	// Not known to be urgent before the next sort
+	tester.add(tester.create('y', TaskPriority(0, 0, 0, URGENT)), true);
+	gate->open = true;
+
+	const StdString order = tester.finish();
+	ZN_TEST_ASSERT(order == ".321zyxba");
+}
+
+// Urgent tasks are counted each time the runner sorts, also when some of the last time are still waiting
+void test_threaded_task_runner_urgent_tasks_sorted_again() {
+	OrderTester tester(1);
+	std::shared_ptr<OrderTester::Gate> gate_1 = make_shared_instance<OrderTester::Gate>();
+	std::shared_ptr<OrderTester::Gate> gate_2 = make_shared_instance<OrderTester::Gate>();
+
+	tester.add(tester.create('1', TaskPriority(1, 0, 0, URGENT)), true);
+	tester.add(tester.create('2', TaskPriority(2, 0, 0, URGENT), gate_2), true);
+	tester.add(tester.create('3', TaskPriority(3, 0, 0, URGENT), gate_1), true);
+	tester.add(tester.create('a', TaskPriority(1, 0, 0, NOT_URGENT)), true);
+	tester.sort_and_wait(*gate_1);
+
+	tester.add(tester.create('x', TaskPriority(0, 0, 0, NOT_URGENT)), true);
+	tester.sort_and_wait(*gate_1, *gate_2);
+
+	tester.add(tester.create('y', TaskPriority(0, 0, 0, NOT_URGENT)), true);
+	gate_2->open = true;
+
+	const StdString order = tester.finish();
+	ZN_TEST_ASSERT(order == ".321yax");
+}
+
+// The highest priority is the one of tasks that don't tell any. They still run before urgent ones.
+void test_threaded_task_runner_urgent_tasks_after_maximum_priority() {
+	OrderTester tester(1);
+	std::shared_ptr<OrderTester::Gate> gate = make_shared_instance<OrderTester::Gate>();
+
+	tester.add(tester.create('1', TaskPriority(1, 0, 0, URGENT)), true);
+	tester.add(tester.create('M', TaskPriority::max(), gate), true);
+	tester.add(tester.create('M', TaskPriority::max(), gate), true);
+	tester.add(tester.create('a', TaskPriority(1, 0, 0, NOT_URGENT)), true);
+	tester.sort_and_wait(*gate);
+
+	tester.add(tester.create('x', TaskPriority(0, 0, 0, NOT_URGENT)), true);
+	gate->open = true;
+
+	const StdString order = tester.finish();
+	ZN_TEST_ASSERT(order == ".MM1xa");
+}
+
+// Another thread takes a task that is not urgent, because the urgent ones have to wait for their serial group
+void test_threaded_task_runner_urgent_serial_tasks() {
+	OrderTester tester(2);
+	std::shared_ptr<OrderTester::Gate> thread_gate = make_shared_instance<OrderTester::Gate>();
+	std::shared_ptr<OrderTester::Gate> gate = make_shared_instance<OrderTester::Gate>();
+	std::shared_ptr<OrderTester::Gate> parallel_gate = make_shared_instance<OrderTester::Gate>();
+
+	// Occupies the second thread
+	tester.add(tester.create(',', TaskPriority(), thread_gate), false);
+	OrderTester::wait_for_arrivals(*thread_gate, 1);
+
+	tester.add(tester.create('1', TaskPriority(1, 0, 0, URGENT)), true);
+	tester.add(tester.create('2', TaskPriority(2, 0, 0, URGENT)), true);
+	tester.add(tester.create('3', TaskPriority(3, 0, 0, URGENT), gate), true);
+	OrderTester::Task *parallel = tester.create('p', TaskPriority(0, 0, 0, NOT_URGENT), parallel_gate);
+	parallel->next_serial_tasks.push_back(tester.create('x', TaskPriority(0, 0, 0, NOT_URGENT)));
+	tester.add(parallel, false);
+	tester.sort_and_wait(*gate);
+
+	thread_gate->open = true;
+	OrderTester::wait_for_arrivals(*parallel_gate, 1);
+	// The first thread runs all others
+	gate->open = true;
+	for (unsigned int i = 0; i < 10'000 && tester.get_log_size() < 7; ++i) {
+		Thread::sleep_usec(1000);
+	}
+	parallel_gate->open = true;
+
+	const StdString order = tester.finish();
+	ZN_TEST_ASSERT(order == ".,3p21x");
+}
+
+// Must be the same as before there were urgent tasks: what was added after the last sort runs first, the newest first.
+void test_threaded_task_runner_order_without_urgent_tasks() {
+	for (int with_maximum_priority = 0; with_maximum_priority < 2; ++with_maximum_priority) {
+		OrderTester tester(1);
+		std::shared_ptr<OrderTester::Gate> gate = make_shared_instance<OrderTester::Gate>();
+		const TaskPriority highest =
+				with_maximum_priority ? TaskPriority::max() : TaskPriority(255, 255, 255, NOT_URGENT);
+
+		tester.add(tester.create('M', highest, gate), true);
+		tester.add(tester.create('a', TaskPriority(1, 0, 0, NOT_URGENT)), true);
+		tester.add(tester.create('c', TaskPriority(3, 0, 0, NOT_URGENT)), true);
+		OrderTester::Task *task_b = tester.create('b', TaskPriority(2, 0, 0, NOT_URGENT));
+		task_b->next_serial_tasks.push_back(tester.create('z', TaskPriority()));
+		tester.add(task_b, true);
+		tester.add(tester.create('M', highest, gate), true);
+		tester.sort_and_wait(*gate);
+
+		tester.add(tester.create('x', TaskPriority(0, 0, 0, NOT_URGENT)), true);
+		tester.add(tester.create('y', TaskPriority()), true);
+		gate->open = true;
+
+		const StdString order = tester.finish();
+		ZN_TEST_ASSERT(order == ".MyxMcbza");
 	}
 }
 

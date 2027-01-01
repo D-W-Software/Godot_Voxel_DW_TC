@@ -4,6 +4,10 @@ Inherits: [VoxelGenerator](VoxelGenerator.md)
 
 Voxel generator producing an infinite flat ground.
 
+## Description: 
+
+If [channel](VoxelGeneratorFlat.md#i_channel) is [VoxelBuffer.CHANNEL_TYPE](VoxelBuffer.md#i_CHANNEL_TYPE), this generator tells lighting where the ground is (fork addition, see [VoxelTerrain.light_surface_heights_enabled](VoxelTerrain.md#i_light_surface_heights_enabled)): caves are dark even when the ground above them is not loaded. It assumes that the ground blocks light, and gives no heights if [voxel_type](VoxelGeneratorFlat.md#i_voxel_type) is 0.
+
 ## Properties: 
 
 
@@ -28,4 +32,4 @@ Altitude of the ground.
 
 If [channel](VoxelGeneratorFlat.md#i_channel) is set to any channel other than [VoxelBuffer.CHANNEL_SDF](VoxelBuffer.md#i_CHANNEL_SDF), this value will be used to fill ground voxels, while air voxels will be set to 0.
 
-_Generated on Aug 20, 2026_
+_Generated on Dec 29, 2026_

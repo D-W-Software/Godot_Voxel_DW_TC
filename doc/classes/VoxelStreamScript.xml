@@ -20,7 +20,11 @@
 			<param index="1" name="position_in_blocks" type="Vector3i" />
 			<param index="2" name="lod" type="int" />
 			<description>
-				Called when a block of voxels needs to be loaded. Assumes [code]out_buffer[/code] always has the same size. Returns [enum VoxelStream.ResultCode].
+				Called when a block of voxels needs to be loaded. Assumes [code]out_buffer[/code] always has the same size. Returns [enum VoxelStream.ResultCode]:
+				- [constant VoxelStream.RESULT_BLOCK_FOUND] if [code]out_buffer[/code] contains the saved block.
+				- [constant VoxelStream.RESULT_BLOCK_NOT_FOUND] if the block was never saved. Terrains then use their generator.
+				- [constant VoxelStream.RESULT_ERROR] if the block could not be read. Terrains keep it unloaded, and call this function again after a while (0.5 to 5 seconds).
+				Any other result, and a script error in this function, count as [constant VoxelStream.RESULT_ERROR]. If the script does not have this function, no block is ever found.
 			</description>
 		</method>
 		<method name="_save_voxel_block" qualifiers="virtual">

@@ -1,16 +1,10 @@
 [configuration]
 
 entry_symbol = "voxel_library_init"
-compatibility_minimum = "4.4.1"
+compatibility_minimum = "4.6"
 
 [libraries]
 ; Relative paths ensure that our GDExtension can be placed anywhere in the project directory.
-
-macos.debug = "./bin/libvoxel.macos.editor.universal.framework/libvoxel.macos.editor.universal"
-macos.release = "./bin/libvoxel.macos.template_release.universal.framework/libvoxel.macos.template_release.universal"
-
-ios.debug = "./bin/libvoxel.ios.editor.arm64.dylib"
-ios.release = "./bin/libvoxel.ios.template_release.arm64.dylib"
 
 windows.debug.x86_64 = "./bin/libvoxel.windows.editor.x86_64.dll"
 windows.release.x86_64 = "./bin/libvoxel.windows.template_release.x86_64.dll"

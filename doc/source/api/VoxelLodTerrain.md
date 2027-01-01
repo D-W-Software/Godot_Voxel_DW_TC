@@ -77,7 +77,6 @@ Return                                                                          
 [ProcessCallback](VoxelLodTerrain.md#enumerations)                                  | [get_process_callback](#i_get_process_callback) ( ) const                                                                                                                                                                                             
 [Dictionary](https://docs.godotengine.org/en/stable/classes/class_dictionary.html)  | [get_statistics](#i_get_statistics) ( ) const                                                                                                                                                                                                         
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)              | [is_area_meshed](#i_is_area_meshed) ( [AABB](https://docs.godotengine.org/en/stable/classes/class_aabb.html) area_in_voxels, [int](https://docs.godotengine.org/en/stable/classes/class_int.html) lod_index ) const                                   
-[VoxelSaveCompletionTracker](VoxelSaveCompletionTracker.md)                         | [save_modified_blocks](#i_save_modified_blocks) ( )                                                                                                                                                                                                   
 [void](#)                                                                           | [set_normalmap_generator_override](#i_set_normalmap_generator_override) ( [VoxelGenerator](VoxelGenerator.md) generator_override )                                                                                                                    
 [void](#)                                                                           | [set_normalmap_generator_override_begin_lod_index](#i_set_normalmap_generator_override_begin_lod_index) ( [int](https://docs.godotengine.org/en/stable/classes/class_int.html) lod_index )                                                            
 [void](#)                                                                           | [set_process_callback](#i_set_process_callback) ( [ProcessCallback](VoxelLodTerrain.md#enumerations) mode )                                                                                                                                           
@@ -204,6 +203,8 @@ If enabled, data streaming will be turned off, and all voxel data will be loaded
 
 This removes several constraints, such as being able to edit anywhere and allowing distant normalmaps to include edited regions. This comes at the expense of more memory usage. However, only edited regions use memory, so in practice it can be good enough.
 
+Nothing can be edited until all blocks are loaded, which [VoxelTool.is_area_editable](VoxelTool.md#i_is_area_editable) tells. If the stream cannot read them (for example because another program locked the database of a [VoxelStreamSQLite](VoxelStreamSQLite.md)), an error is printed, no block is loaded, and the terrain stays empty and cannot be edited. Otherwise it would generate blocks that were saved before, and edits would be saved over them. The terrain does not try again by itself. To do it from a script, set [VoxelNode.stream](VoxelNode.md#i_stream) to `null`, and then to the same stream again. Blocks that are still waiting in the memory of the stream are not lost by this.
+
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_generate_collisions"></span> **generate_collisions** = true
 
 If enabled, chunked colliders will be generated from meshes.
@@ -211,6 +212,8 @@ If enabled, chunked colliders will be generated from meshes.
 ### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_lod_count"></span> **lod_count** = 4
 
 How many LOD levels to use. This should be tuned alongside [lod_distance](VoxelLodTerrain.md#i_lod_distance): if you want to see very far, you need more LOD levels. This allows blocks to become larger the further away they are, to keep their numbers to an acceptable amount. In contrast, too few LOD levels means regions far away will have to use too many small blocks, which can affect performance.
+
+Changing this removes all blocks and loads them again, so edits that were not saved are lost. Asynchronous edits that still wait for generated blocks are dropped too. Edits that are being saved, or could not be saved, are kept. If [full_load_mode_enabled](VoxelLodTerrain.md#i_full_load_mode_enabled) is enabled and there is a stream, the terrain cannot be edited until all blocks are loaded again. It also rounds [voxel_bounds](VoxelLodTerrain.md#i_voxel_bounds) again.
 
 ### [float](https://docs.godotengine.org/en/stable/classes/class_float.html)<span id="i_lod_distance"></span> **lod_distance** = 48.0
 
@@ -296,13 +299,19 @@ Enables GPU block generation, which can speed it up. This is only valid for gene
 
 Maximum distance viewers can have. If a viewer has a larger distance, it will be clamped. Note that this is only a hint and not an exact boundary. Terrain may load within that distance, but can continue beyond it, rounding up to block size of the biggest LOD.
 
+Voxels are only kept near viewers. Without a stream, edits are lost when their blocks unload. In LOD 0 this can happen well within this distance, depending on [lod_distance](VoxelLodTerrain.md#i_lod_distance). It also happens when there is no viewer, even for a single update, for example if the viewer is removed and added again in a later frame. To keep edits, assign a [VoxelNode.stream](VoxelNode.md#i_stream) ([VoxelStreamMemory](VoxelStreamMemory.md) keeps them in memory), or enable [full_load_mode_enabled](VoxelLodTerrain.md#i_full_load_mode_enabled).
+
 If your terrain size is finite (like an island or planet) and you want to keep it in view, you may want to set this value to a very large number. This is mainly useful for infinite terrains where a cap is desired.
 
 ### [AABB](https://docs.godotengine.org/en/stable/classes/class_aabb.html)<span id="i_voxel_bounds"></span> **voxel_bounds** = AABB(-536870900, -536870900, -536870900, 1073741800, 1073741800, 1073741800)
 
 Bounds within which volume data can exist (loaded or not), in voxels. By default, it is pseudo-infinite. If you make a planet, island or some sort of arena, you may want to choose a finite size.
 
-Note, because this volume uses chunks with LOD, these bounds will snap to the closest chunk boundary.
+Note, because this volume uses chunks with LOD, these bounds are rounded outwards to multiples of the largest mesh block, which spans `mesh_block_size * 2^(lod_count - 1)` voxels. They are at least as big as one of these blocks. Reading this property returns the rounded bounds.
+
+If [lod_count](VoxelLodTerrain.md#i_lod_count) or [mesh_block_size](VoxelLodTerrain.md#i_mesh_block_size) change later, the bounds you set are rounded again. They can become larger if the LOD count is raised, and return to their previous size if it is lowered. Scenes store the rounded bounds, so bounds that became larger stay so after the scene is saved and loaded.
+
+If the bounds change while the terrain is running, blocks outside the new bounds are unloaded. Their edits are saved if there is a stream, otherwise they are lost. When [full_load_mode_enabled](VoxelLodTerrain.md#i_full_load_mode_enabled) is enabled, voxels outside remain loaded, only their meshes are removed.
 
 ## Method Descriptions
 
@@ -440,10 +449,25 @@ The returned dictionary has the following structure:
 	"dropped_block_loads": int,
 	"dropped_block_meshs": int,
 	"updated_blocks": int,
-	"blocked_lods": int
+	"blocked_lods": int,
+	"unreadable_blocks": int
 }
 ```
 Times are in microseconds.
+
+`unreadable_blocks` is how many blocks viewers currently need, but the stream failed to read, in all LODs. If it stays above 0, the save is locked for a long time or damaged.
+
+If the stream can't read a block ([VoxelStream.RESULT_ERROR](VoxelStream.md#i_RESULT_ERROR)), for example because another program locks the file, the block stays unloaded. It is not generated, can't be edited and is not saved, so what the stream has is not replaced. The terrain reads it again after 0.5 seconds, and waits longer after each failure, up to 5 seconds. It stops when no viewer needs the block anymore. An error with the number of blocks that can't be read is printed at most every 5 seconds, and only if there are new ones. Streams can print their own error at each attempt.
+
+A damaged block stays unreadable, so it never loads. Everything else keeps loading and saving, with these limits:
+
+- Meshes that need the block, which includes meshes next to it, are missing. A lower level of detail is shown there instead.
+
+- There is none below the last LOD. With the octree streaming system, higher levels of detail only load after it, so if one of its blocks can't be read, nothing is shown in the whole area of the octrees that need it.
+
+- Lower levels of detail are updated from edited blocks. If the block to update is not loaded, an error is printed, and the edit is only visible from nearby until the area is edited again after that block was loaded.
+
+This is about blocks that are loaded around viewers. If [full_load_mode_enabled](VoxelLodTerrain.md#i_full_load_mode_enabled) is on, see there.
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_is_area_meshed"></span> **is_area_meshed**( [AABB](https://docs.godotengine.org/en/stable/classes/class_aabb.html) area_in_voxels, [int](https://docs.godotengine.org/en/stable/classes/class_int.html) lod_index ) 
 
@@ -452,14 +476,6 @@ Returns true if the area has been processed by meshing. It does not mean the are
 Returns false if the area has not been processed by meshing (therefore it is unknown whethere there should be a mesh here or not).
 
 When streaming terrain, this can be used to determine if an area has fully "loaded", in case the game relies meshes or mesh colliders.
-
-### [VoxelSaveCompletionTracker](VoxelSaveCompletionTracker.md)<span id="i_save_modified_blocks"></span> **save_modified_blocks**( ) 
-
-Requests saving of all modified voxels. Saving is asynchronous and will complete some time in the future. If the game quits, the engine will ensure saving tasks get completed before the application shuts down.
-
-Use the returned tracker object to know when saving has completed. However, saves occurring after calling this method won't be tracked by this object.
-
-Note that blocks getting unloaded as the viewer moves around can also trigger saving tasks, independently from this function.
 
 ### [void](#)<span id="i_set_normalmap_generator_override"></span> **set_normalmap_generator_override**( [VoxelGenerator](VoxelGenerator.md) generator_override ) 
 
@@ -481,4 +497,4 @@ Converts a voxel position into a data block position for a specific LOD index.
 
 Converts a voxel position into a mesh block position for a specific LOD index.
 
-_Generated on Aug 20, 2026_
+_Generated on Dec 31, 2026_

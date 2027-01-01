@@ -13,6 +13,7 @@
 			<return type="void" />
 			<description>
 				Bakes the library. The data of models is optimized in order to combine them more efficiently when generating voxel meshes.
+				A library can have up to 255 different [VoxelBlockyFluid]s. If there are more, an error is printed for each [VoxelBlockyModelFluid] that uses one of the others, and these models are empty.
 			</description>
 		</method>
 		<method name="get_materials" qualifiers="const">

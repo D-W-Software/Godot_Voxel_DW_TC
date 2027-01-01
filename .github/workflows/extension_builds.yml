@@ -21,13 +21,25 @@ on:
         type: string
         default: no
 
+      # Fork: a release uses no compilation cache, so nothing in it can come from another build.
+      use_cache:
+        required: false
+        type: boolean
+        default: true
+
+      # Fork: name of the concurrency group, instead of the branch or tag.
+      concurrency_group:
+        required: false
+        type: string
+        default: ""
+
 concurrency:
   # Cancel in-progress builds when triggering new ones, to save resources.
   # Not using `${{ github.workflow }}` because when called from another workflow, it takes the value of the caller,
   # which leads to unexpected cancellation.
   # See https://github.com/orgs/community/discussions/30708
   # group: ${{ github.workflow }}-${{ github.ref }}
-  group: extension-builds-${{ github.ref }}
+  group: extension-builds-${{ inputs.concurrency_group || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -126,6 +138,7 @@ jobs:
       
       # Load build cache
       - name: Cache .scons_cache
+        if: ${{ inputs.use_cache }}
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.scons-cache/
@@ -135,7 +148,10 @@ jobs:
         shell: sh
         env:
           SCONS_CACHE: ${{ github.workspace }}/.scons-cache/
+          USE_CACHE: ${{ inputs.use_cache }}
         run: |
+          # godot-cpp also uses a cache if the variable is empty
+          if [ "$USE_CACHE" != "true" ]; then unset SCONS_CACHE; fi
           scons target=${{ matrix.target-type }} platform=${{ matrix.target.platform }} arch=${{ matrix.target.arch }} precision=${{ matrix.float-precision }} dev_build=no verbose=yes use_static_cpp=yes voxel_tests=${{ inputs.with_tests }}
 
       # Clean up compilation files
@@ -247,6 +263,14 @@ jobs:
           # Fork addition: mesh blocks without viewers stop counting as loaded at once and are all freed (see FORK.md).
           bash .github/scripts/run_scene_test.sh mesh_block_unload 300 "MESH BLOCK UNLOAD OK"
 
+      - name: Check VoxelTerrain's changed bounds
+        shell: bash
+        run: |
+          # Fork addition: meshes, collisions, instances and light at the edge after bounds change (see FORK.md).
+          bash .github/scripts/run_scene_test.sh bounds_shrink 600 "BOUNDS SHRINK OK"
+          # Fork addition: instances after bounds change are those of a new terrain, and edits stay (see FORK.md).
+          bash .github/scripts/run_scene_test.sh instance_bounds 900 "Instance bounds test passed"
+
       - name: Check VoxelTerrain's block signals
         shell: bash
         run: |
@@ -279,14 +303,41 @@ jobs:
           # Fork addition: scripts can change the terrain and its instances when instances are removed (see FORK.md).
           bash .github/scripts/run_scene_test.sh --no-errors instance_removal_callbacks 300 "Instance removal callbacks test passed"
 
-      - name: Check instance removal callbacks
+      - name: Check that removed instances stay removed
         shell: bash
         run: |
-          # Fork addition: scripts can change the terrain and its instances when instances are removed (see FORK.md).
-          "$GODOT" --headless --path project -s res://tests/instance_removal_callbacks.gd 2>&1 | tee instance_removal.log
-          test ${PIPESTATUS[0]} -eq 0
-          grep -q -- "Instance removal callbacks test passed" instance_removal.log
-          ! grep -E "^(SCRIPT )?ERROR" instance_removal.log
+          # Fork addition: instances removed through their body or scene are saved in the right block (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --no-errors instance_removal_saves 600 "Instance removal saves test passed"
+
+      - name: Check instances after their layer is regenerated
+        shell: bash
+        run: |
+          # Fork addition: edited blocks keep their instances, and scenes that moved are saved once (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --no-errors instance_regeneration 600 "Instance regeneration test passed"
+
+      - name: Check saved instances of items that change
+        shell: bash
+        run: |
+          # Fork addition: items added to a library or moved to another LOD keep their saved instances (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --no-errors instance_item_changes 900 "Instance item changes test passed"
+
+      - name: Check saved instances that can not be read
+        shell: bash
+        run: |
+          # Fork addition: saved instances and edits are not lost when the stream fails for some time (see FORK.md).
+          bash .github/scripts/run_scene_test.sh instance_read_errors 900 "Instance read errors test passed"
+
+      - name: Check blocks that can't be read
+        shell: bash
+        run: |
+          # Fork addition: blocks that the stream fails to read stay unloaded until they are read (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --expect-script-error "Out of bounds get index" unreadable_blocks 300 "Unreadable blocks test passed"
+
+      - name: Check instances removed in an area
+        shell: bash
+        run: |
+          # Fork addition: spheres and edits remove the right instances, also without a renderer (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --no-errors instance_area_removal 1800 "Instance area removal test passed"
 
       - name: Check raycasts with huge distances
         shell: bash
@@ -305,6 +356,74 @@ jobs:
         run: |
           # Fork addition: failed saves are reported, and instances that are not saved are kept (see FORK.md).
           bash .github/scripts/run_scene_test.sh failed_saves 300 "Failed saves test passed"
+
+      - name: Check that everything is written when a save is complete
+        shell: bash
+        run: |
+          # Fork addition: save_modified_blocks includes instances of blocks that unloaded before (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --no-errors save_unloaded_instances 300 "Save unloaded instances test passed"
+          # Fork addition: edits survive a process killed once the tracker is complete (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --no-errors save_then_kill 600 "Save then kill test passed"
+
+      - name: Check the example of the box mover
+        shell: bash
+        run: |
+          # Fork addition: the code of doc/source/blocky_terrain.md that moves a character works (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --no-errors box_mover_example 300 "Box mover example test passed"
+
+      - name: Test the results of box moves from a script
+        shell: bash
+        run: |
+          # Fork addition: VoxelBoxMover.move_box works from scripts and creates no objects (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh box_move_result 300 "Box move result test passed"
+
+      - name: Check the results of moving many boxes
+        shell: bash
+        run: |
+          # Fork addition: VoxelBoxMover.move_boxes gives the results of move_box (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh box_move_batch 300 "Box move batch test passed"
+
+      - name: Test searches of top voxels from a script
+        shell: bash
+        run: |
+          # Fork addition: VoxelToolTerrain.get_top_voxels works from scripts (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh top_voxels 300 "Top voxels test passed"
+
+      - name: Test the table for path searches from a script
+        shell: bash
+        run: |
+          # Fork addition: the example of VoxelPathTable works, and it only emits `changed` if something changed (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh path_table 300 "Path table test passed"
+
+      - name: Test path searches from a script
+        shell: bash
+        run: |
+          # Fork addition: VoxelPathfinder finds paths, works with everything that can be missing or change, and its example walks along them (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh pathfinder 300 "Pathfinder test passed"
+
+      - name: Check path requests
+        shell: bash
+        run: |
+          # Fork addition: searches in threads give the same results as find_path and exactly one signal, whatever happens to the terrain and the pathfinder meanwhile (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh path_search 300 "Path search test passed"
+
+      - name: Check the path search demo
+        shell: bash
+        run: |
+          # Fork addition: 50 agents walk through the demo while it is edited, without getting stuck or touching forbidden voxels, and the example of doc/source/navigation.md works (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --no-errors path_search_demo 300 "Path search demo check passed" --check
+
+      - name: Check the example shaders for blocks
+        shell: bash
+        run: |
+          # Fork addition: the code in doc/source/blocky_shaders.md is that of the demo, which has the right light (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --no-errors block_shaders_demo 300 "Block shaders demo test passed"
+
+      - name: Check the limit of fluids
+        shell: bash
+        run: |
+          # Fork addition: a blocky library with too many fluids prints an error and still draws the other fluids (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh blocky_fluid_limit 300 "Blocky fluid limit test passed"
 
       - name: Upload test logs
         if: ${{ failure() }}

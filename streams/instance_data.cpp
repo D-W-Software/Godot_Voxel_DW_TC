@@ -4,6 +4,8 @@
 #include "../util/math/funcs.h"
 #include "../util/string/format.h"
 
+#include <limits>
+
 namespace zylann::voxel {
 
 namespace {
@@ -22,7 +24,8 @@ const float InstanceBlockData::SIMPLE_11B_V1_SCALE_RANGE_MINIMUM = 0.01f;
 // TODO Unify with functions from VoxelBuffer?
 
 inline uint8_t norm_to_u8(float x) {
-	return math::clamp(static_cast<int>(128.f * x + 128.f), 0, 0xff);
+	// Inverse of `u8_to_norm`. Otherwise instances would rotate a bit more every time their block is loaded and saved.
+	return math::clamp(static_cast<int>(127.f * x + 127.5f), 0, 0xff);
 }
 
 inline float u8_to_norm(uint8_t v) {
@@ -54,7 +57,36 @@ struct CompressedQuaternion4b {
 	}
 };
 
+inline uint16_t position_to_u16(const float position, const float norm_scale) {
+	// The format has no negative positions. The condition is also false if the position is NaN.
+	if (!(position > 0.f)) {
+		return 0;
+	}
+	return static_cast<uint16_t>(math::min(norm_scale * position, 1.f) * 0xffff);
+}
+
+bool can_serialize_instance_block_data(const InstanceBlockData &src) {
+	// Counts would wrap around, and the result could not be read
+	ZN_ASSERT_RETURN_V_MSG(
+			src.layers.size() <= std::numeric_limits<uint8_t>::max(),
+			false,
+			format("Can't save instances of {} items in the same block", src.layers.size())
+	);
+	for (const InstanceBlockData::LayerData &layer : src.layers) {
+		ZN_ASSERT_RETURN_V_MSG(
+				layer.instances.size() <= std::numeric_limits<uint16_t>::max(),
+				false,
+				format("Can't save {} instances of item {} in the same block", layer.instances.size(), layer.id)
+		);
+	}
+	return true;
+}
+
 bool serialize_instance_block_data(const InstanceBlockData &src, StdVector<uint8_t> &dst) {
+	if (!can_serialize_instance_block_data(src)) {
+		return false;
+	}
+
 	const uint8_t instance_format = InstanceBlockData::FORMAT_SIMPLE_11B_V1;
 
 	// TODO Apparently big-endian is dead
@@ -63,7 +95,20 @@ bool serialize_instance_block_data(const InstanceBlockData &src, StdVector<uint8
 	zylann::MemoryWriter w(dst, zylann::ENDIANNESS_LITTLE_ENDIAN);
 
 	ZN_ASSERT_RETURN_V(src.position_range >= 0.f, false);
-	const float position_range = math::max(src.position_range, InstanceBlockData::POSITION_RANGE_MINIMUM);
+	float position_range = math::max(src.position_range, InstanceBlockData::POSITION_RANGE_MINIMUM);
+	// Instances can be outside of the block that spawned them. Extend the range, otherwise their position wraps around.
+	// They can also be anywhere if a scene moved. Limit the range, because it affects the precision of all instances.
+	const float max_position_range = position_range * InstanceBlockData::MAX_POSITION_RANGE_FACTOR;
+	for (const InstanceBlockData::LayerData &layer : src.layers) {
+		for (const InstanceBlockData::InstanceData &instance : layer.instances) {
+			const Vector3f &origin = instance.transform.origin;
+			for (const float position : { origin.x, origin.y, origin.z }) {
+				if (position > position_range) {
+					position_range = math::min(position, max_position_range);
+				}
+			}
+		}
+	}
 
 	w.store_8(INSTANCE_BLOCK_FORMAT_VERSION_1);
 	w.store_8(src.layers.size());
@@ -96,12 +141,13 @@ bool serialize_instance_block_data(const InstanceBlockData &src, StdVector<uint8
 		for (size_t j = 0; j < layer.instances.size(); ++j) {
 			const InstanceBlockData::InstanceData &instance = layer.instances[j];
 
-			w.store_16(static_cast<uint16_t>(pos_norm_scale * instance.transform.origin.x * 0xffff));
-			w.store_16(static_cast<uint16_t>(pos_norm_scale * instance.transform.origin.y * 0xffff));
-			w.store_16(static_cast<uint16_t>(pos_norm_scale * instance.transform.origin.z * 0xffff));
+			w.store_16(position_to_u16(instance.transform.origin.x, pos_norm_scale));
+			w.store_16(position_to_u16(instance.transform.origin.y, pos_norm_scale));
+			w.store_16(position_to_u16(instance.transform.origin.z, pos_norm_scale));
 
 			const float scale = instance.transform.basis.get_scale_abs().y;
-			w.store_8(static_cast<uint8_t>(scale_norm_scale * (scale - scale_min) * 0xff));
+			// Rounded, so that the scale stays the same when the block is loaded and saved again
+			w.store_8(math::clamp(static_cast<int>(scale_norm_scale * (scale - scale_min) * 0xff + 0.5f), 0, 0xff));
 
 			const Quaternionf q = instance.transform.basis.get_rotation_quaternion();
 			const CompressedQuaternion4b cq = CompressedQuaternion4b::from_quaternion(q);
@@ -117,7 +163,20 @@ bool serialize_instance_block_data(const InstanceBlockData &src, StdVector<uint8
 	return true;
 }
 
-bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t> src) {
+bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t> src, bool *out_is_damaged) {
+	bool is_damaged = true;
+	if (out_is_damaged == nullptr) {
+		out_is_damaged = &is_damaged;
+	}
+	*out_is_damaged = true;
+
+	const size_t header_size = 2 * sizeof(uint8_t) + sizeof(float);
+	const size_t layer_header_size = 2 * sizeof(uint16_t) + 2 * sizeof(float) + sizeof(uint8_t);
+	const size_t instance_size = 3 * sizeof(uint16_t) + 5 * sizeof(uint8_t);
+	const size_t trailing_size = sizeof(uint32_t);
+	// The reader does not check sizes
+	ZN_ASSERT_RETURN_V(src.size() > 0, false);
+
 	const uint8_t expected_version = INSTANCE_BLOCK_FORMAT_VERSION_1;
 	const uint8_t expected_instance_format = InstanceBlockData::FORMAT_SIMPLE_11B_V1;
 
@@ -127,8 +186,13 @@ bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t>
 	if (version == INSTANCE_BLOCK_FORMAT_VERSION_0) {
 		r.endianness = zylann::ENDIANNESS_BIG_ENDIAN;
 	} else {
+		*out_is_damaged = version == expected_version;
 		ZN_ASSERT_RETURN_V(version == expected_version, false);
 	}
+	ZN_ASSERT_RETURN_V(src.size() >= header_size + trailing_size, false);
+
+	zylann::MemoryReader trailing_reader(src.sub(src.size() - trailing_size), r.endianness);
+	const bool has_trailing_magic = trailing_reader.get_32() == TRAILING_MAGIC;
 
 	const uint8_t layers_count = r.get_8();
 	dst.layers.resize(layers_count);
@@ -138,6 +202,7 @@ bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t>
 	for (size_t i = 0; i < dst.layers.size(); ++i) {
 		InstanceBlockData::LayerData &layer = dst.layers[i];
 
+		ZN_ASSERT_RETURN_V(src.size() - r.pos >= layer_header_size + trailing_size, false);
 		layer.id = r.get_16();
 
 		const uint16_t instance_count = r.get_16();
@@ -149,7 +214,9 @@ bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t>
 		const float scale_range = layer.scale_max - layer.scale_min;
 
 		const uint8_t instance_format = r.get_8();
+		*out_is_damaged = instance_format == expected_instance_format || !has_trailing_magic;
 		ZN_ASSERT_RETURN_V(instance_format == expected_instance_format, false);
+		ZN_ASSERT_RETURN_V(src.size() - r.pos >= layer.instances.size() * instance_size + trailing_size, false);
 
 		for (size_t j = 0; j < layer.instances.size(); ++j) {
 			const float x = (static_cast<float>(r.get_16()) / 0xffff) * dst.position_range;
@@ -175,6 +242,7 @@ bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t>
 			control_end == TRAILING_MAGIC, false, format("Expected {}, found {}", TRAILING_MAGIC, control_end)
 	);
 
+	*out_is_damaged = false;
 	return true;
 }
 

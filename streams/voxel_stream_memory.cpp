@@ -69,6 +69,7 @@ void VoxelStreamMemory::load_instance_blocks(Span<InstancesQueryData> out_blocks
 			// Copying is required since the cache has ownership on its data
 			q.data = make_unique_instance<InstanceBlockData>();
 			it->second.copy_to(*q.data);
+			q.result = VoxelStream::RESULT_BLOCK_FOUND;
 		}
 	}
 }

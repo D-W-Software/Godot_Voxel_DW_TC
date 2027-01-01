@@ -12,6 +12,7 @@
 #include "../../util/math/box3i.h"
 #include "../../util/memory/memory.h"
 #include "instance_library_item_listener.h"
+#include "kept_instance_layer.h"
 #include "up_mode.h"
 
 #ifdef TOOLS_ENABLED
@@ -45,6 +46,7 @@ class VoxelInstanceLibrarySceneItem;
 class VoxelInstanceLibraryMultiMeshItem;
 class VoxelTool;
 class SaveBlockDataTask;
+class InstanceGroundFinder;
 class BufferedTaskScheduler;
 struct InstanceBlockData;
 struct InstancerQuickReloadingCache;
@@ -121,6 +123,15 @@ public:
 			const int32_t index_range_end
 	);
 	void on_mesh_block_exit(const Vector3i render_grid_position, const unsigned int lod_index);
+	// Like `on_mesh_block_exit`, when the block will enter again because the bounds of the terrain changed. Instances
+	// of edited data blocks are kept until then, also if they are not saved.
+	void on_mesh_block_exit_before_reload(const Vector3i render_grid_position, const unsigned int lod_index);
+	// To call when a block will not enter again after `on_mesh_block_exit_before_reload`, as it has no surface anymore
+	void on_mesh_block_reload_canceled(const Vector3i render_grid_position, const unsigned int lod_index);
+	// If true, the block did `on_mesh_block_exit_before_reload` and its instances are not loaded again yet
+	bool is_mesh_block_reloading(const Vector3i render_grid_position, const unsigned int lod_index) const;
+	// To call after `on_mesh_block_enter` if the mesh is out of date, so that instances without ground are removed
+	void on_mesh_block_edited_before_enter(const Vector3i render_grid_position, const unsigned int lod_index);
 	void on_area_edited(Box3i p_voxel_box);
 	void on_body_removed(Vector3i data_block_position, unsigned int render_block_index, unsigned int instance_index);
 	void on_scene_instance_removed(
@@ -178,22 +189,26 @@ protected:
 
 private:
 	struct Layer;
+	struct Lod;
 
 	void process();
 	void process_task_results();
 	void process_mesh_lods();
 	void process_collision_distances();
 	void process_fading();
+	void retry_failed_loads();
 
 	void add_layer(int layer_id, int lod_index);
 	void remove_layer(int layer_id);
+	static void clear_kept_layer(Lod &lod, const int layer_id);
 	unsigned int create_block(
 			Layer &layer,
 			const uint16_t layer_id,
 			const Vector3i grid_position,
-			const bool pending_instances
+			const uint32_t load_id
 	);
 	void remove_block(const unsigned int block_index, const bool with_fade_out);
+	uint8_t get_octants_in_bounds(const Vector3i render_grid_position) const;
 	void set_world(World3D *world);
 	void clear_blocks();
 	void clear_blocks_in_layer(int layer_id);
@@ -211,16 +226,30 @@ private:
 	Layer &get_layer(int id);
 	const Layer &get_layer_const(int id) const;
 
+	// Creates blocks of the layer where there is a mesh, or updates the existing ones
 	void regenerate_layer(uint16_t layer_id, bool regenerate_blocks);
+	void save_modified_blocks_of_layer(const int layer_id);
 	void update_layer_meshes(int layer_id);
 	void update_layer_scenes(int layer_id);
+	// If `only_layer_id` is -1, blocks of all layers at this LOD are created
 	void create_render_blocks(
 			const Vector3i grid_position,
 			const int lod_index,
 			Array surface_arrays,
 			const int32_t vertex_range_end,
-			const int32_t index_range_end
+			const int32_t index_range_end,
+			const int only_layer_id = -1
 	);
+	// Requests loading instances of blocks that are in the loading state, and have the last load ID
+	void push_loading_task(
+			const Vector3i render_grid_position,
+			const int lod_index,
+			Array surface_arrays,
+			const int32_t vertex_range_end,
+			const int32_t index_range_end,
+			StdVector<uint16_t> &&pending_layer_ids
+	);
+	void increment_last_load_id();
 
 	struct Block;
 
@@ -234,6 +263,7 @@ private:
 	};
 
 	void do_area_operation(const AABB p_aabb, IAreaOperation &op);
+	static Box3i get_voxel_box(const AABB &aabb);
 	void do_area_operation(const Box3i p_voxel_box, IAreaOperation &op);
 
 #ifdef TOOLS_ENABLED
@@ -246,12 +276,15 @@ private:
 		Node3D *root = nullptr;
 	};
 
+	Vector3 get_block_origin(const Block &block) const;
+	Vector3i get_data_block_position(const Block &block, const Vector3 instance_position_in_block) const;
+	void mark_moved_scenes_as_modified(const unsigned int lod_index, const Vector3i render_grid_position);
+
 	SceneInstance create_scene_instance(
 			const VoxelInstanceLibrarySceneItem &scene_item,
 			int instance_index,
 			unsigned int block_index,
-			Transform3D transform,
-			int data_block_size_po2
+			Transform3D transform
 	);
 
 	void update_block_from_transforms(
@@ -337,14 +370,46 @@ private:
 
 	static MMRemovalAction get_mm_removal_action(VoxelInstancer *instancer, VoxelInstanceLibraryMultiMeshItem *mm_item);
 
-	void remove_floating_instances(const Box3i voxel_box);
+	enum RenderBlockState { //
+		RENDER_BLOCK_NOT_LOADED,
+		RENDER_BLOCK_LOADING,
+		// Some items are loading, others are there
+		RENDER_BLOCK_PARTLY_LOADED,
+		RENDER_BLOCK_LOADED
+	};
+
+	RenderBlockState get_render_block_state(
+			const unsigned int lod_index,
+			const Vector3i render_grid_position,
+			const bool only_persistent
+	) const;
+	void apply_edits_made_while_loading();
+
+	// Only processes render blocks touching the box
+	void remove_instances_in_sphere_and_box(
+			const Vector3 center,
+			const float radius,
+			const Box3i voxel_box,
+			PendingRemovalActions &pending_actions
+	);
+
+	// If `only_lod_index` is -1, all render blocks touching the box are processed. Otherwise, only the given one.
+	void remove_floating_instances(
+			const Box3i voxel_box,
+			const int only_lod_index,
+			const Vector3i only_render_block,
+			InstanceGroundFinder &blocky_ground_finder,
+			PendingRemovalActions &pending_actions
+	);
 
 #ifdef VOXEL_INSTANCER_USE_SPECIALIZED_FLOATING_INSTANCE_REMOVAL_IMPLEMENTATION
-	static void remove_floating_multimesh_instances(
+	// `ground_finder` is null if the terrain has SDF. Returns true if instances were removed.
+	static bool remove_floating_multimesh_instances(
 			Block &block,
 			const Transform3D &parent_transform,
 			const Box3i p_voxel_box,
 			const VoxelTool &voxel_tool,
+			InstanceGroundFinder *ground_finder,
 			const int block_size_po2,
 			const float sd_threshold,
 			const float sd_offset,
@@ -353,17 +418,29 @@ private:
 			PendingRemovalActions &pending_actions
 	);
 
-	static void remove_floating_scene_instances(
+	bool remove_floating_scene_instances(
 			Block &block,
-			const Transform3D &parent_transform,
 			const Box3i p_voxel_box,
 			const VoxelTool &voxel_tool,
-			const int block_size_po2,
+			InstanceGroundFinder *ground_finder,
 			const float sd_threshold,
 			const float sd_offset,
 			const bool bidirectional
 	);
 #endif
+
+	// Transforms of multimesh instances must be accessed with these, so it also works without a renderer
+	static Transform3D get_multimesh_instance_transform(
+			const Block &block,
+			const MultiMesh &multimesh,
+			const unsigned int instance_index
+	);
+	static void set_multimesh_instance_transform(
+			Block &block,
+			MultiMesh &multimesh,
+			const unsigned int instance_index,
+			const Transform3D &transform
+	);
 
 	static void get_instance_positions_local(
 			const Block &block,
@@ -374,7 +451,7 @@ private:
 
 	static void get_instance_transforms_local(const Block &block, StdVector<Transform3f> &dst);
 
-	static void remove_instances_by_index(
+	void remove_instances_by_index(
 			Block &block,
 			const uint32_t base_block_size,
 			Span<const uint32_t> ascending_indices,
@@ -382,7 +459,7 @@ private:
 			PendingRemovalActions &pending_actions
 	);
 
-	static void remove_scene_instances_by_index(Block &block, Span<const uint32_t> ascending_indices);
+	void remove_scene_instances_by_index(Block &block, Span<const uint32_t> ascending_indices);
 
 	static void remove_multimesh_instances_by_index(
 			Block &block,
@@ -400,6 +477,15 @@ private:
 	);
 
 	Dictionary _b_debug_get_instance_counts() const;
+#ifdef VOXEL_TESTS
+	// Hold back results of loading tasks that are not processed yet, to test every order they can arrive in.
+	// If the item ID is -1, results of all items are held.
+	void _b_debug_hold_loading_results(const int item_id);
+	void _b_debug_release_loading_results();
+	// Gets how many render blocks wait to load again because of changed bounds, and how many areas are remembered that
+	// were edited while blocks were loading
+	Vector2i _b_debug_get_reload_counts() const;
+#endif
 
 	static void _bind_methods();
 
@@ -412,14 +498,31 @@ private:
 		// LOD index corresponding to the terrain's ground chunk system
 		uint8_t lod_index = 0;
 		// If true, the block is waiting to be populated asynchronously. We create blocks in this state so when async
-		// generation completes, we can check if the block is still present.
-		// TODO Unused?
-		bool pending_instances = false;
+		// generation completes, we can check if the block is still present. Such a block must not be saved, because it
+		// looks as if it had no instances.
+		bool loading = false;
+		// If true, the block is still loading, but no task does it, because the stream could not read it. It loads
+		// again later, see `Lod::failed_loads`.
+		bool load_failed = false;
+		// Load that populates or populated the block, 0 if there was none. Results of older loads can still arrive
+		// after it is done, and are out of date.
+		uint32_t load_id = 0;
+		// Surface that the load uses, only while loading. If the load has to start again, it is not always possible to
+		// get it from the terrain: there is no mesh if the viewer only needs collisions.
+		Array loading_surface_arrays;
+		int32_t loading_vertex_range_end = -1;
+		int32_t loading_index_range_end = -1;
+		// Data blocks that were inside the bounds of the terrain when the block was created, one bit each. Others have
+		// no instances here, but can have saved ones, so they must not be saved.
+		uint8_t octants_in_bounds = 0xff;
 		// Used for distance-filtered colliders feature
 		bool distance_colliders_active = false;
 		// Position in mesh block coordinate system
 		Vector3i grid_position;
 		zylann::godot::DirectMultiMeshInstance multimesh_instance;
+		// Copy of the transforms of the multimesh, only if Godot does not store them (without a renderer). Otherwise
+		// empty. Can have more than the visible instances.
+		StdVector<Transform3f> multimesh_transforms;
 		// For physics we use nodes because it's easier to manage.
 		// Such instances may be less numerous.
 		// If the item associated to this block has no collisions, this will be empty.
@@ -449,6 +552,13 @@ private:
 		float exit_distance_squared;
 	};
 
+	struct RemovedSphere {
+		Vector3 center;
+		float radius;
+	};
+
+	static void remember_removed_sphere(StdVector<RemovedSphere> &spheres, const Vector3 center, const float radius);
+
 	struct Lod : public NonCopyable {
 		// Unordered list of layer IDs using this LOD level.
 		StdVector<int> layers;
@@ -470,9 +580,38 @@ private:
 		// Keys follows the data block coordinate system.
 		StdUnorderedSet<Vector3i> edited_data_blocks;
 
+		// Blocks modified since they were loaded, which are saved now.
+		// Keys follows the data block coordinate system.
+		StdUnorderedSet<Vector3i> saved_blocks;
+
+		// Areas edited while the instances of a render block were loading. Applied when all of them are there, also if
+		// the block unloads before and loads again later.
+		// Keys follow the mesh block coordinate system.
+		StdUnorderedMap<Vector3i, StdVector<Box3i>> edits_while_loading;
+
+		// Render blocks that exited because of changed bounds, until all their instances are loaded again. Has the
+		// instances of their edited data blocks.
+		// Keys follow the mesh block coordinate system.
+		StdUnorderedMap<Vector3i, StdVector<KeptInstanceLayer>> reloading_blocks;
+
+		// Areas where instances were removed while a render block was loading or in `reloading_blocks`. Applied like
+		// `edits_while_loading`.
+		// Keys follow the mesh block coordinate system.
+		StdUnorderedMap<Vector3i, StdVector<RemovedSphere>> removals_while_loading;
+
+		// Render blocks with items of which the stream could not read the instances, until these are loaded,
+		// and how many times they were tried again. Keys follow the mesh block coordinate system.
+		StdUnorderedMap<Vector3i, unsigned int> failed_loads;
+
 		std::shared_ptr<InstancerQuickReloadingCache> quick_reload_cache;
 
 		// FixedArray<MeshLodDistances, VoxelInstanceLibraryMultiMeshItem::MAX_MESH_LODS> mesh_lod_distances;
+
+		inline bool is_edited(const Vector3i data_block_pos) const {
+			return edited_data_blocks.find(data_block_pos) != edited_data_blocks.end() ||
+					modified_blocks.find(data_block_pos) != modified_blocks.end() ||
+					saved_blocks.find(data_block_pos) != saved_blocks.end();
+		}
 	};
 
 	UpMode _up_mode = UP_MODE_POSITIVE_Y;
@@ -500,6 +639,19 @@ private:
 	uint32_t _collision_distance_update_budget_microseconds = 500;
 
 	std::shared_ptr<InstancerTaskOutputQueue> _loading_results;
+#ifdef VOXEL_TESTS
+	std::shared_ptr<InstancerTaskOutputQueue> _debug_held_loading_results;
+#endif
+	uint32_t _last_load_id = 0;
+
+	// While the stream can't read blocks, only one is tried again at a time, less and less often. Each attempt can take
+	// long, for example when a database is locked. When it works, all others are loaded.
+	uint32_t _load_retry_delay_ms = 0;
+	// 0 if no retry is planned
+	uint64_t _load_retry_time_ms = 0;
+	// Load of the block that is tried, 0 if there is none
+	uint32_t _load_retry_id = 0;
+	bool _load_retry_worked = false;
 
 	struct FadingInBlock {
 		uint16_t layer_id = 0;

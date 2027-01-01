@@ -30,6 +30,7 @@ VoxelStringNames::VoxelStringNames() {
 
 	block_loaded = StringName("block_loaded");
 	block_light_changed = StringName("block_light_changed"); // Fork patch
+	path_completed = StringName("path_completed"); // Fork patch
 	block_unloaded = StringName("block_unloaded");
 
 	mesh_block_entered = StringName("mesh_block_entered");

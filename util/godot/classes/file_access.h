@@ -42,7 +42,8 @@ inline uint64_t get_buffer(FileAccess &f, Span<uint8_t> dst) {
 	return f.get_buffer(dst.data(), dst.size());
 #elif defined(ZN_GODOT_EXTENSION)
 	PackedByteArray bytes = f.get_buffer(dst.size());
-	copy_to(dst, bytes);
+	// Fork patch: it can be smaller at the end of the file, or if reading failed
+	copy_to(dst.sub(0, bytes.size()), bytes);
 	return bytes.size();
 #endif
 }

@@ -34,6 +34,8 @@ struct InstanceBlockData {
 	static const int POSITION_RESOLUTION = 65536;
 	// Because position is quantized we need its range, but it cannot be zero so it may be clamped to this.
 	static const float POSITION_RANGE_MINIMUM;
+	// Positions can be outside of the block, but only up to this many times its size, to keep them precise
+	static const int MAX_POSITION_RANGE_FACTOR = 8;
 
 	static const int SIMPLE_11B_V1_SCALE_RESOLUTION = 256;
 	static const int SIMPLE_11B_V1_QUAT_RESOLUTION = 256;
@@ -49,6 +51,19 @@ struct InstanceBlockData {
 
 	float position_range;
 	StdVector<LayerData> layers;
+	// If true, `layers` only has what is known when saving. The stream can have other layers, which must be kept,
+	// except those in `layer_ids_to_drop`. Not serialized.
+	bool keep_other_layers = false;
+	StdVector<uint16_t> layer_ids_to_drop;
+
+	bool has_layer(const uint16_t layer_id) const {
+		for (const LayerData &layer : layers) {
+			if (layer.id == layer_id) {
+				return true;
+			}
+		}
+		return false;
+	}
 
 	void copy_to(InstanceBlockData &dst) const {
 		// It's all POD so it should work for now
@@ -56,8 +71,12 @@ struct InstanceBlockData {
 	}
 };
 
+// Returns false and prints an error if there are more items or instances than the format can have
+bool can_serialize_instance_block_data(const InstanceBlockData &src);
 bool serialize_instance_block_data(const InstanceBlockData &src, StdVector<uint8_t> &dst);
-bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t> src);
+// If it returns false, `out_is_damaged` tells if the data is certainly damaged. If not, it can come from a newer
+// version that has another format.
+bool deserialize_instance_block_data(InstanceBlockData &dst, Span<const uint8_t> src, bool *out_is_damaged = nullptr);
 
 } // namespace zylann::voxel
 

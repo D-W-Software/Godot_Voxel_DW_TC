@@ -7,9 +7,11 @@
 #include "../../util/containers/fixed_array.h"
 #include "../../util/containers/std_map.h"
 #include "../../util/containers/std_unordered_map.h"
+#include "../../util/containers/std_unordered_set.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/safe_ref_count.h"
 #include "../../util/tasks/cancellation_token.h"
+#include "../unreadable_blocks.h"
 #include "../voxel_mesh_map.h"
 #include "lod_octree.h"
 
@@ -22,6 +24,8 @@ namespace zylann {
 class AsyncDependencyTracker;
 
 namespace voxel {
+
+class VoxelLodTerrainUpdateTask;
 
 // Settings and states needed for the multi-threaded part of the update loop of VoxelLodTerrain.
 // See `VoxelLodTerrainUpdateTask` for more info.
@@ -105,6 +109,12 @@ struct VoxelLodTerrainUpdateData {
 		std::atomic<MeshState> state;
 		std::atomic<DetailTextureState> detail_texture_state;
 
+		// Fork patch: number of the last mesh request that was sent. Written by the update task together with
+		// `MESH_UPDATE_SENT`, with `map_lock` locked for writing so the main thread always sees both.
+		uint64_t last_mesh_request = 0;
+		// Fork patch: number of the request that made the current mesh. Only used by the main thread.
+		uint64_t applied_mesh_request = 0;
+
 		// Refcount here to support multiple viewers, we can't do it on the main thread's mesh map since the
 		// streaming logic is in the update task.
 		// TODO Optimize: this could almost not need to be atomic.
@@ -152,14 +162,14 @@ struct VoxelLodTerrainUpdateData {
 	struct MeshMapState {
 		// Values in this map are expected to have stable addresses.
 		StdUnorderedMap<Vector3i, MeshBlockState> map;
-		// Locked for writing when blocks get inserted or removed from the map.
+		// Locked for writing when blocks get inserted or removed from the map, and when a mesh request is sent.
 		// If you need to lock more than one Lod, always do so in increasing order, to avoid deadlocks.
 		// IMPORTANT:
 		// - Only the update task will add and remove blocks from this map.
 		// - Threads outside the update task must never add or remove blocks to the map (even with locking),
 		//   unless the task is not running in parallel.
 		// - Threads outside the update task must always lock it, unless the update task isn't running.
-		// - The update task doesn't need to lock it, unless when adding or removing blocks.
+		// - The update task doesn't need to lock it, unless when adding or removing blocks, or sending mesh requests.
 		RWLock map_lock;
 	};
 
@@ -189,10 +199,18 @@ struct VoxelLodTerrainUpdateData {
 	struct Lod {
 		// Keeping track of asynchronously loading blocks so we don't try to redundantly load them
 		StdUnorderedMap<Vector3i, LoadingDataBlock> loading_blocks;
+		// Fork patch: also keep it locked between checking if voxels are loaded and changing `loading_blocks`, because
+		// the main thread moves blocks from here to the map of voxels while the update task runs.
+		// To avoid deadlocks, lock it before the locks of `VoxelData` and the other mutexes of streaming, never after.
+		// The update task holds it while it waits for the spatial lock of `VoxelData`, which a large asynchronous edit
+		// (such as `do_sphere_async`) keeps until it ends. The main thread then waits as long to apply a loaded block.
 		BinaryMutex loading_blocks_mutex;
 		// Fork patch: blocks still in `loading_blocks` although their task was dropped for being too far from viewers.
 		// Only used by octree streaming. Protected by `loading_blocks_mutex`.
 		StdVector<Vector3i> dropped_loading_blocks;
+		// Fork patch: blocks of `loading_blocks` that the stream could not read. They stay there until they are read,
+		// except that octrees request them again. Protected by `loading_blocks_mutex`.
+		UnreadableBlocks unreadable_blocks;
 
 		// Blocks waiting to be saved after they got unloaded. This is to allow reloading them properly if a viewer
 		// needs them again before they even got saved. Items in this cache get removed when they are saved. Needs to be
@@ -208,6 +226,9 @@ struct VoxelLodTerrainUpdateData {
 		// These are relative to this LOD, in block coordinates
 		Vector3i last_viewer_data_block_pos;
 		int last_view_distance_data_blocks = 0;
+		// Fork patch: box out of which no voxels remained loaded in the last update, in blocks of voxels. Not used by
+		// the last LOD. Only used by octree streaming.
+		Box3i last_outer_data_box;
 
 		MeshMapState mesh_map_state;
 
@@ -219,6 +240,13 @@ struct VoxelLodTerrainUpdateData {
 		// Fork patch: mesh blocks whose task was dropped for being too far from viewers. Only used by octree streaming.
 		StdVector<Vector3i> dropped_mesh_blocks;
 		BinaryMutex dropped_mesh_blocks_mutex;
+
+		// Fork patch: active mesh blocks whose update was cancelled because some of the voxels inside them are not
+		// loaded. Only used by octree streaming, in the update task.
+		StdUnorderedSet<Vector3i> cancelled_mesh_updates;
+		// Fork patch: mesh blocks that were meshed while voxels around them were not loaded, so their border can
+		// be wrong until they are updated again. Only used by octree streaming, in the update task.
+		StdUnorderedSet<Vector3i> mesh_blocks_missing_neighbors;
 
 		// Deferred outputs to main thread. Should only be read once the task is finished, so no need to lock.
 		// TODO These output actions are not particularly serialized, that might cause issues (havent so far).
@@ -266,6 +294,8 @@ struct VoxelLodTerrainUpdateData {
 		// TODO Optimization: could be replaced with a grid data structure
 		StdMap<Vector3i, OctreeItem> lod_octrees;
 		Box3i last_octree_region_box;
+		// Fork patch: box in which voxels of the last LOD remained loaded in the last update, in blocks of voxels
+		Box3i last_lod_data_box;
 		Vector3i local_viewer_pos_previous_octree_update;
 
 		// Tells if there were nodes that needed to split or merge but could not due to pending dependencies.
@@ -336,8 +366,34 @@ struct VoxelLodTerrainUpdateData {
 		BinaryMutex mutex;
 	};
 
+#ifdef VOXEL_TESTS
+	// Fork patch: lets tests run code between two steps that use `Lod::loading_blocks`, as if another thread did it at
+	// that moment
+	struct LoadingTestHook {
+		enum Step { //
+			STEP_APPLY_RESPONSE,
+			// Clipbox streaming
+			STEP_VIEW,
+			STEP_UNVIEW,
+			// Octree streaming
+			STEP_REQUEST_MISSING
+		};
+		void (*callback)(void *context, const Step step, const BinaryMutex &loading_blocks_mutex) = nullptr;
+		void *context = nullptr;
+
+		void run(const Step step, const BinaryMutex &loading_blocks_mutex) const {
+			if (callback != nullptr) {
+				callback(context, step, loading_blocks_mutex);
+			}
+		}
+	};
+#endif
+
 	// Data modified by the update task
 	struct State {
+#ifdef VOXEL_TESTS
+		LoadingTestHook loading_test_hook;
+#endif
 		OctreeStreamingState octree_streaming;
 		ClipboxStreamingState clipbox_streaming;
 
@@ -353,6 +409,17 @@ struct VoxelLodTerrainUpdateData {
 		StdVector<Box3i> changed_generated_areas;
 		BinaryMutex changed_generated_areas_mutex;
 
+		// Fork patch: bounds of the terrain when the update task last processed blocks, to detect when they change
+		Box3i last_bounds_in_voxels;
+
+		// Fork patch: number of the last mesh request of the terrain, see `MeshBlockTask::request_number`. Never reset,
+		// so results of blocks that were removed and added again are older too.
+		uint64_t last_mesh_request = 0;
+		// Fork patch: value of `last_mesh_request` when all mesh blocks were last removed. Results of requests up to
+		// this one are ignored, because their mesh can have another size than the blocks that are at their position
+		// now.
+		uint64_t last_removed_mesh_request = 0;
+
 		Stats stats;
 	};
 
@@ -360,6 +427,8 @@ struct VoxelLodTerrainUpdateData {
 	std::atomic_bool task_is_complete = { true };
 	// Will be locked as long as the update task is running.
 	BinaryMutex completion_mutex;
+	// Fork patch: the update task that waits in the queue of the thread pool, if any. Protected by `completion_mutex`.
+	VoxelLodTerrainUpdateTask *queued_task = nullptr;
 
 	Settings settings;
 	State state;
@@ -370,9 +439,9 @@ struct VoxelLodTerrainUpdateData {
 	// After this call, no locking is necessary, as no other thread should be using the data.
 	// However it can stall for longer, so prefer using it when doing structural changes, such as changing LOD count,
 	// LOD distances, or the way the update logic runs.
-	void wait_for_end_of_task() {
-		MutexLock lock(completion_mutex);
-	}
+	// Fork patch: if the task is still in the queue, this runs it instead of waiting for a thread, which could take
+	// long if the thread pool is busy. The thread pool will then skip it.
+	void wait_for_end_of_task();
 };
 
 } // namespace voxel

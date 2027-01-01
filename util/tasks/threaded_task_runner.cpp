@@ -3,6 +3,7 @@
 #include "../godot/classes/time.h"
 #include "../profiling.h"
 #include "../string/format.h"
+#include <algorithm>
 
 namespace zylann {
 
@@ -65,6 +66,29 @@ bool ThreadedTaskRunner::check_start_failure(ThreadData &d) {
 		ZN_PRINT_ERROR(format("Thread {} of task runner \"{}\" did not start", d.index, d.pool->_name));
 	}
 	return true;
+}
+
+bool ThreadedTaskRunner::has_usable_thread() {
+	bool any_usable_thread = false;
+	for (size_t i = 0; i < _thread_count; ++i) {
+		if (!check_start_failure(_threads[i])) {
+			any_usable_thread = true;
+		}
+	}
+	return any_usable_thread;
+}
+
+// Returns false only if every task that was ever added has completed, was cancelled or was taken out.
+bool ThreadedTaskRunner::has_unfinished_tasks() {
+	// The order matters. Both numbers only grow, and tasks are received before they end. So if they are equal, all
+	// tasks had ended when the first number was read, and none was added until the second one was read.
+	unsigned int ended_tasks;
+	{
+		MutexLock lock(_completed_tasks_mutex);
+		ended_tasks = _debug_completed_tasks + _debug_taken_out_tasks;
+	}
+	MutexLock lock(_staged_tasks_mutex);
+	return _debug_received_tasks != ended_tasks;
 }
 
 #ifdef ZN_THREADED_TASK_RUNNER_CHECK_DUPLICATE_TASKS
@@ -177,6 +201,20 @@ void ThreadedTaskRunner::thread_func_static(void *p_data) {
 	pool.thread_func(data);
 }
 
+size_t ThreadedTaskRunner::count_urgent_tasks(Span<const TaskItem> sorted_tasks) {
+	size_t count = 0;
+	while (count < sorted_tasks.size() &&
+		   sorted_tasks[sorted_tasks.size() - 1 - count].cached_priority.band3 >= TaskPriority::BAND3_URGENT_MIN) {
+		++count;
+	}
+	// Many tasks have the maximum priority only because they don't tell any. They come after urgent ones in the list,
+	// but alone they are no reason to change the order.
+	if (count > 0 && sorted_tasks[sorted_tasks.size() - count].cached_priority == TaskPriority::max()) {
+		return 0;
+	}
+	return count;
+}
+
 void ThreadedTaskRunner::thread_func(ThreadData &data) {
 	data.debug_state = STATE_RUNNING;
 
@@ -217,10 +255,20 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 				// Move tasks from the staging queue.
 				// Lock with minimal risk of blocking the main thread, it should be very short.
 				if (_staged_tasks_mutex.try_lock()) {
+					const size_t previous_task_count = _tasks.size();
 					append_array(_tasks, _staged_tasks);
 					_staged_tasks.clear();
 					_staged_tasks_mutex.unlock();
 					staged_tasks_checked = true;
+
+					if (_urgent_task_count > 0 && _tasks.size() > previous_task_count) {
+						// Added tasks must not run before urgent ones
+						std::rotate(
+								_tasks.begin() + (previous_task_count - _urgent_task_count),
+								_tasks.begin() + previous_task_count,
+								_tasks.end()
+						);
+					}
 				}
 
 				// Pick best tasks from the prioritized queue
@@ -259,6 +307,7 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 						};
 						SortArray<TaskItem, TaskComparator> sorter;
 						sorter.sort(_tasks.data(), _tasks.size());
+						_urgent_task_count = count_urgent_tasks(to_span_const(_tasks));
 
 						_last_priority_update_time_ms = Time::get_singleton()->get_ticks_msec();
 					}
@@ -275,6 +324,9 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 							continue;
 						}
 
+						if (i >= _tasks.size() - _urgent_task_count) {
+							--_urgent_task_count;
+						}
 						tasks.push_back(item);
 						// We don't just pop the last item because of serial task handling. But ordered removal should
 						// be fast enough since serial tasks aren't common.
@@ -449,13 +501,7 @@ void ThreadedTaskRunner::wait_for_all_tasks() {
 			}
 		}
 
-		bool any_usable_thread = false;
-		for (size_t i = 0; i < _thread_count; ++i) {
-			if (!check_start_failure(_threads[i])) {
-				any_usable_thread = true;
-			}
-		}
-		if (!any_usable_thread) {
+		if (!has_usable_thread()) {
 			ZN_PRINT_ERROR(format("Task runner \"{}\" has no thread to run the remaining tasks", _name));
 			return;
 		}
@@ -474,8 +520,15 @@ void ThreadedTaskRunner::wait_for_all_tasks() {
 	// Wait until all threads have done all their tasks
 	bool any_working_thread = true;
 	while (any_working_thread) {
-		any_working_thread = false;
+		// Fork: a running task can add tasks or be postponed, and a thread that was already seen waiting below can take
+		// these. So looking at the threads is not enough.
+		any_working_thread = has_unfinished_tasks() && has_usable_thread();
 		for (size_t i = 0; i < _thread_count; ++i) {
+#ifdef VOXEL_TESTS
+			if (_testing_wait_callback != nullptr) {
+				_testing_wait_callback(_testing_wait_callback_userdata, i);
+			}
+#endif
 			ThreadData &t = _threads[i];
 			if (t.waiting == false && !check_start_failure(t)) {
 				any_working_thread = true;

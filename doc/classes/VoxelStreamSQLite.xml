@@ -9,6 +9,36 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="copy_database">
+			<return type="VoxelSaveCompletionTracker" />
+			<param index="0" name="path" type="String" />
+			<description>
+				Writes a copy of the database into another file, for example as a backup, while the terrain keeps running. Returns at once: a task does the work, and the tracker tells when it is complete and if it failed. The tracker always has one task, and is never [code]null[/code]. The copy is a normal database that another [VoxelStreamSQLite] can use.
+				The copy has everything the stream got before it is made, also blocks that are still in its cache. The terrain only gives edited blocks to the stream when they unload or when it saves them, so to have all edits in the copy, save them first:
+				[codeblock]
+				func back_up_world(terrain: VoxelNode, path: String) -&gt; bool:
+					var save_tracker := terrain.save_modified_blocks()
+					while not save_tracker.is_complete():
+						await get_tree().process_frame
+					if save_tracker.has_failed():
+						return false
+					var stream: VoxelStreamSQLite = terrain.stream
+					var copy_tracker := stream.copy_database(path)
+					while not copy_tracker.is_complete():
+						await get_tree().process_frame
+					return not copy_tracker.has_failed()
+				[/codeblock]
+				[code]path[/code] can begin with [code]user://[/code] or [code]res://[/code]. Its directory must exist. If there is a file already, it is replaced once the new copy is complete. Until then, the copy is in a temporary file beside it, with a name ending in [code].tmp[/code], so there must be enough space for both. That file only stays if the game ends before the copy is complete, and can be deleted then.
+				If copying fails, an error is printed, [method VoxelSaveCompletionTracker.has_failed] returns [code]true[/code], and an earlier copy at [code]path[/code] is still there, unchanged. This happens if:
+				- [code]path[/code] is empty, is a directory, is in a directory that does not exist, or is the database itself, even if it is written differently.
+				- The stream has no database, or its path changes before the task runs.
+				- The database is locked by another program for more than about a second, or blocks of the cache can't be written into it.
+				- The copy can't be written, for example because the disk is full.
+				- An earlier copy at [code]path[/code] is in use, or was not closed properly, so there is a file with the same name and [code]-journal[/code] or [code]-wal[/code] at the end. Systems other than Windows do not always notice that the earlier copy is in use, so close it first.
+				Once the cause is gone, call this method again.
+				Loading and saving wait while the copy is made, but frames go on. It takes longer the larger the database is: roughly 0.3 seconds for 100 MB on an NVMe SSD, but it can be several seconds if the drive is slow or busy. If blocks of the cache have to be written first, reading or changing [member database_path] can wait for that. Don't call [method VoxelStream.flush] or [method VoxelStream.try_flush] meanwhile: they may have to wait too, and can fail, but no block is lost. The database is copied as it is, so if it is damaged, the copy is too.
+			</description>
+		</method>
 		<method name="is_key_cache_enabled" qualifiers="const">
 			<return type="bool" />
 			<description>
@@ -27,7 +57,7 @@
 		<member name="database_path" type="String" setter="set_database_path" getter="get_database_path" default="&quot;&quot;">
 			Path to the database file. [code]res://[/code] and [code]user://[/code] should work, however [code]res://[/code] will not work after export (see [url=https://docs.godotengine.org/en/stable/tutorials/io/data_paths.html#accessing-persistent-user-data-user] why here[/url]). The path can be relative to the game's executable. Directories in the path must exist. If the file does not exist, it will be created.
 			Saving a block when no path is set is an error, and the block is not saved.
-			Before the path changes, blocks waiting in memory are written to the previous database. Those that cannot be written are lost, and an error is printed. Terrains using the stream can still keep blocks that could not be saved, and use them when these blocks load again: to open another world, assign a new stream to the terrain instead of changing the path.
+			Before the path changes, blocks waiting in memory are written to the previous database. Those that cannot be written are lost, and an error is printed. Terrains using the stream can still keep blocks that could not be saved, also after they restart. They use them when these blocks load again, and save them into the new database the next time [method VoxelNode.save_modified_blocks] is called. To open another world, assign a new stream to the terrain instead of changing the path.
 		</member>
 		<member name="preferred_coordinate_format" type="int" setter="set_preferred_coordinate_format" getter="get_preferred_coordinate_format" enum="VoxelStreamSQLite.CoordinateFormat" default="2">
 			Sets which block coordinate format will be used when creating new databases. This affects the range of supported coordinates and how quickly SQLite can execute queries (to a minor extent). When opening existing databases, this setting will be ignored, and the format of the database will be used instead. Changing the format of an existing database is currently not possible, and may require using a script to load individual blocks from one stream and save them to a new one.

@@ -16,6 +16,8 @@ class Connection;
 
 namespace zylann::voxel {
 
+class VoxelSaveCompletionTracker;
+
 // Saves voxel data into a single SQLite database file.
 class VoxelStreamSQLite : public VoxelStream {
 	GDCLASS(VoxelStreamSQLite, VoxelStream)
@@ -77,6 +79,13 @@ public:
 	CoordinateFormat get_current_coordinate_format();
 
 	bool copy_blocks_to_other_sqlite_stream(Ref<VoxelStreamSQLite> dst_stream);
+
+	// Fork patch: writes the cache to the database, then copies the database to another file, in a task. Never returns
+	// null: if the copy can't be made, the tracker has failed.
+	Ref<VoxelSaveCompletionTracker> copy_database(String path);
+	// Does it in the calling thread. The first path is the one of the database that has to be copied. If the stream
+	// does not use it anymore, this fails.
+	bool copy_database_now(const StdString &database_path, const StdString &target_path);
 
 private:
 	void rebuild_key_cache();
@@ -144,6 +153,9 @@ private:
 	// This is because save queries are more expensive.
 	// It also speeds up queries of blocks that were recently saved.
 	VoxelStreamCache _cache;
+	// Fork patch: locked while blocks move from the cache to the database. `_connection_mutex` can be locked before it,
+	// so nothing may lock that one (like `get_connection` and `recycle_connection` do) while holding this one.
+	Mutex _flush_mutex;
 	// How many blocks the cache can contain before a save flushes it. Raised when that flush fails, so a database that
 	// can't be written doesn't cause every single save to try again.
 	std::atomic_uint32_t _auto_flush_threshold = { CACHE_SIZE };

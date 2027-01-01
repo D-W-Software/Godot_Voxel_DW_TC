@@ -33,15 +33,19 @@
 #include "storage/voxel_memory_pool.h"
 #include "streams/region/voxel_stream_region_files.h"
 #include "streams/voxel_block_serializer_gd.h"
+#include "streams/voxel_save_completion_tracker.h"
 #include "streams/voxel_stream_memory.h"
 #include "streams/voxel_stream_script.h"
 #include "terrain/fixed_lod/voxel_box_mover.h"
 #include "terrain/fixed_lod/voxel_terrain.h"
 #include "terrain/fixed_lod/voxel_terrain_multiplayer_synchronizer.h"
+#include "terrain/pathfinding/voxel_path_agent.h"
+#include "terrain/pathfinding/voxel_path_result.h"
+#include "terrain/pathfinding/voxel_path_table.h"
+#include "terrain/pathfinding/voxel_pathfinder.h"
 #include "terrain/variable_lod/voxel_lod_terrain.h"
 #include "terrain/voxel_a_star_grid_3d.h"
 #include "terrain/voxel_mesh_block.h"
-#include "terrain/voxel_save_completion_tracker.h"
 #include "terrain/voxel_viewer.h"
 #include "util/godot/check_ref_ownership.h"
 #include "util/godot/string_names.h"
@@ -304,6 +308,8 @@ void initialize_voxel_module(ModuleInitializationLevel p_level) {
 		ClassDB::register_class<VoxelGeneratorMultipassCB>();
 
 		// Utilities
+		ClassDB::register_class<VoxelBoxMoveBatch>();
+		ClassDB::register_class<VoxelBoxMoveResult>();
 		ClassDB::register_class<VoxelBoxMover>();
 		ClassDB::register_class<VoxelRaycastResult>();
 		ClassDB::register_abstract_class<VoxelTool>();
@@ -320,6 +326,10 @@ void initialize_voxel_module(ModuleInitializationLevel p_level) {
 		ClassDB::register_class<ZN_ThreadedTask>();
 		ClassDB::register_class<VoxelTerrainMultiplayerSynchronizer>();
 		ClassDB::register_class<VoxelAStarGrid3D>();
+		ClassDB::register_class<VoxelPathTable>();
+		ClassDB::register_class<VoxelPathAgent>();
+		ClassDB::register_class<VoxelPathResult>();
+		ClassDB::register_class<VoxelPathfinder>();
 
 		// Meshers
 		ClassDB::register_abstract_class<VoxelMesher>();
