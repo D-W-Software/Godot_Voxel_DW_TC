@@ -3,14 +3,17 @@
 #include "../../constants/voxel_string_names.h"
 #include "../../edition/voxel_tool_volume.h"
 #include "../../storage/voxel_data.h"
+#include "../../storage/voxel_data_block.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/engine.h"
 #include "../../util/godot/classes/os.h"
 #include "../../util/godot/classes/scene_tree.h"
 #include "../../util/godot/core/callable_mp.h"
 #include "../../util/godot/core/class_db.h"
+#include "../../util/godot/core/packed_arrays.h"
 #include "../../util/godot/object_weak_ref.h"
 #include "../../util/profiling.h"
+#include "volume_serializer.h"
 
 using namespace zylann::godot;
 
@@ -126,6 +129,49 @@ void VoxelVolume::clear() {
 	const Box3i box = _used_box;
 	_used_box = Box3i();
 	schedule_signals(box);
+}
+
+void VoxelVolume::set_origin(const Vector3i origin) {
+	_origin = origin;
+}
+
+Vector3i VoxelVolume::get_origin() const {
+	return _origin;
+}
+
+PackedByteArray VoxelVolume::save_to_bytes() const {
+	StdVector<Vector3i> positions;
+	positions.reserve(_blocks.size());
+	for (auto it = _blocks.begin(); it != _blocks.end(); ++it) {
+		positions.push_back(it->first);
+	}
+	StdVector<uint8_t> data;
+	PackedByteArray bytes;
+	if (VolumeSerializer::save(*_data, std::move(positions), _origin, data)) {
+		copy_to(bytes, to_span_const(data));
+	}
+	return bytes;
+}
+
+Error VoxelVolume::load_from_bytes(const PackedByteArray bytes) {
+	ZN_PROFILE_SCOPE();
+
+	VolumeSerializer::LoadedVolume loaded;
+	const Error error =
+			VolumeSerializer::load(to_span(bytes), _data->get_format(), _data->get_bounds(), _max_size, loaded);
+	if (error != OK) {
+		return error;
+	}
+
+	clear();
+	for (VolumeSerializer::Block &block : loaded.blocks) {
+		_data->try_set_block(block.position, VoxelDataBlock(block.voxels, 0));
+	}
+	if (!loaded.used_box.is_empty()) {
+		post_edit(loaded.used_box);
+	}
+	_origin = loaded.origin;
+	return OK;
 }
 
 bool VoxelVolume::can_add_box(const Box3i box) const {
@@ -257,6 +303,10 @@ void VoxelVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_voxel_count"), &VoxelVolume::get_voxel_count);
 	ClassDB::bind_method(D_METHOD("is_empty"), &VoxelVolume::is_empty);
 	ClassDB::bind_method(D_METHOD("clear"), &VoxelVolume::clear);
+	ClassDB::bind_method(D_METHOD("set_origin", "origin"), &VoxelVolume::set_origin);
+	ClassDB::bind_method(D_METHOD("get_origin"), &VoxelVolume::get_origin);
+	ClassDB::bind_method(D_METHOD("save_to_bytes"), &VoxelVolume::save_to_bytes);
+	ClassDB::bind_method(D_METHOD("load_from_bytes", "bytes"), &VoxelVolume::load_from_bytes);
 
 	ADD_PROPERTY(
 			PropertyInfo(Variant::INT, "max_size", PROPERTY_HINT_RANGE, "1,1024,1"), "set_max_size", "get_max_size"
@@ -266,6 +316,7 @@ void VoxelVolume::_bind_methods() {
 			"set_chunk_size",
 			"get_chunk_size"
 	);
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3I, "origin"), "set_origin", "get_origin");
 
 	ADD_SIGNAL(MethodInfo("changed", PropertyInfo(Variant::AABB, "box")));
 	ADD_SIGNAL(MethodInfo("emptied"));
