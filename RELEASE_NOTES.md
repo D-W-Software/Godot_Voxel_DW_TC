@@ -60,7 +60,7 @@ This list is not complete yet.
 
 ### New Options
 
-- **Copy a database while it is used:** `VoxelStreamSQLite.copy_database` writes a copy into another file, for example as a backup, and returns a tracker. It took about 0.3 s for 100 MB on an NVMe SSD, and 1.9 to 4.7 s in one run on the same computer. Loading and saving wait meanwhile, but frames go on.
+- **Copy a database while it is used:** `VoxelStreamSQLite.copy_database` writes a copy into another file, for example as a backup, and returns a tracker. To have all edits in it, save first, as the class reference shows. It took about 0.3 s for 100 MB on an NVMe SSD, and 1.9 to 4.7 s in one run on the same computer. Loading and saving wait meanwhile, but frames go on.
 - **Know what a box touched:** `VoxelBoxMover.move_box` fills a `VoxelBoxMoveResult`: ground and its voxel, blocked sides, climbed height, and if all voxels were loaded. It took 2 to 6% longer than `get_motion`.
 - **Move many boxes:** `VoxelBoxMover.move_boxes` moves them in one call and fills a `VoxelBoxMoveBatch`. 200 boxes took 19% less time than with `get_motion` in a loop.
 - **Step onto edges while falling:** `VoxelBoxMover.set_falling_step_climbing_enabled`, off by default.
@@ -106,8 +106,6 @@ What changes since v0.1.0. What is in "New Options" changes nothing until you us
 
 ### What Projects Must Change
 
-This list is not complete yet.
-
 #### Addon And Export
 
 - **If you use the GDExtension with Godot 4.5 or older:** update to Godot 4.6 or newer. `voxel.gdextension-release` named 4.4.1 as the oldest version, but the extension does not load in anything older than 4.6.
@@ -135,8 +133,7 @@ This list is not complete yet.
 
 #### Signals And Callbacks
 
-- **If you use `VoxelTerrain.try_set_block_data`:** it now emits `block_loaded` if the block was not loaded before. If you prepare such blocks yourself after the call, and also in a handler of `block_loaded`, remove one of both.
-- **If you count blocks with `block_loaded` and `block_unloaded`:** when a block comes back before its `block_unloaded` was emitted, that signal now comes first. Remove code that corrected the order.
+- **If you use `VoxelTerrain.try_set_block_data`:** it now emits `block_loaded` if the block was not loaded before. If a `block_unloaded` of that block was still waiting, it is emitted first. If you prepare such blocks yourself after the call, and also in a handler of `block_loaded`, remove one of both.
 - **If you wait for `block_light_changed` after an edit:** it is not emitted if the light is the same as before. Don't wait for it. Read the light with `VoxelTool.get_voxel_light` instead.
 - **If instances run a script when they are removed** (for example `VoxelInstanceLibraryMultiMeshItem._on_instance_removed`): it now runs after all instances of the operation are gone. Before, it ran in between. Don't look for the other removed instances in it. It may now edit the terrain and remove more instances.
 
@@ -153,7 +150,7 @@ This list is not complete yet.
 ### New Options
 
 - **Know if saving worked:** `VoxelSaveCompletionTracker.has_failed` tells if something could not be saved. `VoxelStream.try_flush` does the same as `flush` and returns `false` if something could not be written. The class reference of `VoxelSaveCompletionTracker` shows how to save before quitting. `VoxelStreamScript` can't report errors of saving.
-- **Connected textures:** blocks such as glass can be drawn without borders between them. Give their models the same `VoxelBlockyModel.connect_group` (0 is none), and the positions of the joined tiles in `connect_uv_offsets`. Only sides that are a single quad over the whole face can connect, with UVs along its axes. If a side has several surfaces, this must be true for each. Fluids never connect.
+- **Connected textures:** blocks such as glass can be drawn without borders between them. Give their models the same `VoxelBlockyModel.connect_group` (0 is none), and tell with `connect_uv_offsets` how far the joined tiles are from the regular one. Only sides that are a single quad over the whole face can connect, with UVs along its axes. If a side has several surfaces, this must be true for each. Fluids never connect.
 - **What connected textures cost:** meshing 16x16x16 blocks of flat ground with a group took 1.17 to 1.26 times as long as without, with 18% more vertices. In the worst case, where each side needs its own corners, it took 3.4 to 4.9 times as long, with 4 times the vertices. Blocks without a group were as fast as before. (Windows, Ryzen 7 5800X, Godot 4.7.2, with an earlier version of the code.)
 - **Block data for shaders:** `VoxelMesherBlocky.shader_data_enabled` writes `VoxelBlockyModel.shader_data` (a number from 0 to 65535 of your choice), ambient occlusion and light emission to `CUSTOM1`, and the way to the center of the voxel to `CUSTOM2`. So one material can draw many kinds of blocks. It adds 8 bytes per vertex. With `VoxelMesherBlocky.occlusion_in_color` off, vertex colors are not darkened by ambient occlusion (on by default).
 - **Limit of block data for shaders:** the Compatibility renderer of Godot 4.7 and older gives shaders only the first of the four values. Use Forward+ or Mobile there. Godot 4.8 fixes this.
@@ -183,7 +180,7 @@ This list is not complete yet.
 
 #### Other
 
-- Invalid arguments of `VoxelBlockyModelCube.set_tile`, `VoxelFormat.set_channel_depth`, `VoxelBuffer.create_3d_texture_from_sdf_zxy` and others give an error instead of a crash.
+- Invalid sides in `VoxelBlockyModelCube.set_tile` and invalid depths in `VoxelFormat.set_channel_depth` give an error instead of a crash. `VoxelBuffer.create_3d_texture_from_sdf_zxy` returns `null` for formats it does not support, instead of a texture without images.
 - Huge, infinite or invalid positions and areas no longer cause endless loops or undefined results. Rays stop at the bounds of the terrain, and after about 10 million units.
 - `VoxelGeneratorMultipassCB.debug_generate_test_column` no longer crashes with the largest number of passes.
 - `VoxelInstanceGenerator` no longer takes other data in `CUSTOM1` for texture indices.
