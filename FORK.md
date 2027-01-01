@@ -348,6 +348,15 @@ print errors on purpose, leave an empty batch. CI runs it. To run it:
 "<godot.exe>" --headless --path project -s res://tests/box_move_batch.gd   # prints "Box move batch test passed", exit code 0
 ```
 
+### Erase shapes test
+
+`project/tests/erase_shapes.gd` edits blocky voxels of a buffer and of both terrains with each shape of `VoxelTool`. In
+`MODE_REMOVE`, the same voxels as in the other modes must change, to `eraser_value`. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/erase_shapes.gd   # prints "Erase shapes test passed", exit code 0
+```
+
 ### Top voxels test
 
 `project/tests/top_voxels.gd` uses `VoxelToolTerrain.get_top_voxels` from a script: results before and after loading, after
@@ -1091,6 +1100,8 @@ One line per patch: what, why, and whether it should go upstream.
 - Tangents of blocky models (`meshers/blocky/blocky_tangents.*`, `voxel_blocky_model_mesh.cpp`, `voxel_mesher_blocky.cpp`, `blocky_lod_skirts.h`, `doc/classes/VoxelBlockyLibraryBase.xml`, `tests/voxel/test_blocky_tangents.*`): meshes without tangents get normalized ones per vertex, with the sign Godot uses, in the editor and in exported projects. Godot adds placeholder tangents that don't follow UVs to such meshes, and these were used as they are; for meshes without any, tangents were all zero in the editor, and export templates read past the end of an empty array. The mesher gives default tangents to vertices without any (fluids) when others in the same surface have some, because Godot refuses surfaces with only some of them. Bug fix: send upstream.
 - `terrain/instancing/voxel_instance_generator.cpp`, `doc/classes/VoxelInstanceGenerator.xml`, `tests/voxel/test_voxel_instancer.*`: the texture filter of `VoxelInstanceGenerator` ignores `CUSTOM1` if it is not 2 floats per vertex, as `VoxelMesherTransvoxel` writes it. Why: blocky meshes with `shader_data_enabled` have bytes there, which were read as texture indices and weights. Upstream: maybe.
 - `meshers/blocky/voxel_blocky_model_cube.*`, `storage/voxel_format_gd.cpp`, `storage/voxel_buffer_gd.cpp`: `VoxelBlockyModelCube.set_tile`/`get_tile` and `VoxelFormat.set_channel_depth` print an error on invalid enum values instead of crashing, and `VoxelBuffer.create_3d_texture_from_sdf_zxy` returns null (`update_3d_texture_from_sdf_zxy` leaves the texture alone) when the format or channel depth is not supported. Bug fix: send upstream.
+- `edition/voxel_tool.*`, `edition/voxel_tool_buffer.cpp`, `edition/voxel_tool_terrain.cpp`, `edition/voxel_tool_lod_terrain.cpp`, `doc/classes/VoxelTool.xml`, `project/tests/erase_shapes.gd`: in `MODE_REMOVE`, all shapes write `eraser_value` into channels of blocky voxels. Before, spheres, hemispheres, paths and meshes placed `value`, and so did boxes in `VoxelLodTerrain`. Upstream: yes.
+- `storage/voxel_buffer.cpp` (`paste_src_masked_dst_predicate`), `tests/voxel/test_voxel_buffer.*`: `VoxelTool.paste_masked_writable_list` decides by what was at the destination before the paste. Before, it looked at voxels it had just written if the deciding channel was pasted too, so metadata and other channels were not replaced. The function writes metadata first and the deciding channel last. Upstream: yes.
 - `edition/raycast.cpp`, `tests/voxel/test_raycast.*`: blocky raycasts return the nearest collision box of a model instead of the first one in its list, and raycasts on scaled terrains return the distance in world units and a normal of length 1, perpendicular to the surface. With `VoxelMesherCubes`, the normal points away from the surface instead of into the voxel. Bug fix: send upstream.
 - `terrain/voxel_a_star_grid_3d.*`, `doc/classes/VoxelAStarGrid3D.xml`, `tests/voxel/test_voxel_a_star_grid_3d.*`: `VoxelAStarGrid3D` reads each chunk of voxels at most once per search. Chunks with only one kind of voxel, such as air, were read again at each query. Paths are the same. The class reference says what counts where nothing is loaded. Bug fix: send upstream.
 - `.github/workflows/extension_release.yml`, `.github/workflows/extension_builds.yml` (inputs `use_cache`, `concurrency_group`), `.github/scripts/*addon*`, `.github/licenses/`, `voxel.gdextension-release`, `doc/source/getting_the_module.md`: the addon is packaged from a list of files, with licenses and version, checked and tested in an empty project (see "Addon package"). `voxel.gdextension-release` has no entries for macOS and iOS, and asks for Godot 4.6, below which godot-cpp refuses to load. Fork only.
