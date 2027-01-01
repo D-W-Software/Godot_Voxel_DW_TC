@@ -313,6 +313,10 @@ enum TestVoxelID { //
 	SHELF_NZ,
 	SHELF_CORNER,
 	SHELF_OFF_GRID,
+	SHELF_LOW,
+	LOW_ROOM,
+	LOW_ROOM_SIDE,
+	BLOCK_BEHIND_GAP,
 	ALL_TEST_VOXEL_COUNT
 };
 
@@ -363,6 +367,10 @@ StdVector<TestVoxel> make_test_voxels() {
 	v[SHELF_CORNER].boxes = { { { 0.5, 0.3125, 0.5 }, { 1, 0.4375, 1 } } };
 	// A bit larger than `SHELF`, but the same in whole units
 	v[SHELF_OFF_GRID].boxes = { { { 0, 0.3125, 0.49988f }, { 1, 0.4375, 1 } } };
+	v[SHELF_LOW].boxes = { { { 0, 0, 0.5 }, { 1, 0.5, 1 } } };
+	v[LOW_ROOM].boxes = { half, { { 0, 0.875, 0 }, { 1, 0.9375, 0.875 } } };
+	v[LOW_ROOM_SIDE].boxes = { half, { { 0, 0.875, 0 }, { 0.5, 0.9375, 0.875 } } };
+	v[BLOCK_BEHIND_GAP].boxes = { { { 0, 0, 0 }, { 1, 1, 0.9375 } } };
 	return v;
 }
 
@@ -855,9 +863,9 @@ public:
 		if (feet != ground) {
 			return false;
 		}
-		// It may still lie on the edge of something that carried it
+		// It may still lie on the edge of something that carried it. What it overlaps by more is above its head.
 		for (unsigned int i = 0; i < way_boxes.size(); ++i) {
-			if (way_boxes[i].carries && carried_before[i] && way_boxes[i].max[1] > feet &&
+			if (way_boxes[i].carries && carried_before[i] && contacts[i] == 1 && way_boxes[i].max[1] > feet &&
 				way_boxes[i].max[1] <= highest_ever &&
 				get_overlap(get_body_at(2 * UNIT), way_boxes[i]) >= 2 * HANGING_OVERLAP) {
 				return false;
@@ -2160,6 +2168,47 @@ void test_path_steps_hanging_widths() {
 	e.set(origin, SHELF);
 	e.agent.width = 1.02f;
 	ZN_TEST_ASSERT(get_step(Vector3i(), Vector3i(0, 0, -1)).cell.holds != 0);
+	// Also if it steps down from something else
+	e.set(Vector3i(0, 0, 1), BOTTOM_HALF);
+	e.set(Vector3i(1, 0, 1), BOTTOM_HALF);
+	for (const float width : { 1.02f, 1.0201f, 1.0202f }) {
+		e.agent.width = width;
+		const PathStep step = get_step(Vector3i(), Vector3i(0, 0, -1));
+		ZN_TEST_ASSERT(step.cell.holds != 0 && step.cell.height == 0);
+	}
+
+	// It can touch the edge of something it has left if that is as high as the ground
+	e.reset();
+	for (const int x : { 0, 1 }) {
+		e.set(Vector3i(x, 0, 1), CUBE);
+		e.set(Vector3i(x, 0, -1), BOTTOM_HALF);
+	}
+	e.set(Vector3i(0, 0, 0), SHELF_LOW);
+	for (const float width : { 1.02f, 1.0201f, 1.0202f }) {
+		e.agent.width = width;
+		const PathStep step = get_step(Vector3i(0, 1, 0), Vector3i(0, 0, -1));
+		ZN_TEST_ASSERT(step.cell.holds != 0 && step.cell.position.y == 0 && step.cell.height == UNIT / 2);
+	}
+
+	// A low agent falls in front of a block and goes on below it. What is above its head there is lower than where it
+	// started, but it was never on that.
+	e.reset();
+	e.agent.height = 0.3f;
+	e.agent.max_step_up = 0.5f;
+	for (const int x : { 0, 1 }) {
+		e.set(Vector3i(x, 0, 1), CUBE);
+		e.set(Vector3i(x, 0, 0), BOTTOM_HALF);
+		e.set(Vector3i(x, 1, -1), BLOCK_BEHIND_GAP);
+	}
+	for (const int room : { LOW_ROOM, LOW_ROOM_SIDE }) {
+		e.set(Vector3i(0, 0, -1), room);
+		e.set(Vector3i(1, 0, -1), room == LOW_ROOM ? LOW_ROOM : BOTTOM_HALF);
+		for (const float width : { 1.02f, 1.0201f, 1.0202f }) {
+			e.agent.width = width;
+			const PathStep step = get_step(Vector3i(0, 1, 0), Vector3i(0, 0, -1));
+			ZN_TEST_ASSERT(step.cell.holds != 0 && step.cell.position.y == 0 && step.cell.height == UNIT / 2);
+		}
+	}
 
 	// A shelf beside the way that is touched by that much all the time never carries, so it is in the way of a fall
 	for (const int side : { SHELF_NX, SHELF_PX }) {
