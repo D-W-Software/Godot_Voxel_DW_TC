@@ -1,6 +1,7 @@
 #ifndef VOXEL_TOOL_TERRAIN_H
 #define VOXEL_TOOL_TERRAIN_H
 
+#include "../util/godot/core/packed_arrays.h"
 #include "../util/godot/core/random_pcg.h"
 #include "voxel_tool.h"
 
@@ -76,6 +77,10 @@ public:
 	);
 
 	void for_each_voxel_metadata_in_area(AABB voxel_area, const Callable &callback);
+
+	// Fork addition: finds the highest voxel of each column of a box that has one of the given IDs.
+	// Returns height and ID of each column.
+	PackedInt32Array get_top_voxels(const Vector3i position, const Vector3i size, const PackedInt32Array ids) const;
 
 	VoxelFormat get_format() const override;
 

@@ -39,6 +39,7 @@
 #include "voxel/test_storage_funcs.h"
 #include "voxel/test_unreadable_blocks.h"
 #include "voxel/test_voxel_a_star_grid_3d.h"
+#include "voxel/test_voxel_area_reader.h"
 #include "voxel/test_voxel_blocky_model_cube.h"
 #include "voxel/test_voxel_buffer.h"
 #include "voxel/test_voxel_data_map.h"
@@ -611,6 +612,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_raycast_bounds);
 	VOXEL_TEST(test_raycast_blocky_solid_outside_bounds);
 	VOXEL_TEST(test_voxel_tool_do_box_huge);
+	VOXEL_TEST(test_top_voxels_random);
+	VOXEL_TEST(test_top_voxels_block_borders);
+	VOXEL_TEST(test_top_voxels_read_count);
+	VOXEL_TEST(test_top_voxels_no_generator_call);
+	VOXEL_TEST(test_top_voxels_huge_boxes);
+	VOXEL_TEST(test_top_voxels_deep_channels);
+	VOXEL_TEST(test_top_voxels_during_edits);
+	VOXEL_TEST(test_top_voxels_during_loading);
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box);
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box_consistency);
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box_unloading);
