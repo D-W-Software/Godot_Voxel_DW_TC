@@ -53,6 +53,7 @@
 #include "voxel/test_voxel_terrain_mesh_requests.h"
 #include "voxel/test_voxel_terrain_saving.h"
 #include "voxel/test_voxel_terrain_visibility_range.h"
+#include "voxel/test_voxel_volume.h"
 
 #ifdef VOXEL_ENABLE_BASIC_GENERATORS
 #include "voxel/test_surface_heights.h"
@@ -624,6 +625,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_top_voxels_deep_channels);
 	VOXEL_TEST(test_top_voxels_during_edits);
 	VOXEL_TEST(test_top_voxels_during_loading);
+	VOXEL_TEST(test_voxel_volume_random_edits);
+	VOXEL_TEST(test_voxel_volume_erase_with_shapes);
+	VOXEL_TEST(test_voxel_volume_limit);
+	VOXEL_TEST(test_voxel_volume_huge_coordinates);
+	VOXEL_TEST(test_voxel_volume_deep_channels);
+	VOXEL_TEST(test_voxel_volume_format_change);
+	VOXEL_TEST(test_voxel_volume_reads_during_edits);
+	VOXEL_TEST(test_voxel_volume_freed_before_tool);
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box);
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box_consistency);
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box_unloading);

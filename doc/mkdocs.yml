@@ -108,7 +108,9 @@ nav:
     - api/VoxelToolLodTerrain.md
     - api/VoxelToolMultipassGenerator.md
     - api/VoxelToolTerrain.md
+    - api/VoxelToolVolume.md
     - api/VoxelViewer.md
+    - api/VoxelVolume.md
     - api/VoxelVoxLoader.md
     - api/ZN_FastNoiseLite.md
     - api/ZN_FastNoiseLiteGradient.md

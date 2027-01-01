@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VoxelVolume" inherits="VoxelNode" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A finite set of blocky voxels that grows and shrinks with edits.
+	</brief_description>
+	<description>
+		Holds the voxels of an object that is not part of a terrain, for example something that is built from voxels and moves. All of its voxels are always in memory. It needs no [VoxelViewer], has no stream and no generator, and can be used outside of the scene tree.
+		It only stores voxels for now: nothing is drawn, and it has no colliders. Voxels are not saved with scenes, only the properties are.
+		Voxels are edited with the tool that [method VoxelNode.get_voxel_tool] returns, a [VoxelToolVolume]. Coordinates are those of the node, in voxels, and can be negative.
+		Voxels are air if they have 0 in both [constant VoxelBuffer.CHANNEL_TYPE] and [constant VoxelBuffer.CHANNEL_COLOR]. Voxels are stored in blocks of 16x16x16. A block that only has air and no metadata is removed, and values in its other channels are lost. Writing other channels where there is no block does nothing.
+		Edits, and everything else in this class, must happen on the main thread.
+		[codeblock]
+		func _ready() -&gt; void:
+			var volume := VoxelVolume.new()
+			volume.changed.connect(func(box: AABB) -&gt; void: print("Changed: ", box))
+			volume.emptied.connect(volume.queue_free)
+			add_child(volume)
+
+			var tool := volume.get_voxel_tool()
+			tool.channel = VoxelBuffer.CHANNEL_TYPE
+			tool.value = 1
+			tool.do_box(Vector3i(-2, 0, -2), Vector3i(2, 0, 2))
+			print(volume.get_voxel_count()) # Prints 25
+			print(volume.get_used_box()) # Prints [P: (-2.0, 0.0, -2.0), S: (5.0, 1.0, 5.0)]
+		[/codeblock]
+		[member VoxelNode.stream] and [member VoxelNode.generator] are always [code]null[/code]: setting one prints an error and changes nothing. [method VoxelNode.save_modified_blocks] and [method VoxelNode.convert_to_nodes] are not supported and print errors. Changing [member VoxelNode.format] to one with other depths removes all voxels.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="clear">
+			<return type="void" />
+			<description>
+				Removes all voxels and metadata.
+			</description>
+		</method>
+		<method name="get_used_box" qualifiers="const">
+			<return type="AABB" />
+			<description>
+				Returns the smallest box with all voxels that are not air or have metadata. If there are none, position and size are zero. This is fast, because the result is updated by each edit.
+				Coordinates above 16 million are rounded, because [AABB] uses numbers with limited precision.
+			</description>
+		</method>
+		<method name="get_voxel_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns how many voxels are not air. This is fast, because the result is updated by each edit.
+			</description>
+		</method>
+		<method name="is_empty" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if all voxels are air. There can still be metadata, which [method get_used_box] includes.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="chunk_size" type="int" setter="set_chunk_size" getter="get_chunk_size" default="16">
+			How many voxels a mesh has on each side, 8 or 16. Volumes have no meshes yet, so this does nothing for now.
+		</member>
+		<member name="max_size" type="int" setter="set_max_size" getter="get_max_size" default="256">
+			How large the box of [method get_used_box] can be on each side, from 1 to 1024. An edit that would make it larger prints an error and changes nothing, see [VoxelToolVolume]. This can't be set to less than what is already used.
+		</member>
+	</members>
+	<signals>
+		<signal name="changed">
+			<param index="0" name="box" type="AABB" />
+			<description>
+				Emitted at the start of the next process frame after one or several edits, with a box around all of them. It can be larger than what really changed. Edits in a handler of this signal cause another one a frame later. This also works outside of the scene tree, but needs a [SceneTree] as main loop.
+			</description>
+		</signal>
+		<signal name="emptied">
+			<description>
+				Emitted after [signal changed] when the last voxel that is not air was removed. It is not emitted if the volume has been filled again since. Metadata can remain.
+			</description>
+		</signal>
+	</signals>
+</class>
