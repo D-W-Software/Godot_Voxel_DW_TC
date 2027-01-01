@@ -426,7 +426,7 @@ private:
 
 		static const uint8_t masks[4] = { 0, TYPE_BIT, COLOR_BIT, TYPE_BIT | COLOR_BIT };
 		const uint8_t channels_arg = masks[_rng.rand(4)];
-		uint8_t channels = channels_arg == 0 ? static_cast<uint8_t>(1 << tool.get_channel()) : channels_arg;
+		const uint8_t channels = channels_arg == 0 ? static_cast<uint8_t>(1 << tool.get_channel()) : channels_arg;
 
 		const unsigned int kind = _rng.rand(3);
 		const unsigned int src_mask_channel =
@@ -436,12 +436,6 @@ private:
 				_rng.rand(2) == 0 ? VoxelBuffer::CHANNEL_TYPE : VoxelBuffer::CHANNEL_COLOR;
 		const uint64_t writable_value = _rng.rand(3);
 		const bool two_writable_values = _rng.rand(2) == 0;
-		uint8_t final_channels_arg = channels_arg;
-		if (kind == 2) {
-			// TODO Pasting the channel of the destination mask together with others reads the mask after it has changed
-			channels = dst_mask_channel == VoxelBuffer::CHANNEL_TYPE ? COLOR_BIT : TYPE_BIT;
-			final_channels_arg = channels;
-		}
 
 		// Often only few voxels have something
 		Ref<godot::VoxelBuffer> src;
@@ -485,9 +479,9 @@ private:
 				added_box,
 				[&](VoxelTool &t) {
 					if (kind == 0) {
-						t.paste(pos, src, final_channels_arg);
+						t.paste(pos, src, channels_arg);
 					} else if (kind == 1) {
-						t.paste_masked(pos, src, final_channels_arg, src_mask_channel, src_mask_value);
+						t.paste_masked(pos, src, channels_arg, src_mask_channel, src_mask_value);
 					} else {
 						PackedInt32Array writable_values;
 						writable_values.push_back(static_cast<int>(writable_value));
@@ -497,7 +491,7 @@ private:
 						t.paste_masked_writable_list(
 								pos,
 								src,
-								final_channels_arg,
+								channels_arg,
 								src_mask_channel,
 								src_mask_value,
 								dst_mask_channel,

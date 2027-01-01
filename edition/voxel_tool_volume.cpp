@@ -69,10 +69,6 @@ VoxelToolVolume::VoxelToolVolume(VoxelVolume *volume) {
 	_volume.set(volume);
 }
 
-uint64_t VoxelToolVolume::get_edit_value() const {
-	return _mode == MODE_REMOVE ? _eraser_value : _value;
-}
-
 bool VoxelToolVolume::check_shape_settings() const {
 	ERR_FAIL_COND_V_MSG(_mode == MODE_TEXTURE_PAINT, false, SMOOTH_MESSAGE);
 	return true;
@@ -156,7 +152,7 @@ void VoxelToolVolume::set_voxel(Vector3i pos, uint64_t v) {
 
 void VoxelToolVolume::do_point(Vector3i pos) {
 	if (check_shape_settings()) {
-		set_voxel(pos, get_edit_value());
+		set_voxel(pos, get_blocky_edit_value());
 	}
 }
 
@@ -172,7 +168,7 @@ void VoxelToolVolume::do_box(Vector3i begin, Vector3i end) {
 	const Vector3i limit = Vector3iUtil::create(Box3i::MAX_CLAMPED_COORDINATE - 1);
 	Box3i box =
 			Box3i::from_min_max(math::clamp(begin, -limit, limit), math::clamp(end, -limit, limit) + Vector3i(1, 1, 1));
-	const uint64_t value = get_edit_value();
+	const uint64_t value = get_blocky_edit_value();
 	if (begin_edit(*volume, box, value)) {
 		write_shape(*volume, FullShape(), box, value);
 		volume->post_edit(box);
@@ -192,7 +188,7 @@ void VoxelToolVolume::do_sphere(Vector3 center, float radius) {
 	sphere.radius = radius;
 	sphere.sdf_scale = 1.f;
 	Box3i box = get_sphere_voxels_box(sphere);
-	const uint64_t value = get_edit_value();
+	const uint64_t value = get_blocky_edit_value();
 	if (begin_edit(*volume, box, value)) {
 		write_shape(*volume, sphere, box, value);
 		volume->post_edit(box);
@@ -235,7 +231,7 @@ void VoxelToolVolume::do_path(Span<const Vector3> positions, Span<const float> r
 		boxes.push_back(box);
 		path_box = merge_volume_boxes(path_box, box);
 	}
-	const uint64_t value = get_edit_value();
+	const uint64_t value = get_blocky_edit_value();
 	if (!begin_edit(*volume, path_box, value)) {
 		return;
 	}

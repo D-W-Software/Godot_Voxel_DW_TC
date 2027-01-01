@@ -74,7 +74,6 @@ protected:
 	float _get_voxel_f(Vector3i pos) const override;
 
 private:
-	uint64_t get_edit_value() const;
 	// Prints an error if the tool is in a mode that volumes don't have
 	bool check_shape_settings() const;
 	bool adds_matter(const VoxelVolume &volume, const uint64_t value) const;
