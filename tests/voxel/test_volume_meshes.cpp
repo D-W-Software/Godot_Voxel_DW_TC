@@ -98,6 +98,52 @@ private:
 	uint64_t _prev_request_count = 0;
 };
 
+// Keeps threads of `VoxelEngine` busy, so that edits can be made before or while tasks run
+class ThreadBlocker {
+public:
+	// Returns once the threads are blocked
+	void block(const unsigned int thread_count) {
+		_running_count = 0;
+		_blocked_count = thread_count;
+		for (unsigned int i = 0; i < thread_count; ++i) {
+			VoxelEngine::get_singleton().push_async_task(ZN_NEW(Task(*this)));
+		}
+		for (unsigned int i = 0; _running_count < thread_count; ++i) {
+			ZN_TEST_ASSERT_MSG(i < 20000, "Threads don't run the tasks");
+			Thread::sleep_usec(500);
+		}
+	}
+
+	void unblock() {
+		for (; _blocked_count > 0; --_blocked_count) {
+			_semaphore.post();
+		}
+		// The threads use this object until then
+		while (_running_count > 0) {
+			Thread::sleep_usec(100);
+		}
+	}
+
+private:
+	class Task : public IThreadedTask {
+	public:
+		Task(ThreadBlocker &blocker) : _blocker(blocker) {}
+
+		void run(ThreadedTaskContext &ctx) override {
+			++_blocker._running_count;
+			_blocker._semaphore.wait();
+			--_blocker._running_count;
+		}
+
+	private:
+		ThreadBlocker &_blocker;
+	};
+
+	Semaphore _semaphore;
+	std::atomic_uint32_t _running_count = { 0 };
+	unsigned int _blocked_count = 0;
+};
+
 } // namespace
 
 void test_volume_meshes_request_counts() {
@@ -192,6 +238,43 @@ void test_volume_meshes_edit_during_meshing() {
 		ZN_TEST_ASSERT(other_tester.get_chunk_count() == 0);
 		ZN_TEST_ASSERT(!other_tester.volume->is_meshed());
 		other_tester.finish_meshing();
+		ZN_TEST_ASSERT(other_tester.get_chunk_count() == 1);
+	}
+
+	// A chunk that is filled and emptied again while its batch is built, with voxels that were copied before
+	for (const bool clear_all : { false, true }) {
+		VolumeTester other_tester(make_cube_mesher(), 16);
+		other_tester.set_voxel(2, 2, 2, 1);
+		other_tester.start_frame();
+		other_tester.set_voxel(2, 2, 2, 0);
+		other_tester.set_voxel(4, 4, 4, 1);
+		other_tester.wait_for_batch();
+		other_tester.set_voxel(36, 4, 4, 1);
+		other_tester.start_frame();
+		if (clear_all) {
+			other_tester.tool->set_value(0);
+			other_tester.tool->do_box(Vector3i(-60, -60, -60), Vector3i(60, 60, 60));
+		} else {
+			other_tester.set_voxel(36, 4, 4, 0);
+		}
+		other_tester.wait_for_batch();
+		ZN_TEST_ASSERT(other_tester.get_chunk_count() == 2);
+		other_tester.finish_meshing();
+		ZN_TEST_ASSERT(other_tester.get_chunk_count() == (clear_all ? 0u : 1u));
+	}
+
+	// Results of a batch that was replaced come while the new one is built
+	{
+		VolumeTester other_tester(make_cube_mesher(), 16);
+		ThreadBlocker blocker;
+		blocker.block(VoxelEngine::get_singleton().get_thread_count());
+		other_tester.set_voxel(2, 2, 2, 1);
+		other_tester.start_frame();
+		other_tester.volume->set_mesher(make_cube_mesher());
+		other_tester.start_frame();
+		blocker.unblock();
+		other_tester.finish_meshing();
+		ZN_TEST_ASSERT(other_tester.take_request_count() == 2);
 		ZN_TEST_ASSERT(other_tester.get_chunk_count() == 1);
 	}
 
@@ -336,52 +419,6 @@ private:
 	unsigned int _shown_index = 0;
 	unsigned int _shown_count = 0;
 	bool _has_shown_occluders = false;
-};
-
-// Keeps threads of `VoxelEngine` busy, so that edits can be made before or while tasks run
-class ThreadBlocker {
-public:
-	// Returns once the threads are blocked
-	void block(const unsigned int thread_count) {
-		_running_count = 0;
-		_blocked_count = thread_count;
-		for (unsigned int i = 0; i < thread_count; ++i) {
-			VoxelEngine::get_singleton().push_async_task(ZN_NEW(Task(*this)));
-		}
-		for (unsigned int i = 0; _running_count < thread_count; ++i) {
-			ZN_TEST_ASSERT_MSG(i < 20000, "Threads don't run the tasks");
-			Thread::sleep_usec(500);
-		}
-	}
-
-	void unblock() {
-		for (; _blocked_count > 0; --_blocked_count) {
-			_semaphore.post();
-		}
-		// The threads use this object until then
-		while (_running_count > 0) {
-			Thread::sleep_usec(100);
-		}
-	}
-
-private:
-	class Task : public IThreadedTask {
-	public:
-		Task(ThreadBlocker &blocker) : _blocker(blocker) {}
-
-		void run(ThreadedTaskContext &ctx) override {
-			++_blocker._running_count;
-			_blocker._semaphore.wait();
-			--_blocker._running_count;
-		}
-
-	private:
-		ThreadBlocker &_blocker;
-	};
-
-	Semaphore _semaphore;
-	std::atomic_uint32_t _running_count = { 0 };
-	unsigned int _blocked_count = 0;
 };
 
 Ref<VoxelMesherBlocky> make_mesher_with_materials_and_shadow_occluders() {

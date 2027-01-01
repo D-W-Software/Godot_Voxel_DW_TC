@@ -494,21 +494,22 @@ func _test_handlers() -> void:
 	_check(events.find("meshed 48") > events.rfind("changed", 4), "`meshed` before `changed`: %s" % [events])
 	volume.free()
 
-	# A change that no mesh depends on, made by the handler of `changed`
-	volume = _make_volume(_make_simple_mesher())
-	tool = volume.get_voxel_tool()
-	var order: Array[String] = []
-	volume.changed.connect(
-		func(_box: AABB) -> void:
-			order.append("changed")
-			if order.size() == 1:
-				tool.set_voxel_metadata(Vector3i(100, 0, 0), "a"))
-	volume.meshed.connect(func() -> void: order.append("meshed"))
-	tool.set_voxel_metadata(Vector3i.ZERO, "a")
-	await _wait_frames(20)
-	await _wait_until_meshed(volume, "metadata in handlers")
-	_check(order == ["changed", "changed", "meshed"], "metadata in handlers: %s" % [order])
-	volume.free()
+	# Changes that are not visible, or that need no mesh, made by the handler of `changed`
+	for mesher: VoxelMesher in [_make_simple_mesher(), null]:
+		volume = _make_volume(mesher)
+		tool = volume.get_voxel_tool()
+		var order: Array[String] = []
+		volume.changed.connect(
+			func(_box: AABB) -> void:
+				order.append("changed")
+				if order.size() == 1:
+					tool.set_voxel_metadata(Vector3i(100, 0, 0), "a"))
+		volume.meshed.connect(func() -> void: order.append("meshed"))
+		tool.set_voxel_metadata(Vector3i.ZERO, "a")
+		await _wait_frames(20)
+		await _wait_until_meshed(volume, "metadata in handlers")
+		_check(order == ["changed", "changed", "meshed"], "metadata in handlers, mesher %s: %s" % [mesher, order])
+		volume.free()
 
 	# Everything that can be taken away in a handler. Freeing the last terrain removes all tasks.
 	for what: String in ["volume later", "mesher", "clear", "chunk size", "terrain"]:

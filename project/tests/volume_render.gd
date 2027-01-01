@@ -59,6 +59,11 @@ func _draw(frame_count := 4) -> Image:
 	return _viewport.get_texture().get_image()
 
 
+## Also removes what the renderer has, which would keep its settings otherwise
+func _make_new_meshes() -> void:
+	_volume.chunk_size = 8 if _volume.chunk_size == 16 else 16
+
+
 func _is_color(image: Image, pixel: Vector2i, color: Color) -> bool:
 	var c := image.get_pixelv(pixel)
 	return absf(c.r - color.r) < 0.1 and absf(c.g - color.g) < 0.1 and absf(c.b - color.b) < 0.1
@@ -133,7 +138,7 @@ func _run() -> void:
 	_volume.material_override = _make_material(Color.GREEN)
 	image = await _draw()
 	_check(_is_color(image, volume_pixel, Color.GREEN), "material override")
-	_volume.remesh_all_blocks()
+	_make_new_meshes()
 	image = await _draw()
 	_check(_is_color(image, volume_pixel, Color.GREEN), "material override after meshing")
 	_volume.material_override = null
@@ -144,7 +149,7 @@ func _run() -> void:
 	_volume.render_layers_mask = 2
 	image = await _draw()
 	_check(not _is_color(image, volume_pixel, Color.RED), "in a layer that the camera does not see")
-	_volume.remesh_all_blocks()
+	_make_new_meshes()
 	image = await _draw()
 	_check(not _is_color(image, volume_pixel, Color.RED), "in this layer after meshing")
 	_camera.cull_mask = 3
@@ -192,6 +197,7 @@ func _check_gi_mode() -> void:
 	var brightness: Array[float] = []
 	for mode: GeometryInstance3D.GIMode in [GeometryInstance3D.GI_MODE_DISABLED, GeometryInstance3D.GI_MODE_STATIC]:
 		_volume.gi_mode = mode
+		_make_new_meshes()
 		# The renderer only looks for static objects when it starts
 		_environment.sdfgi_enabled = false
 		await _draw()

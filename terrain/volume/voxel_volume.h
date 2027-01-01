@@ -86,7 +86,7 @@ private:
 	void on_mesher_changed();
 	void on_library_baked();
 	void update_library_connection();
-	void reset_shown_transform(const bool is_placing);
+	void reset_shown_transform();
 	void on_transform_changed();
 	void on_interpolation_frame();
 	void set_interpolating(const bool enabled);

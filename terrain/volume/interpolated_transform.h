@@ -11,14 +11,12 @@ namespace zylann::voxel {
 // nodes.
 class InterpolatedTransform {
 public:
-	// Shows the transform at once. Moves that come later in the same physics frame are shown at once too if
-	// `is_placing` is true, because nodes are often added to the tree before they get their position.
-	void reset(const Transform3D &transform, const uint64_t physics_frame, const bool is_placing) {
+	// Shows the transform at once
+	void reset(const Transform3D &transform, const uint64_t physics_frame) {
 		_previous = transform;
 		_current = transform;
 		_shown = transform;
 		_physics_frame = physics_frame;
-		_is_placing = is_placing;
 	}
 
 	// To call when the node moved in a physics frame. After this, `update` has to be called in each frame until it
@@ -27,12 +25,8 @@ public:
 		if (physics_frame != _physics_frame) {
 			_previous = _current;
 			_physics_frame = physics_frame;
-			_is_placing = false;
 		}
 		_current = transform;
-		if (_is_placing) {
-			_previous = transform;
-		}
 	}
 
 	// Returns false if the shown transform won't change until the next move.
@@ -78,7 +72,6 @@ private:
 	Transform3D _shown;
 	// When `_current` was set
 	uint64_t _physics_frame = 0;
-	bool _is_placing = false;
 };
 
 } // namespace zylann::voxel

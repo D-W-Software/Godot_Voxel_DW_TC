@@ -163,7 +163,7 @@ Node3D *VoxelVolume::convert_to_nodes(const BitField<NodeConversionFlags> flags)
 void VoxelVolume::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_WORLD:
-			reset_shown_transform(true);
+			reset_shown_transform();
 			_meshes.update_visibility(*this);
 			_meshes.update_world(*this);
 			break;
@@ -180,8 +180,9 @@ void VoxelVolume::_notification(int p_what) {
 			}
 			break;
 		case NOTIFICATION_RESET_PHYSICS_INTERPOLATION:
+			// Also comes when the node was added to the tree, after it got its position
 			if (is_inside_tree()) {
-				reset_shown_transform(false);
+				reset_shown_transform();
 			}
 			break;
 		default:
@@ -189,8 +190,8 @@ void VoxelVolume::_notification(int p_what) {
 	}
 }
 
-void VoxelVolume::reset_shown_transform(const bool is_placing) {
-	_shown_transform.reset(get_global_transform(), Engine::get_singleton()->get_physics_frames(), is_placing);
+void VoxelVolume::reset_shown_transform() {
+	_shown_transform.reset(get_global_transform(), Engine::get_singleton()->get_physics_frames());
 	_meshes.update_transform(*this);
 }
 
@@ -199,7 +200,7 @@ void VoxelVolume::on_transform_changed() {
 	// Moves made in other frames are shown immediately, like without interpolation
 	if (!engine.is_in_physics_frame() || !is_physics_interpolated_and_enabled()) {
 		set_interpolating(false);
-		reset_shown_transform(false);
+		reset_shown_transform();
 		return;
 	}
 	_shown_transform.move(get_global_transform(), engine.get_physics_frames());
