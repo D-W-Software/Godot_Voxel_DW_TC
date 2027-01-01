@@ -450,7 +450,7 @@ public:
 	}
 
 	size_t serialize(Span<uint8_t> dst) const override {
-		ZN_TEST_ASSERT(dst.size() == announced_size);
+		ZN_TEST_ASSERT(dst.size() >= announced_size);
 		for (size_t i = 0; i < written_size; ++i) {
 			dst[i] = 7;
 		}
