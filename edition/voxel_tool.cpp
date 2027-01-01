@@ -496,7 +496,7 @@ void VoxelTool::do_path_chunked(
 			op.box = op.shape.get_box().padded(margin).clipped(vdata.get_bounds());
 			op.mode = ops::Mode(get_mode());
 			op.texture_params = _texture_params;
-			op.blocky_value = _value;
+			op.blocky_value = get_blocky_edit_value();
 			op.channel = get_channel();
 			op.strength = get_sdf_strength();
 
@@ -589,7 +589,7 @@ void VoxelTool::do_mesh_chunked(
 	ZN_ASSERT_RETURN(buffer.get_channel_data_read_only(buffer_channel, op.shape.buffer));
 	op.mode = static_cast<ops::Mode>(get_mode());
 	op.texture_params = _texture_params;
-	op.blocky_value = _value;
+	op.blocky_value = get_blocky_edit_value();
 	op.channel = get_channel();
 	op.strength = get_sdf_strength();
 	op.box = voxel_box;

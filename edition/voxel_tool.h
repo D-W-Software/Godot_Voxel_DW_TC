@@ -146,6 +146,11 @@ protected:
 
 	static Color get_block_light_color(const light::Levels &levels); // Fork patch
 
+	// Fork patch: what shapes write into channels of blocky voxels
+	inline uint64_t get_blocky_edit_value() const {
+		return _mode == MODE_REMOVE ? _eraser_value : _value;
+	}
+
 	// These methods never go alone, but may be used in others.
 	// They don't represent an edit, they only abstract the lower-level API
 	virtual uint64_t _get_voxel(Vector3i pos) const;

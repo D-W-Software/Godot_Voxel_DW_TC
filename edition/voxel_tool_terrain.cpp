@@ -144,7 +144,7 @@ void VoxelToolTerrain::do_box(Vector3i begin, Vector3i end) {
 	op.box = op.shape.get_box().clipped(_terrain->get_bounds());
 	op.mode = ops::Mode(get_mode());
 	op.texture_params = _texture_params;
-	op.blocky_value = _value;
+	op.blocky_value = get_blocky_edit_value();
 	op.channel = get_channel();
 	op.strength = get_sdf_strength();
 
@@ -178,7 +178,7 @@ void VoxelToolTerrain::do_sphere(Vector3 center, float radius) {
 	op.box = op.shape.get_box().clipped(_terrain->get_bounds());
 	op.mode = ops::Mode(get_mode());
 	op.texture_params = _texture_params;
-	op.blocky_value = _value;
+	op.blocky_value = get_blocky_edit_value();
 	op.channel = get_channel();
 	op.strength = get_sdf_strength();
 
@@ -209,7 +209,7 @@ void VoxelToolTerrain::do_hemisphere(Vector3 center, float radius, Vector3 flat_
 	op.box = op.shape.get_box().clipped(_terrain->get_bounds());
 	op.mode = ops::Mode(get_mode());
 	op.texture_params = _texture_params;
-	op.blocky_value = _value;
+	op.blocky_value = get_blocky_edit_value();
 	op.channel = get_channel();
 	op.strength = get_sdf_strength();
 
