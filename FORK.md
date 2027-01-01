@@ -490,6 +490,19 @@ described in "Blocky meshing benchmark". `--edits=N` sets how many edits are mea
 "<godot.exe>" --headless --path project -s res://tests/voxel_volume_bench.gd
 ```
 
+Measured with a release build on Windows, 5 runs with 2000 edits of each kind, nothing else running. Microseconds for one
+voxel, including the call from the script. Means are the lowest and highest of the 5 runs:
+
+| Volume | Mean, edits that keep or enlarge the used box | Mean, edits that make the used box smaller | Slowest 1% start at | Slowest |
+|---|---|---|---|---|
+| 500 voxels in one piece | 3.2 - 4.6 | 3.2 - 3.4 | 9 | 64 |
+| 500 voxels, each in its own block | 3.0 - 6.4 | 7.8 - 8.5 | 13 | 55 |
+| 5000 voxels in one piece | 3.6 - 5.4 | 3.3 - 3.9 | 10 | 75 |
+| 5000 voxels, each in its own block | 3.1 - 5.1 | 54 - 63 | 155 | 294 |
+
+The signal adds about 1 microsecond. With it, the slowest edit of the volumes of 500 voxels took 137 microseconds, and
+99% of each kind took at most 16.
+
 ### LOD reset after an edit test
 
 `project/tests/lod_reset_after_edit.gd` edits a `VoxelLodTerrain` and, in the same frame, sets a property that drops its
