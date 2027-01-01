@@ -383,6 +383,12 @@ jobs:
           # Fork addition: VoxelBoxMover.move_boxes gives the results of move_box (see FORK.md). It causes some errors on purpose.
           bash .github/scripts/run_scene_test.sh box_move_batch 300 "Box move batch test passed"
 
+      - name: Walk over turned and tilted volumes
+        shell: bash
+        run: |
+          # Fork addition: VoxelBoxMover.move_box_against walks over volumes at any angle (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh box_move_volumes 300 "Box move volumes test passed"
+
       - name: Test erasing with each shape from a script
         shell: bash
         run: |
