@@ -7,6 +7,7 @@
 		Abstract interface to access and edit voxels. It allows accessing individual voxels, or doing bulk operations such as carving large chunks or copy/paste boxes.
 		It's not a class to instantiate alone, you may get it from the voxel objects you want to work with, because it has multiple derived implementations.
 		By default, if an operation overlaps a non-editable area (if not loaded yet for example), the operation will be cancelled. This behavior may vary in derived classes.
+		Tools of a [VoxelVolume] only edit blocky voxels. [VoxelToolVolume] lists what else works differently there.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -112,7 +113,7 @@
 			<description>
 				Gets the light at a voxel: sky light in [code]x[/code] and block light in [code]y[/code], both from 0 to 15. Light is stored in [constant VoxelBuffer.CHANNEL_DATA5] (see [member VoxelTerrain.light_enabled] and [member VoxelTerrain.colored_light_enabled] for its format), whatever [member channel] is. If the light has a color, block light is the level of its strongest color channel; use [method get_voxel_light_color] to get the color.
 				With [VoxelTerrain], this is the light computed when [member VoxelTerrain.light_enabled] is on, the same light the mesher bakes into the mesh. Unloaded voxels return [code]Vector2i(0, 0)[/code]. Light is computed on voxel threads after blocks load and after edits: until [signal VoxelTerrain.block_light_changed] is emitted for a block, its light may be missing or out of date, and while blocks around it are still loading, later lighting passes can refine it (each emits the signal again).
-				Implemented by [VoxelToolTerrain] and [VoxelToolBuffer].
+				Implemented by [VoxelToolTerrain], [VoxelToolVolume] and [VoxelToolBuffer].
 			</description>
 		</method>
 		<method name="get_voxel_light_color" qualifiers="const">
@@ -120,7 +121,7 @@
 			<param index="0" name="pos" type="Vector3i" />
 			<description>
 				Gets the color of the block light at a voxel, from 0 (dark) to 1 (level 15) in each channel. Sky light is not included. Without [member VoxelTerrain.colored_light_enabled], light has no color and the three channels are equal. Unloaded voxels return black. Light is computed after blocks load and after edits, see [method get_voxel_light].
-				Implemented by [VoxelToolTerrain] and [VoxelToolBuffer].
+				Implemented by [VoxelToolTerrain], [VoxelToolVolume] and [VoxelToolBuffer].
 			</description>
 		</method>
 		<method name="get_voxel_metadata" qualifiers="const">

@@ -261,6 +261,12 @@ bool deserialize_metadata(Span<const uint8_t> p_src, VoxelBuffer &buffer) {
 
 	bool success = true;
 	while (mr.pos < mr.data.size()) {
+		// Fork: positions can't be there twice, so damaged data must not fill memory with more items than voxels
+		if (tls_pairs.size() >= Vector3iUtil::get_volume_u64(buffer.get_size())) {
+			ZN_PRINT_ERROR("There is more metadata than voxels");
+			success = false;
+			break;
+		}
 		// VoxelMetadata &vmeta = buffer.get_or_create_voxel_metadata(pos);
 		tls_pairs.resize(tls_pairs.size() + 1);
 		if (!deserialize_voxel_metadata_item(tls_pairs.back(), mr, buffer)) {
@@ -650,7 +656,7 @@ bool migrate_v2_to_v3(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 
 } // namespace legacy
 
-bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
+bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer, bool *out_metadata_complete) {
 	ZN_DSTACK();
 	ZN_PROFILE_SCOPE();
 
@@ -673,13 +679,13 @@ bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
 		case 2: {
 			StdVector<uint8_t> migrated_data;
 			ERR_FAIL_COND_V(!legacy::migrate_v2_to_v3(p_data, migrated_data), false);
-			return deserialize(to_span(migrated_data), out_voxel_buffer);
+			return deserialize(to_span(migrated_data), out_voxel_buffer, out_metadata_complete);
 		} break;
 
 		case 3: {
 			StdVector<uint8_t> migrated_data;
 			ERR_FAIL_COND_V(!legacy::migrate_v3_to_v4(p_data, migrated_data), false);
-			return deserialize(to_span(migrated_data), out_voxel_buffer);
+			return deserialize(to_span(migrated_data), out_voxel_buffer, out_metadata_complete);
 		} break;
 
 		default:
@@ -768,6 +774,7 @@ bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
 
 	ERR_FAIL_COND_V(!can_read(f, BLOCK_TRAILING_MAGIC_SIZE), false);
 
+	bool metadata_complete = true;
 	if (p_data.size() - f.get_position() > BLOCK_TRAILING_MAGIC_SIZE) {
 		const size_t metadata_size = f.get_32();
 		ERR_FAIL_COND_V(!can_read(f, metadata_size), false);
@@ -776,6 +783,7 @@ bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
 		f.get_buffer(to_span(metadata_tmp));
 		if (!deserialize_metadata(to_span(metadata_tmp), out_voxel_buffer)) {
 			// Voxels are fine at this point, so keep them, and metadata that could be read.
+			metadata_complete = false;
 			ZN_PRINT_ERROR(
 					"Failed to deserialize metadata of a voxel block. Only metadata stored before the error is kept."
 			);
@@ -786,6 +794,9 @@ bool deserialize(Span<const uint8_t> p_data, VoxelBuffer &out_voxel_buffer) {
 	ERR_FAIL_COND_V_MSG(
 			f.get_32() != BLOCK_TRAILING_MAGIC, false, "At offset 0x" + String::num_int64(f.get_position() - 4, 16)
 	);
+	if (out_metadata_complete != nullptr) {
+		*out_metadata_complete = metadata_complete;
+	}
 	return true;
 }
 
