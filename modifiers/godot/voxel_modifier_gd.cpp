@@ -1,6 +1,7 @@
 #include "voxel_modifier_gd.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/io/log.h"
+#include "../../util/math/box3i_areas.h"
 #include "../../util/math/conv.h"
 #include "../voxel_modifier_sdf.h"
 
@@ -25,7 +26,9 @@ zylann::voxel::VoxelModifierSdf::Operation to_op(VoxelModifier::Operation op) {
 }
 
 void post_edit_modifier(VoxelLodTerrain &volume, AABB aabb) {
-	volume.post_edit_modifiers(Box3i(math::floor_to_int(aabb.position), math::floor_to_int(aabb.size)));
+	// A modifier with infinite size can affect the whole volume. Its box can also contain NaN once transformed.
+	const Box3i voxel_box = aabb.is_finite() ? aabb_to_box3i_clamped(aabb) : volume.get_voxel_bounds();
+	volume.post_edit_modifiers(voxel_box);
 }
 
 void VoxelModifier::set_operation(Operation op) {

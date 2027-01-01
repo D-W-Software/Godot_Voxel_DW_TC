@@ -119,12 +119,16 @@ public:
 	// Declares the channels this generator will use
 	virtual int get_used_channels_mask() const;
 
-	// Fork patch (D-W-Software): optional hint for lighting. Writes the Y of the highest solid voxel of each column
-	// of the rectangle `origin` + `size` (`x` is X, `y` is Z), row by row along Z: index `dx + dz * size.x`.
+	// Fork patch (D-W-Software): optional hint for lighting. Writes the Y of the highest solid voxel of `size.x` by
+	// `size.y` columns (`x` is X, `y` is Z), row by row along Z: index `dx + dz * size.x`.
+	// `step` is the size of a voxel at the wanted level of detail (`1 << lod`). Columns are that far apart, starting at
+	// `origin`, like the voxels of a block generated there. Positions and heights are those of the lower corners of
+	// voxels, relative to LOD 0, so heights are multiples of `step`.
+	// A height is never lower than the highest solid voxel generated at that level of detail. It can be higher.
 	// Light uses it where the space above a loaded voxel is not loaded: that space counts as open sky only if the
 	// voxel is at or above its column's height. Returns false when the generator gives no hint (the default): all
 	// unloaded space above counts as open sky. Called from lighting threads.
-	virtual bool get_surface_heights(Vector2i origin, Vector2i size, Span<int32_t> out_heights);
+	virtual bool get_surface_heights(Vector2i origin, Vector2i size, unsigned int step, Span<int32_t> out_heights);
 
 #ifdef VOXEL_ENABLE_GPU
 	// GPU support

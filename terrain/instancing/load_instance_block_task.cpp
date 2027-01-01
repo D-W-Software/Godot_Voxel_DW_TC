@@ -102,9 +102,9 @@ void LoadInstanceChunkTask::run(ThreadedTaskContext &ctx) {
 					if (it != _quick_reload_cache->map.end()) {
 						ZN_PROFILE_SCOPE_NAMED("Instance quick reload");
 						UniquePtr<InstanceBlockData> data;
-						if (it->second != nullptr) {
+						if (it->second.data != nullptr) {
 							data = make_unique_instance<InstanceBlockData>();
-							it->second->copy_to(*data);
+							it->second.data->copy_to(*data);
 						}
 						query.result = VoxelStream::RESULT_BLOCK_FOUND;
 						query.data = std::move(data);

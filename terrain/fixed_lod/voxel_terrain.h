@@ -17,7 +17,6 @@
 #include "mesh_block_visibility.h"
 #include "voxel_mesh_block_vt.h"
 #include "voxel_terrain_multiplayer_synchronizer.h"
-#include <atomic>
 
 #ifdef TOOLS_ENABLED
 #include "../../util/godot/debug_renderer.h"
@@ -73,6 +72,7 @@ public:
 	void set_mesh_block_size(unsigned int p_block_size);
 
 	void post_edit_voxel(Vector3i pos);
+	// `update_mesh` is false if the edit cannot change meshes nor light (voxel metadata)
 	void post_edit_area(Box3i box_in_voxels, bool update_mesh);
 
 	void set_generate_collisions(bool enabled);
@@ -105,10 +105,22 @@ public:
 	void set_automatic_loading_enabled(bool enable);
 	bool is_automatic_loading_enabled() const;
 
+	// Fork patch: whether light uses the surface heights of the generator (see `VoxelGenerator::get_surface_heights`).
+	void set_light_surface_heights_enabled(bool enable);
+	bool is_light_surface_heights_enabled() const;
+
 	// Fork patch: block light and sky light, computed on voxel threads (see storage/voxel_light.h).
 	void set_light_enabled(bool enable);
 	bool is_light_enabled() const;
+	// Whether the light channel belongs to lighting: it must then be neither copied, saved, sent nor pasted.
 	bool may_light_be_written() const;
+
+	// Fork patch: colored block light, used together with `light_enabled`.
+	void set_colored_light_enabled(bool enable);
+	bool is_colored_light_enabled() const;
+
+	// Takes the light channel out of a mask of channels if `may_light_be_written`.
+	uint8_t exclude_computed_light(uint8_t channels_mask) const;
 
 	// Fork patch: hides mesh blocks the camera cannot see through open space (see mesh_block_visibility.h).
 	void set_occlusion_culling_enabled(bool enable);
@@ -221,6 +233,8 @@ public:
 
 	void set_multiplayer_synchronizer(VoxelTerrainMultiplayerSynchronizer *synchronizer);
 	const VoxelTerrainMultiplayerSynchronizer *get_multiplayer_synchronizer() const;
+	// Fork patch: must run before blocks of a server are added
+	void update_multiplayer_role();
 
 #ifdef TOOLS_ENABLED
 	void get_configuration_warnings(PackedStringArray &warnings) const override;
@@ -248,6 +262,12 @@ private:
 	// void process_received_data_blocks();
 	void process_meshing();
 	void apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob);
+	bool try_merge_mesh_request(
+			const VoxelMeshBlockVT &mesh_block,
+			const Span<const std::shared_ptr<VoxelBuffer>> buffers,
+			const bool require_visual,
+			const bool collision_hint
+	) const;
 	void apply_data_block_response(VoxelEngine::BlockDataOutput &ob);
 
 	void _on_stream_params_changed();
@@ -277,7 +297,7 @@ private:
 	// Fork patch: lighting
 	void queue_light_block(Vector3i bpos);
 	void unqueue_light_block(Vector3i bpos);
-	void queue_light_box(Box3i box_in_voxels, bool update_mesh);
+	void queue_light_box(Box3i box_in_voxels);
 	void update_light_table();
 	void relight_all_blocks();
 	void mesh_late_light_edits();
@@ -290,14 +310,16 @@ private:
 
 	// Fork patch: occlusion culling
 	void process_occlusion_culling();
-	bool get_occlusion_culling_camera_position(Vector3 &out_position) const;
+	bool get_occlusion_culling_viewpoint(Vector3 &out_position) const;
 	void set_all_mesh_blocks_occlusion_visible();
 	void update_mesh_block_visibility(VoxelMeshBlockVT &block) const;
-	void update_occlusion_culling_block(const Vector3i bpos, const uint16_t connectivity_mask);
+	void update_occlusion_culling_block(const VoxelMeshBlockVT &block);
+	Box3i get_viewers_mesh_box() const;
 
 	void save_all_modified_blocks(bool with_copy, std::shared_ptr<AsyncDependencyTracker> tracker) override;
 	void get_viewer_pos_and_direction(Vector3 &out_pos, Vector3 &out_direction) const;
 	void send_data_load_requests();
+	void queue_failed_saves();
 	void consume_block_data_save_requests(
 			BufferedTaskScheduler &task_scheduler,
 			std::shared_ptr<AsyncDependencyTracker> saving_tracker,
@@ -397,6 +419,8 @@ private:
 	// Fork patch: unloaded blocks are not searched out of it; entries of blocks that are gone or no longer in the
 	// update list are skipped.
 	StdVector<Vector3i> _blocks_pending_update;
+	// Fork patch: number of the last mesh request, among all blocks (they can be unloaded and loaded again)
+	uint64_t _last_mesh_request = 0;
 	// Fork patch: work left by viewer box changes, done a little each frame under a time budget (oldest first).
 	// Mesh blocks whose mesh or collision viewers reached zero: they are hidden (or their collision disabled) right
 	// away, and their mesh, collider and block are freed from here, unless they are viewed again first.
@@ -416,15 +440,13 @@ private:
 	// Data blocks being saved. They are temporarily stored here until their newest version is saved, and are checked
 	// first before loading new blocks. This is in case players leave an area and come back to it faster than saving,
 	// because otherwise loading from stream would return an outdated version.
-	// If saving fails, they stay here so the newest version is not lost as long as the terrain exists.
+	// If saving fails, they stay here so the newest version is not lost as long as the terrain exists, and are saved
+	// again when saving is requested. They also stay when the terrain restarts with the same stream.
 	struct SavingBlock {
 		std::shared_ptr<VoxelBuffer> voxels;
-		// Shared with the saving tasks of the block
-		std::shared_ptr<std::atomic_uint64_t> written_version;
-		uint64_t version = 0;
+		uint64_t save_id = 0;
 	};
 	StdUnorderedMap<Vector3i, SavingBlock> _saving_blocks;
-	uint64_t _last_saving_version = 0;
 	// List of data blocks that will be used to simulate a loading response on the next process call.
 	struct QuickReloadingBlock {
 		std::shared_ptr<VoxelBuffer> voxels;
@@ -459,6 +481,8 @@ private:
 		StdVector<Box3i> boxes;
 		// Keys in `_light_edits_to_mesh`
 		StdVector<uint32_t> edits_to_mesh;
+		// How many times edits were lit instead of the blocks of this region, since blocks of it were last lit
+		uint32_t times_passed_by_edits = 0;
 	};
 	// An edited box whose mesh update waits for its light, so it does not show with light of before the edit
 	struct LightEditToMesh {
@@ -472,7 +496,11 @@ private:
 		Box3i footprint;
 		StdVector<uint32_t> edits_to_mesh;
 	};
+	bool _light_surface_heights_enabled = true;
 	bool _light_enabled = false;
+	bool _colored_light_enabled = false;
+	// Blocks may still hold colored light after light is turned off. Region files would refuse to save them.
+	bool _colored_light_was_computed = false;
 	// Light properties of the library's models, and the bake they come from (see `blocky::BakedLibrary::bake_id`)
 	light::LightTable _light_table;
 	uint32_t _light_table_bake_id = 0;
@@ -486,14 +514,18 @@ private:
 	size_t _light_signal_queue_head = 0;
 
 	// Fork patch: occlusion culling. The grid is rebuilt from the mesh blocks when marked dirty, moved when the camera
-	// enters other blocks, and kept up to date block by block otherwise (`update_occlusion_culling_block`). The flood
-	// runs again when the blocks around the camera change, or, when blocks were removed or lost connections, after
-	// 20 times the duration of the last flood, and at most `OCCLUSION_CULLING_STALE_FLOOD_INTERVAL_USEC` later.
+	// or a viewer enters other blocks, and kept up to date block by block otherwise (`update_occlusion_culling_block`).
+	// The flood runs again when the blocks around the camera change, or, when blocks were added or lost connections,
+	// after 20 times the duration of the last flood, and at most `OCCLUSION_CULLING_STALE_FLOOD_INTERVAL_USEC` later.
 	static constexpr uint64_t OCCLUSION_CULLING_STALE_FLOOD_INTERVAL_USEC = 250000;
 	bool _occlusion_culling_enabled = false;
 	bool _occlusion_culling_keep_shadows = true;
 	bool _occlusion_culling_dirty = true;
 	bool _occlusion_culling_has_prev_camera_position = false;
+	// Some mesh blocks may be hidden
+	bool _occlusion_culling_active = false;
+	// The camera is not in a mesh block, so every block is shown
+	bool _occlusion_culling_show_all = false;
 	NodePath _occlusion_culling_camera_path;
 	Vector3 _occlusion_culling_prev_camera_position;
 	Vector3i _occlusion_culling_seed_min;
@@ -511,6 +543,8 @@ private:
 	VoxelInstancer *_instancer = nullptr;
 #endif
 	VoxelTerrainMultiplayerSynchronizer *_multiplayer_synchronizer = nullptr;
+	// Fork patch: if true, loaded blocks belong to a server. Remembered when the connection is lost or closed.
+	bool _is_multiplayer_client = false;
 
 	Stats _stats;
 

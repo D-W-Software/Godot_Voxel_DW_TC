@@ -129,7 +129,9 @@ public:
 			unsigned int instance_index
 	);
 	void on_scene_instance_modified(Vector3i data_block_position, unsigned int render_block_index);
-	void on_data_block_saved(Vector3i data_grid_position, unsigned int lod_index);
+	void on_data_block_saved(Vector3i data_grid_position, unsigned int lod_index, uint64_t save_id);
+	// Forgets changes that are not saved yet or could not be saved. They belong to the previous stream.
+	void discard_unsaved_blocks();
 
 	// Internal properties
 
@@ -297,11 +299,12 @@ private:
 	struct MMRemovalAction {
 		struct Context {
 			VoxelInstancer *instancer = nullptr;
-			VoxelInstanceLibraryMultiMeshItem *item = nullptr;
+			// Keeps the item alive, because user code can remove it from the library
+			Ref<VoxelInstanceLibraryMultiMeshItem> item;
 		};
 		Context context;
 
-		typedef void (*Callback)(Context, const Transform3D &);
+		typedef void (*Callback)(const Context &, const Transform3D &);
 		Callback callback = nullptr;
 
 		inline bool is_valid() const {
@@ -314,6 +317,22 @@ private:
 #endif
 			(*callback)(context, t);
 		}
+	};
+
+	// Removal actions can run user code, which can edit the terrain, remove more instances or unload blocks. So they
+	// are collected while instances are removed, and run when nothing refers to blocks anymore.
+	class PendingRemovalActions {
+	public:
+		void add(const MMRemovalAction &action, const Transform3D &trans);
+		// Must be the last thing an operation does, because user code can also destroy the instancer.
+		void run();
+
+	private:
+		struct PendingAction {
+			MMRemovalAction action;
+			Transform3D transform;
+		};
+		StdVector<PendingAction> _actions;
 	};
 
 	static MMRemovalAction get_mm_removal_action(VoxelInstancer *instancer, VoxelInstanceLibraryMultiMeshItem *mm_item);
@@ -330,7 +349,8 @@ private:
 			const float sd_threshold,
 			const float sd_offset,
 			const bool bidirectional,
-			const MMRemovalAction removal_action
+			const MMRemovalAction &removal_action,
+			PendingRemovalActions &pending_actions
 	);
 
 	static void remove_floating_scene_instances(
@@ -358,7 +378,8 @@ private:
 			Block &block,
 			const uint32_t base_block_size,
 			Span<const uint32_t> ascending_indices,
-			const MMRemovalAction mm_removal_action
+			const MMRemovalAction &mm_removal_action,
+			PendingRemovalActions &pending_actions
 	);
 
 	static void remove_scene_instances_by_index(Block &block, Span<const uint32_t> ascending_indices);
@@ -367,7 +388,8 @@ private:
 			Block &block,
 			const uint32_t base_block_size,
 			Span<const uint32_t> ascending_indices,
-			const MMRemovalAction action
+			const MMRemovalAction &action,
+			PendingRemovalActions &pending_actions
 	);
 
 	static void update_mesh_from_mesh_lod(

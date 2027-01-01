@@ -7,6 +7,7 @@
 #include "../util/godot/classes/ref_counted.h"
 #include "../util/profiling.h"
 #include "../util/voxel_raycast.h"
+#include "../util/voxel_raycast_box.h"
 #include "funcs.h"
 #include "voxel_raycast_result.h"
 
@@ -199,11 +200,12 @@ Ref<VoxelRaycastResult> raycast_sdf(
 	// `voxel_raycast` operates on a discrete grid of cubic voxels, so to account for the smooth interpolation,
 	// we may offset the ray so that cubes act as if they were centered on the filtered result.
 	const Vector3 offset(0.5, 0.5, 0.5);
-	if (voxel_raycast(
+	if (voxel_raycast_until_exit(
 				ray_origin + offset,
 				ray_dir,
 				predicate,
 				max_distance,
+				VoxelRaycastBoxExit(voxel_data.get_bounds(), ray_dir),
 				hit_pos,
 				prev_pos,
 				hit_distance,
@@ -283,14 +285,27 @@ Ref<VoxelRaycastResult> raycast_blocky(
 				return false;
 			}
 
+			// Boxes are in no particular order, so all of them must be checked to find the nearest hit
+			bool hit = false;
+			real_t nearest_distance_sq = 0;
+
 			for (const AABB &aabb : model.box_collision_aabbs) {
-				if (AABB(aabb.position + rs.hit_position, aabb.size)
-							.intersects_segment(p_from, p_to, &hit_position, &hit_normal)) {
-					return true;
+				Vector3 box_hit_position;
+				Vector3 box_hit_normal;
+				if (!AABB(aabb.position + rs.hit_position, aabb.size)
+							 .intersects_segment(p_from, p_to, &box_hit_position, &box_hit_normal)) {
+					continue;
+				}
+				const real_t distance_sq = p_from.distance_squared_to(box_hit_position);
+				if (!hit || distance_sq < nearest_distance_sq) {
+					hit = true;
+					nearest_distance_sq = distance_sq;
+					hit_position = box_hit_position;
+					hit_normal = box_hit_normal;
 				}
 			}
 
-			return false;
+			return hit;
 		}
 	};
 
@@ -319,11 +334,20 @@ Ref<VoxelRaycastResult> raycast_blocky(
 	Vector3i hit_voxel_pos;
 	Vector3i prev_voxel_pos;
 
-	if (zylann::voxel_raycast(
+	// Voxels outside of the bounds have the value 0. That is usually air, but its model can have collision boxes too.
+	const blocky::BakedLibrary &baked_data = predicate.baked_data;
+	const bool can_hit_outside = baked_data.has_model(0) &&
+			(baked_data.models[0].box_collision_mask & p_collision_mask) != 0 &&
+			baked_data.models[0].box_collision_aabbs.size() > 0;
+	const VoxelRaycastBoxExit box_exit =
+			can_hit_outside ? VoxelRaycastBoxExit() : VoxelRaycastBoxExit(voxel_data.get_bounds(), ray_dir);
+
+	if (zylann::voxel_raycast_until_exit(
 				ray_origin,
 				ray_dir,
 				predicate,
 				max_distance,
+				box_exit,
 				hit_voxel_pos,
 				prev_voxel_pos,
 				hit_distance,
@@ -371,14 +395,23 @@ Ref<VoxelRaycastResult> raycast_nonzero(
 	Vector3i hit_pos;
 	Vector3i prev_pos;
 
-	if (zylann::voxel_raycast(
-				ray_origin, ray_dir, predicate, max_distance, hit_pos, prev_pos, hit_distance, hit_distance_prev
+	if (zylann::voxel_raycast_until_exit(
+				ray_origin,
+				ray_dir,
+				predicate,
+				max_distance,
+				VoxelRaycastBoxExit(voxel_data.get_bounds(), ray_dir),
+				hit_pos,
+				prev_pos,
+				hit_distance,
+				hit_distance_prev
 		)) {
 		res.instantiate();
 		res->position = hit_pos;
 		res->previous_position = prev_pos;
 		res->distance_along_ray = hit_distance;
-		res->normal = to_vec3(hit_pos - prev_pos);
+		// From the hit voxel towards the voxel the ray came from, so it points away from the surface
+		res->normal = to_vec3(prev_pos - hit_pos);
 	}
 
 	return res;
@@ -434,7 +467,16 @@ Ref<VoxelRaycastResult> raycast_generic_world(
 
 	// TODO Switch to "from/to" parameters instead of "from/dir/distance"
 
-	const Vector3 ray_end_world = ray_origin_world + ray_dir_world * max_distance_world;
+	// `voxel_raycast` does not go further. Larger distances could overflow in calculations below, or become NaN.
+	const float distance_limit = VOXEL_RAYCAST_DISTANCE_LIMIT;
+	float distance_world = max_distance_world;
+	if (distance_world > distance_limit) {
+		distance_world = distance_limit;
+	} else if (distance_world < -distance_limit) {
+		distance_world = -distance_limit;
+	}
+
+	const Vector3 ray_end_world = ray_origin_world + ray_dir_world * distance_world;
 
 	const Transform3D to_local = to_world.affine_inverse();
 
@@ -460,13 +502,14 @@ Ref<VoxelRaycastResult> raycast_generic_world(
 	);
 
 	if (res.is_valid()) {
-		const float max_distance_world_sq = ray_origin_world.distance_squared_to(ray_end_world);
-		const float to_world_scale = max_distance_world_sq / max_distance_local_sq;
+		const float to_world_scale = ray_origin_world.distance_to(ray_end_world) / max_distance_local;
 
 		res->distance_along_ray = res->distance_along_ray * to_world_scale;
 
 		if (normal_enabled) {
-			res->normal = to_world.basis.xform(res->normal);
+			// Normals transform with the inverse transpose of the basis, so they stay perpendicular to the surface when
+			// the scale is not uniform. `xform_inv` multiplies by the transpose.
+			res->normal = to_local.basis.xform_inv(res->normal).normalized();
 		} else {
 			res->normal = Vector3();
 		}

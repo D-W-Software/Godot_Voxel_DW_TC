@@ -5,7 +5,9 @@
 #include "../../meshers/blocky/voxel_blocky_model_cube.h"
 #include "../../meshers/blocky/voxel_blocky_model_empty.h"
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
+#include "../../meshers/cubes/voxel_mesher_cubes.h"
 #include "../../storage/voxel_data.h"
+#include "../../util/containers/fixed_array.h"
 #include "../../util/testing/test_macros.h"
 
 namespace zylann::voxel::tests {
@@ -280,6 +282,216 @@ void test_raycast_blocky_no_cache_graph() {
 
 	ZN_TEST_ASSERT(hit.is_valid());
 	ZN_TEST_ASSERT(hit->position == Vector3i(10, floor_height - 1, 15));
+}
+
+namespace {
+
+const int TEST_BOXES_MODEL_ID = 1;
+
+// Makes a library with an empty model, and a model having the given collision boxes
+Ref<VoxelMesherBlocky> make_mesher_with_collision_boxes(Span<const AABB> boxes) {
+	Ref<VoxelBlockyLibrary> library;
+	library.instantiate();
+
+	Ref<VoxelBlockyModelEmpty> air;
+	air.instantiate();
+	library->add_model(air);
+
+	Ref<VoxelBlockyModelCube> model;
+	model.instantiate();
+	model->set_collision_aabbs(boxes);
+	library->add_model(model);
+
+	library->bake();
+
+	Ref<VoxelMesherBlocky> mesher;
+	mesher.instantiate();
+	mesher->set_library(library);
+	return mesher;
+}
+
+void set_single_voxel(
+		VoxelData &data,
+		const Vector3i position,
+		const int id,
+		const VoxelBuffer::ChannelId channel = VoxelBuffer::CHANNEL_TYPE
+) {
+	data.set_bounds(Box3i::from_min_max(Vector3iUtil::create(-100), Vector3iUtil::create(100)));
+
+	std::shared_ptr<VoxelBuffer> vb = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_DEFAULT);
+	vb->create(Vector3iUtil::create(1 << constants::DEFAULT_BLOCK_SIZE_PO2));
+	vb->set_voxel(id, position, channel);
+
+	VoxelDataBlock block(vb, 0);
+	block.set_edited(true);
+	data.try_set_block(Vector3i(0, 0, 0), block);
+}
+
+} // namespace
+
+void test_raycast_blocky_nearest_box() {
+	// Stairs: a slab at the bottom, and a step covering the half of the voxel towards +X
+	const AABB slab(Vector3(0, 0, 0), Vector3(1, 0.5, 1));
+	const AABB step(Vector3(0.5, 0.5, 0), Vector3(0.5, 0.5, 1));
+
+	FixedArray<FixedArray<AABB, 2>, 2> orders;
+	orders[0][0] = slab;
+	orders[0][1] = step;
+	orders[1][0] = step;
+	orders[1][1] = slab;
+
+	const Vector3i voxel_position(5, 5, 5);
+	const uint32_t collision_mask = 0xffffffff;
+
+	VoxelData data;
+	set_single_voxel(data, voxel_position, TEST_BOXES_MODEL_ID);
+
+	for (unsigned int i = 0; i < orders.size(); ++i) {
+		Ref<VoxelMesherBlocky> mesher = make_mesher_with_collision_boxes(to_span_const(orders[i]));
+
+		{
+			// From above, through the step then the slab
+			const Vector3 ray_origin = Vector3(voxel_position) + Vector3(0.75, 3, 0.5);
+			Ref<VoxelRaycastResult> hit =
+					raycast_blocky(data, **mesher, ray_origin, Vector3(0, -1, 0), 10, collision_mask);
+
+			ZN_TEST_ASSERT(hit.is_valid());
+			ZN_TEST_ASSERT(hit->position == voxel_position);
+			ZN_TEST_ASSERT(Math::is_equal_approx(hit->distance_along_ray, 2.f));
+			ZN_TEST_ASSERT(hit->normal.is_equal_approx(Vector3(0, 1, 0)));
+		}
+		{
+			// Going down towards +X, through the side of the step then the top of the slab
+			const Vector3 target = Vector3(voxel_position) + Vector3(0.5, 0.6, 0.5);
+			const Vector3 ray_dir = Vector3(1, -1, 0).normalized();
+			const Vector3 ray_origin = target - ray_dir * 2;
+			Ref<VoxelRaycastResult> hit = raycast_blocky(data, **mesher, ray_origin, ray_dir, 10, collision_mask);
+
+			ZN_TEST_ASSERT(hit.is_valid());
+			ZN_TEST_ASSERT(hit->position == voxel_position);
+			ZN_TEST_ASSERT(Math::abs(hit->distance_along_ray - 2.f) < 0.001f);
+			ZN_TEST_ASSERT(hit->normal.is_equal_approx(Vector3(-1, 0, 0)));
+		}
+	}
+}
+
+void test_raycast_blocky_transformed_terrain() {
+	const AABB box(Vector3(0, 0, 0), Vector3(1, 1, 1));
+	Ref<VoxelMesherBlocky> mesher = make_mesher_with_collision_boxes(Span<const AABB>(&box, 1));
+
+	const Vector3i voxel_position(5, 5, 5);
+	const uint32_t collision_mask = 0xffffffff;
+
+	VoxelData data;
+	set_single_voxel(data, voxel_position, TEST_BOXES_MODEL_ID);
+
+	const Basis rotation(Vector3(1, 2, 3).normalized(), 0.7);
+
+	FixedArray<Basis, 4> bases;
+	// Uniform scale
+	bases[0] = rotation * Basis::from_scale(Vector3(2, 2, 2));
+	// Different scale on each axis of the terrain
+	bases[1] = rotation * Basis::from_scale(Vector3(0.5, 2, 3));
+	// Scaled after being turned, as under a scaled parent. Voxels are skewed.
+	bases[2] = Basis::from_scale(Vector3(0.5, 2, 3)) * rotation;
+	// Mirrored
+	bases[3] = rotation * Basis::from_scale(Vector3(2, -2, 2));
+
+	// Hits the top face of the voxel at an angle
+	const Vector3 origin_local = Vector3(voxel_position) + Vector3(0.2, 3, 0.3);
+	const Vector3 target_local = Vector3(voxel_position) + Vector3(0.6, 1, 0.5);
+
+	for (unsigned int i = 0; i < bases.size(); ++i) {
+		const Transform3D to_world(bases[i], Vector3(10, -20, 30));
+
+		const Vector3 origin_world = to_world.xform(origin_local);
+		const Vector3 target_world = to_world.xform(target_local);
+		const float expected_distance = origin_world.distance_to(target_world);
+		const Vector3 dir_world = (target_world - origin_world).normalized();
+
+		Ref<VoxelRaycastResult> hit = raycast_generic_world(
+				data, mesher, to_world, origin_world, dir_world, expected_distance * 2.f, collision_mask, 0, true
+		);
+
+		ZN_TEST_ASSERT(hit.is_valid());
+		ZN_TEST_ASSERT(hit->position == voxel_position);
+		ZN_TEST_ASSERT(Math::abs(hit->distance_along_ray - expected_distance) < 0.001f);
+
+		// The normal has length 1, is perpendicular to both sides of the face, and points towards the ray's origin
+		const Vector3 normal = hit->normal;
+		ZN_TEST_ASSERT(Math::abs(normal.length() - 1.f) < 0.001f);
+		ZN_TEST_ASSERT(Math::abs(normal.dot(to_world.basis.xform(Vector3(1, 0, 0)))) < 0.001f);
+		ZN_TEST_ASSERT(Math::abs(normal.dot(to_world.basis.xform(Vector3(0, 0, 1)))) < 0.001f);
+		ZN_TEST_ASSERT(normal.dot(dir_world) < 0.f);
+	}
+}
+
+void test_raycast_cubes() {
+	Ref<VoxelMesherCubes> mesher;
+	mesher.instantiate();
+
+	const Vector3i voxel_position(5, 5, 5);
+	const Vector3 voxel_center = Vector3(voxel_position) + Vector3(0.5, 0.5, 0.5);
+	const uint32_t collision_mask = 0xffffffff;
+
+	VoxelData data;
+	set_single_voxel(data, voxel_position, 1, VoxelBuffer::CHANNEL_COLOR);
+
+	const Basis rotation(Vector3(1, 2, 3).normalized(), 0.7);
+
+	FixedArray<Transform3D, 4> transforms;
+	transforms[0] = Transform3D();
+	// Uniform scale
+	transforms[1] = Transform3D(Basis::from_scale(Vector3(2, 2, 2)), Vector3(10, -20, 30));
+	// Different scale on each axis of the terrain
+	transforms[2] = Transform3D(rotation * Basis::from_scale(Vector3(0.5, 2, 3)), Vector3(10, -20, 30));
+	// Mirrored
+	transforms[3] = Transform3D(rotation * Basis::from_scale(Vector3(2, -2, 2)), Vector3(10, -20, 30));
+
+	for (unsigned int transform_index = 0; transform_index < transforms.size(); ++transform_index) {
+		const Transform3D to_world = transforms[transform_index];
+
+		for (unsigned int side = 0; side < 6; ++side) {
+			const unsigned int axis = side / 2;
+			Vector3i side_normal;
+			side_normal[axis] = (side % 2) == 0 ? -1 : 1;
+
+			Vector3 tangent0;
+			Vector3 tangent1;
+			tangent0[(axis + 1) % 3] = 1;
+			tangent1[(axis + 2) % 3] = 1;
+
+			// Hits the side at an angle
+			const Vector3 target_local = voxel_center + Vector3(side_normal) * 0.5 + tangent0 * 0.1 + tangent1 * 0.2;
+			const Vector3 origin_local = target_local + Vector3(side_normal) * 2.2 + tangent0 * 0.6 - tangent1 * 0.4;
+
+			const Vector3 origin_world = to_world.xform(origin_local);
+			const Vector3 target_world = to_world.xform(target_local);
+			const float expected_distance = origin_world.distance_to(target_world);
+			const Vector3 dir_world = (target_world - origin_world).normalized();
+
+			Ref<VoxelRaycastResult> hit = raycast_generic_world(
+					data, mesher, to_world, origin_world, dir_world, expected_distance * 2.f, collision_mask, 0, true
+			);
+
+			ZN_TEST_ASSERT(hit.is_valid());
+			ZN_TEST_ASSERT(hit->position == voxel_position);
+			ZN_TEST_ASSERT(hit->previous_position == voxel_position + side_normal);
+			ZN_TEST_ASSERT(Math::abs(hit->distance_along_ray - expected_distance) < 0.001f);
+
+			// The axes of these terrains stay perpendicular, so the normal is along the transformed axis
+			const Vector3 expected_normal = to_world.basis.xform(Vector3(side_normal)).normalized();
+			ZN_TEST_ASSERT(hit->normal.distance_to(expected_normal) < 0.001f);
+		}
+	}
+
+	// The voxel containing the origin of the ray is not tested, so a ray leaving it does not hit it
+	{
+		Ref<VoxelRaycastResult> hit = raycast_generic_world(
+				data, mesher, Transform3D(), voxel_center, Vector3(0, -1, 0), 10.f, collision_mask, 0, true
+		);
+		ZN_TEST_ASSERT(hit.is_null());
+	}
 }
 
 } // namespace zylann::voxel::tests

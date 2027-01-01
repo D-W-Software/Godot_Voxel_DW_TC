@@ -19,7 +19,7 @@ Type                                                                            
 
 ### [float](https://docs.godotengine.org/en/stable/classes/class_float.html)<span id="i_distance"></span> **distance** = 0.0
 
-Distance between the origin of the ray and the surface of the cube representing the hit voxel.
+Distance between the origin of the ray and the surface that was hit, in world units (the scale of the terrain is taken into account). With blocky voxels, it is measured to the collision box that was hit rather than to the cube of the voxel.
 
 ### [Vector3](https://docs.godotengine.org/en/stable/classes/class_vector3.html)<span id="i_normal"></span> **normal** = Vector3(0, 0, 0)
 

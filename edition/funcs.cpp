@@ -5,6 +5,7 @@
 #include "../util/containers/span.h"
 #include "../util/containers/std_vector.h"
 #include "../util/godot/core/random_pcg.h"
+#include "../util/math/box3i_areas.h"
 #include "../util/profiling.h"
 #include "../util/string/format.h"
 
@@ -158,6 +159,9 @@ void run_blocky_random_tick(
 
 	const unsigned int block_size = data.get_block_size();
 	const Box3i block_box = voxel_box.downscaled(block_size);
+	if (block_box.is_empty()) {
+		return;
+	}
 
 	const int block_count = math::ceildiv(voxel_count, batch_count);
 
@@ -273,7 +277,7 @@ void run_blocky_random_tick(
 	};
 	CallbackData cb_self{ callback };
 
-	const Box3i voxel_box(math::floor_to_int(voxel_box_f.position), math::floor_to_int(voxel_box_f.size));
+	const Box3i voxel_box = aabb_to_box3i_clamped(voxel_box_f);
 
 	zylann::voxel::run_blocky_random_tick(
 			data,
@@ -369,7 +373,7 @@ Box3i get_round_cone_int_bounds(Vector3f p0, Vector3f p1, float r0, float r1) {
 			math::max(p0.z + r0, p1.z + r1)
 	);
 
-	return Box3i::from_min_max(to_vec3i(math::floor(minp)), to_vec3i(math::ceil(maxp)));
+	return Box3i::from_min_max_clamped(math::floor_to_int(minp), math::ceil_to_int(maxp));
 }
 
 #if defined(DEBUG_ENABLED) || defined(VOXEL_TESTS)

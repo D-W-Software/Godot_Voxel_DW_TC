@@ -29,7 +29,7 @@ int VoxelGenerator::get_used_channels_mask() const {
 	return 0;
 }
 
-bool VoxelGenerator::get_surface_heights(Vector2i origin, Vector2i size, Span<int32_t> out_heights) {
+bool VoxelGenerator::get_surface_heights(Vector2i origin, Vector2i size, unsigned int step, Span<int32_t> out_heights) {
 	return false;
 }
 

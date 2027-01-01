@@ -3,6 +3,8 @@
 #include "../../streams/sqlite/connection.h"
 #include "../../streams/sqlite/voxel_stream_sqlite.h"
 #include "../../streams/voxel_block_serializer_gd.h"
+#include "../../streams/voxel_stream_cache.h"
+#include "../../thirdparty/sqlite/sqlite3.h"
 #include "../../util/containers/container_funcs.h"
 #include "../../util/godot/core/random_pcg.h"
 #include "../../util/godot/core/string.h"
@@ -370,5 +372,401 @@ void test_voxel_stream_sqlite_transaction_recovery() {
 	ZN_TEST_ASSERT(con.begin_transaction());
 	ZN_TEST_ASSERT(con.end_transaction());
 }
+
+namespace {
+
+void save_test_block(VoxelStreamSQLite &stream, const Vector3i position, const int value) {
+	VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+	vb.create(Vector3iUtil::create(16));
+	vb.fill(value, 0);
+	// Like the terrain does: not all streams report a result, so it is a success unless they tell otherwise
+	VoxelStream::VoxelQueryData q{ vb, position, 0, VoxelStream::RESULT_BLOCK_FOUND };
+	stream.save_voxel_block(q);
+	ZN_TEST_ASSERT(q.result == VoxelStream::RESULT_BLOCK_FOUND);
+}
+
+// Returns -1 if the block is not found
+int load_test_block(VoxelStreamSQLite &stream, const Vector3i position) {
+	VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+	VoxelStream::VoxelQueryData q{ vb, position, 0, VoxelStream::RESULT_ERROR };
+	stream.load_voxel_block(q);
+	if (q.result == VoxelStream::RESULT_BLOCK_NOT_FOUND) {
+		return -1;
+	}
+	ZN_TEST_ASSERT(q.result == VoxelStream::RESULT_BLOCK_FOUND);
+	return vb.get_voxel(Vector3i(1, 2, 3), 0);
+}
+
+Ref<VoxelStreamSQLite> open_test_stream(const String &database_path) {
+	Ref<VoxelStreamSQLite> stream;
+	stream.instantiate();
+	stream->set_database_path(database_path);
+	return stream;
+}
+
+void execute_sql(const String &database_path, const char *sql) {
+	const StdString path = zylann::godot::to_std_string(database_path);
+	sqlite3 *db = nullptr;
+	ZN_TEST_ASSERT(sqlite3_open(path.c_str(), &db) == SQLITE_OK);
+	ZN_TEST_ASSERT(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+	sqlite3_close(db);
+}
+
+enum LockType {
+	// The first write of the flush fails
+	LOCK_TYPE_WRITE,
+	// Writes of the flush succeed, but its commit fails
+	LOCK_TYPE_READ
+};
+
+// Holds a lock on the database with another connection, until `rollback_transaction` is called on it
+void lock_database(sqlite::Connection &con, const String &database_path, const LockType lock_type) {
+	using namespace sqlite;
+	const StdString path = zylann::godot::to_std_string(database_path);
+	ZN_TEST_ASSERT(con.open(path.c_str(), BlockLocation::FORMAT_STRING_CSD));
+	ZN_TEST_ASSERT(con.begin_transaction());
+	const BlockLocation loc{ Vector3i(1000, 0, 0), 0 };
+	if (lock_type == LOCK_TYPE_WRITE) {
+		const uint8_t data[1] = { 42 };
+		ZN_TEST_ASSERT(con.save_block(loc, Span<const uint8_t>(data, 1), Connection::VOXELS));
+	} else {
+		StdVector<uint8_t> data;
+		ZN_TEST_ASSERT(con.load_block(loc, data, Connection::VOXELS) == VoxelStream::RESULT_BLOCK_NOT_FOUND);
+	}
+}
+
+void test_voxel_stream_sqlite_flush_failure(const LockType lock_type) {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String database_path = test_dir.get_path().path_join("database.sqlite");
+
+	// Enough to also cause an automatic flush
+	const int block_count = VoxelStreamSQLite::CACHE_SIZE + 6;
+	const Vector3i edited_position(3, 0, 0);
+	const int edited_value = 200;
+
+	{
+		Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+
+		sqlite::Connection other_connection;
+		lock_database(other_connection, database_path, lock_type);
+
+		for (int i = 0; i < block_count; ++i) {
+			save_test_block(**stream, Vector3i(i, 0, 0), i + 1);
+		}
+		ZN_TEST_ASSERT(stream->flush_cache() == false);
+
+		// Nothing is lost
+		for (int i = 0; i < block_count; ++i) {
+			ZN_TEST_ASSERT(load_test_block(**stream, Vector3i(i, 0, 0)) == i + 1);
+		}
+
+		save_test_block(**stream, edited_position, edited_value);
+		ZN_TEST_ASSERT(load_test_block(**stream, edited_position) == edited_value);
+
+		ZN_TEST_ASSERT(other_connection.rollback_transaction());
+		ZN_TEST_ASSERT(stream->flush_cache());
+
+		// Check the database while the first stream still exists, so its destructor can't be what wrote the blocks
+		Ref<VoxelStreamSQLite> stream2 = open_test_stream(database_path);
+		for (int i = 0; i < block_count; ++i) {
+			const Vector3i position(i, 0, 0);
+			const int expected_value = position == edited_position ? edited_value : i + 1;
+			ZN_TEST_ASSERT(load_test_block(**stream2, position) == expected_value);
+		}
+	}
+}
+
+// `action` is what SQLite does when the block fails: "ABORT" only undoes the block, "ROLLBACK" undoes the transaction
+void test_voxel_stream_sqlite_flush_block_failure(const char *action, const bool other_blocks_written) {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String database_path = test_dir.get_path().path_join("database.sqlite");
+
+	const int block_count = 8;
+	const int failing_block_index = 3;
+
+	Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+	for (int i = 0; i < block_count; ++i) {
+		save_test_block(**stream, Vector3i(i, 0, 0), i + 1);
+	}
+
+	const StdString sql =
+			format("CREATE TRIGGER test_trigger BEFORE INSERT ON blocks WHEN NEW.loc = '{},0,0,0' "
+				   "BEGIN SELECT RAISE({}, 'test_block_failure'); END",
+				   failing_block_index,
+				   action);
+	execute_sql(database_path, sql.c_str());
+
+	ZN_TEST_ASSERT(stream->flush_cache() == false);
+	{
+		Ref<VoxelStreamSQLite> stream2 = open_test_stream(database_path);
+		for (int i = 0; i < block_count; ++i) {
+			const bool expected = other_blocks_written && i != failing_block_index;
+			ZN_TEST_ASSERT(load_test_block(**stream2, Vector3i(i, 0, 0)) == (expected ? i + 1 : -1));
+		}
+	}
+	for (int i = 0; i < block_count; ++i) {
+		ZN_TEST_ASSERT(load_test_block(**stream, Vector3i(i, 0, 0)) == i + 1);
+	}
+
+	execute_sql(database_path, "DROP TRIGGER test_trigger");
+
+	ZN_TEST_ASSERT(stream->flush_cache());
+	{
+		Ref<VoxelStreamSQLite> stream2 = open_test_stream(database_path);
+		for (int i = 0; i < block_count; ++i) {
+			ZN_TEST_ASSERT(load_test_block(**stream2, Vector3i(i, 0, 0)) == i + 1);
+		}
+	}
+}
+
+} // namespace
+
+// Blocks must stay available when the cache can't be written to the database, and the next flush must write them.
+void test_voxel_stream_sqlite_flush_failure() {
+	test_voxel_stream_sqlite_flush_failure(LOCK_TYPE_WRITE);
+	test_voxel_stream_sqlite_flush_failure(LOCK_TYPE_READ);
+}
+
+void test_voxel_stream_sqlite_flush_block_failure() {
+	test_voxel_stream_sqlite_flush_block_failure("ABORT", true);
+	test_voxel_stream_sqlite_flush_block_failure("ROLLBACK", false);
+}
+
+// Blocks that could not be written to a database must not be written into the next one.
+void test_voxel_stream_sqlite_change_path_after_flush_failure() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String database_path1 = test_dir.get_path().path_join("database1.sqlite");
+	const String database_path2 = test_dir.get_path().path_join("database2.sqlite");
+
+	Ref<VoxelStreamSQLite> stream = open_test_stream(database_path1);
+	save_test_block(**stream, Vector3i(), 1);
+	{
+		sqlite::Connection other_connection;
+		lock_database(other_connection, database_path1, LOCK_TYPE_WRITE);
+		stream->set_database_path(database_path2);
+	}
+	ZN_TEST_ASSERT(load_test_block(**stream, Vector3i()) == -1);
+
+	save_test_block(**stream, Vector3i(), 2);
+	ZN_TEST_ASSERT(stream->flush_cache());
+	Ref<VoxelStreamSQLite> stream2 = open_test_stream(database_path2);
+	ZN_TEST_ASSERT(load_test_block(**stream2, Vector3i()) == 2);
+}
+
+void test_voxel_stream_sqlite_no_database_path() {
+	Ref<VoxelStreamSQLite> stream;
+	stream.instantiate();
+
+	VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+	vb.create(Vector3iUtil::create(16));
+	{
+		VoxelStream::VoxelQueryData q{ vb, Vector3i(), 0, VoxelStream::RESULT_BLOCK_FOUND };
+		stream->save_voxel_block(q);
+		ZN_TEST_ASSERT(q.result == VoxelStream::RESULT_ERROR);
+	}
+	{
+		// Not an error: the terrain uses its generator
+		VoxelStream::VoxelQueryData q{ vb, Vector3i(), 0, VoxelStream::RESULT_BLOCK_FOUND };
+		stream->load_voxel_block(q);
+		ZN_TEST_ASSERT(q.result == VoxelStream::RESULT_BLOCK_NOT_FOUND);
+	}
+#ifdef VOXEL_ENABLE_INSTANCER
+	{
+		VoxelStream::InstancesQueryData q{
+			make_unique_instance<InstanceBlockData>(), Vector3i(), 0, VoxelStream::RESULT_BLOCK_FOUND
+		};
+		stream->save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&q, 1));
+		ZN_TEST_ASSERT(q.result == VoxelStream::RESULT_ERROR);
+		// The caller can still do something with it
+		ZN_TEST_ASSERT(q.data != nullptr);
+	}
+#endif
+}
+
+// A block saved again while the cache is being written elsewhere must not be removed.
+void test_voxel_stream_cache_erase_blocks() {
+	VoxelStreamCache cache;
+
+	struct L {
+		static void save(VoxelStreamCache &cache, const Vector3i position, const int value) {
+			VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+			vb.create(Vector3iUtil::create(16));
+			vb.fill(value, 0);
+			ZN_TEST_ASSERT(cache.save_voxel_block(position, 0, vb));
+		}
+	};
+
+	const Vector3i position1(1, 0, 0);
+	const Vector3i position2(2, 0, 0);
+	L::save(cache, position1, 1);
+	L::save(cache, position2, 1);
+
+	StdVector<VoxelStreamCache::BlockVersion> versions;
+	cache.for_each_block([&versions](const VoxelStreamCache::Block &block) {
+		versions.push_back({ block.position, static_cast<uint8_t>(block.lod), block.version });
+		return true;
+	});
+	ZN_TEST_ASSERT(versions.size() == 2);
+
+	L::save(cache, position2, 2);
+	cache.erase_blocks(to_span_const(versions));
+
+	VoxelBuffer vb(VoxelBuffer::ALLOCATOR_DEFAULT);
+	ZN_TEST_ASSERT(!cache.load_voxel_block(position1, 0, vb));
+	ZN_TEST_ASSERT(cache.load_voxel_block(position2, 0, vb));
+	ZN_TEST_ASSERT(vb.get_voxel(Vector3i(), 0) == 2);
+	ZN_TEST_ASSERT(cache.get_indicative_block_count() == 1);
+
+	// Versions are not used again when a block is removed and comes back
+	cache.clear();
+	ZN_TEST_ASSERT(cache.get_indicative_block_count() == 0);
+	L::save(cache, position1, 3);
+	cache.erase_blocks(to_span_const(versions));
+	ZN_TEST_ASSERT(cache.load_voxel_block(position1, 0, vb));
+}
+
+#ifdef VOXEL_ENABLE_INSTANCER
+
+namespace {
+
+void save_test_instances(VoxelStreamSQLite &stream, const Vector3i position, UniquePtr<InstanceBlockData> data) {
+	VoxelStream::InstancesQueryData q{ std::move(data), position, 0, VoxelStream::RESULT_ERROR };
+	stream.save_instance_blocks(Span<VoxelStream::InstancesQueryData>(&q, 1));
+	ZN_TEST_ASSERT(q.result == VoxelStream::RESULT_BLOCK_FOUND);
+}
+
+UniquePtr<InstanceBlockData> make_test_instances(const unsigned int count) {
+	UniquePtr<InstanceBlockData> data = make_unique_instance<InstanceBlockData>();
+	data->position_range = 16.f;
+	if (count > 0) {
+		InstanceBlockData::LayerData layer;
+		layer.id = 1;
+		layer.scale_min = 0.5f;
+		layer.scale_max = 2.f;
+		layer.instances.resize(count);
+		data->layers.push_back(std::move(layer));
+	}
+	return data;
+}
+
+// Returns -1 if instances are not found
+int load_test_instance_count(VoxelStreamSQLite &stream, const Vector3i position) {
+	VoxelStream::InstancesQueryData q{ nullptr, position, 0, VoxelStream::RESULT_ERROR };
+	stream.load_instance_blocks(Span<VoxelStream::InstancesQueryData>(&q, 1));
+	if (q.result == VoxelStream::RESULT_BLOCK_NOT_FOUND) {
+		return -1;
+	}
+	ZN_TEST_ASSERT(q.result == VoxelStream::RESULT_BLOCK_FOUND);
+	ZN_TEST_ASSERT(q.data != nullptr);
+	int count = 0;
+	for (const InstanceBlockData::LayerData &layer : q.data->layers) {
+		count += layer.instances.size();
+	}
+	return count;
+}
+
+void test_voxel_stream_sqlite_instances_kept_when_saving_voxels(const bool instances_first, const bool load_between) {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String database_path = test_dir.get_path().path_join("database.sqlite");
+
+	const Vector3i position(1, 2, 3);
+	const int voxel_value = 7;
+	const int instance_count = 5;
+
+	Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+
+	for (unsigned int step = 0; step < 2; ++step) {
+		if ((step == 0) == instances_first) {
+			save_test_instances(**stream, position, make_test_instances(instance_count));
+		} else {
+			save_test_block(**stream, position, voxel_value);
+		}
+		if (load_between) {
+			// What was not saved yet is not found, and what was saved in the previous step comes from the database
+			const bool both_saved = step == 1;
+			ZN_TEST_ASSERT(
+					load_test_instance_count(**stream, position) ==
+					(both_saved || instances_first ? instance_count : -1)
+			);
+			ZN_TEST_ASSERT(load_test_block(**stream, position) == (both_saved || !instances_first ? voxel_value : -1));
+		}
+		ZN_TEST_ASSERT(stream->flush_cache());
+	}
+
+	Ref<VoxelStreamSQLite> stream2 = open_test_stream(database_path);
+	ZN_TEST_ASSERT(load_test_instance_count(**stream2, position) == instance_count);
+	ZN_TEST_ASSERT(load_test_block(**stream2, position) == voxel_value);
+}
+
+} // namespace
+
+// Voxels and instances of a block can be saved separately. Saving one must not erase the other.
+void test_voxel_stream_sqlite_instances_kept_when_saving_voxels() {
+	test_voxel_stream_sqlite_instances_kept_when_saving_voxels(true, false);
+	test_voxel_stream_sqlite_instances_kept_when_saving_voxels(true, true);
+	test_voxel_stream_sqlite_instances_kept_when_saving_voxels(false, false);
+	test_voxel_stream_sqlite_instances_kept_when_saving_voxels(false, true);
+}
+
+// Unlike instances that were not saved, empty or null ones must replace what is in the database.
+void test_voxel_stream_sqlite_save_empty_instances() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String database_path = test_dir.get_path().path_join("database.sqlite");
+
+	const Vector3i position1(1, 0, 0);
+	const Vector3i position2(2, 0, 0);
+
+	Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+	save_test_instances(**stream, position1, make_test_instances(5));
+	save_test_instances(**stream, position2, make_test_instances(5));
+	ZN_TEST_ASSERT(stream->flush_cache());
+
+	// All instances were removed
+	save_test_instances(**stream, position1, make_test_instances(0));
+	// Reverts to unmodified
+	save_test_instances(**stream, position2, nullptr);
+	ZN_TEST_ASSERT(stream->flush_cache());
+
+	Ref<VoxelStreamSQLite> stream2 = open_test_stream(database_path);
+	ZN_TEST_ASSERT(load_test_instance_count(**stream2, position1) == 0);
+	ZN_TEST_ASSERT(load_test_instance_count(**stream2, position2) == -1);
+}
+
+// When a flush fails and only voxels or only instances are saved again, the next flush must write the newest of both.
+void test_voxel_stream_sqlite_instances_after_flush_failure() {
+	zylann::testing::TestDirectory test_dir;
+	ZN_TEST_ASSERT(test_dir.is_valid());
+	const String database_path = test_dir.get_path().path_join("database.sqlite");
+
+	const Vector3i position1(1, 0, 0);
+	const Vector3i position2(2, 0, 0);
+
+	Ref<VoxelStreamSQLite> stream = open_test_stream(database_path);
+	{
+		sqlite::Connection other_connection;
+		lock_database(other_connection, database_path, LOCK_TYPE_READ);
+		for (const Vector3i position : { position1, position2 }) {
+			save_test_block(**stream, position, 1);
+			save_test_instances(**stream, position, make_test_instances(1));
+		}
+		ZN_TEST_ASSERT(stream->flush_cache() == false);
+	}
+	save_test_block(**stream, position1, 2);
+	save_test_instances(**stream, position2, make_test_instances(2));
+	ZN_TEST_ASSERT(stream->flush_cache());
+
+	Ref<VoxelStreamSQLite> stream2 = open_test_stream(database_path);
+	ZN_TEST_ASSERT(load_test_block(**stream2, position1) == 2);
+	ZN_TEST_ASSERT(load_test_instance_count(**stream2, position1) == 1);
+	ZN_TEST_ASSERT(load_test_block(**stream2, position2) == 1);
+	ZN_TEST_ASSERT(load_test_instance_count(**stream2, position2) == 2);
+}
+
+#endif // VOXEL_ENABLE_INSTANCER
 
 } // namespace zylann::voxel::tests

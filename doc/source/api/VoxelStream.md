@@ -25,6 +25,7 @@ Return                                                                        | 
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)          | [get_used_channels_mask](#i_get_used_channels_mask) ( ) const                                                                                                                                                                                                        
 [ResultCode](VoxelStream.md#enumerations)                                     | [load_voxel_block](#i_load_voxel_block) ( [VoxelBuffer](VoxelBuffer.md) out_buffer, [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) block_position, [int](https://docs.godotengine.org/en/stable/classes/class_int.html) lod_index )  
 [void](#)                                                                     | [save_voxel_block](#i_save_voxel_block) ( [VoxelBuffer](VoxelBuffer.md) buffer, [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) block_position, [int](https://docs.godotengine.org/en/stable/classes/class_int.html) lod_index )      
+[bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)        | [try_flush](#i_try_flush) ( )                                                                                                                                                                                                                                        
 <p></p>
 
 ## Enumerations: 
@@ -48,6 +49,8 @@ Existing blocks that formerly used a different compression mode can still be loa
 
 When this is enabled, if a block cannot be found in the stream and it gets generated, then the generated block will immediately be saved into the stream. This can be used if the generator is too expensive to run on the fly (like Minecraft does), but it will require more disk usage (amount of I/Os and space) and increase network traffic. If this setting is off, only modified blocks will be saved.
 
+Generated blocks never replace blocks that are already in the stream. To be sure of it, the stream is asked to load the block once more before saving it.
+
 ## Method Descriptions
 
 ### [void](#)<span id="i_flush"></span> **flush**( ) 
@@ -57,6 +60,8 @@ Forces cached data to be saved to the filesystem. Some streams might use a cache
 This should not be called frequently if performance is a concern. May be used if you require all data to be written now. Note that implementations should already do this automatically when the resource is destroyed or their configuration changes. Some implementations may do nothing if they have no cache.
 
 Note that terrains save asynchronously, so flushing might not always fulfill your goal if saving tasks are still queued and haven't called into [VoxelStream](VoxelStream.md) yet. See [VoxelTerrain.save_modified_blocks](VoxelTerrain.md#i_save_modified_blocks) or [VoxelLodTerrain.save_modified_blocks](VoxelLodTerrain.md#i_save_modified_blocks).
+
+Use [try_flush](#i_try_flush) to know if it worked.
 
 ### [Vector3](https://docs.godotengine.org/en/stable/classes/class_vector3.html)<span id="i_get_block_size"></span> **get_block_size**( ) 
 
@@ -77,5 +82,13 @@ Note that terrains save asynchronously, so flushing might not always fulfill you
 `buffer`: Block of voxels to save. It is strongly recommended to not keep a reference to that data afterward, because streams are allowed to cache it, and saved data must represent either snapshots (copies) or last references to the data after the volume they belonged to is destroyed.
 
 `block_position`: Position of the block in block coordinates within the specified LOD.
+
+### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_try_flush"></span> **try_flush**( ) 
+
+Same as [flush](#i_flush), but returns `false` if some data could not be written, for example because another program locks the file. An error is printed too. Data that was not written stays in the cache, so this can be called again.
+
+Returns `true` if there was nothing to write, which is always the case of streams that have no cache. It does not tell if earlier saves failed, see [VoxelSaveCompletionTracker.has_failed](VoxelSaveCompletionTracker.md#i_has_failed).
+
+With [VoxelStreamRegionFiles](VoxelStreamRegionFiles.md), not every error of the filesystem is detected.
 
 _Generated on Aug 20, 2026_

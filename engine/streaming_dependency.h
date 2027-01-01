@@ -2,6 +2,7 @@
 #define VOXEL_STREAMING_DEPENDENCY_H
 
 #include "../generators/voxel_generator.h"
+#include "../streams/block_save_tracker.h"
 #include "../streams/voxel_stream.h"
 
 namespace zylann::voxel {
@@ -14,16 +15,22 @@ struct StreamingDependency {
 	Ref<VoxelStream> stream;
 	Ref<VoxelGenerator> generator;
 	bool valid = true;
+	// Fork patch: kept as long as the stream is the same
+	std::shared_ptr<BlockSaveTracker> save_tracker = make_shared_instance<BlockSaveTracker>();
 
 	static void reset(
 			std::shared_ptr<StreamingDependency> &ref,
 			Ref<VoxelStream> stream,
 			Ref<VoxelGenerator> generator
 	) {
-		if (ref != nullptr) {
-			ref->valid = false;
-		}
+		std::shared_ptr<StreamingDependency> previous = ref;
 		ref = make_shared_instance<StreamingDependency>();
+		if (previous != nullptr) {
+			previous->valid = false;
+			if (previous->stream == stream) {
+				ref->save_tracker = previous->save_tracker;
+			}
+		}
 		ref->stream = stream;
 		ref->generator = generator;
 		ref->valid = true;

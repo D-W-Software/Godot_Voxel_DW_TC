@@ -30,15 +30,48 @@ expected_errors=(
 	"ERROR: The graph requires at least one input node matching 'test_input' (InputX)."
 	# test_fast_noise_2_empty_encoded_node_tree (module only)
 	"ERROR: Encoded node tree is empty."
+	# test_threaded_task_runner_failed_thread_start (the first one is printed by Godot, extension only)
+	"ERROR: Could not call function 'testing_failed_start' to start thread "
+	'ERROR: Thread 0 of task runner "Failed start test" did not start'
+	'ERROR: Thread 1 of task runner "Failed start test" did not start'
+	'ERROR: Thread 2 of task runner "Failed start test" did not start'
+	'ERROR: Thread 3 of task runner "Failed start test" did not start'
+	'ERROR: Task runner "Failed start test" has no thread to run the remaining tasks'
 	# test_voxel_graph_empty_image
 	"ERROR: No compiled graph available"
 	# test_voxel_mesh_sdf_issue463
 	'ERROR: Condition "!zylann::godot::try_get(d, "res", res)" is true.'
+	# test_spot_noise_area_limit
+	"ERROR: Can't search spots, "
 	# test_voxel_stream_sqlite_transaction_recovery
 	"ERROR: cannot start a transaction within a transaction"
+	# test_voxel_stream_sqlite_flush_failure, test_voxel_stream_sqlite_flush_block_failure,
+	# test_voxel_stream_sqlite_change_path_after_flush_failure, test_voxel_stream_sqlite_instances_after_flush_failure
+	"ERROR: database is locked"
+	"ERROR: test_block_failure"
+	"ERROR: VoxelStreamSQLite: flush transaction was aborted, keeping cached blocks"
+	"ERROR: VoxelStreamSQLite: failed to commit flush transaction, keeping cached blocks"
+	"ERROR: VoxelStreamSQLite: some blocks could not be written, keeping them in the cache"
+	"ERROR: VoxelStreamSQLite: failed to save cached data to the previous database before changing the path"
+	# test_voxel_terrain_failed_flush_is_reported
+	"ERROR: VoxelStreamSQLite: flush did not complete"
+	# test_blocky_side_connections_properties
+	"ERROR: connect_uv_offsets must have exactly 4 entries"
+	# test_voxel_buffer_sdf_3d_texture_invalid_arguments
+	"ERROR: Image format not supported."
+	"ERROR: Channel depth not supported."
+	"ERROR: Can't create a 3D texture from the SDF channel"
+	"ERROR: Can't update a 3D texture from the SDF channel"
+	# test_voxel_format_invalid_arguments
+	"ERROR: Invalid channel depth"
+	"ERROR: Invalid channel index"
+	# test_voxel_blocky_model_cube_invalid_side
+	"ERROR: Invalid cube side"
 	# test_voxel_terrain_failed_save_keeps_edit
 	'ERROR: Condition "_directory_path.is_empty()" is true.'
 	"ERROR: Could not save block (0, 0, 0)"
+	# test_voxel_terrain_save_without_voxels_fails
+	"ERROR: Voxels to save shouldn't be null"
 )
 
 if [ "$status" -ne 0 ]; then

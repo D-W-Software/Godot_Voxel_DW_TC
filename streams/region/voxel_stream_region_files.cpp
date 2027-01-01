@@ -916,12 +916,16 @@ void VoxelStreamRegionFiles::convert_files(Dictionary d) {
 	emit_changed();
 }
 
-void VoxelStreamRegionFiles::flush() {
+bool VoxelStreamRegionFiles::flush() {
 	ZN_PROFILE_SCOPE();
 	MutexLock lock(_mutex);
+	bool success = true;
 	for (CachedRegion *cr : _region_cache) {
-		cr->region.flush();
+		if (!cr->region.flush()) {
+			success = false;
+		}
 	}
+	return success;
 }
 
 void VoxelStreamRegionFiles::_bind_methods() {

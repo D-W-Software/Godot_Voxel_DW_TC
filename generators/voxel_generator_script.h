@@ -20,7 +20,7 @@ public:
 
 	Result generate_block(VoxelGenerator::VoxelQueryData input) override;
 	int get_used_channels_mask() const override;
-	bool get_surface_heights(Vector2i origin, Vector2i size, Span<int32_t> out_heights) override;
+	bool get_surface_heights(Vector2i origin, Vector2i size, unsigned int step, Span<int32_t> out_heights) override;
 
 	bool is_runnable() const override;
 
@@ -31,6 +31,8 @@ protected:
 	GDVIRTUAL2R(PackedInt32Array, _get_surface_heights, Vector2i, Vector2i)
 
 private:
+	bool call_get_surface_heights(Vector2i origin, Vector2i size, Span<int32_t> out_heights);
+
 	static void _bind_methods();
 };
 

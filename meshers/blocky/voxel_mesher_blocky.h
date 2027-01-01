@@ -60,6 +60,15 @@ public:
 	void set_light_enabled(bool enable);
 	bool is_light_enabled() const;
 
+	// Fork patch: writes the model's shader data, ambient occlusion, light emission and the offset to the center of the
+	// voxel into CUSTOM1 and CUSTOM2 of each vertex.
+	void set_shader_data_enabled(bool enable);
+	bool is_shader_data_enabled() const;
+
+	// Fork patch: if false, vertex colors are not darkened by ambient occlusion.
+	void set_occlusion_in_color(bool enable);
+	bool is_occlusion_in_color() const;
+
 	void build(VoxelMesher::Output &output, const VoxelMesher::Input &input) override;
 
 	// TODO GDX: Resource::duplicate() cannot be overriden (while it can in modules).
@@ -92,6 +101,12 @@ public:
 		StdVector<float> tangents;
 		// Fork patch: sky and block light per vertex (2 floats each, 0-1), filled when light is enabled.
 		StdVector<float> light;
+		// Fork patch: the following are filled when shader data is enabled.
+		// 1 where the vertex is not darkened.
+		StdVector<float> occlusion;
+		// Raw contents of CUSTOM1 and CUSTOM2, 4 bytes per vertex each.
+		StdVector<uint8_t> shader_data;
+		StdVector<uint8_t> center_offsets;
 
 		void clear() {
 			positions.clear();
@@ -101,6 +116,9 @@ public:
 			indices.clear();
 			tangents.clear();
 			light.clear();
+			occlusion.clear();
+			shader_data.clear();
+			center_offsets.clear();
 		}
 	};
 
@@ -124,6 +142,8 @@ private:
 		TintMode tint_mode = TINT_NONE;
 		// Fork patch
 		bool light_enabled = false;
+		bool shader_data_enabled = false;
+		bool occlusion_in_color = true;
 	};
 
 	struct Cache {

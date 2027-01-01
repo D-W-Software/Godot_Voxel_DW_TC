@@ -84,6 +84,10 @@ func _check_block_light(vt: VoxelTool, emission: int, what: String) -> void:
 				var expected: int = maxi(0, emission - (absi(dx) + absi(dy) + absi(dz)))
 				var light: Vector2i = vt.get_voxel_light(pos)
 				_check(light.y == expected, "%s: block light at %s is %d, expected %d" % [what, pos, light.y, expected])
+				var level := expected / 15.0
+				var color := vt.get_voxel_light_color(pos)
+				_check(color.is_equal_approx(Color(level, level, level)),
+						"%s: block light color at %s is %s, expected %s" % [what, pos, color, level])
 				if emission == 0:
 					# Without the lamp (which blocks light) the sky goes straight down to the ground
 					_check(light.x == 15, "%s: sky light at %s is %d, expected 15" % [what, pos, light.x])
@@ -97,6 +101,15 @@ func _run() -> void:
 	var bt := buffer.get_voxel_tool()
 	_check(bt.get_voxel_light(Vector3i(1, 2, 3)) == Vector2i(12, 7), "VoxelToolBuffer.get_voxel_light")
 	_check(bt.get_voxel_light(Vector3i(0, 0, 0)) == Vector2i(0, 0), "VoxelToolBuffer.get_voxel_light unlit")
+	_check(bt.get_voxel_light_color(Vector3i(1, 2, 3)).is_equal_approx(Color(7 / 15.0, 7 / 15.0, 7 / 15.0)),
+			"VoxelToolBuffer.get_voxel_light_color without color")
+	# Colored light has 16 bits: sky light, red, green and blue, 4 bits each. The strongest color is the block light
+	buffer.set_channel_depth(VoxelBuffer.CHANNEL_DATA5, VoxelBuffer.DEPTH_16_BIT)
+	buffer.set_voxel((12 << 12) | (3 << 8) | (9 << 4) | 15, 1, 2, 3, VoxelBuffer.CHANNEL_DATA5)
+	_check(bt.get_voxel_light(Vector3i(1, 2, 3)) == Vector2i(12, 15), "VoxelToolBuffer.get_voxel_light colored")
+	_check(bt.get_voxel_light_color(Vector3i(1, 2, 3)).is_equal_approx(Color(0.2, 0.6, 1)),
+			"VoxelToolBuffer.get_voxel_light_color")
+	_check(bt.get_voxel_light_color(Vector3i(0, 0, 0)) == Color(0, 0, 0), "VoxelToolBuffer.get_voxel_light_color unlit")
 
 	_terrain = _make_terrain()
 	root.add_child(_terrain)

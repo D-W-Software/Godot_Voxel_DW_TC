@@ -64,11 +64,11 @@ However, this approach has consequences you usually don't encounter in more "cla
 
 If you save and quit a "world" for example, saving will remain happening in the background for a little while, even after you destroy the terrain node. The file won't contain the changes for a moment. To handle this, you may wait for all tasks to finish, maybe displaying a waiting screen in the meantime.
 
-Check the documentation of [save_modified_blocks()](api/VoxelTerrain.md#i_save_modified_blocks) for more details.
+Check the documentation of [save_modified_blocks()](api/VoxelTerrain.md#i_save_modified_blocks) for more details. Saving can also fail, for example when the disk is full or the file is locked: see [VoxelSaveCompletionTracker](api/VoxelSaveCompletionTracker.md) for how to check that everything is written before quitting.
 
 ### Switching saves
 
-Another caveat is that changes you do to a stream resource at runtime can be potentially mistaken. For example, let's say you play on a terrain, you save, and want to load another terrain. You could change the path property of your stream to point to another save file/directory, and start a new session. But because saving is asynchronous, saving/loading tasks could still be pending in different threads while you do this. That can cause saves meant for the previous file to end up in the next one.
+Another caveat is that changes you do to a stream resource at runtime can be potentially mistaken. For example, let's say you play on a terrain, you save, and want to load another terrain. You could change the path property of your stream to point to another save file/directory, and start a new session. But because saving is asynchronous, saving/loading tasks could still be pending in different threads while you do this. That can cause saves meant for the previous file to end up in the next one. This includes blocks that could not be saved, which `VoxelTerrain` keeps as long as it has the same stream, to save them later.
 
 A simple solution to avoid this, is to create a different stream instance, and let the old one finish off as all its asynchronous tasks complete. This guarantees that a new session can't possibly be bothered by asynchronous tasks of the previous.
 

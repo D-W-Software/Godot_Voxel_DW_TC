@@ -57,8 +57,7 @@ void VoxelToolLodTerrain::do_box(Vector3i begin, Vector3i end) {
 	ERR_FAIL_COND(_terrain == nullptr);
 
 	ops::DoShapeChunked<ops::SdfAxisAlignedBox, ops::VoxelDataGridAccess> op;
-	op.shape.center = to_vec3f(begin + end) * 0.5f;
-	op.shape.half_size = to_vec3f(end - begin) * 0.5f;
+	op.shape.set_corners(begin, end);
 	op.shape.sdf_scale = get_sdf_scale();
 	op.box = op.shape.get_box().clipped(_terrain->get_voxel_bounds());
 	op.mode = static_cast<ops::Mode>(get_mode());
@@ -381,7 +380,12 @@ void VoxelToolLodTerrain::stamp_sdf(
 
 	// Note, transform is local to the terrain
 	const AABB aabb = box_to_world.xform(local_aabb);
-	const Box3i voxel_box = Box3i::from_min_max(aabb.position.floor(), (aabb.position + aabb.size).ceil());
+	const Box3i voxel_box =
+			Box3i::from_min_max_clamped(math::floor_to_int(aabb.position), math::ceil_to_int(aabb.position + aabb.size))
+					.clipped(_terrain->get_voxel_bounds());
+	if (voxel_box.is_empty()) {
+		return;
+	}
 
 	// TODO Sometimes it will fail near unloaded blocks, even though the transformed box does not intersect them.
 	// This could be avoided with a box/transformed-box intersection algorithm. Might investigate if the use case
@@ -438,7 +442,7 @@ void VoxelToolLodTerrain::do_graph(Ref<VoxelGeneratorGraph> graph, Transform3D t
 
 	const Vector3 area_size = math::abs(transform.basis.xform(graph_base_size));
 
-	const Box3i box = Box3i::from_min_max(
+	const Box3i box = Box3i::from_min_max_clamped(
 							  math::floor_to_int(transform.origin - 0.5 * area_size),
 							  math::ceil_to_int(transform.origin + 0.5 * area_size)
 	)

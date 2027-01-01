@@ -72,10 +72,14 @@ Return                                                                          
 
 ### [PackedVector2Array](https://docs.godotengine.org/en/stable/classes/class_packedvector2array.html)<span id="i_get_spot_positions_in_area_2d"></span> **get_spot_positions_in_area_2d**( [Rect2](https://docs.godotengine.org/en/stable/classes/class_rect2.html) rect ) 
 
-*(This method has no documentation)*
+Returns the positions of all spots found inside the given rectangle. Every grid cell touching the area is searched, so the cost depends on the size of the area relative to [cell_size](ZN_SpotNoise.md#i_cell_size).
+
+The area can touch at most 4194304 cells (for example 2048x2048 cells). If there are more, if the area has non-finite values, or if it is too far away for cell coordinates to fit in 32-bit integers, an error is printed and an empty array is returned. To search a larger area, split it into smaller ones.
 
 ### [PackedVector3Array](https://docs.godotengine.org/en/stable/classes/class_packedvector3array.html)<span id="i_get_spot_positions_in_area_3d"></span> **get_spot_positions_in_area_3d**( [AABB](https://docs.godotengine.org/en/stable/classes/class_aabb.html) aabb ) 
 
-*(This method has no documentation)*
+Returns the positions of all spots found inside the given box. Every grid cell touching the area is searched, so the cost depends on the size of the area relative to [cell_size](ZN_SpotNoise.md#i_cell_size).
 
-_Generated on Aug 20, 2026_
+The area can touch at most 4194304 cells (for example 161x161x161 cells). If there are more, if the area has non-finite values, or if it is too far away for cell coordinates to fit in 32-bit integers, an error is printed and an empty array is returned. To search a larger area, split it into smaller ones.
+
+_Generated on Dec 22, 2026_

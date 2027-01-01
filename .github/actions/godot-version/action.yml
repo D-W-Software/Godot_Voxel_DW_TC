@@ -35,7 +35,7 @@ runs:
           tag="$PIN"
           source="pinned"
         else
-          if ! tags=$(gh api --paginate "repos/godotengine/godot/releases?per_page=100" \
+          if ! tags=$(bash "$GITHUB_ACTION_PATH/../retry.sh" gh api --paginate "repos/godotengine/godot/releases?per_page=100" \
               --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'); then
             echo "::error::Could not list the releases of godotengine/godot; not falling back to an old version."
             exit 1

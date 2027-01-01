@@ -216,4 +216,49 @@ void test_transform_3d_array_zxy() {
 	}
 }
 
+void test_transform_3d_array_zxy_all_bases() {
+	const Vector3i src_size(3, 4, 2);
+	const unsigned int volume = Vector3iUtil::get_volume_u64(src_size);
+
+	StdVector<int> src_grid;
+	for (unsigned int i = 0; i < volume; ++i) {
+		src_grid.push_back(i);
+	}
+
+	// 24 rotations, and the same ones mirrored
+	for (int basis_index = 0; basis_index < math::ORTHOGONAL_BASIS_COUNT * 2; ++basis_index) {
+		math::OrthoBasis basis = math::get_ortho_basis_from_index(basis_index % math::ORTHOGONAL_BASIS_COUNT);
+		if (basis_index >= math::ORTHOGONAL_BASIS_COUNT) {
+			basis = math::OrthoBasis(-basis.x, -basis.y, -basis.z);
+		}
+
+		// Transform opposite corners to find the box that contains the transformed cells
+		const Vector3i corner0 = basis.xform(Vector3i());
+		const Vector3i corner1 = basis.xform(src_size - Vector3i(1, 1, 1));
+		const Vector3i min_pos = math::min(corner0, corner1);
+		const Vector3i expected_dst_size = math::max(corner0, corner1) - min_pos + Vector3i(1, 1, 1);
+
+		StdVector<int> dst_grid;
+		dst_grid.resize(volume, -1);
+		Vector3i origin;
+		const Vector3i dst_size =
+				transform_3d_array_zxy(to_span_const(src_grid), to_span(dst_grid), src_size, basis, &origin);
+
+		ZN_TEST_ASSERT(dst_size == expected_dst_size);
+		ZN_TEST_ASSERT(origin == -min_pos);
+
+		Vector3i pos;
+		for (pos.z = 0; pos.z < src_size.z; ++pos.z) {
+			for (pos.x = 0; pos.x < src_size.x; ++pos.x) {
+				for (pos.y = 0; pos.y < src_size.y; ++pos.y) {
+					const Vector3i dst_pos = basis.xform(pos) - min_pos;
+					const int src_value = src_grid[Vector3iUtil::get_zxy_index(pos, src_size)];
+					const int dst_value = dst_grid[Vector3iUtil::get_zxy_index(dst_pos, expected_dst_size)];
+					ZN_TEST_ASSERT(dst_value == src_value);
+				}
+			}
+		}
+	}
+}
+
 } // namespace zylann::voxel::tests

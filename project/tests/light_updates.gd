@@ -1,13 +1,19 @@
 extends SceneTree
 ## Lighting regression tests (fork addition, see FORK.md): light follows library and mesher changes, edits are never
-## meshed with light that is not computed yet, light is not sent to multiplayer clients, and mesh blocks hidden by
+## meshed with light that is not computed yet and get it soon while blocks around them load, blocks beside constant
+## edits get theirs too, edits that change no
+## visible light mesh nothing else, light is not sent to multiplayer clients, and mesh blocks hidden by
 ## occlusion culling keep casting shadows. Exits with 1 if anything is wrong.
-##   godot --headless --path project -s res://tests/light_updates.gd [-- --only=library,edit,multiplayer,shadows]
+##   godot --headless --path project -s res://tests/light_updates.gd [-- --only=library,edit,loading,unchanged,colored,multiplayer,shadows]
 
 const AIR := 0
 const STONE := 1
 const LAMP := 2
+const RED_LAMP := 3
+const BLUE_LAMP := 4
+const REGION_DIR := "user://light_updates_regions"
 const PORT := 29571
+const COLORED_PORT := 29574
 const TIMEOUT_FRAMES := 1500
 
 var _failed := false
@@ -28,7 +34,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	Engine.max_fps = 60
-	var only := PackedStringArray(["library", "edit", "multiplayer", "shadows"])
+	var only := PackedStringArray(["library", "edit", "loading", "unchanged", "colored", "multiplayer", "shadows"])
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--only="):
 			only = arg.trim_prefix("--only=").split(",")
@@ -36,8 +42,17 @@ func _run() -> void:
 		await _test_library_change()
 	if only.has("edit"):
 		await _test_edit_mesh_light()
+	if only.has("loading"):
+		await _test_edits_while_loading()
+		await _test_edits_beside_constant_edits()
+		await _test_blocks_beside_constant_edits()
+	if only.has("unchanged"):
+		await _test_unchanged_light()
+	if only.has("colored"):
+		await _test_colored_light()
 	if only.has("multiplayer"):
-		await _test_multiplayer()
+		await _test_multiplayer(PORT, false)
+		await _test_multiplayer(COLORED_PORT, true)
 	if only.has("shadows"):
 		await _test_culled_shadows()
 	print("Light updates test ", "FAILED" if _failed else "passed")
@@ -55,6 +70,22 @@ func _make_library(emission: int) -> VoxelBlockyLibrary:
 	var lamp := VoxelBlockyModelCube.new()
 	lamp.light_emission = emission
 	library.models = [VoxelBlockyModelEmpty.new(), VoxelBlockyModelCube.new(), lamp]
+	library.bake()
+	return library
+
+
+## The same with two colored lamps, which let light through
+func _make_colored_library() -> VoxelBlockyLibrary:
+	var library := _make_library(14)
+	var red := VoxelBlockyModelCube.new()
+	red.light_emission = 14
+	red.light_color = Color(1, 0, 0)
+	red.light_opacity = 0
+	var blue := VoxelBlockyModelCube.new()
+	blue.light_emission = 12
+	blue.light_color = Color(0, 0.5, 1)
+	blue.light_opacity = 0
+	library.models = library.models + [red, blue]
 	library.bake()
 	return library
 
@@ -188,7 +219,391 @@ func _test_edit_mesh_light() -> void:
 	await process_frame
 
 
-func _test_multiplayer() -> void:
+## Edits get their light once the lighting tasks running around them end, not after everything around them is loaded.
+## The terrain has 3 by 3 lighting regions (8 by 8 data blocks), so each task overlaps the one of the edited region.
+func _test_edits_while_loading() -> void:
+	# Several tasks at once are needed: with one, the edited region is always next
+	var engine := Engine.get_singleton("VoxelEngine")
+	var previous_thread_count: int = engine.get_thread_count()
+	engine.set_thread_count(maxi(previous_thread_count, 8))
+	Engine.max_fps = 0
+	var terrain := _make_terrain(_make_library(14))
+	terrain.max_view_distance = 256
+	terrain.bounds = AABB(Vector3(-128, -64, -128), Vector3(384, 128, 384))
+	root.add_child(terrain)
+	var viewer := _make_viewer()
+	viewer.view_distance = 256
+	viewer.position = Vector3(64, 8, 64)
+	terrain.add_child(viewer)
+	var vt := _get_tool(terrain)
+	var lamp := Vector3i(64, 8, 64)
+	var beside := lamp + Vector3i(1, 0, 0)
+	var deadline := Time.get_ticks_msec() + 60000
+	while not vt.is_area_editable(AABB(Vector3(lamp) - Vector3.ONE, Vector3(3, 3, 3))) \
+			or vt.get_voxel_light(beside).x != 15:
+		if Time.get_ticks_msec() > deadline:
+			_check(false, "loading: the middle of the terrain was not lit")
+			break
+		await process_frame
+
+	var edits := 0
+	var late_edits := 0
+	var most_tasks := 0
+	var lamp_on := false
+	while Time.get_ticks_msec() < deadline:
+		var before := terrain.get_statistics()
+		if before.light_unlit_blocks == 0:
+			break
+		# Let tasks of other regions start between edits
+		if before.light_tasks_running < 2:
+			await process_frame
+			continue
+		lamp_on = not lamp_on
+		vt.value = LAMP if lamp_on else AIR
+		vt.do_point(lamp)
+		while (vt.get_voxel_light(beside).y > 0) != lamp_on and Time.get_ticks_msec() < deadline:
+			await process_frame
+		var after := terrain.get_statistics()
+		edits += 1
+		# Those running when the edit was done, and its own
+		var tasks: int = after.light_tasks - before.light_tasks
+		most_tasks = maxi(most_tasks, tasks)
+		if tasks > before.light_tasks_running + 1:
+			late_edits += 1
+	print("Edits while loading: ", edits, ", late: ", late_edits, ", most lighting tasks waited for: ", most_tasks)
+	_check(Time.get_ticks_msec() < deadline, "loading: timed out")
+	_check(edits >= 3, "loading: edits were done while blocks around them waited for light")
+	_check(late_edits == 0, "loading: edits get their light before less important blocks around them")
+
+	terrain.queue_free()
+	Engine.max_fps = 60
+	engine.set_thread_count(previous_thread_count)
+	await process_frame
+
+
+## Edits near a voxel edited every frame get their light too, and so do the blocks beyond them.
+func _test_edits_beside_constant_edits() -> void:
+	var engine := Engine.get_singleton("VoxelEngine")
+	var previous_thread_count: int = engine.get_thread_count()
+	engine.set_thread_count(maxi(previous_thread_count, 8))
+	Engine.max_fps = 0
+	# Two regions, both ways: whatever order regions are visited in, one way visits the constantly edited one first
+	await _test_beside_constant_edits(2, 0, 1)
+	await _test_beside_constant_edits(2, 1, 0)
+	# With a region beyond, which overlaps only the middle one
+	await _test_beside_constant_edits(3, 0, 1)
+	await _test_beside_constant_edits(3, 2, 1)
+	Engine.max_fps = 60
+	engine.set_thread_count(previous_thread_count)
+
+
+## A row of lighting regions (8 by 8 data blocks). One is edited every frame, and one beside it once.
+func _test_beside_constant_edits(region_count: int, constant_region: int, edited_region: int) -> void:
+	var what := "constant edits (%d regions, %d beside %d)" % [region_count, edited_region, constant_region]
+	var terrain := _make_terrain(_make_library(14))
+	terrain.max_view_distance = 512
+	terrain.bounds = AABB(Vector3(0, -128, 0), Vector3(128 * region_count, 256, 128))
+	root.add_child(terrain)
+	var constant_lamp := Vector3i(128 * constant_region + 64, 8, 64)
+	var lamp := Vector3i(128 * edited_region + 64, 8, 64)
+	var beside := lamp + Vector3i(1, 0, 0)
+	# Tasks light the blocks nearest to the viewer first, so the edited block is lit by the first task of its region
+	var viewer := _make_viewer()
+	viewer.view_distance = 512
+	viewer.position = Vector3(lamp)
+	terrain.add_child(viewer)
+	await _settle(terrain)
+
+	# Light everything again, which takes many tasks in each region
+	terrain.light_surface_heights_enabled = not terrain.light_surface_heights_enabled
+	var vt := _get_tool(terrain)
+	var deadline := Time.get_ticks_msec() + 60000
+	var edit_constantly := func() -> void:
+		vt.value = AIR if vt.get_voxel(constant_lamp) == LAMP else LAMP
+		vt.do_point(constant_lamp)
+	# Each region that can run beside the constantly edited one does
+	while Time.get_ticks_msec() < deadline:
+		edit_constantly.call()
+		await process_frame
+		if terrain.get_statistics().light_tasks_running == region_count - 1:
+			break
+
+	var before := terrain.get_statistics()
+	vt.value = LAMP
+	vt.do_point(lamp)
+	var after := before
+	# Those running when the edit was done, one with the constant edits done before it, and its own
+	var allowed_tasks: int = before.light_tasks_running + 2
+	while vt.get_voxel_light(beside).y == 0 and after.light_tasks - before.light_tasks <= allowed_tasks \
+			and Time.get_ticks_msec() < deadline:
+		edit_constantly.call()
+		await process_frame
+		after = terrain.get_statistics()
+	_check(vt.get_voxel_light(beside).y > 0, "%s: the other edit gets its light" % what)
+	_check(after.light_tasks - before.light_tasks <= allowed_tasks, "%s: it does soon" % what)
+
+	if region_count == 3:
+		# The edited region has no edits anymore, so the one beyond runs beside the constantly edited one again
+		before = after
+		while after.light_tasks_running < 2 and after.light_tasks - before.light_tasks <= 3 \
+				and Time.get_ticks_msec() < deadline:
+			edit_constantly.call()
+			await process_frame
+			after = terrain.get_statistics()
+		_check(after.light_tasks_running == 2, "%s: the region beyond is lit meanwhile" % what)
+	_check(Time.get_ticks_msec() < deadline, "%s: timed out" % what)
+	terrain.queue_free()
+	await process_frame
+
+
+## Blocks waiting for light near a voxel edited every frame get it within a fixed number of lighting tasks.
+func _test_blocks_beside_constant_edits() -> void:
+	var engine := Engine.get_singleton("VoxelEngine")
+	var previous_thread_count: int = engine.get_thread_count()
+	# Several lighting tasks at once, then one at a time: edits can also take the only task there is
+	for thread_count: int in [8, 1]:
+		engine.set_thread_count(thread_count)
+		await _test_blocks_beside_constant_edits_in(1, thread_count)
+		await _test_blocks_beside_constant_edits_in(0, thread_count)
+	engine.set_thread_count(previous_thread_count)
+
+
+## A row of 3 lighting regions (8 by 8 data blocks), of which one is edited every frame.
+func _test_blocks_beside_constant_edits_in(constant_region: int, thread_count: int) -> void:
+	var what := "blocks beside constant edits (region %d, %d threads)" % [constant_region, thread_count]
+	var terrain := _make_terrain(_make_library(14))
+	terrain.max_view_distance = 512
+	terrain.bounds = AABB(Vector3(0, -32, 0), Vector3(128 * 3, 64, 128))
+	root.add_child(terrain)
+	var lamp := Vector3i(128 * constant_region + 64, 8, 64)
+	var viewer := _make_viewer()
+	viewer.view_distance = 512
+	viewer.position = Vector3(lamp)
+	terrain.add_child(viewer)
+	await _settle(terrain)
+
+	# Light everything again. All blocks are loaded, so from here only lighting tasks count, not the speed of loading.
+	terrain.light_surface_heights_enabled = not terrain.light_surface_heights_enabled
+	var before := terrain.get_statistics()
+	_check(before.light_unlit_blocks == 3 * 8 * 8 * 4, "%s: all blocks wait: %d" % [what, before.light_unlit_blocks])
+	# Tasks light 64 blocks, and at most 4 tasks with edits go before each. A few more may be running at the end.
+	var allowed_tasks: int = before.light_unlit_blocks / 64 * 5 + 5
+	var vt := _get_tool(terrain)
+	var deadline := Time.get_ticks_msec() + 60000
+	var after := before
+	while after.light_unlit_blocks > 0 and after.light_tasks - before.light_tasks <= allowed_tasks \
+			and Time.get_ticks_msec() < deadline:
+		vt.value = AIR if vt.get_voxel(lamp) == LAMP else LAMP
+		vt.do_point(lamp)
+		await process_frame
+		after = terrain.get_statistics()
+	var tasks: int = after.light_tasks - before.light_tasks
+	print("Blocks beside constant edits: region ", constant_region, ", threads: ", thread_count, ", lighting tasks: ",
+			tasks, " (", allowed_tasks, " allowed), blocks left: ", after.light_unlit_blocks)
+	_check(after.light_unlit_blocks == 0, "%s: all are lit after %d tasks" % [what, tasks])
+	_check(tasks <= allowed_tasks, "%s: they are lit soon, not after %d tasks" % [what, tasks])
+	_check(Time.get_ticks_msec() < deadline, "%s: timed out" % what)
+	terrain.queue_free()
+	await process_frame
+
+
+## Current mesh of each mesh block that has one, by name. Meshing a block again gives it another Mesh object.
+func _get_meshes(terrain: VoxelTerrain) -> Dictionary:
+	var node := terrain.convert_to_nodes(VoxelNode.NODE_CONVERSION_INCLUDE_INVISIBLE_BLOCKS)
+	var meshes := {}
+	for child in node.get_children():
+		meshes[String(child.name)] = child.mesh
+	node.free()
+	return meshes
+
+
+## Names of the blocks whose mesh is not the one in `before`
+func _get_remeshed(terrain: VoxelTerrain, before: Dictionary) -> Array[String]:
+	var names: Array[String] = []
+	var meshes := _get_meshes(terrain)
+	for block_name: String in meshes:
+		if meshes[block_name] != before.get(block_name):
+			names.append(block_name)
+	return names
+
+
+## Edits that change no light, or no light that meshes show, must not mesh other blocks again
+func _test_unchanged_light() -> void:
+	var terrain := _make_terrain(_make_library(14))
+	root.add_child(terrain)
+	terrain.add_child(_make_viewer())
+	var vt := _get_tool(terrain)
+	await _settle(terrain)
+	var lamp := Vector3i(8, 2, 8)
+	var meshes := _get_meshes(terrain)
+	vt.set_voxel(lamp, LAMP)
+	await _settle(terrain)
+	var remeshed := _get_remeshed(terrain, meshes)
+	_check(remeshed.size() > 1, "a lamp meshes the blocks around it again: %s" % [remeshed])
+
+	# Metadata: no lighting task and no mesh update
+	meshes = _get_meshes(terrain)
+	var tasks: int = terrain.get_statistics().light_tasks
+	vt.set_voxel_metadata(lamp, "test")
+	_check(terrain.get_statistics().light_queued_blocks == 0, "metadata queues no lighting")
+	await _settle(terrain)
+	_check(vt.get_voxel_metadata(lamp) == "test", "metadata is set")
+	_check(terrain.get_statistics().light_tasks == tasks, "metadata starts no lighting task")
+	remeshed = _get_remeshed(terrain, meshes)
+	_check(remeshed.is_empty(), "metadata meshes nothing again: %s" % [remeshed])
+
+	# The same voxel again: its light is removed and added again, only the edited block is meshed
+	vt.set_voxel(lamp, LAMP)
+	await _settle(terrain)
+	remeshed = _get_remeshed(terrain, meshes)
+	_check(terrain.get_statistics().light_tasks > tasks, "the edit is lit")
+	_check(remeshed.all(func(n: String) -> bool: return n == "Block_0_0_0"),
+			"an edit that changes no light meshes its block only: %s" % [remeshed])
+	terrain.queue_free()
+	await process_frame
+
+	# A mesher that does not show light: blocks are meshed once lit, then only where they are edited
+	terrain = _make_terrain(_make_library(14))
+	terrain.mesher.light_enabled = false
+	root.add_child(terrain)
+	terrain.add_child(_make_viewer())
+	vt = _get_tool(terrain)
+	await _settle(terrain)
+	meshes = _get_meshes(terrain)
+	_check(meshes.size() >= 4, "blocks are meshed after their light: %d" % meshes.size())
+	vt.set_voxel(lamp, LAMP)
+	await _settle(terrain)
+	_check(vt.get_voxel_light(lamp + Vector3i(0, 0, 10)) == Vector2i(15, 4), "light is computed for scripts")
+	remeshed = _get_remeshed(terrain, meshes)
+	_check(remeshed == (["Block_0_0_0"] as Array[String]), "only the edited block is meshed: %s" % [remeshed])
+	terrain.queue_free()
+	await process_frame
+
+
+## Checks the light around a red lamp at `red` and a blue one at `blue` in the open air. If `colored` is off, both are
+## white.
+func _check_lamps(vt: VoxelTool, red: Vector3i, blue: Vector3i, colored: bool, what: String) -> void:
+	for dz in range(-3, 4):
+		for dy in range(-2, 3):
+			for dx in range(-3, 12):
+				var pos := red + Vector3i(dx, dy, dz)
+				if pos == red or pos == blue:
+					continue
+				var to_red := (pos - red).abs()
+				var to_blue := (pos - blue).abs()
+				var r := maxi(0, 14 - to_red.x - to_red.y - to_red.z)
+				var b := maxi(0, 12 - to_blue.x - to_blue.y - to_blue.z)
+				var g := maxi(0, 6 - to_blue.x - to_blue.y - to_blue.z)
+				var block := maxi(r, b)
+				if not colored:
+					r = block
+					g = block
+					b = block
+				var light := vt.get_voxel_light(pos)
+				var color := vt.get_voxel_light_color(pos)
+				_check(light.y == block, "%s: block light at %s is %d, expected %d" % [what, pos, light.y, block])
+				_check(color.is_equal_approx(Color(r / 15.0, g / 15.0, b / 15.0)),
+						"%s: color at %s is %s, expected %s" % [what, pos, color * 15, [r, g, b]])
+
+
+func _save(terrain: VoxelTerrain) -> void:
+	var tracker := terrain.save_modified_blocks()
+	for i in TIMEOUT_FRAMES:
+		if tracker.is_complete():
+			return
+		await process_frame
+	_check(false, "timed out waiting for blocks to be saved")
+
+
+func _remove_dir(path: String) -> void:
+	if not DirAccess.dir_exists_absolute(path):
+		return
+	for dir in DirAccess.get_directories_at(path):
+		_remove_dir(path.path_join(dir))
+	for file in DirAccess.get_files_at(path):
+		DirAccess.remove_absolute(path.path_join(file))
+	DirAccess.remove_absolute(path)
+
+
+func _make_region_stream() -> VoxelStreamRegionFiles:
+	var stream := VoxelStreamRegionFiles.new()
+	stream.directory = REGION_DIR
+	return stream
+
+
+func _test_colored_light() -> void:
+	_remove_dir(REGION_DIR)
+	var library := _make_colored_library()
+	var terrain := _make_terrain(library)
+	terrain.stream = _make_region_stream()
+	root.add_child(terrain)
+	terrain.add_child(_make_viewer())
+	var vt := _get_tool(terrain)
+	# Switch while blocks load and lighting tasks run
+	for i in 21:
+		terrain.colored_light_enabled = not terrain.colored_light_enabled
+		await process_frame
+	_check(terrain.colored_light_enabled, "colored light is on")
+	await _settle(terrain)
+	# On both sides of x = 0, where blocks, region files and the regions of lighting tasks end
+	var red := Vector3i(-3, 6, 4)
+	var blue := Vector3i(3, 6, 4)
+	_check(vt.get_voxel_light(red) == Vector2i(15, 0), "open sky: %s" % vt.get_voxel_light(red))
+	vt.set_voxel(red, RED_LAMP)
+	vt.set_voxel(blue, BLUE_LAMP)
+	await _settle(terrain)
+	_check_lamps(vt, red, blue, true, "lamps placed")
+
+	terrain.colored_light_enabled = false
+	await _settle(terrain)
+	_check_lamps(vt, red, blue, false, "colored light off")
+	await _save(terrain)
+
+	# Region files were made with the default format: blocks that have or had colored light must still fit in
+	terrain.colored_light_enabled = true
+	await _settle(terrain)
+	_check_lamps(vt, red, blue, true, "colored light on again")
+	vt.set_voxel(Vector3i(4, 8, 5), STONE)
+	vt.set_voxel(Vector3i(-4, 8, 5), STONE)
+	await _save(terrain)
+	await _settle(terrain)
+	terrain.light_enabled = false
+	vt.set_voxel(Vector3i(6, 8, 5), STONE)
+	await _save(terrain)
+
+	# Pasting voxels with their light must not bring the light with it
+	terrain.light_enabled = true
+	await _settle(terrain)
+	var buffer := VoxelBuffer.new()
+	buffer.create(3, 3, 3)
+	var mask := (1 << VoxelBuffer.CHANNEL_TYPE) | (1 << VoxelBuffer.CHANNEL_DATA5)
+	vt.copy(red - Vector3i.ONE, buffer, mask)
+	_check(buffer.get_channel_depth(VoxelBuffer.CHANNEL_DATA5) == VoxelBuffer.DEPTH_16_BIT, "colored light is copied")
+	var far := Vector3i(-3, 6, -20)
+	vt.paste(far - Vector3i.ONE, buffer, mask)
+	vt.set_voxel(far, AIR)
+	await _settle(terrain)
+	_check(vt.get_voxel_light(far) == Vector2i(15, 0), "light is not pasted: %s" % vt.get_voxel_light(far))
+	terrain.queue_free()
+	await process_frame
+
+	terrain = _make_terrain(library)
+	terrain.stream = _make_region_stream()
+	root.add_child(terrain)
+	terrain.add_child(_make_viewer())
+	vt = _get_tool(terrain)
+	await _settle(terrain)
+	for pos: Vector3i in [Vector3i(4, 8, 5), Vector3i(-4, 8, 5), Vector3i(6, 8, 5)]:
+		_check(vt.get_voxel(pos) == STONE, "the edit at %s was saved" % pos)
+	_check(vt.get_voxel(red) == RED_LAMP and vt.get_voxel(blue) == BLUE_LAMP, "the lamps were saved")
+	_check(vt.get_voxel_light(red + Vector3i.UP) == Vector2i(15, 13), "loaded blocks are lit again")
+	terrain.queue_free()
+	await process_frame
+	_remove_dir(REGION_DIR)
+
+
+## `colored`: both sides have colored light, and the lamps are red.
+func _test_multiplayer(port: int, colored: bool) -> void:
 	var server_root := Node3D.new()
 	server_root.name = "ServerRoot"
 	var client_root := Node3D.new()
@@ -200,12 +615,13 @@ func _test_multiplayer() -> void:
 	var server_peer := ENetMultiplayerPeer.new()
 	var client_peer := ENetMultiplayerPeer.new()
 	server_peer.set_bind_ip("127.0.0.1")
-	_check(server_peer.create_server(PORT) == OK, "create server")
-	_check(client_peer.create_client("127.0.0.1", PORT) == OK, "create client")
+	_check(server_peer.create_server(port) == OK, "create server")
+	_check(client_peer.create_client("127.0.0.1", port) == OK, "create client")
 	server_root.multiplayer.multiplayer_peer = server_peer
 	client_root.multiplayer.multiplayer_peer = client_peer
 
-	var library := _make_library(14)
+	var library := _make_colored_library() if colored else _make_library(14)
+	var lamp := RED_LAMP if colored else LAMP
 	var server := _make_terrain(library)
 	server.name = "Terrain"
 	var client := _make_terrain(library)
@@ -214,6 +630,8 @@ func _test_multiplayer() -> void:
 	client.automatic_loading_enabled = false
 	# So what the client's light channel holds can only come from the server
 	client.light_enabled = false
+	server.colored_light_enabled = colored
+	client.colored_light_enabled = colored
 	for terrain: VoxelTerrain in [server, client]:
 		var synchronizer := VoxelTerrainMultiplayerSynchronizer.new()
 		synchronizer.name = "Synchronizer"
@@ -246,13 +664,13 @@ func _test_multiplayer() -> void:
 	_check(vt.get_voxel_light(above) == Vector2i(0, 0), "blocks are sent without light: %s" % vt.get_voxel_light(above))
 
 	# An edit next to lit voxels
-	server_vt.value = LAMP
+	server_vt.value = lamp
 	server_vt.do_box(above, above + Vector3i(2, 0, 0))
 	for i in 120:
 		await process_frame
-		if vt.get_voxel(above) == LAMP:
+		if vt.get_voxel(above) == lamp:
 			break
-	_check(vt.get_voxel(above) == LAMP, "client received the edit")
+	_check(vt.get_voxel(above) == lamp, "client received the edit")
 	server_vt.value = AIR
 	await _settle(server)
 	server_vt.do_box(above, above + Vector3i(2, 2, 0))
@@ -267,10 +685,10 @@ func _test_multiplayer() -> void:
 	# A client with light computes its own, edits included
 	client.light_enabled = true
 	await _settle(client)
-	server_vt.set_voxel(above, LAMP)
+	server_vt.set_voxel(above, lamp)
 	for i in 120:
 		await process_frame
-		if vt.get_voxel(above) == LAMP:
+		if vt.get_voxel(above) == lamp:
 			break
 	await _settle(client)
 	await _settle(server)
@@ -278,6 +696,11 @@ func _test_multiplayer() -> void:
 		_check(vt.get_voxel_light(above + offset) == server_vt.get_voxel_light(above + offset),
 				"client light at %s: %s, server: %s" % [
 					offset, vt.get_voxel_light(above + offset), server_vt.get_voxel_light(above + offset)])
+		_check(vt.get_voxel_light_color(above + offset) == server_vt.get_voxel_light_color(above + offset),
+				"client light color at %s: %s, server: %s" % [
+					offset, vt.get_voxel_light_color(above + offset), server_vt.get_voxel_light_color(above + offset)])
+	var side := vt.get_voxel_light_color(above + Vector3i.UP) * 15
+	_check(side.is_equal_approx(Color(13, 0, 0, 15) if colored else Color(13, 13, 13, 15)), "client light color: %s" % side)
 	server_root.queue_free()
 	client_root.queue_free()
 	await process_frame

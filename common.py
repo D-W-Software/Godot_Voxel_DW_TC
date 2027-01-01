@@ -189,21 +189,33 @@ def get_sources(env, is_editor_build):
             "tests/util/*.cpp",
 
             "tests/voxel/test_block_serializer.cpp",
+            "tests/voxel/test_blocky_connected_textures.cpp",
             "tests/voxel/test_blocky_connectivity.cpp",
+            "tests/voxel/test_blocky_face_sorter.cpp",
+            "tests/voxel/test_blocky_meshing_bench.cpp",
+            "tests/voxel/test_blocky_shader_data.cpp",
+            "tests/voxel/test_blocky_side_connections.cpp",
+            "tests/voxel/test_blocky_tangents.cpp",
             "tests/voxel/test_curve_range.cpp",
+            "tests/voxel/test_dropped_mesh_tasks.cpp",
             "tests/voxel/test_edition_funcs.cpp",
+            "tests/voxel/test_huge_areas.cpp",
             "tests/voxel/test_mesh_block_visibility.cpp",
             "tests/voxel/test_octree.cpp",
             "tests/voxel/test_raycast.cpp",
             "tests/voxel/test_region_file.cpp",
             "tests/voxel/test_storage_funcs.cpp",
             "tests/voxel/test_util.cpp",
+            "tests/voxel/test_voxel_blocky_model_cube.cpp",
             "tests/voxel/test_voxel_buffer.cpp",
             "tests/voxel/test_voxel_data_map.cpp",
             "tests/voxel/test_voxel_light.cpp",
+            "tests/voxel/test_voxel_generator_multipass_cb.cpp",
             "tests/voxel/test_voxel_graph.cpp",
             "tests/voxel/test_voxel_instancer.cpp",
+            "tests/voxel/test_voxel_lod_terrain_loading.cpp",
             "tests/voxel/test_voxel_mesher_cubes.cpp",
+            "tests/voxel/test_voxel_terrain_mesh_requests.cpp",
             "tests/voxel/test_voxel_terrain_saving.cpp",
             "tests/voxel/test_voxel_terrain_visibility_range.cpp",
         ]
@@ -282,6 +294,11 @@ def get_sources(env, is_editor_build):
         sources += [
             "generators/simple/*.cpp",
         ]
+
+        if tests_enabled:
+            sources += [
+                "tests/voxel/test_surface_heights.cpp"
+            ]
 
     if voxel_mesh_sdf_enabled:
         env.Append(CPPDEFINES={"VOXEL_ENABLE_MESH_SDF": 1})

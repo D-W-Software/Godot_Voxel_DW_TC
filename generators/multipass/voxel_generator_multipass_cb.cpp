@@ -557,9 +557,12 @@ TypedArray<godot::VoxelBuffer> VoxelGeneratorMultipassCB::debug_generate_test_co
 				}
 		);
 
-		const int next_pass_index = get_pass_index_from_subpass(subpass_index + 1);
-		const Pass &next_pass = internal->passes[next_pass_index];
-		local_box = local_box.padded(-next_pass.dependency_extents);
+		// There is no pass to shrink the box for after the last subpass
+		if (subpass_index + 1 < subpass_count) {
+			const int next_pass_index = get_pass_index_from_subpass(subpass_index + 1);
+			const Pass &next_pass = internal->passes[next_pass_index];
+			local_box = local_box.padded(-next_pass.dependency_extents);
+		}
 	}
 
 	const Vector2i final_column_rpos = Vector2iUtil::create(total_extent);

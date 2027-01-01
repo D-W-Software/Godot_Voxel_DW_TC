@@ -23,10 +23,19 @@ struct Color8 {
 	Color8(uint8_t p_r, uint8_t p_g, uint8_t p_b, uint8_t p_a) : r(p_r), g(p_g), b(p_b), a(p_a) {}
 
 	Color8(Color c) {
-		r = c.r * 255;
-		g = c.g * 255;
-		b = c.b * 255;
-		a = c.a * 255;
+		r = unorm_to_u8(c.r);
+		g = unorm_to_u8(c.g);
+		b = unorm_to_u8(c.b);
+		a = unorm_to_u8(c.a);
+	}
+
+	// Converts a component from 0..1 to 0..255. Components outside of 0..1 are clamped, and NaN becomes 0.
+	static inline uint8_t unorm_to_u8(const float v) {
+		const float s = v * 255;
+		// Written so that compilers use min and max instructions instead of branches, and so that NaN fails the first
+		// comparison.
+		const float positive = s > 0.f ? s : 0.f;
+		return static_cast<uint8_t>(positive < 255.f ? positive : 255.f);
 	}
 
 	static inline Color8 from_u8(uint8_t v) {

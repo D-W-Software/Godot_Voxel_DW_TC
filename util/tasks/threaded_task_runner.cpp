@@ -56,6 +56,17 @@ void ThreadedTaskRunner::destroy_all_threads() {
 	}
 }
 
+// Returns true if the thread will never run because it could not start. Reports it the first time.
+bool ThreadedTaskRunner::check_start_failure(ThreadData &d) {
+	if (!d.thread.has_failed_to_start()) {
+		return false;
+	}
+	if (!d.start_failure_reported.exchange(true)) {
+		ZN_PRINT_ERROR(format("Thread {} of task runner \"{}\" did not start", d.index, d.pool->_name));
+	}
+	return true;
+}
+
 #ifdef ZN_THREADED_TASK_RUNNER_CHECK_DUPLICATE_TASKS
 
 void ThreadedTaskRunner::debug_add_owned_task(IThreadedTask *task) {
@@ -176,6 +187,7 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 	while (!data.stop) {
 		bool is_running_serial_task = false;
 		bool task_queue_was_empty = false;
+		bool staged_tasks_checked = false;
 		{
 			ZN_PROFILE_SCOPE_NAMED("Task pickup");
 
@@ -208,6 +220,7 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 					append_array(_tasks, _staged_tasks);
 					_staged_tasks.clear();
 					_staged_tasks_mutex.unlock();
+					staged_tasks_checked = true;
 				}
 
 				// Pick best tasks from the prioritized queue
@@ -303,7 +316,13 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 		// print_line(String("Processing {0} tasks").format(varray(tasks.size())));
 
 		if (tasks.empty()) {
-			if (task_queue_was_empty) {
+			if (!staged_tasks_checked) {
+				// Another thread was using the staging queue, so there may be tasks in it. The semaphore may already
+				// have been decremented for them, so waiting for it could leave them without a thread. Retry after a
+				// very short time instead.
+				Thread::sleep_usec(1000);
+
+			} else if (task_queue_was_empty) {
 				// The task queue is empty, will wait until more tasks are posted.
 				// If a task is posted between the moment we last checked the queue and now,
 				// the semaphore will have one count to decrement and we'll not stop here.
@@ -430,6 +449,17 @@ void ThreadedTaskRunner::wait_for_all_tasks() {
 			}
 		}
 
+		bool any_usable_thread = false;
+		for (size_t i = 0; i < _thread_count; ++i) {
+			if (!check_start_failure(_threads[i])) {
+				any_usable_thread = true;
+			}
+		}
+		if (!any_usable_thread) {
+			ZN_PRINT_ERROR(format("Task runner \"{}\" has no thread to run the remaining tasks", _name));
+			return;
+		}
+
 		Thread::sleep_usec(2000);
 
 		if (!error1_reported && Time::get_singleton()->get_ticks_msec() - before > suspicious_delay_msec) {
@@ -446,8 +476,8 @@ void ThreadedTaskRunner::wait_for_all_tasks() {
 	while (any_working_thread) {
 		any_working_thread = false;
 		for (size_t i = 0; i < _thread_count; ++i) {
-			const ThreadData &t = _threads[i];
-			if (t.waiting == false) {
+			ThreadData &t = _threads[i];
+			if (t.waiting == false && !check_start_failure(t)) {
 				any_working_thread = true;
 				break;
 			}

@@ -63,6 +63,7 @@
 					"dropped_block_meshs": int,
 					"updated_blocks": int,
 					"time_occlusion_culling": int,
+					"occlusion_culling_cells": int,
 					"occlusion_culled_blocks": int,
 					"time_process_light": int,
 					"light_tasks": int,
@@ -75,7 +76,7 @@
 					"meshed_blocks": int
 				}
 				[/codeblock]
-				[code]time_occlusion_culling[/code] is the time spent by [member occlusion_culling_enabled] in the last process call, in microseconds, and [code]occlusion_culled_blocks[/code] how many mesh blocks with a mesh it hides (counted by this call); [code]occlusion_culled_shadow_blocks[/code] is how many of those still cast shadows (see [member occlusion_culling_keep_shadows]).
+				[code]time_occlusion_culling[/code] is the time spent by [member occlusion_culling_enabled] in the last process call, in microseconds, [code]occlusion_culling_cells[/code] the size of the area it covers, in mesh blocks (with or without a mesh), and [code]occlusion_culled_blocks[/code] how many mesh blocks with a mesh it hides (counted by this call); [code]occlusion_culled_shadow_blocks[/code] is how many of those still cast shadows (see [member occlusion_culling_keep_shadows]).
 				With [member light_enabled]: [code]time_process_light[/code] is the main-thread time of lighting in the last process call (microseconds); [code]light_tasks[/code], [code]light_task_usec_total[/code], [code]light_task_usec_max[/code] and [code]light_blocks_lit[/code] count the finished lighting tasks, their time on voxel threads and the blocks they lit since the terrain started; [code]light_queued_blocks[/code] is how many blocks and edited boxes wait for a lighting task, [code]light_unlit_blocks[/code] how many loaded blocks are not lit yet (they are not meshed until they are) and [code]light_tasks_running[/code] how many lighting tasks are running. [code]meshed_blocks[/code] is how many mesh blocks have a mesh (counted by this call).
 			</description>
 		</method>
@@ -106,7 +107,7 @@
 			<return type="void" />
 			<param index="0" name="position" type="Vector3i" />
 			<description>
-				Forces a specific block to be saved.
+				Forces a specific block to be saved, if it was modified or if its last save failed.
 				Note 1: this will only have an effect if the stream setup on this terrain supports saving.
 				Note 2: saving is asynchronous and won't block the game. the save may complete only a short time after you call this method.
 			</description>
@@ -116,6 +117,8 @@
 			<param index="0" name="position" type="Vector3i" />
 			<param index="1" name="voxels" type="VoxelBuffer" />
 			<description>
+				Sets the voxels of a whole data block, replacing them if the block is already loaded. If the block is loading, that is cancelled.
+				Returns [code]false[/code] and does nothing if the block is not in the range of any viewer. Emits [signal block_loaded] if the block was not loaded.
 			</description>
 		</method>
 		<method name="voxel_to_data_block" qualifiers="const">
@@ -130,6 +133,11 @@
 		</member>
 		<member name="automatic_loading_enabled" type="bool" setter="set_automatic_loading_enabled" getter="is_automatic_loading_enabled" default="true">
 			If turned off, the terrain will no longer automatically load blocks around viewers locally. This may be used in multiplayer scenarios, when the terrain is client-side, because blocks will be sent by the server instead.
+			If a [member VoxelNode.stream] is set, edited blocks are still saved to it when they unload, except on multiplayer clients that use a [VoxelTerrainMultiplayerSynchronizer]: the server owns the blocks, so clients discard them. [method save_block] and [method VoxelNode.save_modified_blocks] still save the edited blocks a client has loaded, but not those it already unloaded.
+			The role comes from the multiplayer peer: the terrain is a client once its [MultiplayerPeer] is connected with another ID than 1. It keeps its last role when the peer is closed, loses its connection or is set to [code]null[/code]: a server still saves its edits, and a client still discards them.
+			When the terrain becomes a client, blocks edited before are saved if there is a stream. When a client goes offline ([OfflineMultiplayerPeer]), hosts, or its synchronizer is removed, edits made as client are no longer saved, even on request, but the next ones are. Edits made before the terrain processes this change still count as made by the client. To keep the client's edits, call [method VoxelNode.save_modified_blocks] before the change.
+			The voxels of the server stay loaded after that, and a new edit saves its whole block. Before playing a local world, reload the terrain by assigning another [member VoxelNode.stream], or [code]null[/code] and then the same one.
+			Edits a client discards are not failed saves for [method VoxelSaveCompletionTracker.has_failed]. However, a save that failed before the role changed is still reported, and tried again by the next [method VoxelNode.save_modified_blocks] whatever the new role is, because it was requested before. This ends when the block is saved or another stream is assigned.
 		</member>
 		<member name="block_enter_notification_enabled" type="bool" setter="set_block_enter_notification_enabled" getter="is_block_enter_notification_enabled" default="false">
 		</member>
@@ -142,6 +150,11 @@
 		<member name="collision_margin" type="float" setter="set_collision_margin" getter="get_collision_margin" default="0.04">
 		</member>
 		<member name="collision_mask" type="int" setter="set_collision_mask" getter="get_collision_mask" default="1">
+		</member>
+		<member name="colored_light_enabled" type="bool" setter="set_colored_light_enabled" getter="is_colored_light_enabled" default="false">
+			If enabled together with [member light_enabled], block light has a color, given by [member VoxelBlockyModel.light_color]. Red, green and blue light spread separately, each like block light without color, so light of different colors mixes.
+			The light channel then has 16 bits per voxel instead of 8: from the high to the low bits, 4 bits each for sky light, red, green and blue, all from 0 to 15. This takes twice the memory, and lighting takes longer. Read it with [method VoxelTool.get_voxel_light] and [method VoxelTool.get_voxel_light_color], which handle both formats.
+			This can be changed at any time: every loaded block is then lit again, and keeps its previous light, in the previous format, until its turn comes. After colored light was computed once, the light channel stays out of saves, multiplayer messages and pastes for the life of the terrain, even if [member light_enabled] is turned off. [VoxelMesherBlocky] writes the strongest of the three colors as block light.
 		</member>
 		<member name="debug_draw_enabled" type="bool" setter="debug_set_draw_enabled" getter="debug_is_draw_enabled" default="false">
 		</member>
@@ -159,11 +172,19 @@
 			Note 2: If you need simple Minecraft/AABB physics, you can use [VoxelBoxMover] which may perform better in blocky worlds.
 		</member>
 		<member name="light_enabled" type="bool" setter="set_light_enabled" getter="is_light_enabled" default="false">
-			If enabled, block light and sky light are computed for every loaded block, on voxel threads, and stored in [constant VoxelBuffer.CHANNEL_DATA5]: sky light in the high 4 bits and block light in the low 4 bits of each voxel, both from 0 to 15.
+			If enabled, block light and sky light are computed for every loaded block, on voxel threads, and stored in [constant VoxelBuffer.CHANNEL_DATA5]: sky light in the high 4 bits and block light in the low 4 bits of each voxel, both from 0 to 15. With [member colored_light_enabled], the format is different.
 			Block light comes from voxels whose model has a [member VoxelBlockyModel.light_emission]. Sky light comes from unloaded space above loaded blocks (the open sky), and goes straight down at full strength through voxels of [member VoxelBlockyModel.light_opacity] 0. Both spread to neighbor voxels, losing levels according to [member VoxelBlockyModel.light_opacity]. Emission and opacity come from the library of the [VoxelMesherBlocky] used by the terrain.
-			A block is lit after it is loaded and before it is meshed. Edits relight only the area they can affect (including blocks below, for sky light), and the blocks whose light changed are meshed again. Light is not saved: blocks are saved without it and lit again when loaded.
+			A block is lit after it is loaded and before it is meshed. Edits relight only the area they can affect (including blocks below, for sky light), and the blocks whose light changed are meshed again if the mesher shows light (see [member VoxelMesherBlocky.light_enabled]). Voxel metadata does not affect light. Light is not saved: blocks are saved without it and lit again when loaded. For the same reason, the paste methods of the [VoxelToolTerrain] of this terrain skip the light channel.
 			Lighting runs as several tasks at once, over columns of blocks far enough apart not to affect each other, nearest to the viewers first (edits before loads). A block waits for the block above it if that one is still loading or waiting for light, so columns are lit from the top down. Relighting works on copies of the blocks it touches, so it holds no lock while light spreads and main-thread reads of voxels do not wait for it.
-			An edit is meshed when its light is computed, usually a frame or two later, or after 100 milliseconds if lighting is busy. If the library is baked again, or the mesher replaced, with other emissions or opacities, every loaded block is lit again. [VoxelTerrainMultiplayerSynchronizer] does not send light: turn this on for each peer that needs it.
+			An edit is meshed when its light is computed, usually a frame or two later, or after 100 milliseconds if lighting is busy. If the library is baked again, or the mesher replaced, with other emissions, colors or opacities, every loaded block is lit again. [VoxelTerrainMultiplayerSynchronizer] does not send light: turn this on for each peer that needs it.
+		</member>
+		<member name="light_surface_heights_enabled" type="bool" setter="set_light_surface_heights_enabled" getter="is_light_surface_heights_enabled" default="true">
+			If enabled together with [member light_enabled], unloaded space above a voxel that is below the surface of the generated ground does not count as open sky, so caves are dark even when the ground above them is not loaded. This works with generators that give surface heights: [VoxelGeneratorFlat] and those based on [VoxelGeneratorHeightmap] if they generate [constant VoxelBuffer.CHANNEL_TYPE], and scripts with [method VoxelGeneratorScript._get_surface_heights]. With other generators, or if disabled, all unloaded space above loaded blocks counts as open sky.
+			Surface heights are those of the generator. They do not know about edits, streams or [member bounds]. Turn this off if places that should be under the open sky are dark, which happens in these cases:
+			- The terrain is lower than the ground of the generator, because it comes from a stream or because of large edits. It is dark until the blocks up to the generated surface are loaded, and stays dark if the view distance does not reach them.
+			- [member bounds] end below the generated surface, so the blocks above are never loaded.
+			- An open pit is edited while the blocks at its top are not loaded.
+			This can be changed at any time: every loaded block is then lit again.
 		</member>
 		<member name="material_override" type="Material" setter="set_material_override" getter="get_material_override">
 		</member>
@@ -181,12 +202,14 @@
 			Blocks beyond the range are hidden by the renderer, not unloaded: they stay in memory, keep their collisions, and reappear as soon as the camera comes closer. The distance is measured from the camera to the center of the block, in the terrain's local units (the terrain's scale is not taken into account), and is applied with [member GeometryInstance3D.visibility_range_end] on each block's mesh instance, without fading.
 		</member>
 		<member name="occlusion_culling_camera_path" type="NodePath" setter="set_occlusion_culling_camera_path" getter="get_occlusion_culling_camera_path" default="NodePath(&quot;&quot;)">
-			The [Camera3D] used by [member occlusion_culling_enabled]. If empty, the current camera of the terrain's viewport is used.
+			The [Camera3D] used by [member occlusion_culling_enabled]. If empty, the current camera of the terrain's viewport is used. If the path does not lead to a [Camera3D], every block is shown.
 		</member>
 		<member name="occlusion_culling_enabled" type="bool" setter="set_occlusion_culling_enabled" getter="is_occlusion_culling_enabled" default="false">
 			If enabled, mesh blocks the camera cannot see through open space are hidden (for example caves below the ground), without freeing their meshes. This uses the face-to-face connectivity of each mesh block, computed when it is meshed; only [VoxelMesherBlocky] computes it (other meshers count every block as open, so nothing is hidden).
-			A breadth-first search starts from the blocks around the camera and goes from block to block through faces that are connected inside each block, only moving away from the camera along each axis. Blocks it does not reach are hidden. It runs again when the camera enters another mesh block. Mesh blocks that are added or gain connections are applied right away; blocks that are removed or lose connections (which can only hide more blocks) are applied by a new search a little later (at most 0.25 seconds), so that streaming does not search every frame. It runs on the main thread at the end of the terrain's process; its cost is reported by [method get_statistics].
-			The blocks around the camera include a margin as large as the camera's last movement, so a block the camera moves into is already shown. Blocks farther than [member max_view_distance] (or [member mesh_visibility_range], if smaller) from the camera are not hidden. Hiding a block does not change collisions. If there is no camera (or in the editor), every block is shown.
+			A breadth-first search starts from the blocks around the camera and goes from block to block through faces that are connected inside each block, only moving away from the camera along each axis. It goes through places without a mesh block, and through mesh blocks that are not drawn (such as those of viewers that only need collisions), as if they were open, but stays within the box around the areas of all viewers. Blocks it does not reach are hidden. It runs again when the camera enters another mesh block, or when the box around the viewers changes. Mesh blocks that are removed or gain connections are applied right away; blocks that are added or lose connections (which can only hide more blocks) are applied by a new search a little later (at most 0.25 seconds), so that streaming does not search every frame. It runs on the main thread at the end of the terrain's process; its cost is reported by [method get_statistics].
+			The blocks around the camera include a margin as large as the camera's last movement, so a block the camera moves into is already shown. Blocks farther than [member max_view_distance] (or [member mesh_visibility_range], if smaller) from the camera are not hidden. Hiding a block does not change collisions. If there is no camera, if the camera is not inside a loaded mesh block, or in the editor, every block is shown.
+			The search assumes that everything is seen from one point, the camera's position including [member Camera3D.h_offset] and [member Camera3D.v_offset]. This is not true for orthogonal cameras ([constant Camera3D.PROJECTION_ORTHOGONAL]), so nothing is hidden with them.
+			Culling follows one camera only (see [member occlusion_culling_camera_path]). Other cameras that render the same world, for example in a split screen, a mirror or a minimap, can see holes where blocks are hidden from that camera.
 		</member>
 		<member name="occlusion_culling_keep_shadows" type="bool" setter="set_occlusion_culling_keep_shadows" getter="is_occlusion_culling_keep_shadows" default="true">
 			If enabled, mesh blocks hidden by [member occlusion_culling_enabled] still cast shadows (unless [member VoxelNode.cast_shadow] is off), because the camera can see the shadow of a block it cannot see. They are then only drawn in shadow maps, so this costs nothing without lights that cast shadows. If disabled, sunlight can leak where a hidden block should cast its shadow, for fewer draw calls.
@@ -205,7 +228,7 @@
 		<signal name="block_loaded">
 			<param index="0" name="position" type="Vector3i" />
 			<description>
-				Emitted when a new data block is loaded from stream. This can happen before the mesh or collider becomes available.
+				Emitted when a new data block is loaded from stream, or added with [method try_set_block_data] (such as blocks a client receives from the server). [method try_set_block_data] does not emit it when it replaces the voxels of a loaded block. This can happen before the mesh or collider becomes available.
 			</description>
 		</signal>
 		<signal name="block_unloaded">

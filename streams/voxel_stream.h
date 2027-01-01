@@ -67,6 +67,7 @@ public:
 		UniquePtr<InstanceBlockData> data;
 		Vector3i position_in_blocks;
 		uint8_t lod_index;
+		// Same as in `VoxelQueryData`
 		ResultCode result;
 	};
 #endif
@@ -142,7 +143,8 @@ public:
 	// used if you require all data to be written now. Note that implementations should already do this automatically
 	// when the resource is destroyed or their configuration changes. Some implementations may do nothing if they have
 	// no cache.
-	virtual void flush();
+	// Fork patch: returns false if some data could not be written.
+	virtual bool flush();
 
 	void set_compression_mode(const godot::VoxelBlockSerializer::Compression mode);
 	godot::VoxelBlockSerializer::Compression get_compression_mode() const;
@@ -161,6 +163,7 @@ private:
 	void _b_save_voxel_block(Ref<godot::VoxelBuffer> buffer, Vector3i block_position, int lod_index);
 	int _b_get_used_channels_mask() const;
 	Vector3 _b_get_block_size() const;
+	void _b_flush();
 
 	struct Parameters {
 		bool save_generator_output = false;

@@ -9,6 +9,7 @@
 #include "../../util/containers/container_funcs.h"
 #include "../../util/dstack.h"
 #include "../../util/godot/classes/engine.h"
+#include "../../util/math/box3i_areas.h"
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
 #include "../../util/profiling_clock.h"
@@ -126,15 +127,18 @@ void request_block_load(
 
 	VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
 	{
-		std::shared_ptr<VoxelBuffer> voxels;
+		std::shared_ptr<VoxelBuffer> saving_voxels;
 		{
 			MutexLock mlock(lod.unloaded_saving_blocks_mutex);
 			auto saving_it = lod.unloaded_saving_blocks.find(block_pos);
 			if (saving_it != lod.unloaded_saving_blocks.end()) {
-				voxels = saving_it->second;
+				saving_voxels = saving_it->second.voxels;
 			}
 		}
-		if (voxels != nullptr) {
+		if (saving_voxels != nullptr) {
+			// Fork patch: a copy, so the version being saved doesn't get altered by upcoming modifications
+			std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_POOL);
+			saving_voxels->copy_to(*voxels, true);
 			lod.quick_reloading_blocks.push_back(VoxelLodTerrainUpdateData::QuickReloadingBlock{ voxels, block_pos });
 			return;
 		}
@@ -268,8 +272,54 @@ void apply_block_data_requests_as_empty(
 	}
 }
 
+// Fork patch: forgets loading blocks whose task was dropped, so octrees can request them again.
+// Blocks that would be dropped again are kept until a viewer gets closer, otherwise they would be requested repeatedly.
+void forget_dropped_loading_blocks(
+		VoxelLodTerrainUpdateData::State &state,
+		const VoxelData &data,
+		const std::shared_ptr<PriorityDependency::ViewersData> &shared_viewers_data,
+		const Transform3D &volume_transform,
+		const VoxelLodTerrainUpdateData::Settings &settings
+) {
+	const unsigned int lod_count = data.get_lod_count();
+	const int data_block_size = data.get_block_size();
+	const int octree_size_po2 = settings.mesh_block_size_po2 + lod_count - 1;
+	// Octrees also need blocks around them
+	const Box3i octrees_box = state.octree_streaming.last_octree_region_box.padded(1);
+
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+		const int octree_size_in_blocks_po2 = octree_size_po2 - data.get_block_size_po2() - lod_index;
+
+		MutexLock mlock(lod.loading_blocks_mutex);
+
+		unordered_remove_if(lod.dropped_loading_blocks, [&](const Vector3i bpos) {
+			if (octrees_box.contains(bpos >> octree_size_in_blocks_po2)) {
+				PriorityDependency dependency;
+				init_sparse_octree_priority_dependency(
+						dependency,
+						bpos,
+						lod_index,
+						data_block_size,
+						shared_viewers_data,
+						volume_transform,
+						settings.lod_distance
+				);
+				float viewer_distance_squared = 0.f;
+				dependency.evaluate(lod_index, constants::TASK_PRIORITY_LOAD_BAND2, &viewer_distance_squared);
+				if (viewer_distance_squared > dependency.drop_distance_squared) {
+					return false;
+				}
+			}
+			lod.loading_blocks.erase(bpos);
+			return true;
+		});
+	}
+}
+
 void request_voxel_block_save(
 		const VolumeID volume_id,
+		VoxelLodTerrainUpdateData::State &state,
 		const std::shared_ptr<VoxelBuffer> &voxels,
 		const Vector3i block_pos,
 		const int lod_index,
@@ -283,6 +333,13 @@ void request_voxel_block_save(
 
 	SaveBlockDataTask *task =
 			ZN_NEW(SaveBlockDataTask(volume_id, block_pos, lod_index, voxels, stream_dependency, tracker, with_flush));
+
+	if (voxels != nullptr) {
+		// Fork patch: remember this version until it is saved
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+		MutexLock mlock(lod.unloaded_saving_blocks_mutex);
+		lod.unloaded_saving_blocks[block_pos] = { voxels, task->get_save_id() };
+	}
 
 	// No priority data, saving doesn't need sorting.
 
@@ -385,6 +442,8 @@ void send_mesh_requests(
 					volume_transform,
 					settings.lod_distance
 			);
+			// Fork patch: blocks can be needed further than that, for example if there is only one LOD
+			task->priority_dependency.include_current_distance(mesh_block_size << lod_index);
 
 			task_scheduler.push_main_task(task);
 
@@ -587,7 +646,7 @@ void process_changed_generated_areas(
 
 			RWLockRead rlock(lod.mesh_map_state.map_lock);
 
-			bbox.for_each_cell_zxy([&lod](const Vector3i bpos) {
+			for_each_key_in_box(lod.mesh_map_state.map, bbox, [&lod](const Vector3i bpos) {
 				auto block_it = lod.mesh_map_state.map.find(bpos);
 				if (block_it != lod.mesh_map_state.map.end()) {
 					VoxelLodTerrainUpdateTask::schedule_mesh_update(
@@ -604,10 +663,32 @@ void process_changed_generated_areas(
 	state.changed_generated_areas.clear();
 }
 
+// Fork patch: updates mesh blocks whose task was dropped, if they still exist
+void process_dropped_mesh_blocks(VoxelLodTerrainUpdateData::State &state, const unsigned int lod_count) {
+	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
+		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
+		MutexLock mlock(lod.dropped_mesh_blocks_mutex);
+
+		for (const Vector3i bpos : lod.dropped_mesh_blocks) {
+			auto block_it = lod.mesh_map_state.map.find(bpos);
+			if (block_it == lod.mesh_map_state.map.end()) {
+				continue;
+			}
+			// Even if the mesh is up to date, because that can be the result of an older request. If the block is not
+			// active, octrees will request the update when they need it
+			VoxelLodTerrainUpdateTask::schedule_mesh_update(
+					block_it->second, bpos, lod.mesh_blocks_pending_update, block_it->second.mesh_viewers.get() > 0
+			);
+		}
+		lod.dropped_mesh_blocks.clear();
+	}
+}
+
 } // namespace
 
 void VoxelLodTerrainUpdateTask::send_block_save_requests(
 		const VolumeID volume_id,
+		VoxelLodTerrainUpdateData::State &state,
 		const Span<VoxelData::BlockToSave> blocks_to_save,
 		const std::shared_ptr<StreamingDependency> &stream_dependency,
 		BufferedTaskScheduler &task_scheduler,
@@ -618,7 +699,15 @@ void VoxelLodTerrainUpdateTask::send_block_save_requests(
 		const VoxelData::BlockToSave &b = blocks_to_save[i];
 		ZN_PRINT_VERBOSE(format("Requesting save of block {} lod {}", b.position, b.lod_index));
 		request_voxel_block_save(
-				volume_id, b.voxels, b.position, b.lod_index, stream_dependency, task_scheduler, tracker, with_flush
+				volume_id,
+				state,
+				b.voxels,
+				b.position,
+				b.lod_index,
+				stream_dependency,
+				task_scheduler,
+				tracker,
+				with_flush
 		);
 	}
 }
@@ -869,7 +958,7 @@ void add_unloaded_saving_blocks(VoxelLodTerrainUpdateData::Lod &lod, Span<const 
 	ZN_PROFILE_SCOPE();
 	MutexLock mlock(lod.unloaded_saving_blocks_mutex);
 	for (const VoxelData::BlockToSave &bts : src) {
-		lod.unloaded_saving_blocks[bts.position] = bts.voxels;
+		lod.unloaded_saving_blocks[bts.position] = { bts.voxels, 0 };
 	}
 }
 
@@ -945,7 +1034,14 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 	StdVector<VoxelData::BlockToSave> *data_blocks_to_save = stream.is_valid() ? &tls_data_blocks_to_save : nullptr;
 
 	profiling_clock.restart();
-	if (settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
+	if (!data.is_streaming_enabled() && !data.is_full_load_completed()) {
+		// Fork patch: don't do anything until things are loaded, because we'll trigger meshing directly when mesh
+		// blocks get created. If we let this happen before, there won't be a way to tell when to trigger meshing per
+		// block, and meshes would miss the blocks that load after them. Viewers must not be processed either: the next
+		// update would find that they didn't move, so it would not create mesh blocks around them.
+
+	} else if (settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
+		forget_dropped_loading_blocks(state, data, _shared_viewers_data, _volume_transform, settings);
 		process_octree_streaming(
 				state,
 				data,
@@ -984,6 +1080,9 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 			task_scheduler
 	);
 
+	// Fork patch: after streaming, because it can remove some of these blocks
+	process_dropped_mesh_blocks(state, lod_count);
+
 	profiling_clock.restart();
 	{
 		ZN_PROFILE_SCOPE_NAMED("IO requests");
@@ -1018,7 +1117,13 @@ void VoxelLodTerrainUpdateTask::run(ThreadedTaskContext &ctx) {
 
 			if (data_blocks_to_save != nullptr) {
 				send_block_save_requests(
-						_volume_id, to_span(*data_blocks_to_save), _streaming_dependency, task_scheduler, nullptr, false
+						_volume_id,
+						state,
+						to_span(*data_blocks_to_save),
+						_streaming_dependency,
+						task_scheduler,
+						nullptr,
+						false
 				);
 			}
 		}

@@ -1,5 +1,6 @@
 #include "../../storage/voxel_data.h"
 #include "../../util/math/conv.h"
+#include "../viewer_position.h"
 #include "voxel_lod_terrain_update_data.h"
 #include "voxel_lod_terrain_update_task.h"
 
@@ -46,7 +47,7 @@ void process_unload_data_blocks_sliding_box(
 
 		const unsigned int block_size_po2 = data_block_size_po2 + lod_index;
 		const Vector3i viewer_block_pos_within_lod =
-				VoxelDataMap::voxel_to_block_b(math::floor_to_int(p_viewer_pos), block_size_po2);
+				VoxelDataMap::voxel_to_block_b(get_viewer_position_in_voxels(p_viewer_pos), block_size_po2);
 
 		// Should be correct as long as bounds size is a multiple of the biggest LOD chunk
 		const Box3i bounds_in_blocks =
@@ -144,7 +145,7 @@ void process_unload_mesh_blocks_sliding_box(
 		VoxelLodTerrainUpdateData::Lod &lod = state.lods[lod_index];
 
 		unsigned int block_size_po2 = mesh_block_size_po2 + lod_index;
-		const Vector3i viewer_block_pos_within_lod = math::floor_to_int(p_viewer_pos) >> block_size_po2;
+		const Vector3i viewer_block_pos_within_lod = get_viewer_position_in_voxels(p_viewer_pos) >> block_size_po2;
 
 		const Box3i bounds_in_blocks =
 				Box3i(bounds_in_voxels.position >> block_size_po2, //
@@ -210,7 +211,7 @@ void process_octrees_sliding_box(
 			p_viewer_pos_valid ? (1 + settings.view_distance_voxels / (1 << octree_size_po2)) : 0;
 
 	const Vector3i viewer_octree_pos =
-			(math::floor_to_int(p_viewer_pos) + Vector3iUtil::create(octree_size / 2)) >> octree_size_po2;
+			(get_viewer_position_in_voxels(p_viewer_pos) + Vector3iUtil::create(octree_size / 2)) >> octree_size_po2;
 
 	const Box3i bounds_in_octrees = data.get_bounds().downscaled(octree_size);
 

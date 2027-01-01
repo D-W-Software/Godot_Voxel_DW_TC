@@ -6,6 +6,7 @@
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/material.h"
 #include "../../util/godot/classes/mesh.h"
+#include "../../util/godot/core/packed_vector2_array.h"
 #include "../../util/macros.h"
 #include "../../util/math/ortho_basis.h"
 #include "../../util/math/vector2f.h"
@@ -87,10 +88,31 @@ public:
 	void set_light_emission(int emission);
 	int get_light_emission() const;
 
+	// Color of the emitted light, when the terrain has colored light (fork patch).
+	void set_light_color(Color color);
+	Color get_light_color() const;
+
+	// Emission of each color, see `light::pack_rgb` (fork patch).
+	uint16_t get_light_emission_rgb() const;
+
 	// How much light is lost going through voxels of this model, from 0 (fully transparent) to 15 (blocks all light)
 	// (fork patch).
 	void set_light_opacity(int opacity);
 	int get_light_opacity() const;
+
+	// Number for shaders, from 0 to 65535, see `VoxelMesherBlocky::set_shader_data_enabled` (fork patch).
+	void set_shader_data(int data);
+	int get_shader_data() const;
+
+	// Connected textures (fork patch): neighbor voxels whose models have the same group can be drawn as joined.
+	// 0 means no group.
+	void set_connect_group(int group);
+	int get_connect_group() const;
+
+	// UV offsets from the regular tile to the joined tiles (fork patch). There are always 4: joined left-right, joined
+	// up-down, joined on both sides with an open inner corner, and joined all round.
+	void set_connect_uv_offsets(const PackedVector2Array &offsets);
+	PackedVector2Array get_connect_uv_offsets() const;
 
 #ifdef TOOLS_ENABLED
 	virtual void get_configuration_warnings(PackedStringArray &out_warnings) const;
@@ -193,6 +215,10 @@ private:
 	uint32_t _tags_mask = 1;
 	uint8_t _light_emission = 0;
 	uint8_t _light_opacity = 15;
+	Color _light_color = Color(1, 1, 1);
+	uint16_t _shader_data = 0;
+	int _connect_group = 0;
+	FixedArray<Vector2, blocky::CONNECT_UV_OFFSET_COUNT> _connect_uv_offsets;
 	uint8_t _mesh_ortho_rotation = 0;
 
 	bool _lod_skirts = true;

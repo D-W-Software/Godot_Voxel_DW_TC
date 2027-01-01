@@ -12,6 +12,11 @@
 #include "../../util/string/format.h"
 #include "../../util/tasks/threaded_task_runner.h"
 #include "../../util/testing/test_macros.h"
+#include "../../util/thread/semaphore.h"
+#include "../../util/thread/thread.h"
+
+#include <atomic>
+#include <thread>
 
 // #define VOXEL_TEST_TASK_POSTPONING_DUMP_EVENTS
 #ifdef VOXEL_TEST_TASK_POSTPONING_DUMP_EVENTS
@@ -267,6 +272,230 @@ void test_threaded_task_runner_debug_names() {
 		ss << it->first << ": " << it->second << "; ";
 	}
 	print_line(ss.get_written());
+}
+
+// Every pushed task must get a thread as long as one is free, also if threads wake up while another thread uses the
+// queue of new tasks (by pushing a task, or in `wait_for_all_tasks`).
+void test_threaded_task_runner_wake_up() {
+	static const uint32_t thread_count = 4;
+	// Only reached if a task or a wait is stuck, which would otherwise last forever.
+	static const uint64_t stuck_time_msec = 30'000;
+
+	struct Round {
+		uint32_t task_count = 0;
+		std::atomic_uint32_t started_count = { 0 };
+		std::atomic_uint32_t finished_count = { 0 };
+		Semaphore all_started;
+	};
+
+	// Finishes only when all tasks of the round have started, so each of them needs its own thread.
+	class MeetingTask : public IThreadedTask {
+	public:
+		Round &round;
+
+		MeetingTask(Round &p_round) : round(p_round) {}
+
+		void run(ThreadedTaskContext &ctx) override {
+			if (++round.started_count == round.task_count) {
+				for (uint32_t i = 0; i < round.task_count; ++i) {
+					round.all_started.post();
+				}
+			}
+			round.all_started.wait();
+			++round.finished_count;
+		}
+	};
+
+	struct Waiter {
+		ThreadedTaskRunner &runner;
+		std::atomic_bool stop_requested = { false };
+		std::atomic_bool stopped = { false };
+
+		Waiter(ThreadedTaskRunner &p_runner) : runner(p_runner) {}
+
+		static void thread_func(void *p_userdata) {
+			Waiter &self = *static_cast<Waiter *>(p_userdata);
+			while (!self.stop_requested) {
+				self.runner.wait_for_all_tasks();
+			}
+			self.stopped = true;
+		}
+	};
+
+	struct L {
+		static bool is_stuck(uint64_t time_before) {
+			return Time::get_singleton()->get_ticks_msec() - time_before > stuck_time_msec;
+		}
+
+		static bool are_all_threads_sleeping(const ThreadedTaskRunner &runner) {
+			for (uint32_t i = 0; i < runner.get_thread_count(); ++i) {
+				if (runner.get_thread_debug_state(i) != ThreadedTaskRunner::STATE_WAITING) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		static void run_rounds(uint32_t tasks_per_round, uint32_t round_count) {
+			Round round;
+			round.task_count = tasks_per_round;
+
+			ThreadedTaskRunner runner;
+			runner.set_name("Test");
+			runner.set_thread_count(thread_count);
+
+			Waiter waiter(runner);
+			Thread waiter_thread;
+			waiter_thread.start(Waiter::thread_func, &waiter);
+
+			uint32_t dequeued_count = 0;
+
+			for (uint32_t round_index = 0; round_index < round_count; ++round_index) {
+				round.started_count = 0;
+				round.finished_count = 0;
+
+				for (uint32_t i = 0; i < tasks_per_round; ++i) {
+					runner.enqueue(ZN_NEW(MeetingTask(round)), false);
+				}
+
+				const uint64_t time_before = Time::get_singleton()->get_ticks_msec();
+				while (round.finished_count != tasks_per_round) {
+					ZN_TEST_ASSERT_MSG(!is_stuck(time_before), "A task does not get a thread");
+					std::this_thread::yield();
+				}
+
+				dequeue_tasks(runner, dequeued_count);
+			}
+
+			waiter.stop_requested = true;
+			const uint64_t wait_time_before = Time::get_singleton()->get_ticks_msec();
+			while (!waiter.stopped) {
+				ZN_TEST_ASSERT_MSG(!is_stuck(wait_time_before), "Waiting for all tasks does not end");
+				Thread::sleep_usec(1000);
+			}
+			waiter_thread.wait_to_finish();
+
+			// Threads must not keep looking for tasks when there are none.
+			const uint64_t sleep_time_before = Time::get_singleton()->get_ticks_msec();
+			while (!are_all_threads_sleeping(runner)) {
+				ZN_TEST_ASSERT_MSG(!is_stuck(sleep_time_before), "Threads without work do not sleep");
+				Thread::sleep_usec(1000);
+			}
+
+			// No thread works anymore, so all tasks have been given back
+			dequeue_tasks(runner, dequeued_count);
+			ZN_TEST_ASSERT(dequeued_count == round_count * tasks_per_round);
+		}
+
+		static void dequeue_tasks(ThreadedTaskRunner &runner, uint32_t &r_count) {
+			runner.dequeue_completed_tasks([&r_count](IThreadedTask *task) {
+				ZN_DELETE(task);
+				++r_count;
+			});
+		}
+	};
+
+	// Threads wake up while more tasks are pushed
+	L::run_rounds(thread_count, 10'000);
+	// Threads wake up for a single task, which only `wait_for_all_tasks` can disturb
+	L::run_rounds(1, 50'000);
+}
+
+// Threads that fail to start must be reported, and `wait_for_all_tasks` must not wait for them.
+void test_threaded_task_runner_failed_thread_start() {
+	class CountingTask : public IThreadedTask {
+	public:
+		std::atomic_uint32_t &run_count;
+
+		CountingTask(std::atomic_uint32_t &p_run_count) : run_count(p_run_count) {}
+
+		void run(ThreadedTaskContext &ctx) override {
+			++run_count;
+		}
+	};
+
+	struct Waiter {
+		ThreadedTaskRunner &runner;
+		std::atomic_bool stopped = { false };
+
+		Waiter(ThreadedTaskRunner &p_runner) : runner(p_runner) {}
+
+		static void thread_func(void *p_userdata) {
+			Waiter &self = *static_cast<Waiter *>(p_userdata);
+			self.runner.wait_for_all_tasks();
+			self.stopped = true;
+		}
+	};
+
+	struct L {
+		static void enqueue_tasks(ThreadedTaskRunner &runner, uint32_t count, std::atomic_uint32_t &run_count) {
+			for (uint32_t i = 0; i < count; ++i) {
+				runner.enqueue(ZN_NEW(CountingTask(run_count)), false);
+			}
+		}
+
+		// Waits from another thread, so that an endless wait fails the test instead of blocking it. The time limit only
+		// matters in that case.
+		static void wait_for_all_tasks(ThreadedTaskRunner &runner) {
+			Waiter waiter(runner);
+			Thread waiter_thread;
+			waiter_thread.start(Waiter::thread_func, &waiter);
+
+			const uint64_t time_before = Time::get_singleton()->get_ticks_msec();
+			while (!waiter.stopped) {
+				ZN_TEST_ASSERT_MSG(
+						Time::get_singleton()->get_ticks_msec() - time_before < 60'000,
+						"Waiting for all tasks does not end"
+				);
+				Thread::sleep_usec(1000);
+			}
+			waiter_thread.wait_to_finish();
+		}
+
+		static uint32_t dequeue_tasks(ThreadedTaskRunner &runner) {
+			uint32_t count = 0;
+			runner.dequeue_completed_tasks([&count](IThreadedTask *task) {
+				ZN_DELETE(task);
+				++count;
+			});
+			return count;
+		}
+	};
+
+	const uint32_t thread_count = 4;
+	const uint32_t task_count = 100;
+
+	ThreadedTaskRunner runner;
+	runner.set_name("Failed start test");
+
+	// The other threads run all tasks
+	{
+		std::atomic_uint32_t run_count = { 0 };
+		Thread::testing_fail_next_starts(1);
+		runner.set_thread_count(thread_count);
+		L::enqueue_tasks(runner, task_count, run_count);
+		L::wait_for_all_tasks(runner);
+		ZN_TEST_ASSERT(run_count == task_count);
+		ZN_TEST_ASSERT(L::dequeue_tasks(runner) == task_count);
+	}
+
+	// Without any thread, tasks stay in the queue until there are threads again
+	{
+		std::atomic_uint32_t run_count = { 0 };
+		Thread::testing_fail_next_starts(thread_count);
+		runner.set_thread_count(thread_count);
+		// Nothing to do
+		L::wait_for_all_tasks(runner);
+		L::enqueue_tasks(runner, task_count, run_count);
+		L::wait_for_all_tasks(runner);
+		ZN_TEST_ASSERT(run_count == 0);
+		ZN_TEST_ASSERT(L::dequeue_tasks(runner) == 0);
+
+		runner.set_thread_count(thread_count);
+		L::wait_for_all_tasks(runner);
+		ZN_TEST_ASSERT(run_count == task_count);
+		ZN_TEST_ASSERT(L::dequeue_tasks(runner) == task_count);
+	}
 }
 
 void test_task_priority_values() {

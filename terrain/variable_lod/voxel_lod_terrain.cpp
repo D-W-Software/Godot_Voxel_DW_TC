@@ -310,6 +310,12 @@ void VoxelLodTerrain::set_stream(Ref<VoxelStream> p_stream) {
 
 	StreamingDependency::reset(_streaming_dependency, p_stream, get_generator());
 
+#ifdef VOXEL_ENABLE_INSTANCER
+	if (_instancer != nullptr) {
+		_instancer->discard_unsaved_blocks();
+	}
+#endif
+
 	_on_stream_params_changed();
 }
 
@@ -618,6 +624,13 @@ void VoxelLodTerrain::post_edit_area(Box3i p_box, bool update_mesh) {
 }
 
 void VoxelLodTerrain::post_edit_modifiers(Box3i p_voxel_box) {
+	const Box3i bounds = _data->get_bounds();
+	// Meshes also depend on voxels next to them, so a box touching the bounds from outside still affects meshes
+	if (!p_voxel_box.padded(1).intersects(bounds)) {
+		return;
+	}
+	p_voxel_box.clip(bounds);
+
 	// clear_cached_blocks_in_voxel_area(*_data, p_voxel_box);
 	_data->clear_cached_blocks_in_voxel_area(p_voxel_box);
 	// Not sure if it is worth re-caching these blocks. We may see about that in the future if performance is an issue.
@@ -741,6 +754,7 @@ void VoxelLodTerrain::stop_streamer() {
 	for (unsigned int i = 0; i < _update_data->state.lods.size(); ++i) {
 		VoxelLodTerrainUpdateData::Lod &lod = _update_data->state.lods[i];
 		lod.loading_blocks.clear();
+		lod.dropped_loading_blocks.clear();
 
 		lod.quick_reloading_blocks.clear();
 		lod.unloaded_saving_blocks.clear();
@@ -873,6 +887,14 @@ void VoxelLodTerrain::reset_maps() {
 
 	_data->reset_maps();
 
+	// Fork patch: forget edits which were not processed yet. The next update would look for their blocks.
+	{
+		VoxelLodTerrainUpdateData::EditNotificationInputs &edits = _update_data->state.edit_notifications;
+		MutexLock lock(edits.mutex);
+		edits.edited_blocks_lod0.clear();
+		edits.edited_voxel_areas_lod0.clear();
+	}
+
 	abort_async_edits();
 
 	reset_mesh_maps();
@@ -911,6 +933,10 @@ void VoxelLodTerrain::reset_mesh_maps() {
 		}
 
 		lod.mesh_map_state.map.clear();
+		{
+			MutexLock mlock(lod.dropped_mesh_blocks_mutex);
+			lod.dropped_mesh_blocks.clear();
+		}
 
 		// Clear temporal lists
 		lod.mesh_blocks_to_activate_visuals.clear();
@@ -1227,6 +1253,10 @@ void VoxelLodTerrain::process(float delta) {
 		ZN_PROFILE_SCOPE();
 
 		apply_main_thread_update_tasks();
+
+		// Fork patch: sync here so tasks know where viewers are, for the same reason as in `VoxelTerrain`. If viewers
+		// were added in the same frame, tasks would be dropped for being too far from them.
+		VoxelEngine::get_singleton().sync_viewers_task_priority_data();
 
 		// Copy viewers
 		{
@@ -1648,22 +1678,24 @@ void VoxelLodTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob
 
 		} else if (ob.had_voxels) {
 			VoxelLodTerrainUpdateData::Lod &lod = _update_data->state.lods[ob.lod_index];
-			{
+			// Fork patch: generated blocks have no save ID, they must not be mixed up with blocks of which the save is
+			// not requested yet
+			if (ob.save_id != 0) {
 				// TODO We could avoid locking if we defer this with a list, which we consume when the threaded update
 				// completes?
 				MutexLock mlock(lod.unloaded_saving_blocks_mutex);
 
-				// TODO What if the version that was saved is older than the one we cached here?
-				// For that to be a problem, you'd have to edit a chunk, move away, move back in, edit it again, move
-				// away, and have the first save complete before the second. But we may consider adding version numbers,
-				// which requires adding block metadata
-				lod.unloaded_saving_blocks.erase(ob.position);
+				// Fork patch: keep the block if a newer version is still waiting to be saved, or could not be saved
+				auto it = lod.unloaded_saving_blocks.find(ob.position);
+				if (it != lod.unloaded_saving_blocks.end() && it->second.save_id == ob.save_id) {
+					lod.unloaded_saving_blocks.erase(it);
+				}
 			}
 
 		}
 #ifdef VOXEL_ENABLE_INSTANCER
 		else if (ob.had_instances && _instancer != nullptr) {
-			_instancer->on_data_block_saved(ob.position, ob.lod_index);
+			_instancer->on_data_block_saved(ob.position, ob.lod_index, ob.save_id);
 		}
 #endif
 
@@ -1714,6 +1746,13 @@ void VoxelLodTerrain::apply_data_block_response(VoxelEngine::BlockDataOutput &ob
 		//				print_line(String("Received a block loading drop while we were still expecting it: lod{0} ({1},
 		//{2}, {3})") 								   .format(varray(ob.lod, ob.position.x, ob.position.y,
 		// ob.position.z)));
+
+		// Fork patch: the update task does it. Clipbox streaming cancels tasks explicitly, so there it can only be an
+		// older request of the block, which must not affect the current one.
+		if (_update_data->settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
+			MutexLock lock(lod.loading_blocks_mutex);
+			lod.dropped_loading_blocks.push_back(ob.position);
+		}
 
 		++_stats.dropped_block_loads;
 		return;
@@ -1828,8 +1867,19 @@ void VoxelLodTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 		}
 		if (ob.type == VoxelEngine::BlockMeshOutput::TYPE_DROPPED) {
 			// That block is loaded, but its meshing request was dropped.
-			// TODO Not sure what to do in this case, the code sending update queries has to be tweaked
 			ZN_PRINT_VERBOSE("Received a block mesh drop while we were still expecting it");
+			// Fork patch: the update task will request it again. With clipbox streaming, all mesh tasks have a
+			// cancellation token, which is only cancelled when the block is removed. So there it can only be a request
+			// made before the block was removed and added again, which must not affect the current one.
+			if (update_data.settings.streaming_system == VoxelLodTerrainUpdateData::STREAMING_SYSTEM_LEGACY_OCTREE) {
+#ifdef VOXEL_ENABLE_SMOOTH_MESHING
+				if (ob.detail_texture_was_required) {
+					mesh_block_state_it->second.detail_texture_state = VoxelLodTerrainUpdateData::DETAIL_TEXTURE_IDLE;
+				}
+#endif
+				MutexLock mlock(lod.dropped_mesh_blocks_mutex);
+				lod.dropped_mesh_blocks.push_back(ob.position);
+			}
 			++_stats.dropped_block_meshs;
 			return;
 		}
@@ -2573,6 +2623,7 @@ void VoxelLodTerrain::save_all_modified_blocks(bool with_copy, std::shared_ptr<A
 	// And flush immediately
 	VoxelLodTerrainUpdateTask::send_block_save_requests(
 			_volume_id,
+			_update_data->state,
 			to_span(blocks_to_save),
 			_streaming_dependency,
 			task_scheduler,

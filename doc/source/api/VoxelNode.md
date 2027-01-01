@@ -70,6 +70,8 @@ Sets the render layers meshes of the terrain will use.
 
 Primary source of persistent voxel data. If left unassigned, the whole volume will use the generator.
 
+Assigning another stream reloads the terrain. Changes that were not saved are lost, both voxels and instances, so call [VoxelTerrain.save_modified_blocks](VoxelTerrain.md#i_save_modified_blocks) first to keep them.
+
 ## Method Descriptions
 
 ### [Node3D](https://docs.godotengine.org/en/stable/classes/class_node3d.html)<span id="i_convert_to_nodes"></span> **convert_to_nodes**( [NodeConversionFlags](VoxelNode.md#enumerations) flags ) 

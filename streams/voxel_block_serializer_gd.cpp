@@ -88,7 +88,8 @@ void VoxelBlockSerializer::deserialize_from_stream_peer(
 		data.resize(size);
 		const Error err = stream_peer_get_data(**peer, to_span(data));
 		ERR_FAIL_COND(err != OK);
-		BlockSerializer::deserialize(to_span(data), voxel_buffer->get_buffer());
+		const bool success = BlockSerializer::deserialize(to_span(data), voxel_buffer->get_buffer());
+		ERR_FAIL_COND(!success);
 	}
 }
 
@@ -128,7 +129,8 @@ void VoxelBlockSerializer::deserialize_from_byte_array(
 		ERR_FAIL_COND(!success);
 
 	} else {
-		BlockSerializer::deserialize(bytes_span, voxel_buffer->get_buffer());
+		const bool success = BlockSerializer::deserialize(bytes_span, voxel_buffer->get_buffer());
+		ERR_FAIL_COND(!success);
 	}
 }
 

@@ -13,10 +13,13 @@
 #include "../../util/containers/container_funcs.h"
 #include "../../util/godot/core/string.h"
 #include "../../util/profiling.h"
+#include "blocky_connected_textures.h"
 #include "blocky_connectivity.h"
 #include "blocky_fluids_meshing_impl.h"
 #include "blocky_lod_skirts.h"
+#include "blocky_shader_data.h"
 #include "blocky_shadow_occluders.h"
+#include "blocky_tangents.h"
 
 #ifdef ZN_GODOT
 #include "../../util/godot/core/class_db.h"
@@ -36,7 +39,8 @@ inline bool contributes_to_ao(const BakedLibrary &lib, uint32_t voxel_id) {
 	return true;
 }
 
-// Fork patch: reads the light channel (see storage/voxel_light.h) of the padded input buffer.
+// Fork patch: reads the light channel (see storage/voxel_light.h) of the padded input buffer. To be used on the thread
+// that created it, until another one is created.
 struct LightSampler {
 	Span<const uint8_t> data;
 	uint8_t uniform_value = 0;
@@ -47,15 +51,22 @@ struct LightSampler {
 		if (!enabled) {
 			return sampler;
 		}
-		if (voxels.get_channel_depth(light::CHANNEL) != VoxelBuffer::DEPTH_8_BIT) {
-			ZN_PRINT_ERROR_ONCE("VoxelMesherBlocky: the light channel must be 8-bit, light is not baked");
+		const VoxelBuffer::Depth depth = voxels.get_channel_depth(light::CHANNEL);
+		if (depth != light::UNCOLORED_DEPTH && depth != light::COLORED_DEPTH) {
+			ZN_PRINT_ERROR_ONCE("VoxelMesherBlocky: the light channel must be 8-bit or 16-bit, light is not baked");
 			return sampler;
 		}
 		sampler.enabled = true;
 		if (voxels.get_channel_compression(light::CHANNEL) == VoxelBuffer::COMPRESSION_UNIFORM) {
-			sampler.uniform_value = voxels.get_voxel(Vector3i(), light::CHANNEL);
+			const light::Levels levels = light::get_levels(voxels, Vector3i());
+			sampler.uniform_value = light::pack(levels.sky, levels.get_block());
 		} else if (!voxels.get_channel_as_bytes_read_only(light::CHANNEL, sampler.data)) {
 			sampler.enabled = false;
+		} else if (depth == light::COLORED_DEPTH) {
+			// Meshes only hold the strongest color for now
+			static thread_local StdVector<uint8_t> tls_uncolored_light;
+			light::remove_color(sampler.data, tls_uncolored_light);
+			sampler.data = to_span(tls_uncolored_light);
 		}
 		return sampler;
 	}
@@ -95,7 +106,9 @@ void generate_mesh(
 		const bool bake_occlusion,
 		const float baked_occlusion_darkness,
 		const TintSampler tint_sampler,
-		const LightSampler &light_sampler
+		const LightSampler &light_sampler,
+		const bool occlusion_in_color,
+		const bool shader_data_enabled
 ) {
 	// TODO Optimization: not sure if this mandates a template function. There is so much more happening in this
 	// function other than reading voxels, although reading is on the hottest path. It needs to be profiled. If
@@ -417,6 +430,8 @@ void generate_mesh(
 						}
 
 						if (side_tangents.size() > 0) {
+							// Fork patch: vertices added before may have no tangents
+							append_missing_tangents(arrays.tangents, to_span_const(arrays.normals));
 							const int append_index = arrays.tangents.size();
 							arrays.tangents.resize(arrays.tangents.size() + vertex_count * 4);
 							memcpy(arrays.tangents.data() + append_index,
@@ -437,6 +452,13 @@ void generate_mesh(
 							const int append_index = arrays.colors.size();
 							arrays.colors.resize(arrays.colors.size() + vertex_count);
 							Color *w = arrays.colors.data() + append_index;
+
+							// Fork patch: occlusion for shaders
+							float *occlusion_w = nullptr;
+							if (shader_data_enabled) {
+								arrays.occlusion.resize(append_index + vertex_count, 1.f);
+								occlusion_w = arrays.occlusion.data() + append_index;
+							}
 
 							if (bake_occlusion) {
 								for (unsigned int i = 0; i < vertex_count; ++i) {
@@ -465,7 +487,10 @@ void generate_mesh(
 										}
 									}
 									const float gs = 1.0 - shade;
-									w[i] = Color(gs, gs, gs) * modulate_color;
+									w[i] = occlusion_in_color ? Color(gs, gs, gs) * modulate_color : modulate_color;
+									if (occlusion_w != nullptr) {
+										occlusion_w[i] = gs;
+									}
 								}
 
 							} else {
@@ -546,6 +571,26 @@ void generate_mesh(
 							collision_surface_index_offset += vertex_count;
 						}
 
+						// Fork patch: connected textures. Cutouts of the side don't connect.
+						if ((voxel.connectable_sides_mask & (1 << side)) != 0 && index_count > 0 &&
+							side_surfaces == &((*model_sides_surfaces)[side])) {
+							index_offset += apply_connected_quarter_tiles(
+									arrays,
+									index_offset,
+									voxel,
+									side,
+									side_surface,
+									get_connected_quarter_tiles(
+											library, voxel, side, type_buffer, voxel_index, side_neighbor_lut
+									)
+							);
+						}
+
+						if (shader_data_enabled) {
+							// Fork patch. Must run after all the vertices of the side are added.
+							append_shader_data(arrays, voxel, pos);
+						}
+
 						index_offset += vertex_count;
 					}
 				}
@@ -573,6 +618,8 @@ void generate_mesh(
 					const Vector3f pos(x - 1, y - 1, z - 1);
 
 					if (tangents.size() > 0) {
+						// Fork patch: vertices added before may have no tangents
+						append_missing_tangents(arrays.tangents, to_span_const(arrays.normals));
 						const int append_index = arrays.tangents.size();
 						arrays.tangents.resize(arrays.tangents.size() + vertex_count * 4);
 						memcpy(arrays.tangents.data() + append_index,
@@ -610,6 +657,11 @@ void generate_mesh(
 								static_cast<float>(block) / light::MAX_LEVEL,
 								vertex_count
 						);
+					}
+
+					if (shader_data_enabled) {
+						// Fork patch
+						append_shader_data(arrays, voxel, pos);
 					}
 
 					const StdVector<int> &indices = surface.indices;
@@ -695,6 +747,8 @@ bool VoxelMesherBlocky::get_occlusion_enabled() const {
 }
 
 void VoxelMesherBlocky::set_shadow_occluder_side(Side side, bool enabled) {
+	// Scripts can pass any integer
+	ZN_ASSERT_RETURN_MSG(side >= 0 && side < SIDE_COUNT, "Invalid side");
 	RWLockWrite wlock(_parameters_lock);
 	if (enabled) {
 		_parameters.shadow_occluders_mask |= (1 << side);
@@ -704,6 +758,8 @@ void VoxelMesherBlocky::set_shadow_occluder_side(Side side, bool enabled) {
 }
 
 bool VoxelMesherBlocky::get_shadow_occluder_side(Side side) const {
+	// Scripts can pass any integer
+	ZN_ASSERT_RETURN_V_MSG(side >= 0 && side < SIDE_COUNT, false, "Invalid side");
 	RWLockRead rlock(_parameters_lock);
 	return (_parameters.shadow_occluders_mask & (1 << side)) != 0;
 }
@@ -734,6 +790,26 @@ bool VoxelMesherBlocky::is_light_enabled() const {
 	return _parameters.light_enabled;
 }
 
+void VoxelMesherBlocky::set_shader_data_enabled(bool enable) {
+	RWLockWrite wlock(_parameters_lock);
+	_parameters.shader_data_enabled = enable;
+}
+
+bool VoxelMesherBlocky::is_shader_data_enabled() const {
+	RWLockRead rlock(_parameters_lock);
+	return _parameters.shader_data_enabled;
+}
+
+void VoxelMesherBlocky::set_occlusion_in_color(bool enable) {
+	RWLockWrite wlock(_parameters_lock);
+	_parameters.occlusion_in_color = enable;
+}
+
+bool VoxelMesherBlocky::is_occlusion_in_color() const {
+	RWLockRead rlock(_parameters_lock);
+	return _parameters.occlusion_in_color;
+}
+
 void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::Input &input) {
 	const VoxelBuffer::ChannelId channel = VoxelBuffer::CHANNEL_TYPE;
 	Parameters params;
@@ -761,6 +837,8 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 	if (params.bake_occlusion) {
 		baked_occlusion_darkness = params.baked_occlusion_darkness / 3.0f;
 	}
+	// Fork patch: don't compute occlusion if it is not written anywhere
+	const bool bake_occlusion = params.bake_occlusion && (params.occlusion_in_color || params.shader_data_enabled);
 
 	// The technique is Culled faces.
 	// Could be improved with greedy meshing: https://0fps.net/2012/06/30/meshing-in-a-minecraft-game/
@@ -840,14 +918,21 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 						raw_channel,
 						block_size,
 						library_baked_data,
-						params.bake_occlusion,
+						bake_occlusion,
 						baked_occlusion_darkness,
 						tint_sampler,
-						light_sampler
+						light_sampler,
+						params.occlusion_in_color,
+						params.shader_data_enabled
 				);
 				if (input.lod_index > 0) {
 					blocky::append_skirts(
-							raw_channel, block_size, arrays_per_material, library_baked_data, tint_sampler
+							raw_channel,
+							block_size,
+							arrays_per_material,
+							library_baked_data,
+							tint_sampler,
+							params.shader_data_enabled
 					);
 				}
 				break;
@@ -860,13 +945,22 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 						model_ids,
 						block_size,
 						library_baked_data,
-						params.bake_occlusion,
+						bake_occlusion,
 						baked_occlusion_darkness,
 						tint_sampler,
-						light_sampler
+						light_sampler,
+						params.occlusion_in_color,
+						params.shader_data_enabled
 				);
 				if (input.lod_index > 0) {
-					blocky::append_skirts(model_ids, block_size, arrays_per_material, library_baked_data, tint_sampler);
+					blocky::append_skirts(
+							model_ids,
+							block_size,
+							arrays_per_material,
+							library_baked_data,
+							tint_sampler,
+							params.shader_data_enabled
+					);
 				}
 			} break;
 
@@ -879,6 +973,13 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 			ZN_PROFILE_SCOPE_NAMED("Connectivity");
 			output.connectivity_mask =
 					blocky::compute_connectivity(raw_channel, channel_depth, block_size, PADDING, library_baked_data);
+		}
+	}
+
+	// Fork patch: vertices added after those having tangents may have none
+	for (Arrays &arrays : arrays_per_material) {
+		if (arrays.tangents.size() > 0) {
+			blocky::append_missing_tangents(arrays.tangents, to_span_const(arrays.normals));
 		}
 	}
 
@@ -900,6 +1001,11 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 	if (light_sampler.enabled) {
 		// Fork patch
 		output.mesh_flags |= (RenderingServerEnums::ARRAY_CUSTOM_RG_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT);
+	}
+	if (params.shader_data_enabled) {
+		// Fork patch
+		output.mesh_flags |= (RenderingServerEnums::ARRAY_CUSTOM_RGBA8_UNORM << Mesh::ARRAY_FORMAT_CUSTOM1_SHIFT) |
+				(RenderingServerEnums::ARRAY_CUSTOM_RGBA8_SNORM << Mesh::ARRAY_FORMAT_CUSTOM2_SHIFT);
 	}
 
 	// TODO Optimization: we could return a single byte array and use Mesh::add_surface down the line?
@@ -949,6 +1055,16 @@ void VoxelMesherBlocky::build(VoxelMesher::Output &output, const VoxelMesher::In
 						custom0.set(i + 1, 0.f);
 					}
 					mesh_arrays[Mesh::ARRAY_CUSTOM0] = custom0;
+				}
+
+				if (params.shader_data_enabled) {
+					// Fork patch: Godot takes 8-bit custom attributes as 4 raw bytes per vertex
+					PackedByteArray custom1;
+					PackedByteArray custom2;
+					copy_to(custom1, to_span_const(arrays.shader_data));
+					copy_to(custom2, to_span_const(arrays.center_offsets));
+					mesh_arrays[Mesh::ARRAY_CUSTOM1] = custom1;
+					mesh_arrays[Mesh::ARRAY_CUSTOM2] = custom2;
 				}
 			}
 
@@ -1141,6 +1257,16 @@ void VoxelMesherBlocky::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_light_enabled", "enabled"), &VoxelMesherBlocky::set_light_enabled);
 	ClassDB::bind_method(D_METHOD("is_light_enabled"), &VoxelMesherBlocky::is_light_enabled);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "light_enabled"), "set_light_enabled", "is_light_enabled");
+
+	ClassDB::bind_method(D_METHOD("set_shader_data_enabled", "enabled"), &VoxelMesherBlocky::set_shader_data_enabled);
+	ClassDB::bind_method(D_METHOD("is_shader_data_enabled"), &VoxelMesherBlocky::is_shader_data_enabled);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::BOOL, "shader_data_enabled"), "set_shader_data_enabled", "is_shader_data_enabled"
+	);
+
+	ClassDB::bind_method(D_METHOD("set_occlusion_in_color", "enabled"), &VoxelMesherBlocky::set_occlusion_in_color);
+	ClassDB::bind_method(D_METHOD("is_occlusion_in_color"), &VoxelMesherBlocky::is_occlusion_in_color);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "occlusion_in_color"), "set_occlusion_in_color", "is_occlusion_in_color");
 
 	ADD_GROUP("Shadow Occluders", "shadow_occluder_");
 

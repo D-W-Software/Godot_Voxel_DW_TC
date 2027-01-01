@@ -175,7 +175,8 @@ inline Vector3i operator<<(const Vector3i &a, int b) {
 #ifdef DEBUG_ENABLED
 	ZN_ASSERT(b >= 0);
 #endif
-	return Vector3i(a.x << b, a.y << b, a.z << b);
+	using namespace zylann::math;
+	return Vector3i(arithmetic_lshift(a.x, b), arithmetic_lshift(a.y, b), arithmetic_lshift(a.z, b));
 }
 
 inline Vector3i operator>>(const Vector3i &a, int b) {

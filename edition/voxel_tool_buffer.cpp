@@ -50,7 +50,9 @@ void VoxelToolBuffer::do_box(Vector3i begin, Vector3i end) {
 	VoxelBuffer &vb = _buffer->get_buffer();
 
 	Vector3iUtil::sort_min_max(begin, end);
-	const Box3i box = Box3i::from_min_max(begin, end + Vector3i(1, 1, 1)).clipped(vb.get_size());
+	// `end` is limited first, because the largest integer has no next voxel
+	const Box3i box = Box3i::from_min_max_clamped(begin, math::min(end, vb.get_size()) + Vector3i(1, 1, 1))
+							  .clipped(vb.get_size());
 
 	if (_channel == VoxelBuffer::CHANNEL_SDF) {
 #if 0
@@ -66,8 +68,7 @@ void VoxelToolBuffer::do_box(Vector3i begin, Vector3i end) {
 		});
 #else
 		ops::DoShapeSingleBuffer<ops::SdfAxisAlignedBox> op;
-		op.shape.center = to_vec3f(begin + end) * 0.5f;
-		op.shape.half_size = to_vec3f(end - begin) * 0.5f;
+		op.shape.set_corners(begin, end);
 		op.shape.sdf_scale = get_sdf_scale();
 		op.box = op.shape.get_box().clipped(vb.get_size());
 		op.mode = static_cast<ops::Mode>(get_mode());
@@ -128,8 +129,16 @@ Vector2i VoxelToolBuffer::get_voxel_light(const Vector3i pos) const {
 	ERR_FAIL_COND_V(_buffer.is_null(), Vector2i());
 	const VoxelBuffer &buffer = _buffer->get_buffer();
 	ERR_FAIL_COND_V(!buffer.is_position_valid(pos), Vector2i());
-	const uint8_t v = buffer.get_voxel(pos, light::CHANNEL);
-	return Vector2i(light::get_sky(v), light::get_block(v));
+	const light::Levels levels = light::get_levels(buffer, pos);
+	return Vector2i(levels.sky, levels.get_block());
+}
+
+// Fork patch
+Color VoxelToolBuffer::get_voxel_light_color(const Vector3i pos) const {
+	ERR_FAIL_COND_V(_buffer.is_null(), Color(0, 0, 0));
+	const VoxelBuffer &buffer = _buffer->get_buffer();
+	ERR_FAIL_COND_V(!buffer.is_position_valid(pos), Color(0, 0, 0));
+	return get_block_light_color(light::get_levels(buffer, pos));
 }
 
 void VoxelToolBuffer::paste(Vector3i p_pos, const VoxelBuffer &src, uint8_t channels_mask) {
@@ -150,6 +159,7 @@ void VoxelToolBuffer::paste(Vector3i p_pos, const VoxelBuffer &src, uint8_t chan
 	const Vector3i box_max = box.position + box.size;
 
 	for (const uint8_t channel_index : channels) {
+		const bool skip_values = has_different_light_formats(src, dst, channel_index); // Fork patch
 		for (int z = box.position.z; z < box_max.z; ++z) {
 			const int bz = z - min_noclamp.z;
 
@@ -159,9 +169,11 @@ void VoxelToolBuffer::paste(Vector3i p_pos, const VoxelBuffer &src, uint8_t chan
 				for (int y = box.position.y; y < box_max.y; ++y) {
 					const int by = y - min_noclamp.y;
 
-					const uint64_t v = src.get_voxel(bx, by, bz, channel_index);
+					if (!skip_values) {
+						const uint64_t v = src.get_voxel(bx, by, bz, channel_index);
 
-					dst.set_voxel(v, x, y, z, channel_index);
+						dst.set_voxel(v, x, y, z, channel_index);
+					}
 
 					// Overwrite previous metadata
 					dst.erase_voxel_metadata(Vector3i(x, y, z));

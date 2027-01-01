@@ -1,5 +1,6 @@
 #include "mesh_block_task.h"
 #include "../storage/voxel_data.h"
+#include "../storage/voxel_light.h"
 #include "../terrain/voxel_mesh_block.h"
 #include "../util/dstack.h"
 #include "../util/godot/classes/mesh.h"
@@ -152,6 +153,11 @@ void copy_block_and_neighbors(
 					const Vector3i src_max = max_pos - offset;
 
 					for (const uint8_t channel_index : channels) {
+						if (channel_index == light::CHANNEL) {
+							// Fork patch: blocks with and without colored light can be side by side
+							light::copy_light_from(dst, *src, src_min, src_max, Vector3i());
+							continue;
+						}
 						dst.copy_channel_from(*src, src_min, src_max, Vector3i(), channel_index);
 					}
 
@@ -222,6 +228,12 @@ void copy_block_and_neighbors(
 #endif
 
 			for (const uint8_t channel_index : channels) {
+				if (channel_index == light::CHANNEL) {
+					light::copy_light_from(
+							dst, generated_voxels, Vector3i(), generated_voxels.get_size(), box.position
+					);
+					continue;
+				}
 				dst.copy_channel_from(
 						generated_voxels, Vector3i(), generated_voxels.get_size(), box.position, channel_index
 				);
@@ -311,6 +323,9 @@ MeshBlockTask::MeshBlockTask() : _voxels(VoxelBuffer::ALLOCATOR_POOL) {
 }
 
 MeshBlockTask::~MeshBlockTask() {
+	if (started != nullptr) {
+		*started = true;
+	}
 	--g_debug_mesh_tasks_count;
 }
 
@@ -322,6 +337,9 @@ void MeshBlockTask::run(zylann::ThreadedTaskContext &ctx) {
 	ZN_DSTACK();
 	ZN_PROFILE_SCOPE();
 	ZN_ASSERT(meshing_dependency != nullptr);
+	if (started != nullptr) {
+		*started = true;
+	}
 #ifdef DEBUG_ENABLED
 	ZN_ASSERT_RETURN_MSG(
 			meshing_dependency->mesher.is_valid(),
@@ -645,8 +663,11 @@ void MeshBlockTask::apply_result() {
 			o.mesh_material_indices = std::move(_mesh_material_indices);
 			o.has_mesh_resource = _has_mesh_resource;
 			o.visual_was_required = require_visual;
+			o.collision_was_required = collision_hint;
+			o.request_number = request_number;
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 			o.detail_textures = _detail_textures;
+			o.detail_texture_was_required = require_detail_texture;
 #endif
 
 			VoxelEngine::VolumeCallbacks callbacks = VoxelEngine::get_singleton().get_volume_callbacks(volume_id);

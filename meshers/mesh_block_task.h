@@ -10,6 +10,7 @@
 #include "../util/godot/classes/array_mesh.h"
 #include "../util/tasks/cancellation_token.h"
 #include "../util/tasks/threaded_task.h"
+#include <atomic>
 
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 #include "../engine/detail_rendering/detail_rendering.h"
@@ -79,6 +80,11 @@ public:
 #endif
 	Ref<VoxelGenerator> detail_texture_generator_override;
 	TaskCancellationToken cancellation_token;
+	// Fork patch: returned with the result, so the requester can tell which of two results is the newest
+	uint64_t request_number = 0;
+	// Fork patch: optional. Set to `true` right before the task reads voxels, or when it is destroyed. As long as it is
+	// `false`, the task will see voxels as they are now, and the objects it references are alive.
+	std::shared_ptr<std::atomic_bool> started;
 
 private:
 #ifdef VOXEL_ENABLE_GPU

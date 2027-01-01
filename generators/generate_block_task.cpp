@@ -171,8 +171,16 @@ void GenerateBlockTask::run_stream_saving_and_finish() {
 			// No instances, generators are not designed to produce them at this stage yet.
 			// No priority data, saving doesn't need sorting.
 
+			const bool is_generator_output = true;
 			SaveBlockDataTask *save_task = ZN_NEW(SaveBlockDataTask(
-					_volume_id, _position, _lod_index, voxels_copy, _stream_dependency, nullptr, false
+					_volume_id,
+					_position,
+					_lod_index,
+					voxels_copy,
+					_stream_dependency,
+					nullptr,
+					false,
+					is_generator_output
 			));
 
 			VoxelEngine::get_singleton().push_async_io_task(save_task);

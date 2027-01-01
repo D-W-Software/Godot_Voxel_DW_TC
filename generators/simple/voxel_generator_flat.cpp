@@ -1,4 +1,5 @@
 #include "voxel_generator_flat.h"
+#include "surface_height.h"
 
 #ifdef ZN_GODOT
 #include "../../util/godot/core/class_db.h"
@@ -117,6 +118,26 @@ VoxelGenerator::Result VoxelGeneratorFlat::generate_block(VoxelGenerator::VoxelQ
 	} // use_sdf
 
 	return result;
+}
+
+bool VoxelGeneratorFlat::get_surface_heights(
+		Vector2i origin,
+		Vector2i size,
+		unsigned int step,
+		Span<int32_t> out_heights
+) {
+	Parameters params;
+	{
+		RWLockRead rlock(_parameters_lock);
+		params = _parameters;
+	}
+
+	// Light only knows voxel types, and type 0 is air
+	if (params.channel != VoxelBuffer::CHANNEL_TYPE || params.voxel_type == 0) {
+		return false;
+	}
+	out_heights.fill(get_blocky_surface_height(params.height, 0.0, step));
+	return true;
 }
 
 void VoxelGeneratorFlat::_b_set_channel(godot::VoxelBuffer::ChannelId p_channel) {

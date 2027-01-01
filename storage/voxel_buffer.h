@@ -639,6 +639,10 @@ void get_unscaled_sdf(const VoxelBuffer &voxels, Span<float> sdf);
 void scale_and_store_sdf(VoxelBuffer &voxels, Span<float> sdf);
 void scale_and_store_sdf_if_modified(VoxelBuffer &voxels, Span<float> sdf, Span<const float> comparand);
 
+// Fork patch: whether a channel holds light (see voxel_light.h) with color in one buffer and without color in the
+// other. Values cannot be moved between these formats, so the paste functions skip the channel then.
+bool has_different_light_formats(const VoxelBuffer &a, const VoxelBuffer &b, unsigned int channel_index);
+
 void paste(
 		Span<const uint8_t> channels,
 		const VoxelBuffer &src_buffer,

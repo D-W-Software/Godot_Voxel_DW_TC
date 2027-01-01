@@ -5,6 +5,7 @@ namespace zylann::voxel::tests {
 
 void test_blocky_connectivity_pair_bits();
 void test_blocky_connectivity();
+void test_blocky_connectivity_tall_buffer();
 void test_blocky_connectivity_bench();
 
 } // namespace zylann::voxel::tests

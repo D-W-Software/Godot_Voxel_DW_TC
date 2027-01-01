@@ -698,6 +698,11 @@ void VoxelData::pre_generate_box(Box3i voxel_box) {
 }
 
 void VoxelData::clear_cached_blocks_in_voxel_area(Box3i p_voxel_box) {
+	p_voxel_box.clip(get_bounds());
+	if (p_voxel_box.is_empty()) {
+		return;
+	}
+
 	const unsigned int lod_count = get_lod_count();
 
 	for (unsigned int lod_index = 0; lod_index < lod_count; ++lod_index) {
@@ -710,7 +715,7 @@ void VoxelData::clear_cached_blocks_in_voxel_area(Box3i p_voxel_box) {
 		// Locking map for read because we won't add or remove blocks
 		RWLockRead rlock(lod.map_lock);
 
-		blocks_box.for_each_cell_zxy([&lod](const Vector3i bpos) {
+		lod.map.for_each_block_position_in_box(blocks_box, [&lod](const Vector3i bpos) {
 			VoxelDataBlock *block = lod.map.get_block(bpos);
 			if (block == nullptr || block->is_edited() || block->is_modified()) {
 				return;
@@ -718,6 +723,23 @@ void VoxelData::clear_cached_blocks_in_voxel_area(Box3i p_voxel_box) {
 			block->clear_voxels();
 		});
 	}
+}
+
+void VoxelData::get_block_positions_in_voxel_area(
+		Box3i p_voxel_box,
+		unsigned int lod_index,
+		StdVector<Vector3i> &out_positions
+) const {
+	p_voxel_box.clip(get_bounds());
+	if (p_voxel_box.is_empty()) {
+		return;
+	}
+	const Lod &lod = _lods[lod_index];
+	const Box3i blocks_box = p_voxel_box.downscaled(lod.map.get_block_size() << lod_index);
+	RWLockRead rlock(lod.map_lock);
+	lod.map.for_each_block_position_in_box(blocks_box, [&out_positions](const Vector3i bpos) { //
+		out_positions.push_back(bpos);
+	});
 }
 
 void VoxelData::mark_area_modified(
@@ -835,7 +857,10 @@ void VoxelData::update_lods(Span<const Vector3i> modified_lod0_blocks, StdVector
 		dst_lod0.resize(modified_lod0_blocks.size());
 		// TODO Could use std::copy, but I'm unsure if Vector3i will be considered "trivial" enough for the copy to get
 		// optimized as a memcpy/memmove. Needs to be checked, and if possible should write a test for it.
-		memcpy(dst_lod0.data(), modified_lod0_blocks.data(), dst_lod0.size() * sizeof(Vector3i));
+		// The pointers can be null when there are no blocks, which `memcpy` doesn't allow even if the size is 0.
+		if (dst_lod0.size() > 0) {
+			memcpy(dst_lod0.data(), modified_lod0_blocks.data(), dst_lod0.size() * sizeof(Vector3i));
+		}
 	}
 	{
 		Lod &data_lod0 = _lods[0];

@@ -10,6 +10,7 @@
 #include "../../util/math/vector3i.h"
 #include "../../util/thread/rw_lock.h"
 #include "../voxel_generator.h"
+#include "surface_height.h"
 
 namespace zylann::voxel {
 
@@ -153,6 +154,49 @@ protected:
 				out_values[i] = sd < 0.f ? params.matter_type : 0;
 			}
 		}
+	}
+
+	// Fork patch (D-W-Software): implements `VoxelGenerator::get_surface_heights` with the function given to
+	// `generate`.
+	// float height_func(x, y)
+	template <typename Height_F>
+	bool get_surface_heights_template(
+			Height_F height_func,
+			Vector2i p_origin,
+			Vector2i size,
+			unsigned int step,
+			Span<int32_t> out_heights
+	) const {
+		Parameters params;
+		{
+			RWLockRead rlock(_parameters_lock);
+			params = _parameters;
+		}
+
+		if (params.channel != VoxelBuffer::CHANNEL_TYPE) {
+			// Light only knows voxel types
+			return false;
+		}
+
+		const Vector2i origin = p_origin - params.offset;
+		const double magnitude = math::abs(params.range.start) + math::abs(params.range.height);
+
+		unsigned int i = 0;
+		int gz = origin.y;
+
+		for (int z = 0; z < size.y; ++z, gz += step) {
+			int gx = origin.x;
+
+			for (int x = 0; x < size.x; ++x, gx += step) {
+				const float h = params.range.xform(height_func(gx, gz));
+				// `generate` fills blocks that are entirely below the start of the range, even if the ground is lower
+				const float ground_height = h > params.range.start ? h : params.range.start;
+				out_heights[i] = get_blocky_surface_height(ground_height, magnitude, step);
+				++i;
+			}
+		}
+
+		return true;
 	}
 
 private:

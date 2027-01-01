@@ -46,6 +46,48 @@ size_t encode_variant(const Variant &src, Span<uint8_t> dst) {
 #endif
 }
 
+#if defined(ZN_GODOT_EXTENSION)
+
+namespace {
+
+// Checks if the Variant at the beginning of `src` occupies exactly `size` bytes, given that `src` can be decoded and
+// `encoded` is the result of encoding the decoded value again. Sizes can differ when `src` was written with another
+// floating-point precision, even if that is only the case of a value nested in a container.
+bool is_encoded_variant_size(Span<const uint8_t> src, const ::godot::PackedByteArray &encoded) {
+	const size_t size = encoded.size();
+	if (size == 0 || size > src.size()) {
+		return false;
+	}
+	if (memcmp(src.data(), encoded.ptr(), size) == 0) {
+		return true;
+	}
+
+	// The same size can still have different contents, for example objects are encoded as an ID which changes every
+	// time. So decode an array of two elements: the `size` bytes to check, followed by a known integer. The integer is
+	// only found if the first element ends where we expect.
+	const uint32_t int64_header = static_cast<uint32_t>(Variant::INT) | (1 << 16);
+	const int64_t end_marker = 0x5a4e5f454e445f31;
+
+	::godot::PackedByteArray pba;
+	pba.resize(2 * sizeof(uint32_t) + size + sizeof(uint32_t) + sizeof(uint64_t));
+	pba.encode_u32(0, Variant::ARRAY);
+	pba.encode_u32(sizeof(uint32_t), 2);
+	memcpy(pba.ptrw() + 2 * sizeof(uint32_t), src.data(), size);
+	pba.encode_u32(2 * sizeof(uint32_t) + size, int64_header);
+	pba.encode_s64(3 * sizeof(uint32_t) + size, end_marker);
+
+	const Variant decoded = ::godot::UtilityFunctions::bytes_to_var(pba);
+	if (decoded.get_type() != Variant::ARRAY) {
+		return false;
+	}
+	const ::godot::Array array = decoded;
+	return array.size() == 2 && array[1].get_type() == Variant::INT && static_cast<int64_t>(array[1]) == end_marker;
+}
+
+} // namespace
+
+#endif
+
 bool decode_variant(Span<const uint8_t> src, Variant &dst, size_t &out_read_size) {
 #if defined(ZN_GODOT)
 	int read_length;
@@ -57,6 +99,7 @@ bool decode_variant(Span<const uint8_t> src, Variant &dst, size_t &out_read_size
 #elif defined(ZN_GODOT_EXTENSION)
 	// TODO Optimization: this is a waste. Godot would have to expose support for reading directly from a raw buffer.
 	// but that likely won't happen soon given how niche that is
+	ZN_ASSERT_RETURN_V_MSG(src.size() >= sizeof(uint32_t), false, "Failed to deserialize Variant: not enough data");
 	::godot::PackedByteArray pba;
 	pba.resize(src.size());
 	uint8_t *pba_data = pba.ptrw();
@@ -65,7 +108,18 @@ bool decode_variant(Span<const uint8_t> src, Variant &dst, size_t &out_read_size
 	dst = ::godot::UtilityFunctions::bytes_to_var(pba);
 	// Fork: Godot doesn't tell how many bytes were read, and `src` can contain more data after the Variant. So get the
 	// size by encoding the result again.
-	out_read_size = get_variant_encoded_size(dst);
+	// It doesn't return errors either, only a null Variant. The type is in the first byte of the header.
+	ZN_ASSERT_RETURN_V_MSG(
+			dst.get_type() != Variant::NIL || src[0] == Variant::NIL, false, "Failed to deserialize Variant"
+	);
+	const ::godot::PackedByteArray encoded = ::godot::UtilityFunctions::var_to_bytes(dst);
+	ZN_ASSERT_RETURN_V_MSG(
+			is_encoded_variant_size(src, encoded),
+			false,
+			"Failed to deserialize Variant: can't tell its size. It may have been saved with a different "
+			"floating-point precision."
+	);
+	out_read_size = encoded.size();
 	return true;
 #endif
 }

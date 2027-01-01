@@ -1,4 +1,5 @@
 #include "voxel_blocky_model.h"
+#include "../../storage/voxel_light.h"
 #include "../../util/containers/container_funcs.h"
 #include "../../util/godot/classes/array_mesh.h"
 #include "../../util/godot/classes/base_material_3d.h"
@@ -10,6 +11,7 @@
 #include "../../util/string/format.h"
 #include "blocky_material_indexer.h"
 #include "blocky_model_baking_context.h"
+#include "blocky_side_connections.h"
 #include "voxel_blocky_library.h"
 
 #ifdef ZN_GODOT
@@ -23,7 +25,9 @@
 
 namespace zylann::voxel {
 
-VoxelBlockyModel::VoxelBlockyModel() : _color(1.f, 1.f, 1.f) {}
+VoxelBlockyModel::VoxelBlockyModel() : _color(1.f, 1.f, 1.f) {
+	fill(_connect_uv_offsets, Vector2());
+}
 
 bool VoxelBlockyModel::_set(const StringName &p_name, const Variant &p_value) {
 	String property_name = p_name;
@@ -240,6 +244,8 @@ void VoxelBlockyModel::bake(blocky::ModelBakingContext &ctx) const {
 	baked_data.lod_skirts = _lod_skirts;
 	baked_data.light_emission = _light_emission;
 	baked_data.light_opacity = _light_opacity;
+	baked_data.light_emission_rgb = get_light_emission_rgb();
+	baked_data.shader_data = _shader_data;
 
 	blocky::BakedModel::Model &model = baked_data.model;
 
@@ -252,6 +258,14 @@ void VoxelBlockyModel::bake(blocky::ModelBakingContext &ctx) const {
 			continue;
 		}
 		model.empty_sides_mask |= (1 << side);
+	}
+
+	baked_data.connect_group = _connect_group;
+	if (_connect_group != 0) {
+		for (unsigned int i = 0; i < _connect_uv_offsets.size(); ++i) {
+			baked_data.connect_uv_offsets[i] = to_vec2f(_connect_uv_offsets[i]);
+		}
+		blocky::bake_side_connections(baked_data);
 	}
 
 	// Assign material overrides if any
@@ -342,12 +356,84 @@ int VoxelBlockyModel::get_light_emission() const {
 	return _light_emission;
 }
 
+void VoxelBlockyModel::set_light_color(Color color) {
+	_light_color = color;
+}
+
+Color VoxelBlockyModel::get_light_color() const {
+	return _light_color;
+}
+
+uint16_t VoxelBlockyModel::get_light_emission_rgb() const {
+	FixedArray<float, 3> channels;
+	channels[0] = _light_color.r;
+	channels[1] = _light_color.g;
+	channels[2] = _light_color.b;
+	const float strongest = math::max(channels[0], channels[1], channels[2]);
+	if (_light_emission == 0 || !(strongest > 0.f)) {
+		return 0;
+	}
+	FixedArray<uint8_t, 3> levels;
+	for (unsigned int i = 0; i < channels.size(); ++i) {
+		// A source that emits light must not go out by rounding
+		const float min_level = channels[i] == strongest ? 1.f : 0.f;
+		levels[i] = math::clamp(Math::round(_light_emission * channels[i]), min_level, float(light::MAX_LEVEL));
+	}
+	return light::pack_rgb(levels[0], levels[1], levels[2]);
+}
+
 void VoxelBlockyModel::set_light_opacity(int opacity) {
 	_light_opacity = math::clamp(opacity, 0, 15);
 }
 
 int VoxelBlockyModel::get_light_opacity() const {
 	return _light_opacity;
+}
+
+void VoxelBlockyModel::set_shader_data(int data) {
+	_shader_data = math::clamp(data, 0, 0xffff);
+}
+
+int VoxelBlockyModel::get_shader_data() const {
+	return _shader_data;
+}
+
+void VoxelBlockyModel::set_connect_group(int group) {
+	group = math::max(group, 0);
+	if (group != _connect_group) {
+		_connect_group = group;
+		emit_changed();
+	}
+}
+
+int VoxelBlockyModel::get_connect_group() const {
+	return _connect_group;
+}
+
+void VoxelBlockyModel::set_connect_uv_offsets(const PackedVector2Array &offsets) {
+	ERR_FAIL_COND_MSG(
+			offsets.size() != int(_connect_uv_offsets.size()), "connect_uv_offsets must have exactly 4 entries"
+	);
+	bool modified = false;
+	for (unsigned int i = 0; i < _connect_uv_offsets.size(); ++i) {
+		const Vector2 offset = offsets[i];
+		if (offset != _connect_uv_offsets[i]) {
+			_connect_uv_offsets[i] = offset;
+			modified = true;
+		}
+	}
+	if (modified) {
+		emit_changed();
+	}
+}
+
+PackedVector2Array VoxelBlockyModel::get_connect_uv_offsets() const {
+	PackedVector2Array offsets;
+	offsets.resize(_connect_uv_offsets.size());
+	for (unsigned int i = 0; i < _connect_uv_offsets.size(); ++i) {
+		offsets.set(i, _connect_uv_offsets[i]);
+	}
+	return offsets;
 }
 
 #ifdef TOOLS_ENABLED
@@ -372,6 +458,10 @@ void VoxelBlockyModel::copy_base_properties_from(const VoxelBlockyModel &src) {
 	_random_tickable = src._random_tickable;
 	_light_emission = src._light_emission;
 	_light_opacity = src._light_opacity;
+	_light_color = src._light_color;
+	_shader_data = src._shader_data;
+	_connect_group = src._connect_group;
+	_connect_uv_offsets = src._connect_uv_offsets;
 	_color = src._color;
 	_collision_aabbs = src._collision_aabbs;
 	_collision_mask = src._collision_mask;
@@ -621,8 +711,20 @@ void VoxelBlockyModel::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_light_emission", "emission"), &VoxelBlockyModel::set_light_emission);
 	ClassDB::bind_method(D_METHOD("get_light_emission"), &VoxelBlockyModel::get_light_emission);
 
+	ClassDB::bind_method(D_METHOD("set_light_color", "color"), &VoxelBlockyModel::set_light_color);
+	ClassDB::bind_method(D_METHOD("get_light_color"), &VoxelBlockyModel::get_light_color);
+
 	ClassDB::bind_method(D_METHOD("set_light_opacity", "opacity"), &VoxelBlockyModel::set_light_opacity);
 	ClassDB::bind_method(D_METHOD("get_light_opacity"), &VoxelBlockyModel::get_light_opacity);
+
+	ClassDB::bind_method(D_METHOD("set_shader_data", "data"), &VoxelBlockyModel::set_shader_data);
+	ClassDB::bind_method(D_METHOD("get_shader_data"), &VoxelBlockyModel::get_shader_data);
+
+	ClassDB::bind_method(D_METHOD("set_connect_group", "group"), &VoxelBlockyModel::set_connect_group);
+	ClassDB::bind_method(D_METHOD("get_connect_group"), &VoxelBlockyModel::get_connect_group);
+
+	ClassDB::bind_method(D_METHOD("set_connect_uv_offsets", "offsets"), &VoxelBlockyModel::set_connect_uv_offsets);
+	ClassDB::bind_method(D_METHOD("get_connect_uv_offsets"), &VoxelBlockyModel::get_connect_uv_offsets);
 
 	ClassDB::bind_method(D_METHOD("set_tags_mask"), &VoxelBlockyModel::set_tags_mask);
 
@@ -671,9 +773,32 @@ void VoxelBlockyModel::_bind_methods() {
 			"get_light_emission"
 	);
 	ADD_PROPERTY(
+			PropertyInfo(Variant::COLOR, "light_color", PROPERTY_HINT_COLOR_NO_ALPHA),
+			"set_light_color",
+			"get_light_color"
+	);
+	ADD_PROPERTY(
 			PropertyInfo(Variant::INT, "light_opacity", PROPERTY_HINT_RANGE, "0,15"),
 			"set_light_opacity",
 			"get_light_opacity"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::INT, "shader_data", PROPERTY_HINT_RANGE, "0,65535"),
+			"set_shader_data",
+			"get_shader_data"
+	);
+
+	ADD_GROUP("Connected textures", "connect_");
+
+	ADD_PROPERTY(
+			PropertyInfo(Variant::INT, "connect_group", PROPERTY_HINT_RANGE, "0,255,1,or_greater"),
+			"set_connect_group",
+			"get_connect_group"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::PACKED_VECTOR2_ARRAY, "connect_uv_offsets"),
+			"set_connect_uv_offsets",
+			"get_connect_uv_offsets"
 	);
 
 	ADD_GROUP("Box collision", "");

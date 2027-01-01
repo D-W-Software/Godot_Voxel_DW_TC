@@ -15,6 +15,7 @@ public:
 	~VoxelGeneratorWaves();
 
 	Result generate_block(VoxelGenerator::VoxelQueryData input) override;
+	bool get_surface_heights(Vector2i origin, Vector2i size, unsigned int step, Span<int32_t> out_heights) override;
 
 	Vector2 get_pattern_size() const;
 	void set_pattern_size(Vector2 size);

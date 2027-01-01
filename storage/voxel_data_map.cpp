@@ -7,6 +7,7 @@
 #include "../util/memory/memory.h"
 #include "../util/string/format.h"
 #include "voxel_format.h"
+#include "voxel_light.h"
 
 #include <limits>
 
@@ -221,6 +222,20 @@ void VoxelDataMap::copy(
 					const VoxelBuffer &src_buffer = block->get_voxels_const();
 
 					for (const uint8_t channel : channels) {
+						if (channel == light::CHANNEL &&
+							src_buffer.get_channel_depth(channel) != dst_buffer.get_channel_depth(channel) &&
+							light::is_light_depth(src_buffer.get_channel_depth(channel)) &&
+							light::is_light_depth(dst_buffer.get_channel_depth(channel))) {
+							// Fork patch: blocks with and without colored light can be side by side
+							light::copy_light_from(
+									dst_buffer,
+									src_buffer,
+									min_pos - src_block_origin,
+									src_buffer.get_size(),
+									Vector3i()
+							);
+							continue;
+						}
 						dst_buffer.set_channel_depth(channel, src_buffer.get_channel_depth(channel));
 						// Note: copy_from takes care of clamping the area if it's on an edge
 						dst_buffer.copy_channel_from(

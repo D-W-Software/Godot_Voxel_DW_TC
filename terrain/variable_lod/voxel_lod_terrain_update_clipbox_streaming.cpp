@@ -3,6 +3,7 @@
 #include "../../util/math/conv.h"
 #include "../../util/profiling.h"
 #include "../../util/string/format.h"
+#include "../viewer_position.h"
 #include "voxel_lod_terrain_update_task.h"
 
 // #include <fstream>
@@ -223,10 +224,11 @@ void process_viewers(
 		paired_viewer.prev_state = paired_viewer.state;
 
 		{
-			const int view_distance_voxels_h =
-					static_cast<int>(static_cast<float>(viewer.view_distances.horizontal) * view_distance_scale);
+			const int view_distance_voxels_h = math::to_int32_saturated(
+					static_cast<float>(viewer.view_distances.horizontal) * view_distance_scale
+			);
 			const int view_distance_voxels_v =
-					static_cast<int>(static_cast<float>(viewer.view_distances.vertical) * view_distance_scale);
+					math::to_int32_saturated(static_cast<float>(viewer.view_distances.vertical) * view_distance_scale);
 
 			paired_viewer.state.view_distance_voxels.horizontal =
 					math::min(view_distance_voxels_h, static_cast<int>(volume_settings.view_distance_voxels));
@@ -244,7 +246,7 @@ void process_viewers(
 
 		const Vector3 local_position = world_to_local_transform.xform(viewer.world_position);
 
-		paired_viewer.state.local_position_voxels = math::floor_to_int(local_position);
+		paired_viewer.state.local_position_voxels = get_viewer_position_in_voxels(local_position);
 		paired_viewer.state.requires_collisions = viewer.require_collisions && can_mesh;
 		paired_viewer.state.requires_visuals = viewer.require_visuals && can_mesh;
 
@@ -775,6 +777,9 @@ void view_mesh_box(
 		if (mesh_block_it == lod.mesh_map_state.map.end()) {
 			// RWLockWrite wlock(lod.mesh_map_state.map_lock);
 			mesh_block = &insert_new(lod.mesh_map_state.map, bpos);
+			// Fork patch: always have a token, so no mesh request of this block can be dropped for being too far from
+			// viewers. `schedule_mesh_update` can request a mesh before `schedule_mesh_load` does.
+			mesh_block->cancellation_token = TaskCancellationToken::create();
 
 			// if (is_full_load_mode) {
 			// 	// Everything is loaded up-front, so we directly trigger meshing instead of
@@ -1050,11 +1055,9 @@ void unview_mesh_box(
 				// individually, it doesn't exploit the shape of the loaded area at all (which is partly what makes
 				// it slower)
 				if (mesh_block.state == VoxelLodTerrainUpdateData::MESH_NEED_UPDATE) {
-					mesh_block.state = VoxelLodTerrainUpdateData::MESH_UPDATE_NOT_SENT;
-					mesh_block.update_list_index = parent_lod.mesh_blocks_pending_update.size();
-					parent_lod.mesh_blocks_pending_update.push_back(
-							VoxelLodTerrainUpdateData::MeshToUpdate{
-									bpos, TaskCancellationToken(), mesh_block.mesh_viewers.get() > 0 }
+					// Fork patch: use a cancellation token, otherwise distance can drop the task
+					schedule_mesh_load(
+							parent_lod.mesh_blocks_pending_update, bpos, mesh_block, mesh_block.mesh_viewers.get() > 0
 					);
 				}
 			}
@@ -1438,6 +1441,12 @@ void set_active(
 			ZN_CRASH();
 			break;
 	}
+
+	// Fork patch: voxels could have been modified while the mesh was inactive, for example while its siblings were
+	// loading. Edits only mark inactive meshes as needing an update, so trigger it now.
+	if (mesh_block.state == VoxelLodTerrainUpdateData::MESH_NEED_UPDATE) {
+		schedule_mesh_load(lod.mesh_blocks_pending_update, bpos, mesh_block, mesh_block.mesh_viewers.get() > 0);
+	}
 }
 
 void set_inactive(
@@ -1640,7 +1649,6 @@ void process_clipbox_streaming(
 	const Box3i bounds_in_voxels = data.get_bounds();
 	const unsigned int data_block_size_po2 = data.get_block_size_po2();
 	const bool streaming_enabled = data.is_streaming_enabled();
-	const bool full_load_completed = data.is_full_load_completed();
 
 	StdVector<unsigned int> unpaired_viewers_to_remove;
 
@@ -1660,14 +1668,6 @@ void process_clipbox_streaming(
 		process_data_blocks_sliding_box(
 				state, data, data_blocks_to_save, data_blocks_to_load, settings, lod_count, can_load
 		);
-	} else {
-		if (full_load_completed == false) {
-			// Don't do anything until things are loaded, because we'll trigger meshing directly when mesh blocks get
-			// created. If we let this happen before, mesh blocks will get created but we won't have a way to tell when
-			// to trigger meshing per block. If we need to do that in the future though, we could diff the "fully
-			// loaded" state and iterate all mesh blocks when it becomes true?
-			return;
-		}
 	}
 
 	process_mesh_blocks_sliding_box(

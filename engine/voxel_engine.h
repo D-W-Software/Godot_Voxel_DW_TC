@@ -66,10 +66,16 @@ public:
 		bool has_mesh_resource;
 		// Tells if the meshing task was required to build a rendering mesh if possible.
 		bool visual_was_required;
+		// Fork patch: tells if the meshing task was required to build a collision mesh if possible.
+		bool collision_was_required;
+		// Fork patch: number given by the requester, see `MeshBlockTask`
+		uint64_t request_number;
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 		// Can be null. Attached to meshing output so it is tracked more easily, because it is baked asynchronously
 		// starting from the mesh task, and it might complete earlier or later than the mesh.
 		std::shared_ptr<DetailTextureOutput> detail_textures;
+		// Fork patch: tells if the meshing task was required to bake detail textures.
+		bool detail_texture_was_required;
 #endif
 	};
 
@@ -97,8 +103,8 @@ public:
 		bool initial_load;
 		bool had_instances;
 		bool had_voxels;
-		// With TYPE_SAVED, version given to the saving task. 0 if it had none.
-		uint64_t saved_version = 0;
+		// With TYPE_SAVED, see `SaveBlockDataTask::get_save_id`
+		uint64_t save_id = 0;
 	};
 
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING

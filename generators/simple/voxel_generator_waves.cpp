@@ -37,6 +37,32 @@ VoxelGenerator::Result VoxelGeneratorWaves::generate_block(VoxelGenerator::Voxel
 	);
 }
 
+bool VoxelGeneratorWaves::get_surface_heights(
+		Vector2i origin,
+		Vector2i size,
+		unsigned int step,
+		Span<int32_t> out_heights
+) {
+	Parameters params;
+	{
+		RWLockRead rlock(_parameters_lock);
+		params = _parameters;
+	}
+
+	const Vector2 freq(math::PI<real_t> / params.pattern_size.x, math::PI<real_t> / params.pattern_size.y);
+	const Vector2 offset = params.pattern_offset;
+
+	return get_surface_heights_template(
+			[freq, offset](int x, int z) {
+				return 0.5 + 0.25 * (Math::cos((x + offset.x) * freq.x) + Math::sin((z + offset.y) * freq.y));
+			},
+			origin,
+			size,
+			step,
+			out_heights
+	);
+}
+
 Vector2 VoxelGeneratorWaves::get_pattern_size() const {
 	RWLockRead rlock(_parameters_lock);
 	return _parameters.pattern_size;
