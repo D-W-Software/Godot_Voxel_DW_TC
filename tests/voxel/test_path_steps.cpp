@@ -304,7 +304,14 @@ enum TestVoxelID { //
 	FAST_HALF,
 	LADDER_WITH_BOX,
 	FORBIDDEN_CUBE,
-	TEST_VOXEL_COUNT
+	TEST_VOXEL_COUNT,
+	// Not in random worlds
+	SHELF_NX = TEST_VOXEL_COUNT,
+	SHELF_PX,
+	SHELF_NZ,
+	SHELF_CORNER,
+	SHELF_OFF_GRID,
+	ALL_TEST_VOXEL_COUNT
 };
 
 constexpr int REFUSED_GROUP = 5;
@@ -312,7 +319,7 @@ constexpr int EXPENSIVE_GROUP = 6;
 
 StdVector<TestVoxel> make_test_voxels() {
 	StdVector<TestVoxel> v;
-	v.resize(TEST_VOXEL_COUNT);
+	v.resize(ALL_TEST_VOXEL_COUNT);
 	const TestBox half{ { 0, 0, 0 }, { 1, 0.5, 1 } };
 	v[CUBE].boxes = { { { 0, 0, 0 }, { 1, 1, 1 } } };
 	v[BOTTOM_HALF].boxes = { half };
@@ -348,6 +355,12 @@ StdVector<TestVoxel> make_test_voxels() {
 	v[LADDER_WITH_BOX].boxes = { { { 0, 0, 0 }, { 0.125, 1, 1 } } };
 	v[FORBIDDEN_CUBE].kind = VoxelPathTable::KIND_FORBIDDEN;
 	v[FORBIDDEN_CUBE].boxes = v[CUBE].boxes;
+	v[SHELF_NX].boxes = { { { 0, 0.3125, 0 }, { 0.5, 0.4375, 1 } } };
+	v[SHELF_PX].boxes = { { { 0.5, 0.3125, 0 }, { 1, 0.4375, 1 } } };
+	v[SHELF_NZ].boxes = { { { 0, 0.3125, 0 }, { 1, 0.4375, 0.5 } } };
+	v[SHELF_CORNER].boxes = { { { 0.5, 0.3125, 0.5 }, { 1, 0.4375, 1 } } };
+	// A bit larger than `SHELF`, but the same in whole units
+	v[SHELF_OFF_GRID].boxes = { { { 0, 0.3125, 0.49988f }, { 1, 0.4375, 1 } } };
 	return v;
 }
 
@@ -2055,6 +2068,104 @@ void test_path_steps_short_touch() {
 	ZN_TEST_ASSERT(!has_step(WIDTH));
 	// Carries for a short time, so it is left behind like the first ones
 	ZN_TEST_ASSERT(has_step(WIDTH + 2));
+}
+
+// At the end of a step down, the agent can still overlap the box it came from by about as much as a moved box is
+// smaller than the agent. Then that could lie on the edge forever, so there must be no such step.
+void test_path_steps_hanging_widths() {
+	StepExample e;
+	const auto get_step = [&e](const Vector3i from, const Vector3i direction) {
+		const Vector3i to = from + direction;
+		const PathStep step = e.get_step(from, to.x, to.z);
+		Reference reference(e.world, e.agent);
+		int64_t feet = 0;
+		reference.look_around(from);
+		const int holds = reference.get_holds(from, feet);
+		bool found = false;
+		for (const ReferenceStep &expected : reference.get_steps(from, holds, feet)) {
+			if (expected.position.x == to.x && expected.position.z == to.z) {
+				found = true;
+				ZN_TEST_ASSERT(step.cell.position == expected.position && step.cell.height == expected.height);
+			}
+		}
+		ZN_TEST_ASSERT(found == (step.cell.holds != 0));
+		if (found) {
+			Walker walker(e.world, reference);
+			const Vector3 start = walker.get_position(from, static_cast<int>(feet - from.y * UNIT));
+			const Vector3 end = walker.get_position(step.cell.position, step.cell.height);
+			for (unsigned int i = 0; i < 20; ++i) {
+				Vector3 position;
+				ZN_TEST_ASSERT(walker.walk(start, end, position) == nullptr);
+			}
+		}
+		return step;
+	};
+	// Half the width is 41 units more than a multiple of 1/16 voxel for those in the middle, and 40 for the one before
+	const auto test_widths = [&e, &get_step](const float base_width, const Vector3i from, const Vector3i direction) {
+		e.agent.width = base_width + 0.019f;
+		const PathStep step = get_step(from, direction);
+		ZN_TEST_ASSERT(step.cell.holds != 0 && step.cell.position.y == 0);
+		for (const float more : { 0.0195f, 0.02f, 0.0201f, 0.0202f }) {
+			e.agent.width = base_width + more;
+			ZN_TEST_ASSERT(get_step(from, direction).cell.holds == 0);
+		}
+		// Here it is enough to be carried
+		e.agent.width = base_width + 0.0203f;
+		ZN_TEST_ASSERT(get_step(from, direction).cell.position.y == from.y);
+	};
+
+	const Vector3i origin(0, 2, 0);
+	// At the end, the shelf it has left is above its head, or there would be no place to stand. Diagonal steps are only
+	// possible to where the agent could climb back.
+	struct Case {
+		int id;
+		Vector3i direction;
+	};
+	for (const Case &c : { Case{ SHELF, Vector3i(0, 0, -1) },
+						   Case{ SHELF_NZ, Vector3i(0, 0, 1) },
+						   Case{ SHELF_PX, Vector3i(-1, 0, 0) },
+						   Case{ SHELF_NX, Vector3i(1, 0, 0) },
+						   Case{ SHELF, Vector3i(-1, 0, -1) },
+						   Case{ SHELF, Vector3i(1, 0, -1) },
+						   Case{ SHELF_NZ, Vector3i(-1, 0, 1) },
+						   Case{ SHELF_NZ, Vector3i(1, 0, 1) },
+						   Case{ SHELF_PX, Vector3i(-1, 0, 1) },
+						   Case{ SHELF_NX, Vector3i(1, 0, -1) },
+						   Case{ SHELF_CORNER, Vector3i(-1, 0, -1) } }) {
+		const Vector3i direction = c.direction;
+		e.reset();
+		e.agent.max_step_up = direction.x != 0 && direction.z != 0 ? 3 : 0.5f;
+		e.set(origin + Vector3i(direction.x > 0 ? 1 : 0, 0, direction.z > 0 ? 1 : 0), c.id);
+		test_widths(1, origin, direction);
+	}
+
+	// From a cube over a wall
+	e.reset();
+	e.set(Vector3i(1, 2, 0), CUBE);
+	e.set(Vector3i(0, 2, 0), WALL_Z);
+	test_widths(0.75f, Vector3i(1, 3, 0), Vector3i(-1, 0, 0));
+	e.reset();
+	e.set(Vector3i(-1, 2, 0), CUBE);
+	e.set(Vector3i(0, 2, 0), LADDER_WITH_BOX);
+	test_widths(0.75f, Vector3i(-1, 3, 0), Vector3i(1, 0, 0));
+
+	// Nobody hangs at the high part of stairs, because the low part is as wide as a voxel and carries the agent. It has
+	// no place there if it still touches the high part.
+	e.reset();
+	e.set(Vector3i(0, 0, 0), STAIRS_PZ);
+	e.agent.max_step_up = 1;
+	for (const float width : { 1.019f, 1.0195f, 1.02f, 1.0202f }) {
+		e.agent.width = width;
+		ZN_TEST_ASSERT(get_step(Vector3i(0, 1, 0), Vector3i(0, 0, -1)).cell.holds == 0);
+	}
+	e.agent.width = 1;
+	ZN_TEST_ASSERT(get_step(Vector3i(0, 1, 0), Vector3i(0, 0, -1)).cell.holds != 0);
+
+	// The edge of the box and the width are both rounded. Together that is almost one unit, so here 40 are too many.
+	e.reset();
+	e.set(origin, SHELF_OFF_GRID);
+	e.agent.width = 1.01977f;
+	ZN_TEST_ASSERT(get_step(origin, Vector3i(0, 0, -1)).cell.holds == 0);
 }
 
 void test_path_steps_far_away() {

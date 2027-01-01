@@ -14,6 +14,7 @@ void test_path_steps_beside_closed();
 void test_path_steps_liquid_at_corner();
 void test_path_steps_liquid_at_corner_of_slabs();
 void test_path_steps_short_touch();
+void test_path_steps_hanging_widths();
 void test_path_steps_far_away();
 void test_path_steps_keeps_buffers();
 void test_path_steps_box();
