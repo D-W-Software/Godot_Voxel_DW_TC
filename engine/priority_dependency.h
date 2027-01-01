@@ -46,6 +46,11 @@ struct PriorityDependency {
 	float drop_distance_squared;
 
 	TaskPriority evaluate(uint8_t lod_index, uint8_t band2_priority, float *out_closest_distance_sq);
+
+	// Fork patch: increases the drop distance if needed, so the task is only dropped if viewers get further than they
+	// are now by more than `margin`. To use if the task is needed at the current distance: it would be dropped and
+	// requested again repeatedly otherwise.
+	void include_current_distance(float margin);
 };
 
 } // namespace zylann::voxel

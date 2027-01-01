@@ -74,6 +74,8 @@ public:
 		// Can be null. Attached to meshing output so it is tracked more easily, because it is baked asynchronously
 		// starting from the mesh task, and it might complete earlier or later than the mesh.
 		std::shared_ptr<DetailTextureOutput> detail_textures;
+		// Fork patch: tells if the meshing task was required to bake detail textures.
+		bool detail_texture_was_required;
 #endif
 	};
 

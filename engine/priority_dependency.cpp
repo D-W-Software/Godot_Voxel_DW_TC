@@ -54,4 +54,11 @@ TaskPriority PriorityDependency::evaluate(uint8_t lod_index, uint8_t band2_prior
 	return priority;
 }
 
+void PriorityDependency::include_current_distance(float margin) {
+	float closest_distance_sq = 0.f;
+	evaluate(0, 0, &closest_distance_sq);
+	const float distance = Math::sqrt(closest_distance_sq) + margin;
+	drop_distance_squared = math::max(drop_distance_squared, math::squared(distance));
+}
+
 } // namespace zylann::voxel

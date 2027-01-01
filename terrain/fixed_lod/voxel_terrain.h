@@ -263,7 +263,7 @@ private:
 	void process_meshing();
 	void apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob);
 	bool try_merge_mesh_request(
-			VoxelMeshBlockVT &mesh_block,
+			const VoxelMeshBlockVT &mesh_block,
 			const Span<const std::shared_ptr<VoxelBuffer>> buffers,
 			const bool require_visual,
 			const bool collision_hint

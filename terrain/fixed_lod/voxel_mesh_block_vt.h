@@ -65,8 +65,6 @@ public:
 		uint64_t number = 0;
 		bool require_visual = false;
 		bool collision_hint = false;
-		// More updates were asked for since the request was sent. If it gets dropped, they need a new one.
-		bool has_merged_updates = false;
 		// What the task references. Only for comparison: they can be dangling once the task has started.
 		const MeshingDependency *meshing_dependency = nullptr;
 		StdVector<const VoxelBuffer *> buffers;
