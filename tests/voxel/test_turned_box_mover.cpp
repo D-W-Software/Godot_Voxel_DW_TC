@@ -256,13 +256,13 @@ struct SlowWorld {
 
 	// Gets what is not farther from a position than a distance, to search less
 	SlowWorld get_near(const Vector3 pos, const double max_distance) const {
-		SlowWorld near;
+		SlowWorld near_world;
 		for (const SlowBox &b : boxes) {
 			if (math::length(b.middle - to_double(pos)) < max_distance + b.radius) {
-				near.boxes.push_back(b);
+				near_world.boxes.push_back(b);
 			}
 		}
-		return near;
+		return near_world;
 	}
 
 	// How deep the box is in something
@@ -415,8 +415,8 @@ void test_turned_box_mover_random_volumes() {
 				const bool single_axis = (motion.x != 0) + (motion.y != 0) + (motion.z != 0) == 1;
 				const bool stopped = info.blocked_sides != 0 && !info.stepped_up && single_axis &&
 						info.motion.length() < 0.5 * margin;
-				const bool far = stopped && !slow_world.is_blocked(end, aabb, motion, margin + ROUNDING);
-				if (inside || far || info.stuck || !info.area_loaded) {
+				const bool too_far = stopped && !slow_world.is_blocked(end, aabb, motion, margin + ROUNDING);
+				if (inside || too_far || info.stuck || !info.area_loaded) {
 					print_line(
 							format("world {} start {} move {}: pos {} size {} motion {} result {} distance {} inside "
 								   "{} far {} "
@@ -430,13 +430,13 @@ void test_turned_box_mover_random_volumes() {
 								   info.motion,
 								   distance,
 								   inside,
-								   far,
+								   too_far,
 								   info.stuck,
 								   info.stepped_up)
 					);
 				}
 				ZN_TEST_ASSERT(!inside);
-				ZN_TEST_ASSERT(!far);
+				ZN_TEST_ASSERT(!too_far);
 				ZN_TEST_ASSERT(!info.stuck);
 				ZN_TEST_ASSERT(info.area_loaded);
 				blocked_count += stopped;
