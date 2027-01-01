@@ -422,6 +422,9 @@ void ThreadedTaskRunner::thread_func(ThreadData &data) {
 						tasks.push_back(next);
 					}
 					*/
+				} else {
+					// Fork: if it was postponed before, it still has that status, and would be postponed again forever
+					item.status = ThreadedTaskContext::STATUS_COMPLETE;
 				}
 			}
 
