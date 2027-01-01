@@ -59,6 +59,7 @@ This release has a finished addon to download: `voxel-tools-dw-0.2.1.zip`, to be
 #### Editing Tools
 
 - **If you erase blocky voxels with `VoxelTool` in `MODE_REMOVE`:** every shape now writes `eraser_value`, 0 (air) by default. Before, spheres, hemispheres, paths and meshes wrote `value` instead, and so did boxes in a `VoxelLodTerrain`. If you set `value` to what should be left after erasing, set `eraser_value` to it, or use `MODE_SET`.
+- **If you use `VoxelTool.paste_masked_writable_list` with metadata or with several channels:** they are now replaced together with the voxels. Before, they often stayed as they were, for example if only air could be replaced. Remove code that set the metadata again after a paste.
 
 #### Blocky Libraries
 

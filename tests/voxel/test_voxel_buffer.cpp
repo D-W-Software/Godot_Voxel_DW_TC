@@ -5,8 +5,12 @@
 #include "../../storage/voxel_buffer_gd.h"
 #include "../../storage/voxel_format_gd.h"
 #include "../../streams/voxel_block_serializer.h"
+#include "../../util/containers/dynamic_bitset.h"
+#include "../../util/containers/fixed_array.h"
+#include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/image.h"
 #include "../../util/godot/classes/image_texture_3d.h"
+#include "../../util/godot/core/random_pcg.h"
 #include "../../util/io/log.h"
 #include "../../util/string/format.h"
 #include "../../util/string/std_string.h"
@@ -783,6 +787,150 @@ void test_voxel_buffer_issue769() {
 	}
 #endif
 	ZN_TEST_ASSERT(base_buffer.equals(expected_buffer));
+}
+
+// What was at the destination before a paste decides which voxels it replaces, also if the same channel is pasted.
+// Compares random pastes with a simple one, which reads a copy of the destination.
+void test_voxel_buffer_paste_masked_destination() {
+	static constexpr unsigned int CHANNEL_COUNT = 3;
+	const FixedArray<uint8_t, CHANNEL_COUNT> all_channels = {
+		VoxelBuffer::CHANNEL_TYPE,
+		VoxelBuffer::CHANNEL_COLOR,
+		VoxelBuffer::CHANNEL_DATA6
+	};
+	const Vector3i src_size(4, 3, 5);
+	const Vector3i dst_size(6, 5, 4);
+	const int value_count = 4;
+
+	RandomPCG random;
+	random.seed(131183);
+	const auto get_random = [&random](const int end) { return static_cast<int>(random.rand() % end); };
+
+	const auto fill_randomly = [&](godot::VoxelBuffer &buffer, const int first_metadata) {
+		int metadata = first_metadata;
+		Vector3i pos;
+		for (pos.z = 0; pos.z < buffer.get_size().z; ++pos.z) {
+			for (pos.x = 0; pos.x < buffer.get_size().x; ++pos.x) {
+				for (pos.y = 0; pos.y < buffer.get_size().y; ++pos.y) {
+					for (const uint8_t channel : all_channels) {
+						buffer.get_buffer().set_voxel(get_random(value_count), pos, channel);
+					}
+					if (get_random(2) == 0) {
+						buffer.set_voxel_metadata(pos, metadata);
+						++metadata;
+					}
+				}
+			}
+		}
+	};
+
+	for (int iteration = 0; iteration < 500; ++iteration) {
+		Ref<godot::VoxelBuffer> src;
+		src.instantiate();
+		src->create(src_size.x, src_size.y, src_size.z);
+		fill_randomly(**src, 1000);
+
+		Ref<godot::VoxelBuffer> dst;
+		dst.instantiate();
+		dst->create(dst_size.x, dst_size.y, dst_size.z);
+		fill_randomly(**dst, 2000);
+
+		Ref<godot::VoxelBuffer> expected;
+		expected.instantiate();
+		expected->create(dst_size.x, dst_size.y, dst_size.z);
+		dst->get_buffer().copy_to(expected->get_buffer(), true);
+
+		// Some of the channels, starting with any of them
+		StdVector<uint8_t> channels;
+		const int first_channel = get_random(CHANNEL_COUNT);
+		for (unsigned int i = 0; i < CHANNEL_COUNT; ++i) {
+			if (get_random(4) != 0) {
+				channels.push_back(all_channels[(first_channel + i) % CHANNEL_COUNT]);
+			}
+		}
+		const uint8_t src_mask_channel = all_channels[get_random(CHANNEL_COUNT)];
+		const uint8_t dst_mask_channel = all_channels[get_random(CHANNEL_COUNT)];
+		const uint64_t src_mask_value = get_random(value_count);
+		const Vector3i dst_pos(get_random(7) - 3, get_random(6) - 2, get_random(7) - 3);
+		const bool with_metadata = get_random(4) != 0;
+
+		FixedArray<bool, value_count> writable;
+		for (bool &w : writable) {
+			w = get_random(2) == 0;
+		}
+		const bool use_single_value = get_random(2) == 0;
+		const int single_value = get_random(value_count);
+		if (use_single_value) {
+			for (int v = 0; v < value_count; ++v) {
+				writable[v] = (v == single_value);
+			}
+		}
+
+		Vector3i pos;
+		for (pos.z = 0; pos.z < src_size.z; ++pos.z) {
+			for (pos.x = 0; pos.x < src_size.x; ++pos.x) {
+				for (pos.y = 0; pos.y < src_size.y; ++pos.y) {
+					const Vector3i dpos = pos + dst_pos;
+					if (!dst->get_buffer().is_position_valid(dpos) ||
+						src->get_buffer().get_voxel(pos, src_mask_channel) == src_mask_value ||
+						!writable[dst->get_buffer().get_voxel(dpos, dst_mask_channel)]) {
+						continue;
+					}
+					for (const uint8_t channel : channels) {
+						expected->get_buffer().set_voxel(src->get_buffer().get_voxel(pos, channel), dpos, channel);
+					}
+					if (with_metadata) {
+						expected->set_voxel_metadata(dpos, src->get_voxel_metadata(pos));
+					}
+				}
+			}
+		}
+
+		if (use_single_value) {
+			paste_src_masked_dst_writable_value(
+					to_span(channels),
+					src->get_buffer(),
+					src_mask_channel,
+					src_mask_value,
+					dst->get_buffer(),
+					dst_pos,
+					dst_mask_channel,
+					single_value,
+					with_metadata
+			);
+		} else {
+			DynamicBitset bitarray;
+			bitarray.resize_no_init(value_count);
+			for (int v = 0; v < value_count; ++v) {
+				bitarray.set(v, writable[v]);
+			}
+			paste_src_masked_dst_writable_bitarray(
+					to_span(channels),
+					src->get_buffer(),
+					src_mask_channel,
+					src_mask_value,
+					dst->get_buffer(),
+					dst_pos,
+					dst_mask_channel,
+					bitarray,
+					with_metadata
+			);
+		}
+
+		for (pos.z = 0; pos.z < dst_size.z; ++pos.z) {
+			for (pos.x = 0; pos.x < dst_size.x; ++pos.x) {
+				for (pos.y = 0; pos.y < dst_size.y; ++pos.y) {
+					for (const uint8_t channel : all_channels) {
+						ZN_TEST_ASSERT(
+								dst->get_buffer().get_voxel(pos, channel) ==
+								expected->get_buffer().get_voxel(pos, channel)
+						);
+					}
+					ZN_TEST_ASSERT(dst->get_voxel_metadata(pos) == expected->get_voxel_metadata(pos));
+				}
+			}
+		}
+	}
 }
 
 void test_voxel_buffer_get_channel_bytes() {
