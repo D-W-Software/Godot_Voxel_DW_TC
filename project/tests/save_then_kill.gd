@@ -19,6 +19,8 @@ const NEARBY := Vector3(16, 16, 16)
 const FAR_AWAY := Vector3(10000, 0, 0)
 const TIMEOUT_FRAMES := 1500
 const CHILD_TIMEOUT_MSEC := 120000
+## Windows can keep files of a killed process open for a moment
+const REMOVAL_TIMEOUT_MSEC := 10000
 
 var _failed := false
 var _terrain: VoxelNode
@@ -90,7 +92,13 @@ func _remove_directory(path: String) -> void:
 	for directory in DirAccess.get_directories_at(path):
 		_remove_directory(path.path_join(directory))
 	for file in DirAccess.get_files_at(path):
-		_check(DirAccess.remove_absolute(path.path_join(file)) == OK, "%s of the previous test is removed" % file)
+		var file_path := path.path_join(file)
+		var start_time := Time.get_ticks_msec()
+		while DirAccess.remove_absolute(file_path) != OK:
+			if Time.get_ticks_msec() - start_time > REMOVAL_TIMEOUT_MSEC:
+				_check(false, "%s of the previous test is removed" % file)
+				break
+			OS.delay_msec(10)
 	DirAccess.remove_absolute(path)
 
 

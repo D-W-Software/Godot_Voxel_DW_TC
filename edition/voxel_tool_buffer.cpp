@@ -34,7 +34,7 @@ void VoxelToolBuffer::do_sphere(Vector3 center, float radius) {
 	op.mode = static_cast<ops::Mode>(get_mode());
 	op.buffer = &vb;
 	op.texture_params = _texture_params;
-	op.blocky_value = _value;
+	op.blocky_value = get_blocky_edit_value();
 	op.channel = get_channel();
 	op.strength = get_sdf_strength();
 
@@ -74,7 +74,7 @@ void VoxelToolBuffer::do_box(Vector3i begin, Vector3i end) {
 		op.mode = static_cast<ops::Mode>(get_mode());
 		op.buffer = &vb;
 		op.texture_params = _texture_params;
-		op.blocky_value = _value;
+		op.blocky_value = get_blocky_edit_value();
 		op.channel = get_channel();
 		op.strength = get_sdf_strength();
 
@@ -348,7 +348,7 @@ void VoxelToolBuffer::do_path(Span<const Vector3> positions, Span<const float> r
 		} else {
 			ops::BlockySetOperation<uint32_t, ops::SdfRoundCone> op;
 			op.shape = shape;
-			op.value = get_value();
+			op.value = get_blocky_edit_value();
 			dst.write_box(local_box, get_channel(), op, Vector3i());
 		}
 	}

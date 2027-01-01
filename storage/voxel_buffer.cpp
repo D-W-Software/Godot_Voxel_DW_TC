@@ -1504,7 +1504,67 @@ void paste_src_masked_dst_predicate(
 ) {
 	const Box3i dst_box = Box3i(dst_base_pos, src_buffer.get_size()).clipped(dst_buffer.get_size());
 
+	// Fork patch: what is at the destination before the paste decides. So metadata is written first, and the channel
+	// that decides last.
+	if (with_metadata) {
+		dst_buffer.erase_voxel_metadata_if([&src_buffer,
+											src_mask_channel,
+											src_mask_value,
+											dst_box,
+											&dst_buffer,
+											dst_base_pos,
+											dst_mask_channel,
+											&dst_predicate](const FlatMapMoveOnly<Vector3i, VoxelMetadata>::Pair &p) {
+			if (!dst_box.contains(p.key)) {
+				return false;
+			}
+			const Vector3i src_pos = p.key - dst_base_pos;
+			const uint32_t src_v = src_buffer.get_voxel(src_pos, src_mask_channel);
+			if (src_v == src_mask_value) {
+				return false;
+			}
+			const uint32_t dst_v = dst_buffer.get_voxel(p.key, dst_mask_channel);
+			return dst_predicate(dst_v);
+		});
+
+		const Box3i src_box(dst_box.position - dst_base_pos, dst_box.size);
+
+		src_buffer.for_each_voxel_metadata_in_area(
+				src_box,
+				[&src_buffer,
+				 src_mask_channel,
+				 src_mask_value,
+				 &dst_buffer,
+				 dst_box,
+				 dst_base_pos,
+				 dst_mask_channel,
+				 &dst_predicate](Vector3i src_pos, const VoxelMetadata &src_meta) {
+					//
+					const Vector3i dst_pos = src_pos + dst_base_pos;
+					if (dst_box.contains(dst_pos) //
+						&& src_buffer.get_voxel(src_pos, src_mask_channel) != src_mask_value //
+						&& dst_predicate(dst_buffer.get_voxel(dst_pos, dst_mask_channel))) {
+						VoxelMetadata *dst_meta = dst_buffer.get_or_create_voxel_metadata(dst_pos);
+#ifdef TOOLS_ENABLED
+						ZN_ASSERT_RETURN(dst_meta != nullptr);
+#endif
+						dst_meta->copy_from(src_meta);
+					}
+				}
+		);
+	}
+
+	SmallVector<uint8_t, VoxelBuffer::MAX_CHANNELS> ordered_channels;
 	for (const uint8_t channel : channels) {
+		if (channel != dst_mask_channel) {
+			ordered_channels.push_back(channel);
+		}
+	}
+	if (contains(channels, static_cast<uint8_t>(dst_mask_channel))) {
+		ordered_channels.push_back(dst_mask_channel);
+	}
+
+	for (const uint8_t channel : ordered_channels) {
 		if (has_different_light_formats(src_buffer, dst_buffer, channel)) {
 			continue;
 		}
@@ -1552,54 +1612,6 @@ void paste_src_masked_dst_predicate(
 					}
 			);
 		}
-	}
-
-	if (with_metadata) {
-		dst_buffer.erase_voxel_metadata_if([&src_buffer,
-											src_mask_channel,
-											src_mask_value,
-											dst_box,
-											&dst_buffer,
-											dst_base_pos,
-											dst_mask_channel,
-											&dst_predicate](const FlatMapMoveOnly<Vector3i, VoxelMetadata>::Pair &p) {
-			if (!dst_box.contains(p.key)) {
-				return false;
-			}
-			const Vector3i src_pos = p.key - dst_base_pos;
-			const uint32_t src_v = src_buffer.get_voxel(src_pos, src_mask_channel);
-			if (src_v == src_mask_value) {
-				return false;
-			}
-			const uint32_t dst_v = dst_buffer.get_voxel(p.key, dst_mask_channel);
-			return dst_predicate(dst_v);
-		});
-
-		const Box3i src_box(dst_box.position - dst_base_pos, dst_box.size);
-
-		src_buffer.for_each_voxel_metadata_in_area(
-				src_box,
-				[&src_buffer,
-				 src_mask_channel,
-				 src_mask_value,
-				 &dst_buffer,
-				 dst_box,
-				 dst_base_pos,
-				 dst_mask_channel,
-				 &dst_predicate](Vector3i src_pos, const VoxelMetadata &src_meta) {
-					//
-					const Vector3i dst_pos = src_pos + dst_base_pos;
-					if (dst_box.contains(dst_pos) //
-						&& src_buffer.get_voxel(src_pos, src_mask_channel) != src_mask_value //
-						&& dst_predicate(dst_buffer.get_voxel(dst_pos, dst_mask_channel))) {
-						VoxelMetadata *dst_meta = dst_buffer.get_or_create_voxel_metadata(dst_pos);
-#ifdef TOOLS_ENABLED
-						ZN_ASSERT_RETURN(dst_meta != nullptr);
-#endif
-						dst_meta->copy_from(src_meta);
-					}
-				}
-		);
 	}
 }
 
