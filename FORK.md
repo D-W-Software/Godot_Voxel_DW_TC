@@ -358,6 +358,17 @@ purpose. CI runs it. To run it:
 "<godot.exe>" --headless --path project -s res://tests/top_voxels.gd   # prints "Top voxels test passed", exit code 0
 ```
 
+### Connected voxels test
+
+`project/tests/connected_voxels.gd` uses `VoxelToolTerrain.find_connected_voxels` from a script: results compared with a
+search made in the script, each limit, the examples of the class reference, callbacks that edit, search again, change the
+rules, fail, or free the terrain or their own object, saving `VoxelConnectionRules`, damaged data, and calls that can't
+work, which print errors on purpose. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/connected_voxels.gd   # prints "Connected voxels test passed", exit code 0
+```
+
 ### Path table test
 
 `project/tests/path_table.gd` runs the example of `doc/classes/VoxelPathTable.xml` and uses a `VoxelPathTable` from a
@@ -847,6 +858,17 @@ all points with one call and locks each block once. It is not in the fork:
 below. Compared with the fastest script, it was only 2.9 to 4.9 times as fast. Scripts can use "copy" for many points near
 each other, and "one check" otherwise, which takes 42 to 64% less time than single calls with 500 points.
 
+### Connected voxels benchmark
+
+`project/tests/connected_voxels_bench.gd` measures `VoxelToolTerrain.find_connected_voxels` with 10,000 connected voxels:
+a solid box, one long line through many blocks, beams in stone of another group, and hills with caves. It also measures
+callbacks, reading the result, and the same search as a script. It checks the results, but no times. Run it with a
+release build, as described in "Blocky meshing benchmark":
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/connected_voxels_bench.gd   # -- --samples=N, --8bit, --largest
+```
+
 ### Save benchmark
 
 `project/tests/save_bench.gd` edits one voxel in each of 2048 blocks, calls `save_modified_blocks()` and measures the
@@ -1109,5 +1131,6 @@ One line per patch: what, why, and whether it should go upstream.
 - `terrain/pathfinding/path_search_queue.*`, `terrain/pathfinding/voxel_pathfinder.*`, `constants/voxel_string_names.*`, `common.py`, `doc/classes/VoxelPathfinder.xml`, `tests/voxel/test_path_search_queue.*`, `project/tests/path_search.gd`, `project/tests/path_search_bench.gd`: `VoxelPathfinder.request_path` searches in the threads of `VoxelEngine`, with priorities, and the signal `path_completed` gives the results on the main thread, a few per frame. Each pathfinder has its own `PathSearchQueue`, which it shares with its tasks. They take the most important request, or the oldest one every eighth time, and let other tasks run after each 1000 cells. Requests of a terrain that is freed or gets another stream or generator end with `STATUS_CANCELLED`, and freeing it does not wait for them. The runner of the threads is not changed. Upstream: maybe.
 - Path search demo (`project/examples/path_search/`, `doc/source/navigation.md`, `project/README.md`, `project/tests/path_search_demo.gd`, CI test job): a scene with 50 agents of three sizes that find their ways through a small world while it is edited, and a section of the manual about `VoxelPathfinder`: an example, kinds of voxels, limits, paths after edits and servers. Upstream: maybe, with the path search.
 - `storage/voxel_area_reader.*`, `edition/voxel_tool_terrain.*`, `common.py`, `doc/classes/VoxelToolTerrain.xml`, `tests/voxel/test_voxel_area_reader.*`, `project/tests/top_voxels.gd`, `project/tests/area_reads_bench.gd`: `VoxelToolTerrain.get_top_voxels` gives the highest voxel of each column of an area that has one of the given values, with its height, for maps, weather and finding places on the ground. It says which columns are not loaded instead of calling the generator. `read_loaded_block` in `voxel_area_reader.h` locks one block at a time for reading and gives its voxels without copying them, or its only value if it is uniform. It does not depend on terrain nodes, so other searches can use it. See "Area reads benchmark" for how much faster it is than scripts. Upstream: maybe.
+- `storage/connected_voxels.*`, `edition/voxel_connection_rules.*`, `edition/voxel_connection_result.*`, `edition/voxel_tool_terrain.*`, `common.py`, `register_types.cpp`, `config.py`, `misc/fuzzer_config.txt`, `doc/classes/`, `doc/source/blocky_terrain.md`, `tests/voxel/test_connected_voxels.*`, `project/tests/connected_voxels.gd`, `project/tests/connected_voxels_bench.gd`, CI test job: `VoxelToolTerrain.find_connected_voxels` finds all voxels that hang together with a start voxel over their six sides, such as a structure or a tree, in the order of distance, and changes nothing. `VoxelConnectionRules` is a resource that tells which IDs belong, through which sides they connect, and which groups connect with each other; an optional callback can refuse pairs of voxels. The number of voxels, the size of the box around them and the distance can be limited. `VoxelConnectionResult` says if everything was found, or which limit or area that is not loaded stopped the search, and has the position, distance and ID of each voxel. The search in `connected_voxels.h` only depends on `VoxelData`, and copies each block once, when it is first needed, under a short lock. See "Connected voxels benchmark". Upstream: maybe.
 - `meshers/blocky/blocky_baked_library.h`, `tests/voxel/test_blocky_baked_library.*`: baking a `VoxelBlockyLibrary` again gives the same models as baking a new one. Before, a model could keep what the one with the same ID had: a removed model still got random ticks and stopped `VoxelBoxMover`, a model that replaced a fluid was still a fluid, one that replaced a cube still had full sides, which hid what is behind it with occlusion culling, and cut sides could have the shape of older neighbors. Lists of vertices and boxes keep their memory. Bug fix: send upstream.
 - Fluids of blocky libraries (`meshers/blocky/voxel_blocky_model_fluid.cpp`, `meshers/blocky/blocky_baked_library.h`, `meshers/blocky/voxel_blocky_model.h`, `doc/classes/VoxelBlockyLibraryBase.xml`, `tests/voxel/test_blocky_baked_library.*`, `project/tests/blocky_fluid_limit.gd`, CI test job): two fixes, for `VoxelBlockyLibrary` and `VoxelBlockyTypeLibrary`. Baking a library again forgets the highest level each fluid had before. It could only grow, so fluids were drawn too low once the model with the highest level was removed, changed, or belonged to another fluid. And a library can have 255 fluids, not 256: the index of the last one means "no fluid", so its models were not drawn and there was no error. Now they get the error, which says what happens to them, and are empty. Bug fix: send upstream.
