@@ -196,7 +196,7 @@ void test_top_voxels_random() {
 				return rand_range(rng, 5, 7);
 			};
 			std::shared_ptr<VoxelBuffer> voxels =
-					make_block_voxels(depth, rng.rand(8) == 0 ? rand_value() : uint64_t(rand_range(rng, 5, 7)));
+					make_block_voxels(depth, rng.rand(2) == 0 ? rand_value() : uint64_t(rand_range(rng, 5, 7)));
 			if (rng.rand(3) != 0) {
 				uint64_t value = rand_value();
 				Box3i(Vector3i(), voxels->get_size()).for_each_cell_zxy([&](const Vector3i rpos) {
