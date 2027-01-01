@@ -12,6 +12,7 @@
 #include "../../util/godot/core/variant.h"
 #include "../../util/io/serialization.h"
 #include "../../util/testing/test_macros.h"
+#include <limits>
 
 namespace zylann::voxel::tests {
 
@@ -943,6 +944,59 @@ void test_decode_variant_invalid() {
 		ZN_TEST_ASSERT(success);
 		ZN_TEST_ASSERT(read_size == expected_size);
 	}
+}
+
+// Values at any position in the same data are the same as when they are decoded from a copy that starts there
+void test_variant_decoder() {
+	ScopedErrorSilencer error_silencer;
+
+	StdVector<uint8_t> data;
+	StdVector<size_t> value_positions;
+	const Variant values[] = { create_dictionary_example(), Variant(), 42, "Hello", Vector3(1, 2, 3) };
+	for (const Variant &value : values) {
+		// Not aligned
+		data.push_back(1);
+		value_positions.push_back(data.size());
+		const StdVector<uint8_t> value_data = encode_variant_to_vector(value);
+		data.insert(data.end(), value_data.begin(), value_data.end());
+	}
+	const Span<const uint8_t> data_span = to_span(data);
+
+	// One decoder for everything, so failed attempts must not change what follows
+	zylann::godot::VariantDecoder decoder(data_span);
+	unsigned int success_count = 0;
+	for (size_t pos = 0; pos <= data.size(); ++pos) {
+		Variant expected;
+		size_t expected_size = 0;
+		const bool expected_success = zylann::godot::decode_variant(data_span.sub(pos), expected, expected_size);
+		Variant decoded;
+		size_t read_size = 0;
+		ZN_TEST_ASSERT(decoder.decode(pos, decoded, read_size) == expected_success);
+		if (expected_success) {
+			++success_count;
+			ZN_TEST_ASSERT(read_size == expected_size);
+			ZN_TEST_ASSERT(encode_variant_to_vector(decoded) == encode_variant_to_vector(expected));
+		}
+	}
+	ZN_TEST_ASSERT(success_count >= value_positions.size());
+
+	// Backwards
+	for (size_t i = value_positions.size(); i-- > 0;) {
+		Variant decoded;
+		size_t read_size = 0;
+		ZN_TEST_ASSERT(decoder.decode(value_positions[i], decoded, read_size));
+		const size_t next_pos = i + 1 < value_positions.size() ? value_positions[i + 1] - 1 : data.size();
+		ZN_TEST_ASSERT(value_positions[i] + read_size == next_pos);
+		ZN_TEST_ASSERT(encode_variant_to_vector(decoded) == encode_variant_to_vector(values[i]));
+	}
+
+	// Outside of the data, or without any
+	Variant decoded;
+	size_t read_size = 0;
+	ZN_TEST_ASSERT(!decoder.decode(data.size() + 1, decoded, read_size));
+	ZN_TEST_ASSERT(!decoder.decode(std::numeric_limits<size_t>::max(), decoded, read_size));
+	zylann::godot::VariantDecoder empty_decoder = zylann::godot::VariantDecoder(Span<const uint8_t>());
+	ZN_TEST_ASSERT(!empty_decoder.decode(0, decoded, read_size));
 }
 
 } // namespace zylann::voxel::tests

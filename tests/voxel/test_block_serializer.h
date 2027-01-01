@@ -15,6 +15,7 @@ void test_block_serializer_old_versions_invalid();
 void test_block_serializer_invalid_voxel_data();
 void test_block_serializer_reused_buffer();
 void test_decode_variant_invalid();
+void test_variant_decoder();
 
 } // namespace zylann::voxel::tests
 

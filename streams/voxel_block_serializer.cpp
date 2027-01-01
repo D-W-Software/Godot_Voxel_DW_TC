@@ -164,7 +164,27 @@ inline bool can_read(const MemoryReader &mr, const uint64_t size) {
 	return mr.pos <= mr.data.size() && size <= mr.data.size() - mr.pos;
 }
 
-bool deserialize_metadata(VoxelMetadata &meta, MemoryReader &mr) {
+// Fork: all Variants in the metadata of a block are decoded from one copy of it
+struct MetadataReader : public MemoryReader {
+#if defined(ZN_GODOT) || defined(ZN_GODOT_EXTENSION)
+	zylann::godot::VariantDecoder variant_decoder;
+
+	MetadataReader(Span<const uint8_t> p_data) :
+			MemoryReader(p_data, ENDIANNESS_LITTLE_ENDIAN), variant_decoder(p_data) {}
+
+	bool read_variant(Variant &dst) {
+		size_t read_size = 0;
+		ZN_ASSERT_RETURN_V(variant_decoder.decode(pos, dst, read_size), false);
+		ZN_ASSERT_RETURN_V(can_read(*this, read_size), false);
+		pos += read_size;
+		return true;
+	}
+#else
+	MetadataReader(Span<const uint8_t> p_data) : MemoryReader(p_data, ENDIANNESS_LITTLE_ENDIAN) {}
+#endif
+};
+
+bool deserialize_metadata(VoxelMetadata &meta, MetadataReader &mr) {
 	ZN_ASSERT_RETURN_V_MSG(can_read(mr, sizeof(uint8_t)), false, "Unexpected end of metadata");
 	const uint8_t type = mr.get_8();
 	switch (type) {
@@ -188,6 +208,14 @@ bool deserialize_metadata(VoxelMetadata &meta, MemoryReader &mr) {
 				VoxelMetadata temp;
 				temp.set_custom(type, custom);
 
+#if defined(ZN_GODOT) || defined(ZN_GODOT_EXTENSION)
+				if (type == godot::METADATA_TYPE_VARIANT) {
+					ZN_ASSERT_RETURN_V(mr.read_variant(static_cast<godot::VoxelMetadataVariant *>(custom)->data), false);
+					meta = std::move(temp);
+					return true;
+				}
+#endif
+
 				uint64_t read_size = 0;
 				ZN_ASSERT_RETURN_V(custom->deserialize(mr.data.sub(mr.pos), read_size), false);
 				ZN_ASSERT_RETURN_V(can_read(mr, read_size), false);
@@ -205,7 +233,7 @@ bool deserialize_metadata(VoxelMetadata &meta, MemoryReader &mr) {
 
 bool deserialize_voxel_metadata_item(
 		FlatMapMoveOnly<Vector3i, VoxelMetadata>::Pair &item,
-		MemoryReader &mr,
+		MetadataReader &mr,
 		const VoxelBuffer &buffer
 ) {
 	ZN_ASSERT_RETURN_V_MSG(can_read(mr, 3 * sizeof(uint16_t)), false, "Unexpected end of metadata");
@@ -230,7 +258,7 @@ bool deserialize_voxel_metadata_item(
 // If an item is invalid, what follows can't be trusted either, because we can't tell where the next item starts. So
 // this returns false, and the buffer only gets items that were completely read before that one.
 bool deserialize_metadata(Span<const uint8_t> p_src, VoxelBuffer &buffer) {
-	MemoryReader mr(p_src, ENDIANNESS_LITTLE_ENDIAN);
+	MetadataReader mr(p_src);
 
 	if (!deserialize_metadata(buffer.get_block_metadata(), mr)) {
 		// The buffer might have been used before
@@ -464,14 +492,12 @@ bool migrate_v3_to_v4(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 		);
 
 		struct L {
-			static bool convert_metadata_item(MemoryReader &mr, StdVector<uint8_t> &dst) {
+			static bool convert_metadata_item(MetadataReader &mr, StdVector<uint8_t> &dst) {
 				// Read Variant
 				Variant src_meta;
-				size_t read_length;
-				const bool decode_success = zylann::godot::decode_variant(mr.data.sub(mr.pos), src_meta, read_length);
-				ZN_ASSERT_RETURN_V_MSG(decode_success, false, "Failed to deserialize v3 Variant metadata");
-				ZN_ASSERT_RETURN_V(can_read(mr, read_length), false);
-				mr.pos += read_length;
+				ZN_ASSERT_RETURN_V_MSG(
+						mr.read_variant(src_meta), false, "Failed to deserialize v3 Variant metadata"
+				);
 
 				// Write v4 equivalent. Null becomes empty metadata.
 				VoxelMetadata dst_meta;
@@ -483,7 +509,7 @@ bool migrate_v3_to_v4(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 				return true;
 			}
 
-			static bool convert_voxel_metadata_item(MemoryReader &mr, MemoryWriter &mw) {
+			static bool convert_voxel_metadata_item(MetadataReader &mr, MemoryWriter &mw) {
 				ZN_ASSERT_RETURN_V_MSG(can_read(mr, 3 * sizeof(uint16_t)), false, "Unexpected end of v3 metadata");
 				const uint16_t pos_x = mr.get_16();
 				const uint16_t pos_y = mr.get_16();
@@ -498,7 +524,7 @@ bool migrate_v3_to_v4(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 		};
 
 		// Must not read the epilogue as metadata
-		MemoryReader metadata_reader(mr.data.sub(mr.pos, src_metadata_size), ENDIANNESS_LITTLE_ENDIAN);
+		MetadataReader metadata_reader(mr.data.sub(mr.pos, src_metadata_size));
 
 		// The size is not known yet
 		const size_t dst_header_pos = dst.size();
