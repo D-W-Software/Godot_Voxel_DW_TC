@@ -741,11 +741,13 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 	}
 
 	// It could hang on the edge of something it has left. Everything else it touches above the ground is in the way.
-	for (const Obstacle &obstacle : _obstacles) {
-		if (obstacle.leave_time >= VOXEL_SIZE + MIN_HANGING_OVERLAP && obstacle.ground_leave_time < VOXEL_SIZE &&
-			obstacle.ground_enter_time < obstacle.ground_leave_time && obstacle.top > ground &&
-			obstacle.top <= highest_height && (obstacle.flags & FLAG_GROUND) != 0) {
-			return false;
+	if (highest_height > ground) {
+		for (const Obstacle &obstacle : _obstacles) {
+			if (obstacle.leave_time >= VOXEL_SIZE + MIN_HANGING_OVERLAP && obstacle.ground_leave_time < VOXEL_SIZE &&
+				obstacle.ground_enter_time < obstacle.ground_leave_time && obstacle.top > ground &&
+				obstacle.top <= highest_height && (obstacle.flags & FLAG_GROUND) != 0) {
+				return false;
+			}
 		}
 	}
 
