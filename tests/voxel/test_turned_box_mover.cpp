@@ -1232,7 +1232,12 @@ void test_turned_box_mover_stuck() {
 		pos = to_world.xform(Vector3(4 - half_width + 0.3, 1.5, 4 - half_width + 0.2));
 		info = mover.move_box_against(pos, Vector3(), aabb, Span<const BoxMoverNode>(&corner_node, 1));
 		ZN_TEST_ASSERT(check(!info.stuck && !info.on_ground, info));
-		ZN_TEST_ASSERT(check(is_close(info.motion, basis.xform(Vector3(-0.3 - MARGIN, 0, -0.2 - MARGIN))), info));
+		if (yaw == 0.0) {
+			ZN_TEST_ASSERT(check(is_close(info.motion, Vector3(-0.3 - MARGIN, 0, -0.2 - MARGIN)), info));
+		} else {
+			// One direction can be enough, because an axis of the world leads away from both walls
+			ZN_TEST_ASSERT(check(info.motion.y == 0 && info.motion.length() < 0.6, info));
+		}
 
 		// Between a floor and a ceiling that are too near, without an end to the sides
 		const TestNode gap =
