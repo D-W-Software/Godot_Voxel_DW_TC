@@ -417,6 +417,18 @@ the same seed doesn't repeat a run exactly. `--only=` and a list of the names in
 `--no-leaks` of `.github/scripts/run_scene_test.sh` makes it fail if Godot tells at exit that something was leaked. The unit
 test `test_volume_meshes_changes_during_tasks` makes each change while tasks wait, run, and are finished but not applied.
 
+### Voxel raycaster test
+
+`project/tests/voxel_raycaster.gd` casts rays at volumes and terrains from a script: nodes under other nodes, terrains of
+which only a part is loaded (compared with `VoxelTool.raycast`), lists with nodes that can't be used, nodes that are freed
+after the ray, and the example of the manual. It causes errors on purpose. CI runs it. The unit tests `test_raycast_volume_*`
+and `test_raycast_nodes_*` compare random rays at random volumes and terrains, which are moved, turned, scaled, mirrored,
+skewed and far away, with a slow search through the sides of all collision boxes in world space. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/voxel_raycaster.gd
+```
+
 ### Volume bytes test
 
 `project/tests/volume_bytes.gd` turns a `VoxelVolume` into bytes and back from a script: signals after loading in and outside
@@ -587,6 +599,16 @@ resources, which happens in threads with most renderers:
 | One voxel in the corner of 8 chunks | 8 - 10 / 7 - 10 | 20 - 24 / 20 - 25 | 63 - 71 / 33 - 41 | 190 - 208 / 67 - 82 |
 | Sphere with a radius of 5, 8 chunks | 36 - 39 / 35 - 40 | 20 - 24 / 20 - 26 | 63 - 72 / 33 - 40 | 190 - 207 / 71 - 86 |
 | Box of 64x64x64 | 207 - 232 / 231 - 258 | 57 - 68 / 175 - 190 | 966 - 1432 / 1490 - 1630 | 4611 - 5569 / 4738 - 5498 |
+
+### Voxel raycaster benchmark
+
+`project/tests/voxel_raycaster_bench.gd` measures `VoxelRaycaster.cast_ray` with one ray at 100 turned volumes of 500 voxels,
+of which it passes 3, and at fewer volumes and a terrain. It checks no times. Run it with a release build, as described in
+"Blocky meshing benchmark". `--rays=N` sets how many rays each of the 9 rounds has.
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/voxel_raycaster_bench.gd
+```
 
 ### Volume bytes benchmark
 
@@ -1271,3 +1293,4 @@ One line per patch: what, why, and whether it should go upstream.
 - `terrain/volume/`, `meshers/blocky/voxel_blocky_library_base.*`, `meshers/blocky/voxel_blocky_library.cpp`, `meshers/blocky/types/voxel_blocky_type_library.cpp`, `meshers/blocky/voxel_mesher_blocky.cpp`, `engine/voxel_engine.h`, `constants/voxel_string_names.*`, `common.py`, `doc/classes/VoxelVolume.xml`, `doc/classes/VoxelBlockyLibraryBase.xml`, `doc/source/overview.md`, `tests/voxel/test_volume_meshes.*`, `project/tests/volume_meshes.gd`, `project/tests/volume_meshes_bench.gd`, `project/tests/volume_render.gd`, CI test job: `VoxelVolume` shows its voxels with the blocky and cubes meshers, in chunks of 8 or 16. `MeshBlockTask` needs whole blocks of 16 and viewers, so volumes have a small task of their own. Meshes are built in one batch at a time and appear together. Results that an edit made outdated are dropped, and the next batch copies its voxels before it starts, so edits in each frame can't delay it forever. The signal `meshed` and `is_meshed` tell when everything is visible. Volumes interpolate their transform in physics interpolation themselves, because the engine only does it for its own nodes. Blocky libraries have a new signal `baked`, so that volumes can mesh again. Upstream: maybe.
 - `terrain/volume/volume_meshes.*`, `terrain/volume/voxel_volume.*`, `doc/classes/VoxelVolume.xml`, `doc/source/overview.md`, `tests/voxel/test_volume_meshes.*`, `project/tests/volume_meshes.gd`, `project/tests/volume_safety.gd`, `.github/scripts/run_scene_test.sh`, CI test job: without a screen, `VoxelVolume` builds no meshes unless its new property `build_meshes_when_headless` is enabled. Its signals are the same as with meshes, so scripts that wait for `meshed` also work on servers. New tests create, change, move and free volumes at any time while tasks run, and quit meanwhile. Upstream: with `VoxelVolume`.
 - `terrain/volume/volume_serializer.*`, `terrain/volume/voxel_volume.*`, `streams/voxel_block_serializer.*`, `common.py`, `doc/classes/VoxelVolume.xml`, `doc/source/specs/volume_format_v1.md`, `doc/mkdocs.yml`, `doc/source/streams.md`, `doc/source/overview.md`, `tests/voxel/test_volume_serializer.*`, `project/tests/volume_bytes.gd`, `project/tests/volume_bytes_bench.gd`, CI test job: `VoxelVolume.save_to_bytes` and `load_from_bytes` turn all voxels of a volume, their metadata and the new property `origin` into bytes and back. The same voxels always give the same bytes. The data can have anything in it: sizes and counts are checked before memory is reserved, objects are refused, and a volume stays as it was if loading fails. `CHANNEL_DATA5` (light) is not saved. `BlockSerializer::deserialize` has an optional argument that tells if all metadata was read, and stops if a block has more metadata than voxels, so damaged blocks of terrains take less memory too. Upstream: only the limit of metadata, the rest with `VoxelVolume`.
+- `edition/voxel_raycaster.*`, `edition/raycast.*`, `edition/voxel_raycast_result.*`, `edition/voxel_tool_volume.cpp`, `register_types.cpp`, `config.py`, `common.py`, `doc/classes/VoxelRaycaster.xml`, `doc/classes/VoxelRaycastResult.xml`, `doc/classes/VoxelToolVolume.xml`, `doc/mkdocs.yml`, `doc/source/blocky_terrain.md`, `doc/source/overview.md`, `tests/voxel/test_voxel_raycaster.*`, `project/tests/voxel_raycaster.gd`, `project/tests/voxel_raycaster_bench.gd`, CI test job: `VoxelRaycaster.cast_ray` finds the nearest blocky voxel or cube that a ray hits in a list of terrains and volumes, which can be turned and scaled, and tells which node it is in (`VoxelRaycastResult.node`, an object ID, so it does not keep the node alive). Volumes are only searched if the ray touches their used box, from near to far. It computes with 64 bits and relative to the origin of each node, so voxels are also right far from the world origin. `VoxelToolVolume.raycast` uses the same code. Raycasts of terrains with `VoxelTool` are unchanged.

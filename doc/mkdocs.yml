@@ -94,6 +94,7 @@ nav:
     - api/VoxelPathResult.md
     - api/VoxelPathTable.md
     - api/VoxelPathfinder.md
+    - api/VoxelRaycaster.md
     - api/VoxelRaycastResult.md
     - api/VoxelSaveCompletionTracker.md
     - api/VoxelStream.md

@@ -133,6 +133,7 @@ tool.do_box(Vector3i(-2, 0, -2), Vector3i(2, 0, 2))
 - **Servers:** without a screen (`--headless`, dedicated servers) no meshes are built, but all signals still come. Enable `build_meshes_when_headless` if you need the meshes there, for example for `convert_to_nodes`.
 - **Creating and freeing:** possible at any time, also while meshes are built.
 - **Moving:** nothing has to be meshed. Physics interpolation works as for other nodes.
+- **Finding voxels:** `raycast` of the tool finds the voxel that a ray hits in one volume, and [VoxelRaycaster](api/VoxelRaycaster.md) the nearest one in several volumes and terrains. See [here](blocky_terrain.md#raycast).
 - **Saving:** voxels are not saved with scenes. `save_to_bytes` returns all voxels and their metadata as a `PackedByteArray`, which you can store in your own files, and `load_from_bytes` replaces what is in a volume with them. `origin` is saved too: use it for a position you want to remember, for example where the object was built. Values in `CHANNEL_DATA5` are not saved, because that is where terrains store light. The bytes are described [here](specs/volume_format_v1.md).
 
 

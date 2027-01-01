@@ -76,6 +76,7 @@
         - [VoxelBuffer](VoxelBuffer.md)
         - [VoxelPathResult](VoxelPathResult.md)
         - [VoxelRaycastResult](VoxelRaycastResult.md)
+        - [VoxelRaycaster](VoxelRaycaster.md)
         - [VoxelSaveCompletionTracker](VoxelSaveCompletionTracker.md)
         - [VoxelTool](VoxelTool.md)
             - [VoxelToolBuffer](VoxelToolBuffer.md)

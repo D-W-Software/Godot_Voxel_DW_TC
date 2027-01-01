@@ -17,7 +17,7 @@
 		- [method VoxelTool.do_point], [method VoxelTool.do_box], [method VoxelTool.do_sphere] and [method VoxelTool.do_path] with [constant VoxelTool.MODE_TEXTURE_PAINT].
 		If a buffer is pasted with several channels, [constant VoxelBuffer.CHANNEL_SDF] is left out, without an error.
 		These work differently:
-		- [method VoxelTool.raycast] needs the mesher of the volume to be a [VoxelMesherBlocky] or a [VoxelMesherCubes]. Without one, it prints an error and returns [code]null[/code]. Outside of the scene tree, it uses the transform of the volume without that of its parents.
+		- [method VoxelTool.raycast] needs the mesher of the volume to be a [VoxelMesherBlocky] or a [VoxelMesherCubes]. Without one, it prints an error and returns [code]null[/code]. Outside of the scene tree, it uses the transform of the volume without that of its parents. Like in a terrain, the voxel in which the ray starts is never hit. Voxels with the value 0 are air and are never hit, and parts of the ray outside of the used box cost nothing. To find the nearest hit in several volumes and terrains, use [method VoxelRaycaster.cast_ray].
 		- [method VoxelTool.do_sphere] and [method VoxelTool.do_path] print an error and change nothing if a position or a radius is infinite or NaN.
 		- With [constant VoxelTool.MODE_REMOVE], all shapes set [member VoxelTool.eraser_value]. If it is not 0, they add voxels, so the limit of the size counts.
 		- No light is computed. [method VoxelTool.get_voxel_light] and [method VoxelTool.get_voxel_light_color] return what was written to the light channel.
