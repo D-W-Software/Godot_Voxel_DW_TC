@@ -5,7 +5,8 @@ extends SceneTree
 ##   godot --headless --path project -s res://tests/volume_meshes.gd [-- --only=<functions, see TESTS>]
 
 const TESTS: Array[String] = [
-	"terrain", "signals", "handlers", "mesher", "appearance", "freeing", "interpolation",
+	"terrain", "signals", "handlers", "mesher", "appearance", "interpolation",
+	"freeing", # Last, because it also tests quitting while volumes are meshed
 ]
 ## Distance from the origin to the sides of terrains. Voxels are not placed near them.
 const TERRAIN_EXTENT := 48

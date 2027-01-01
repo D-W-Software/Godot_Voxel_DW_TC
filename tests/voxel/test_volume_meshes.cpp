@@ -5,7 +5,14 @@
 #include "../../meshers/blocky/voxel_blocky_model_cube.h"
 #include "../../meshers/blocky/voxel_blocky_model_empty.h"
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
+#include "../../meshers/mesh_block_task.h"
+#include "../../storage/voxel_data.h"
 #include "../../terrain/volume/voxel_volume.h"
+#include "../../util/containers/std_unordered_map.h"
+#include "../../util/containers/std_vector.h"
+#include "../../util/godot/classes/array_mesh.h"
+#include "../../util/godot/classes/standard_material_3d.h"
+#include "../../util/godot/core/random_pcg.h"
 #include "../../util/testing/test_macros.h"
 #include "../../util/thread/thread.h"
 
@@ -179,6 +186,271 @@ void test_volume_meshes_edit_during_meshing() {
 	ZN_TEST_ASSERT(!tester.volume->is_meshed());
 	tester.finish_meshing();
 	ZN_TEST_ASSERT(tester.take_request_count() == 2);
+}
+
+namespace {
+
+// All that the renderer gets for a chunk. Empty if nothing is visible.
+Array get_mesh_contents(const Ref<Mesh> mesh, const Ref<Mesh> shadow_occluder_mesh) {
+	Array contents;
+	for (const Ref<Mesh> &m : { mesh, shadow_occluder_mesh }) {
+		if (m.is_null()) {
+			continue;
+		}
+		contents.append(m == mesh ? "mesh" : "shadow occluder");
+		for (int i = 0; i < m->get_surface_count(); ++i) {
+			contents.append(m->surface_get_arrays(i));
+			contents.append(m->surface_get_material(i));
+		}
+	}
+	return contents;
+}
+
+// Calculates what a volume has to show, from a copy of its voxels in a single buffer, and remembers it for the time
+// after each edit
+class MeshHistory {
+public:
+	using Moment = StdUnorderedMap<Vector3i, Array>;
+
+	// Chunks are in a cube around the origin
+	MeshHistory(const Ref<VoxelMesher> mesher, const VoxelFormat format, const int chunk_size, const int extent) :
+			_mesher(mesher),
+			_format(format),
+			_chunk_size(chunk_size),
+			_chunks_box(Box3i::from_min_max(Vector3iUtil::create(-extent), Vector3iUtil::create(extent))
+								.downscaled(chunk_size)),
+			_voxels(VoxelBuffer::ALLOCATOR_DEFAULT) {
+		_voxels.create(_chunks_box.size * chunk_size + Vector3iUtil::create(2), &_format);
+		_moments.push_back(Moment());
+	}
+
+	void fill_box(const Box3i box, const int value) {
+		const Vector3i origin = get_origin();
+		_voxels.fill_area(
+				value, box.position - origin, box.position + box.size - origin, VoxelBuffer::CHANNEL_TYPE
+		);
+		Moment moment = _moments.back();
+		box.padded(1).downscaled(_chunk_size).clipped(_chunks_box).for_each_cell([this, &moment](const Vector3i pos) {
+			moment[pos] = build(pos);
+		});
+		_moments.push_back(std::move(moment));
+	}
+
+	// Looks for a moment that had exactly these meshes, and was not before the one found by the last call
+	bool advance_to(const VolumeMeshes &meshes) {
+		Moment shown;
+		for (auto it = meshes.get_chunks().begin(); it != meshes.get_chunks().end(); ++it) {
+			ZN_TEST_ASSERT(_chunks_box.contains(it->first));
+			if (it->second->shadow_occluder.is_valid()) {
+				_has_shown_occluders = true;
+			}
+			shown[it->first] = get_mesh_contents(it->second->get_mesh(), it->second->shadow_occluder.get_mesh());
+		}
+		for (unsigned int i = _shown_index; i < _moments.size(); ++i) {
+			if (is_equal(shown, _moments[i])) {
+				if (i != _shown_index) {
+					++_shown_count;
+				}
+				_shown_index = i;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool is_latest_shown() const {
+		return is_equal(_moments[_shown_index], _moments.back());
+	}
+
+	// How often the meshes changed
+	unsigned int get_shown_count() const {
+		return _shown_count;
+	}
+
+	bool has_shown_occluders() const {
+		return _has_shown_occluders;
+	}
+
+private:
+	Vector3i get_origin() const {
+		return _chunks_box.position * _chunk_size - Vector3i(1, 1, 1);
+	}
+
+	Array build(const Vector3i chunk_position) const {
+		VoxelBuffer chunk(VoxelBuffer::ALLOCATOR_DEFAULT);
+		chunk.create(Vector3iUtil::create(_chunk_size + 2), &_format);
+		const Vector3i begin = (chunk_position - _chunks_box.position) * _chunk_size;
+		chunk.copy_channel_from(_voxels, begin, begin + chunk.get_size(), Vector3i(), VoxelBuffer::CHANNEL_TYPE);
+		VoxelMesher::Output output;
+		const VoxelMesher::Input input{ chunk, nullptr, chunk_position * _chunk_size, 0, false, false, false };
+		_mesher->build(output, input);
+		StdVector<uint16_t> material_indices;
+		Ref<Mesh> mesh =
+				build_mesh(to_span(output.surfaces), output.primitive_type, output.mesh_flags, material_indices);
+		for (unsigned int i = 0; i < material_indices.size(); ++i) {
+			mesh->surface_set_material(i, _mesher->get_material_by_index(material_indices[i]));
+		}
+		return get_mesh_contents(mesh, build_mesh(output.shadow_occluder));
+	}
+
+	static bool is_equal(const Moment &a, const Moment &b) {
+		return contains(a, b) && contains(b, a);
+	}
+
+	static bool contains(const Moment &a, const Moment &b) {
+		for (auto it = b.begin(); it != b.end(); ++it) {
+			if (it->second.is_empty()) {
+				continue;
+			}
+			auto found = a.find(it->first);
+			if (found == a.end() || found->second != it->second) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	Ref<VoxelMesher> _mesher;
+	const VoxelFormat _format;
+	const int _chunk_size;
+	const Box3i _chunks_box;
+	VoxelBuffer _voxels;
+	StdVector<Moment> _moments;
+	unsigned int _shown_index = 0;
+	unsigned int _shown_count = 0;
+	bool _has_shown_occluders = false;
+};
+
+Ref<VoxelMesherBlocky> make_mesher_with_materials_and_shadow_occluders() {
+	Ref<VoxelBlockyModelEmpty> air;
+	air.instantiate();
+	Ref<VoxelBlockyLibrary> library;
+	library.instantiate();
+	library->add_model(air);
+	for (int i = 0; i < 2; ++i) {
+		Ref<StandardMaterial3D> material;
+		material.instantiate();
+		Ref<VoxelBlockyModelCube> cube;
+		cube.instantiate();
+		cube->set_material_override(0, material);
+		library->add_model(cube);
+	}
+	library->bake();
+	Ref<VoxelMesherBlocky> mesher;
+	mesher.instantiate();
+	mesher->set_library(library);
+	for (int side = 0; side < VoxelMesherBlocky::SIDE_COUNT; ++side) {
+		mesher->set_shadow_occluder_side(static_cast<VoxelMesherBlocky::Side>(side), true);
+	}
+	return mesher;
+}
+
+} // namespace
+
+// Meshes that are visible at the same time must belong together, whatever is edited while they are built
+void test_volume_meshes_show_single_moments() {
+	static constexpr int EXTENT = 16;
+	for (const int chunk_size : { 8, 16 }) {
+		const Ref<VoxelMesherBlocky> mesher = make_mesher_with_materials_and_shadow_occluders();
+		VolumeTester tester(mesher, chunk_size);
+		MeshHistory history(mesher, tester.volume->get_storage().get_format(), chunk_size, EXTENT);
+		RandomPCG random(chunk_size);
+
+		const auto fill_box = [&tester, &history](const Box3i box, const int value) {
+			tester.tool->set_value(value);
+			tester.tool->do_box(box.position, box.position + box.size - Vector3i(1, 1, 1));
+			history.fill_box(box, value);
+		};
+		const auto edit = [&random, &fill_box]() {
+			// Often a single voxel
+			const int max_size = random.rand() % 3 == 0 ? 12 : 1;
+			Box3i box;
+			for (int axis = 0; axis < 3; ++axis) {
+				box.size[axis] = 1 + random.rand() % max_size;
+				box.position[axis] = static_cast<int>(random.rand() % (2 * EXTENT - box.size[axis] + 1)) - EXTENT;
+			}
+			fill_box(box, random.rand() % 3);
+		};
+		const auto check = [&tester, &history]() {
+			ZN_TEST_ASSERT_MSG(history.advance_to(tester.volume->get_meshes()), "Meshes don't match each other");
+		};
+
+		// 8 full chunks. They have shadow occluders where they touch.
+		fill_box(Box3i(Vector3iUtil::create(-chunk_size), Vector3iUtil::create(2 * chunk_size)), 1);
+		unsigned int edits_during_meshing = 0;
+		for (int frame = 0; frame < 150; ++frame) {
+			tester.start_frame();
+			check();
+			for (unsigned int i = random.rand() % 3; i > 0; --i) {
+				if (tester.volume->get_meshes().is_building()) {
+					++edits_during_meshing;
+				}
+				edit();
+			}
+			Thread::sleep_usec(random.rand() % 2000);
+			VoxelEngine::get_singleton().process();
+			check();
+		}
+		tester.finish_meshing();
+		check();
+		ZN_TEST_ASSERT(history.is_latest_shown());
+		// Otherwise nothing was tested
+		ZN_TEST_ASSERT(edits_during_meshing > 10);
+		ZN_TEST_ASSERT(history.get_shown_count() > 10);
+		ZN_TEST_ASSERT(history.has_shown_occluders());
+	}
+}
+
+// With most renderers, threads also create the mesh resources. Without a renderer, as in tests, only one thread at a time
+// can do this, so there is a single chunk in each batch.
+void test_volume_meshes_threaded_resources() {
+	const Ref<VoxelMesherBlocky> mesher = make_mesher_with_materials_and_shadow_occluders();
+	VolumeTester tester(mesher, 16);
+	MeshHistory history(mesher, tester.volume->get_storage().get_format(), 16, 16);
+	const auto fill_box = [&tester, &history](const Box3i box, const int value) {
+		tester.tool->set_value(value);
+		tester.tool->do_box(box.position, box.position + box.size - Vector3i(1, 1, 1));
+		history.fill_box(box, value);
+	};
+
+	// Two chunks that touch, so they have shadow occluders
+	fill_box(Box3i(Vector3i(0, -2, 0), Vector3i(16, 11, 16)), 1);
+	tester.finish_meshing();
+	ZN_TEST_ASSERT(history.advance_to(tester.volume->get_meshes()) && history.is_latest_shown());
+	ZN_TEST_ASSERT(tester.get_chunk_count() == 2);
+	tester.take_request_count();
+	ZN_TEST_ASSERT(history.has_shown_occluders());
+
+	struct ThreadedBuilding {
+		const bool was_enabled = VoxelEngine::get_singleton().is_threaded_graphics_resource_building_enabled();
+		ThreadedBuilding() {
+			VoxelEngine::get_singleton().set_threaded_graphics_resource_building_enabled(true);
+		}
+		~ThreadedBuilding() {
+			VoxelEngine::get_singleton().set_threaded_graphics_resource_building_enabled(was_enabled);
+		}
+	};
+	ThreadedBuilding threaded_building;
+
+	// Two materials, and an edit while the mesh is built
+	fill_box(Box3i(Vector3i(3, 8, 3), Vector3i(2, 4, 2)), 2);
+	// Creates meshes too, so it must happen before the task starts
+	history.fill_box(Box3i(Vector3i(5, 8, 5), Vector3i(1, 1, 1)), 0);
+	tester.start_frame();
+	tester.set_voxel(5, 8, 5, 0);
+	tester.wait_for_batch();
+	ZN_TEST_ASSERT(history.advance_to(tester.volume->get_meshes()) && !history.is_latest_shown());
+	ZN_TEST_ASSERT(tester.take_request_count() == 1);
+	tester.finish_meshing();
+	ZN_TEST_ASSERT(history.advance_to(tester.volume->get_meshes()) && history.is_latest_shown());
+	ZN_TEST_ASSERT(tester.take_request_count() == 1);
+
+	// A batch that is not needed anymore
+	fill_box(Box3i(Vector3i(4, 4, 4), Vector3i(1, 1, 1)), 0);
+	tester.start_frame();
+	tester.volume->set_mesher(Ref<VoxelMesher>());
+	VoxelEngine::get_singleton().wait_and_clear_all_tasks(false);
+	ZN_TEST_ASSERT(tester.get_chunk_count() == 0);
 }
 
 } // namespace zylann::voxel::tests

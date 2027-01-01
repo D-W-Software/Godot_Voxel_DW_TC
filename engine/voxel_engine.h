@@ -221,6 +221,12 @@ public:
 	// This should be fast and safe to access from multiple threads.
 	bool is_threaded_graphics_resource_building_enabled() const;
 	// void set_threaded_graphics_resource_building_enabled(bool enabled);
+#ifdef VOXEL_TESTS
+	// Fork addition. Only while no tasks are running.
+	void set_threaded_graphics_resource_building_enabled(const bool enabled) {
+		_threaded_graphics_resource_building_enabled = enabled;
+	}
+#endif
 
 	void push_main_thread_progressive_task(IProgressiveTask *task);
 

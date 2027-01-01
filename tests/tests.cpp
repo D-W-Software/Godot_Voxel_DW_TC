@@ -636,6 +636,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_volume_freed_before_tool);
 	VOXEL_TEST(test_volume_meshes_request_counts);
 	VOXEL_TEST(test_volume_meshes_edit_during_meshing);
+	VOXEL_TEST(test_volume_meshes_show_single_moments);
+	VOXEL_TEST(test_volume_meshes_threaded_resources);
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box);
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box_consistency);
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box_unloading);
