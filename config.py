@@ -79,6 +79,7 @@ def get_doc_classes():
         "VoxelPathfinder",
         "VoxelPathResult",
         "VoxelPathTable",
+        "VoxelRaycaster",
         "VoxelRaycastResult",
         "VoxelSaveCompletionTracker",
         "VoxelStream",

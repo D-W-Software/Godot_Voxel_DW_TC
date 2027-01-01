@@ -1,6 +1,5 @@
 #include "voxel_tool_volume.h"
-#include "../meshers/blocky/voxel_mesher_blocky.h"
-#include "../meshers/cubes/voxel_mesher_cubes.h"
+#include "../meshers/blocky/voxel_blocky_library_base.h"
 #include "../storage/voxel_data.h"
 #include "../storage/voxel_data_grid.h"
 #include "../storage/voxel_light.h"
@@ -331,25 +330,36 @@ Ref<VoxelRaycastResult> VoxelToolVolume::raycast(
 ) {
 	const VoxelVolume *volume = _volume.get();
 	ERR_FAIL_COND_V(volume == nullptr, Ref<VoxelRaycastResult>());
-	Ref<VoxelMesherBlocky> mesher_blocky;
-	Ref<VoxelMesherCubes> mesher_cubes;
+	VoxelBoxShapes shapes;
+	bool can_hit;
 	ERR_FAIL_COND_V_MSG(
-			!try_get_as(volume->get_mesher(), mesher_blocky) && !try_get_as(volume->get_mesher(), mesher_cubes),
+			!shapes.set(volume->get_mesher(), can_hit),
 			Ref<VoxelRaycastResult>(),
 			"Raycasts need the mesher of the volume to be VoxelMesherBlocky or VoxelMesherCubes"
 	);
-	return raycast_generic_world(
-			volume->get_storage(),
-			volume->get_mesher(),
-			// Nodes only have a global transform inside the tree
-			volume->is_inside_tree() ? volume->get_global_transform() : volume->get_transform(),
-			pos,
-			dir,
-			max_distance,
-			collision_mask,
-			0,
-			_raycast_normal_enabled
-	);
+	ERR_FAIL_COND_V(!pos.is_finite() || !dir.is_finite() || Math::is_nan(max_distance), Ref<VoxelRaycastResult>());
+	VoxelBoxRay ray;
+	VoxelBoxLocalRay local_ray;
+	VoxelBoxRayHit hit;
+	// Nodes only have a global transform inside the tree
+	const Transform3D to_world = volume->is_inside_tree() ? volume->get_global_transform() : volume->get_transform();
+	if (!can_hit || !ray.set(pos, dir, max_distance) || !local_ray.set(ray, to_world) ||
+		!raycast_boxes_volume(
+				volume->get_storage(),
+				volume->get_used_box(),
+				shapes,
+				local_ray,
+				ray.max_distance,
+				collision_mask,
+				hit
+		)) {
+		return Ref<VoxelRaycastResult>();
+	}
+	Ref<VoxelRaycastResult> result = make_raycast_result(hit);
+	if (!_raycast_normal_enabled) {
+		result->normal = Vector3();
+	}
+	return result;
 }
 
 bool VoxelToolVolume::is_area_editable(const Box3i &box) const {
