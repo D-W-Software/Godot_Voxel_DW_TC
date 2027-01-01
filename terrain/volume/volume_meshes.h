@@ -41,8 +41,8 @@ public:
 	bool is_up_to_date() const;
 	bool is_building() const;
 
-	// Starts to build what is not up to date. There must be no other batch. The volume is told when the batch is
-	// finished, which can be before this returns.
+	// Starts to build what is not up to date. There must be no other batch. The volume is told when the tasks of the
+	// batch are finished. If only meshes of chunks without voxels have to be removed, it happens immediately.
 	void start_batch(VoxelVolume &volume, const std::shared_ptr<VoxelData> &data, const BlockContents &blocks);
 	// Shows the meshes, if they match each other. Batches that are not the current one are ignored, false is returned.
 	bool finish_batch(const std::shared_ptr<VolumeMeshBatch> &batch, const VoxelVolume &volume);

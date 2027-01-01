@@ -4,6 +4,7 @@
 #include "../../util/containers/std_unordered_map.h"
 #include "../../util/math/box3i.h"
 #include "../voxel_node.h"
+#include "interpolated_transform.h"
 #include "volume_contents.h"
 #include "volume_meshes.h"
 #include <memory>
@@ -61,6 +62,8 @@ public:
 	// True if meshes show the latest voxels, and `meshed` was emitted
 	bool is_meshed() const;
 	const VolumeMeshes &get_meshes() const;
+	// Where meshes are shown in the world. With physics interpolation, this is behind the transform of the node.
+	const Transform3D &get_shown_transform() const;
 	// Internal, called by tasks on the main thread
 	void on_mesh_batch_finished(const std::shared_ptr<VolumeMeshBatch> &batch);
 	// Internal. Emits signals and starts to build meshes. Happens by itself at the start of the next frame.
@@ -83,7 +86,15 @@ private:
 	void on_mesher_changed();
 	void on_library_baked();
 	void update_library_connection();
-	void emit_meshed_if_up_to_date();
+	void reset_shown_transform(const bool is_placing);
+	void on_transform_changed();
+	void on_interpolation_frame();
+	void set_interpolating(const bool enabled);
+
+#ifdef VOXEL_TESTS
+	// Allows scene tests to check what is otherwise only known to the renderer
+	Transform3D _b_test_get_shown_transform() const;
+#endif
 
 	AABB _b_get_used_box() const;
 
@@ -95,6 +106,9 @@ private:
 	Ref<VoxelBlockyLibraryBase> _library;
 	Ref<Material> _material_override;
 	VolumeMeshes _meshes;
+	InterpolatedTransform _shown_transform;
+	// The shown transform is updated in each frame. Only while the volume moves.
+	bool _is_interpolating = false;
 
 	// What is in each block of the storage, with boxes in voxels of the volume. An edit searches only the blocks it
 	// touches, and the results below are updated with the difference.

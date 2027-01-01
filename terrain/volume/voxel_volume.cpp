@@ -10,7 +10,6 @@
 #include "../../util/godot/classes/mesh_instance_3d.h"
 #include "../../util/godot/classes/os.h"
 #include "../../util/godot/classes/scene_tree.h"
-#include "../../util/godot/core/callable_mp.h"
 #include "../../util/godot/core/class_db.h"
 #include "../../util/godot/object_weak_ref.h"
 #include "../../util/profiling.h"
@@ -46,8 +45,10 @@ void VoxelVolume::set_mesher(Ref<VoxelMesher> mesher) {
 		return;
 	}
 	const VoxelStringNames &sn = VoxelStringNames::get_singleton();
-	// Deferred, because resources can be changed by other threads
-	const Callable changed_handler = callable_mp(this, &VoxelVolume::on_mesher_changed);
+	// Deferred, because resources can be changed by other threads.
+	// The name of the method is used in all connections of volumes, because volumes can be freed between a signal and
+	// the call of the handler. In extensions, `callable_mp` would access the freed volume.
+	const Callable changed_handler(this, sn._on_mesher_changed);
 	if (_mesher.is_valid()) {
 		_mesher->disconnect(sn.changed, changed_handler);
 	}
@@ -75,7 +76,7 @@ void VoxelVolume::update_library_connection() {
 		return;
 	}
 	const VoxelStringNames &sn = VoxelStringNames::get_singleton();
-	const Callable baked_handler = callable_mp(this, &VoxelVolume::on_library_baked);
+	const Callable baked_handler(this, sn._on_library_baked);
 	if (_library.is_valid()) {
 		_library->disconnect(sn.baked, baked_handler);
 	}
@@ -162,11 +163,12 @@ Node3D *VoxelVolume::convert_to_nodes(const BitField<NodeConversionFlags> flags)
 void VoxelVolume::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_WORLD:
+			reset_shown_transform(true);
 			_meshes.update_visibility(*this);
 			_meshes.update_world(*this);
-			_meshes.update_transform(*this);
 			break;
 		case NOTIFICATION_EXIT_WORLD:
+			set_interpolating(false);
 			_meshes.for_each_chunk([](VoxelMeshBlockVT &chunk) { chunk.set_world(Ref<World3D>()); });
 			break;
 		case NOTIFICATION_VISIBILITY_CHANGED:
@@ -174,13 +176,72 @@ void VoxelVolume::_notification(int p_what) {
 			break;
 		case NOTIFICATION_TRANSFORM_CHANGED:
 			if (is_inside_tree()) {
-				_meshes.update_transform(*this);
+				on_transform_changed();
+			}
+			break;
+		case NOTIFICATION_RESET_PHYSICS_INTERPOLATION:
+			if (is_inside_tree()) {
+				reset_shown_transform(false);
 			}
 			break;
 		default:
 			break;
 	}
 }
+
+void VoxelVolume::reset_shown_transform(const bool is_placing) {
+	_shown_transform.reset(get_global_transform(), Engine::get_singleton()->get_physics_frames(), is_placing);
+	_meshes.update_transform(*this);
+}
+
+void VoxelVolume::on_transform_changed() {
+	const Engine &engine = *Engine::get_singleton();
+	// Moves made in other frames are shown immediately, like without interpolation
+	if (!engine.is_in_physics_frame() || !is_physics_interpolated_and_enabled()) {
+		set_interpolating(false);
+		reset_shown_transform(false);
+		return;
+	}
+	_shown_transform.move(get_global_transform(), engine.get_physics_frames());
+	set_interpolating(true);
+}
+
+void VoxelVolume::on_interpolation_frame() {
+	const Engine &engine = *Engine::get_singleton();
+	if (!_shown_transform.update(engine.get_physics_frames(), engine.get_physics_interpolation_fraction())) {
+		set_interpolating(false);
+	}
+	_meshes.update_transform(*this);
+}
+
+void VoxelVolume::set_interpolating(const bool enabled) {
+	if (_is_interpolating == enabled) {
+		return;
+	}
+	SceneTree *tree = get_scene_tree();
+	ZN_ASSERT_RETURN(tree != nullptr);
+	_is_interpolating = enabled;
+	// Unlike processing of the node, this also works while the node is paused
+	const VoxelStringNames &sn = VoxelStringNames::get_singleton();
+	const Callable handler(this, sn._on_interpolation_frame);
+	if (enabled) {
+		tree->connect(sn.process_frame, handler);
+	} else {
+		tree->disconnect(sn.process_frame, handler);
+	}
+}
+
+const Transform3D &VoxelVolume::get_shown_transform() const {
+	return _shown_transform.get_shown();
+}
+
+#ifdef VOXEL_TESTS
+
+Transform3D VoxelVolume::_b_test_get_shown_transform() const {
+	return get_shown_transform();
+}
+
+#endif
 
 Ref<VoxelMesher> VoxelVolume::get_mesher() const {
 	return _mesher;
@@ -375,11 +436,8 @@ void VoxelVolume::schedule_process_frame() {
 	if (tree == nullptr) {
 		return;
 	}
-	tree->connect(
-			VoxelStringNames::get_singleton().process_frame,
-			callable_mp(this, &VoxelVolume::on_process_frame),
-			Object::CONNECT_ONE_SHOT
-	);
+	const VoxelStringNames &sn = VoxelStringNames::get_singleton();
+	tree->connect(sn.process_frame, Callable(this, sn._on_process_frame), Object::CONNECT_ONE_SHOT);
 	_process_frame_scheduled = true;
 }
 
@@ -405,35 +463,27 @@ void VoxelVolume::process_changes() {
 	if (emptied && self.get() != nullptr && is_empty()) {
 		emit_signal(sn.emptied);
 	}
-	if (self.get() == nullptr || _meshes.is_building()) {
+	if (self.get() == nullptr) {
 		return;
 	}
-	if (_meshes.is_up_to_date()) {
-		// Nothing visible changed
-		emit_meshed_if_up_to_date();
-		return;
+	if (!_meshes.is_building() && !_meshes.is_up_to_date()) {
+		VoxelEngineUpdater::ensure_existence(get_scene_tree());
+		_meshes.start_batch(*this, _data, _blocks);
 	}
-	VoxelEngineUpdater::ensure_existence(get_scene_tree());
-	_meshes.start_batch(*this, _data, _blocks);
+	// If a handler made edits, `changed` has to come first
+	if (_meshed_pending && _meshes.is_up_to_date() && _changed_box.is_empty()) {
+		_meshed_pending = false;
+		emit_signal(sn.meshed);
+		// Handlers can free the volume, so nothing can be done after this
+	}
 }
 
 void VoxelVolume::on_mesh_batch_finished(const std::shared_ptr<VolumeMeshBatch> &batch) {
-	if (!_meshes.finish_batch(batch, *this)) {
-		return;
-	}
-	if (_meshes.is_up_to_date()) {
-		emit_meshed_if_up_to_date();
-	} else {
-		// Batches only start at the beginning of a frame, so edits of the same frame are in the same batch
+	if (_meshes.finish_batch(batch, *this)) {
+		// Signals can't be emitted here, because handlers could do things that are not possible while `VoxelEngine`
+		// processes its tasks, such as freeing the last terrain. Also, if there is more to build, edits of the same
+		// frame have to be in the same batch.
 		schedule_process_frame();
-	}
-}
-
-// Handlers can free the volume, so nothing can be done after this
-void VoxelVolume::emit_meshed_if_up_to_date() {
-	if (_meshed_pending && _meshes.is_up_to_date()) {
-		_meshed_pending = false;
-		emit_signal(VoxelStringNames::get_singleton().meshed);
 	}
 }
 
@@ -470,6 +520,12 @@ void VoxelVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_material_override", "material"), &VoxelVolume::set_material_override);
 	ClassDB::bind_method(D_METHOD("get_material_override"), &VoxelVolume::get_material_override);
 
+	// Internal
+	ClassDB::bind_method(D_METHOD("_on_mesher_changed"), &VoxelVolume::on_mesher_changed);
+	ClassDB::bind_method(D_METHOD("_on_library_baked"), &VoxelVolume::on_library_baked);
+	ClassDB::bind_method(D_METHOD("_on_process_frame"), &VoxelVolume::on_process_frame);
+	ClassDB::bind_method(D_METHOD("_on_interpolation_frame"), &VoxelVolume::on_interpolation_frame);
+
 	ADD_PROPERTY(
 			PropertyInfo(Variant::INT, "max_size", PROPERTY_HINT_RANGE, "1,1024,1"), "set_max_size", "get_max_size"
 	);
@@ -479,7 +535,6 @@ void VoxelVolume::_bind_methods() {
 			"get_chunk_size"
 	);
 
-	ADD_SIGNAL(MethodInfo("changed", PropertyInfo(Variant::AABB, "box")));
 	ADD_PROPERTY(
 			PropertyInfo(
 					Variant::OBJECT,
@@ -491,8 +546,13 @@ void VoxelVolume::_bind_methods() {
 			"get_material_override"
 	);
 
+	ADD_SIGNAL(MethodInfo("changed", PropertyInfo(Variant::AABB, "box")));
 	ADD_SIGNAL(MethodInfo("emptied"));
 	ADD_SIGNAL(MethodInfo("meshed"));
+
+#ifdef VOXEL_TESTS
+	ClassDB::bind_method(D_METHOD("_test_get_shown_transform"), &VoxelVolume::_b_test_get_shown_transform);
+#endif
 }
 
 } // namespace zylann::voxel

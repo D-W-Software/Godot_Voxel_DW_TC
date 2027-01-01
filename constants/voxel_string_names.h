@@ -64,6 +64,10 @@ public:
 	StringName meshed;
 	StringName baked;
 	StringName process_frame;
+	StringName _on_mesher_changed;
+	StringName _on_library_baked;
+	StringName _on_process_frame;
+	StringName _on_interpolation_frame;
 	StringName stream;
 	StringName generator;
 

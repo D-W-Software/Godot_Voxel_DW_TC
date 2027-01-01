@@ -36,11 +36,13 @@ VolumeMeshes::~VolumeMeshes() {
 
 void VolumeMeshes::set_mesher(Ref<VoxelMesher> mesher, const BlockContents &blocks) {
 	_mesher = mesher;
-	update_all(blocks);
 	if (_mesher.is_null()) {
+		cancel_batch();
 		_chunks.clear();
 		_outdated_chunks.clear();
+		return;
 	}
+	update_all(blocks);
 }
 
 void VolumeMeshes::set_chunk_size(const int size, const BlockContents &blocks) {
@@ -101,6 +103,9 @@ void VolumeMeshes::update_box(const Box3i voxel_box, const BlockContents &blocks
 }
 
 void VolumeMeshes::update_all(const BlockContents &blocks) {
+	if (_mesher.is_null()) {
+		return;
+	}
 	cancel_batch();
 	for (auto it = blocks.begin(); it != blocks.end(); ++it) {
 		it->second.box.downscaled(_chunk_size).for_each_cell([this](const Vector3i position) {
@@ -177,7 +182,7 @@ void VolumeMeshes::start_batch(
 	_batch = batch;
 
 	if (batch->pending_count == 0) {
-		volume.on_mesh_batch_finished(batch);
+		finish_batch(batch, volume);
 		return;
 	}
 	_mesh_request_count += batch->pending_count;
@@ -280,7 +285,7 @@ void VolumeMeshes::show(VolumeMeshBatch::Result &result, const VoxelVolume &volu
 	);
 	chunk->set_material_override(volume.get_material_override());
 	if (volume.is_inside_tree()) {
-		chunk->set_parent_transform(volume.get_global_transform());
+		chunk->set_parent_transform(volume.get_shown_transform());
 	}
 }
 
@@ -295,10 +300,7 @@ void VolumeMeshes::update_visibility(const VoxelVolume &volume) {
 }
 
 void VolumeMeshes::update_transform(const VoxelVolume &volume) {
-	if (_chunks.empty()) {
-		return;
-	}
-	const Transform3D transform = volume.get_global_transform();
+	const Transform3D &transform = volume.get_shown_transform();
 	for_each_chunk([&transform](VoxelMeshBlockVT &chunk) { chunk.set_parent_transform(transform); });
 }
 

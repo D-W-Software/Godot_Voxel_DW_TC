@@ -91,20 +91,24 @@ void VolumeMeshTask::copy_voxels() {
 	const int max_padding = _mesher->get_maximum_padding();
 	const VoxelFormat format = _data->get_format();
 	_voxels.create(Vector3iUtil::create(_chunk_size + min_padding + max_padding), &format);
-	uint32_t channels_mask = _mesher->get_used_channels_mask();
-	if ((channels_mask & (1 << light::CHANNEL)) != 0) {
-		// Volumes have no light yet. Show them as in full daylight.
-		channels_mask &= ~(1 << light::CHANNEL);
+	// Volumes have no light yet. Show them as in full daylight.
+	const uint32_t used_channels_mask = _mesher->get_used_channels_mask();
+	const uint32_t light_mask = 1 << light::CHANNEL;
+	const uint32_t copied_channels_mask = used_channels_mask & ~light_mask;
+	if (copied_channels_mask != 0) {
+		// Voxels that are not in the storage remain air
+		_data->copy(
+				_chunk_position * _chunk_size - Vector3iUtil::create(min_padding), _voxels, copied_channels_mask, false
+		);
+	}
+	// After the copy, because that one clears the other channels
+	if ((used_channels_mask & light_mask) != 0) {
 		_voxels.fill(
 				_voxels.get_channel_depth(light::CHANNEL) == light::COLORED_DEPTH
 						? light::pack_colored(light::MAX_LEVEL, 0)
 						: light::pack(light::MAX_LEVEL, 0),
 				light::CHANNEL
 		);
-	}
-	if (channels_mask != 0) {
-		// Voxels that are not in the storage remain air
-		_data->copy(_chunk_position * _chunk_size - Vector3iUtil::create(min_padding), _voxels, channels_mask, false);
 	}
 }
 
