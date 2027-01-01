@@ -660,7 +660,7 @@ void test_voxel_volume_limit() {
 	check_unchanged();
 
 	// The ones that a mask leaves out don't have to fit, also if all have the same type
-	src->get_buffer().fill(3, VoxelBuffer::CHANNEL_TYPE);
+	src->get_buffer().clear_channel(VoxelBuffer::CHANNEL_TYPE, 3);
 	src->get_buffer().fill_area(1, Vector3i(0, 0, 0), Vector3i(3, 4, 4), VoxelBuffer::CHANNEL_COLOR);
 	tool.paste_masked(Vector3i(7, 0, 0), src, TYPE_BIT, VoxelBuffer::CHANNEL_COLOR, 0);
 	ZN_TEST_ASSERT(tool.get_voxel(Vector3i(9, 3, 3)) == 3);
