@@ -358,6 +358,17 @@ purpose. CI runs it. To run it:
 "<godot.exe>" --headless --path project -s res://tests/top_voxels.gd   # prints "Top voxels test passed", exit code 0
 ```
 
+### Voxel volume test
+
+`project/tests/voxel_volume.gd` uses `VoxelVolume` and `VoxelToolVolume` from a script: settings, signals in and outside of
+the scene tree, edits in signal handlers, freeing volumes at any time, raycasts, box movement, and functions that volumes
+don't support, which print errors on purpose. CI runs it. The edits themselves are compared with a plain array by the unit
+tests `test_voxel_volume_*`. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/voxel_volume.gd   # prints "Voxel volume test passed", exit code 0
+```
+
 ### Path table test
 
 `project/tests/path_table.gd` runs the example of `doc/classes/VoxelPathTable.xml` and uses a `VoxelPathTable` from a
@@ -458,6 +469,17 @@ parentheses. Two other programs were running, one of which used one hardware thr
 | Loading with 50 requests per second | 1819-1839 (1807-1871) |
 | Freeing the last terrain, empty queue | 2.9-3.6 (2.6-30.8) |
 | Freeing the last terrain, 1000 requests in the queue | 5.4-6.2 (5.0-6.6) |
+
+### Voxel volume benchmark
+
+`project/tests/voxel_volume_bench.gd` measures how long setting one voxel of a `VoxelVolume` takes on the main thread, with
+500 and 5000 voxels, in one piece and with each voxel in its own block, which is the worst case for finding the used box
+again. It also measures each edit together with the signal `changed`. It checks no times. Run it with a release build, as
+described in "Blocky meshing benchmark". `--edits=N` sets how many edits are measured of each kind.
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/voxel_volume_bench.gd
+```
 
 ### LOD reset after an edit test
 
@@ -1111,3 +1133,4 @@ One line per patch: what, why, and whether it should go upstream.
 - `storage/voxel_area_reader.*`, `edition/voxel_tool_terrain.*`, `common.py`, `doc/classes/VoxelToolTerrain.xml`, `tests/voxel/test_voxel_area_reader.*`, `project/tests/top_voxels.gd`, `project/tests/area_reads_bench.gd`: `VoxelToolTerrain.get_top_voxels` gives the highest voxel of each column of an area that has one of the given values, with its height, for maps, weather and finding places on the ground. It says which columns are not loaded instead of calling the generator. `read_loaded_block` in `voxel_area_reader.h` locks one block at a time for reading and gives its voxels without copying them, or its only value if it is uniform. It does not depend on terrain nodes, so other searches can use it. See "Area reads benchmark" for how much faster it is than scripts. Upstream: maybe.
 - `meshers/blocky/blocky_baked_library.h`, `tests/voxel/test_blocky_baked_library.*`: baking a `VoxelBlockyLibrary` again gives the same models as baking a new one. Before, a model could keep what the one with the same ID had: a removed model still got random ticks and stopped `VoxelBoxMover`, a model that replaced a fluid was still a fluid, one that replaced a cube still had full sides, which hid what is behind it with occlusion culling, and cut sides could have the shape of older neighbors. Lists of vertices and boxes keep their memory. Bug fix: send upstream.
 - Fluids of blocky libraries (`meshers/blocky/voxel_blocky_model_fluid.cpp`, `meshers/blocky/blocky_baked_library.h`, `meshers/blocky/voxel_blocky_model.h`, `doc/classes/VoxelBlockyLibraryBase.xml`, `tests/voxel/test_blocky_baked_library.*`, `project/tests/blocky_fluid_limit.gd`, CI test job): two fixes, for `VoxelBlockyLibrary` and `VoxelBlockyTypeLibrary`. Baking a library again forgets the highest level each fluid had before. It could only grow, so fluids were drawn too low once the model with the highest level was removed, changed, or belonged to another fluid. And a library can have 255 fluids, not 256: the index of the last one means "no fluid", so its models were not drawn and there was no error. Now they get the error, which says what happens to them, and are empty. Bug fix: send upstream.
+- `terrain/volume/`, `edition/voxel_tool_volume.*`, `edition/voxel_tool.h`, `constants/voxel_string_names.*`, `common.py`, `register_types.cpp`, `config.py`, `misc/fuzzer_config.txt`, `doc/classes/VoxelVolume.xml`, `doc/classes/VoxelToolVolume.xml`, `doc/classes/VoxelTool.xml`, `doc/source/overview.md`, `tests/voxel/test_voxel_volume.*`, `project/tests/voxel_volume.gd`, `project/tests/voxel_volume_bench.gd`, CI test job: `VoxelVolume` is a node with a finite set of blocky voxels for objects that are not part of a terrain. It needs no viewer, stream or generator, grows and shrinks with edits up to a maximum size, and only stores voxels so far. They are in a `VoxelData` that is fully loaded. An edit searches the blocks it touched, so the used box, the number of voxels and the signals `changed` and `emptied` need no search of everything. The maximum size is checked before anything is written. Three functions of `VoxelTool` for smooth voxels are virtual now, so that `VoxelToolVolume` can refuse them. Upstream: maybe.

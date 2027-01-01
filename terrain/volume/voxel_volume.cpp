@@ -192,7 +192,9 @@ void VoxelVolume::update_block(const Vector3i bpos, bool &out_shrunk) {
 	}
 
 	_voxel_count = _voxel_count - prev_contents.voxel_count + contents.voxel_count;
-	if (!prev_contents.box.is_empty() && (contents.box.is_empty() || !contents.box.contains(prev_contents.box))) {
+	// Blocks that don't touch a side of the used box can't make it smaller
+	if (!prev_contents.box.is_empty() && !_used_box.padded(-1).contains(prev_contents.box) &&
+		(contents.box.is_empty() || !contents.box.contains(prev_contents.box))) {
 		out_shrunk = true;
 	} else {
 		_used_box = merge_volume_boxes(_used_box, contents.box);
