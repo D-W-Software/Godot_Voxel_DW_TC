@@ -796,7 +796,7 @@ void test_voxel_buffer_paste_masked_destination() {
 	const FixedArray<uint8_t, CHANNEL_COUNT> all_channels = {
 		VoxelBuffer::CHANNEL_TYPE,
 		VoxelBuffer::CHANNEL_COLOR,
-		VoxelBuffer::CHANNEL_DATA6
+		VoxelBuffer::CHANNEL_DATA6 //
 	};
 	const Vector3i src_size(4, 3, 5);
 	const Vector3i dst_size(6, 5, 4);
