@@ -184,15 +184,10 @@ void add_mesh_faces(
 	const PackedVector3Array positions = arrays[Mesh::ARRAY_VERTEX];
 	const PackedVector3Array normals = arrays[Mesh::ARRAY_NORMAL];
 	const PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
-	PackedColorArray colors;
-	PackedVector2Array uvs;
-	if (atlas.is_valid()) {
-		uvs = arrays[Mesh::ARRAY_TEX_UV];
-		ZN_TEST_ASSERT(uvs.size() == positions.size());
-	} else {
-		colors = arrays[Mesh::ARRAY_COLOR];
-		ZN_TEST_ASSERT(colors.size() == positions.size());
-	}
+	// Only one of them is used. The other one is null, which becomes an empty array.
+	const PackedColorArray colors = arrays[Mesh::ARRAY_COLOR];
+	const PackedVector2Array uvs = arrays[Mesh::ARRAY_TEX_UV];
+	ZN_TEST_ASSERT((atlas.is_valid() ? uvs.size() : colors.size()) == positions.size());
 	ZN_TEST_ASSERT(normals.size() == positions.size());
 	ZN_TEST_ASSERT(positions.size() % 4 == 0);
 	ZN_TEST_ASSERT(indices.size() == positions.size() / 4 * 6);
