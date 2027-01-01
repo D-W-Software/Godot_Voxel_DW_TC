@@ -481,6 +481,8 @@ private:
 		StdVector<Box3i> boxes;
 		// Keys in `_light_edits_to_mesh`
 		StdVector<uint32_t> edits_to_mesh;
+		// How many times edits were lit instead of the blocks of this region, since blocks of it were last lit
+		uint32_t times_passed_by_edits = 0;
 	};
 	// An edited box whose mesh update waits for its light, so it does not show with light of before the edit
 	struct LightEditToMesh {
