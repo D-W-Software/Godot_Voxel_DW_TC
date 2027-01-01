@@ -15,8 +15,6 @@ This release has a finished addon to download: `voxel-tools-dw-0.2.1.zip`, to be
 
 ### What Projects Must Change
 
-This list is not complete yet.
-
 #### Addon
 
 - **If you have another build of the addon in your project:** close the editor, and replace the folder `addons/zylann.voxel` as a whole, so no old files stay.
