@@ -2,9 +2,10 @@ extends SceneTree
 ## Compares VoxelToolTerrain.get_top_voxels (fork addition, see FORK.md) with the fastest scripts that do the same with
 ## other functions: the highest matching voxel of each of 64 x 64 columns of 256 voxels, in hills with caves. Prints the
 ## median time of each way and how many times slower it is than the function. Checks no times. Exits with 1 if a result
-## differs from the others. Also compares ways to read the light at many points.
+## differs from the others. Also compares ways to find marked voxels in a
+## box, and to read the light at many points.
 ##   godot --headless --path project -s res://tests/area_reads_bench.gd [-- --samples=N] [--uncompressed] [--offset=N]
-##   [--part=top_voxels|lights]
+##   [--part=top_voxels|marks|lights]
 
 const TIME_LIMIT_MSEC := 240000
 const COLUMNS := 64
@@ -84,7 +85,7 @@ class HillsGenerator extends VoxelGeneratorScript:
 var _sample_count := 15
 var _compressed := true
 var _offset := 0
-## "top_voxels" or "lights" to run only that part
+## "top_voxels", "marks" or "lights" to run only that part
 var _part := ""
 var _failed := false
 
@@ -345,7 +346,7 @@ func _run() -> void:
 	@warning_ignore("integer_division")
 	_origin = Vector3i(-WORLD_COLUMNS / 2 + _offset, MIN_Y, -WORLD_COLUMNS / 2 + _offset)
 
-	for depth: int in [VoxelBuffer.DEPTH_8_BIT, VoxelBuffer.DEPTH_16_BIT] if _part != "lights" else []:
+	for depth: int in [VoxelBuffer.DEPTH_8_BIT, VoxelBuffer.DEPTH_16_BIT] if _part in ["", "top_voxels"] else []:
 		_depth_shift = 0 if depth == VoxelBuffer.DEPTH_8_BIT else 1
 		var terrain := _create_terrain(depth)
 		root.add_child(terrain)
@@ -365,7 +366,9 @@ func _run() -> void:
 		_tool = null
 		terrain.free()
 
-	if _part != "top_voxels" and not _failed:
+	if _part in ["", "marks"] and not _failed:
+		await _run_marks()
+	if _part in ["", "lights"] and not _failed:
 		await _run_lights()
 	print("Area reads benchmark finished" if not _failed else "FAIL: results differ")
 	quit(1 if _failed else 0)
@@ -421,6 +424,341 @@ func _measure(title: String, ids: PackedInt32Array, ways: Dictionary) -> void:
 		sorted.sort()
 		var factor := " x%.1f" % (median / function_time) if function_time > 0.0 else ""
 		print("  %-26s %9.1f us (%.1f-%.1f)%s" % [way, median, sorted[0], sorted[-1], factor])
+
+
+# Marked voxels in a box -----------------------------------------------------------------------------------------------
+
+# A few voxels with certain IDs, such as lamps or machines. All ways search a copy of the box, and ask first if the box
+# is loaded, because the copy would have generated voxels in place of missing ones.
+
+const MARKS_WORLD_SIZE := 160
+## Corner of the boxes, except for their offset
+const MARKS_ORIGIN := Vector3i(-64, -64, -64)
+## IDs of marked voxels: this one and the next ones
+const FIRST_MARK_ID := 20
+## IDs that no voxel has: this one and the next ones
+const FIRST_MISSING_ID := 40
+## Each sample repeats the call until it takes about that long
+const MARKS_SAMPLE_USEC := 1500.0
+
+
+## Ground around the boxes. "Mixed" has several IDs in each block, otherwise only the blocks at the surface are mixed.
+class GroundGenerator extends VoxelGeneratorScript:
+	var _mixed: bool
+	var _compressed: bool
+
+	func _init(mixed: bool, compressed: bool) -> void:
+		_mixed = mixed
+		_compressed = compressed
+
+	func _get_used_channels_mask() -> int:
+		return 1 << VoxelBuffer.CHANNEL_TYPE
+
+	func _generate_block(buffer: VoxelBuffer, origin: Vector3i, _lod: int) -> void:
+		var channel := VoxelBuffer.CHANNEL_TYPE
+		if _mixed or origin.y < 0:
+			buffer.fill(STONE, channel)
+		if _mixed or origin.y == 0:
+			var random := RandomNumberGenerator.new()
+			random.seed = hash(origin)
+			for z in 16:
+				for x in 16:
+					var height := 7 + int(4.0 * sin(0.2 * (origin.x + x) + origin.y) + 3.0 * cos(0.3 * (origin.z + z)))
+					buffer.fill_area(DIRT, Vector3i(x, 0, z), Vector3i(x + 1, height, z + 1), channel)
+			if _mixed:
+				# One in 16
+				for i in 256:
+					var pos := Vector3i(random.randi() % 16, random.randi() % 16, random.randi() % 16)
+					buffer.set_voxel_v(ORE, pos, channel)
+		if _compressed:
+			buffer.compress_uniform_channels()
+
+
+var _marks_origin: Vector3i
+var _marks_size: Vector3i
+var _marks_buffer := VoxelBuffer.new()
+## Used by scripts that copy the box in pieces
+var _marks_piece := VoxelBuffer.new()
+
+
+func _marks_is_loaded() -> bool:
+	return _tool.is_area_editable(AABB(_marks_origin, _marks_size))
+
+
+func _marks_copy() -> PackedByteArray:
+	_tool.copy(_marks_origin, _marks_buffer, 1 << VoxelBuffer.CHANNEL_TYPE, false)
+	return _marks_buffer.get_channel_as_byte_array(VoxelBuffer.CHANNEL_TYPE)
+
+
+## A loop over the bytes of a copy. As above, no voxel has an ID above 255, and none of the scripts looks at the higher
+## bytes.
+func _marks_with_byte_loop(_ids: PackedInt32Array) -> PackedInt32Array:
+	var result := PackedInt32Array()
+	if not _marks_is_loaded():
+		return result
+	var bytes := _marks_copy()
+	var map := _map
+	var step := 1 << _depth_shift
+	var i := 0
+	for z in range(_marks_origin.z, _marks_origin.z + _marks_size.z):
+		for x in range(_marks_origin.x, _marks_origin.x + _marks_size.x):
+			for y in range(_marks_origin.y, _marks_origin.y + _marks_size.y):
+				if map[bytes[i]]:
+					result.append(x)
+					result.append(y)
+					result.append(z)
+				i += step
+	return result
+
+
+## Adds the positions of all bytes with that value, which come from a box with that corner and size
+func _marks_add(result: PackedInt32Array, bytes: PackedByteArray, id: int, corner: Vector3i, size: Vector3i) -> void:
+	var i := bytes.find(id)
+	if i < 0:
+		return
+	var shift := _depth_shift
+	var size_y := size.y
+	var slice := size.y * size.x
+	while i >= 0:
+		var j := i >> shift
+		result.append(corner.x + (j % slice) / size_y)
+		result.append(corner.y + j % size_y)
+		result.append(corner.z + j / slice)
+		i = bytes.find(id, i + 1)
+
+
+## The same, but counts first, so nothing is searched after the last match
+func _marks_add_counted(
+		result: PackedInt32Array, bytes: PackedByteArray, id: int, corner: Vector3i, size: Vector3i) -> void:
+	var count := bytes.count(id)
+	if count == 0:
+		return
+	var shift := _depth_shift
+	var size_y := size.y
+	var slice := size.y * size.x
+	var k := result.size()
+	result.resize(k + 3 * count)
+	var i := -1
+	for n in count:
+		i = bytes.find(id, i + 1)
+		var j := i >> shift
+		result[k] = corner.x + (j % slice) / size_y
+		result[k + 1] = corner.y + j % size_y
+		result[k + 2] = corner.z + j / slice
+		k += 3
+
+
+func _marks_with_find(ids: PackedInt32Array) -> PackedInt32Array:
+	var result := PackedInt32Array()
+	if not _marks_is_loaded():
+		return result
+	var bytes := _marks_copy()
+	for id in ids:
+		_marks_add(result, bytes, id, _marks_origin, _marks_size)
+	return result
+
+
+func _marks_with_count(ids: PackedInt32Array) -> PackedInt32Array:
+	var result := PackedInt32Array()
+	if not _marks_is_loaded():
+		return result
+	var bytes := _marks_copy()
+	for id in ids:
+		_marks_add_counted(result, bytes, id, _marks_origin, _marks_size)
+	return result
+
+
+## VoxelBuffer.remap_values turns all IDs into one first, so it takes one search
+func _marks_with_remap(_ids: PackedInt32Array) -> PackedInt32Array:
+	var result := PackedInt32Array()
+	if not _marks_is_loaded():
+		return result
+	_tool.copy(_marks_origin, _marks_buffer, 1 << VoxelBuffer.CHANNEL_TYPE, false)
+	_marks_buffer.remap_values(VoxelBuffer.CHANNEL_TYPE, _map)
+	var bytes := _marks_buffer.get_channel_as_byte_array(VoxelBuffer.CHANNEL_TYPE)
+	_marks_add_counted(result, bytes, 1, _marks_origin, _marks_size)
+	return result
+
+
+## Copies cubes one after the other, so each fits better in the cache of the processor, and those with only one value can
+## be skipped, if the copy is still compressed
+func _marks_in_pieces(ids: PackedInt32Array, piece_size: int) -> PackedInt32Array:
+	var result := PackedInt32Array()
+	if not _marks_is_loaded():
+		return result
+	var tool := _tool
+	var piece := _marks_piece
+	var channel := VoxelBuffer.CHANNEL_TYPE
+	var size := Vector3i(piece_size, piece_size, piece_size)
+	var end := _marks_origin + _marks_size
+	for z in range(_marks_origin.z, end.z, piece_size):
+		for x in range(_marks_origin.x, end.x, piece_size):
+			for y in range(_marks_origin.y, end.y, piece_size):
+				var corner := Vector3i(x, y, z)
+				tool.copy(corner, piece, 1 << channel, false)
+				if piece.get_channel_compression(channel) == VoxelBuffer.COMPRESSION_UNIFORM:
+					if not _map[piece.get_voxel(0, 0, 0, channel)]:
+						continue
+				var bytes := piece.get_channel_as_byte_array(channel)
+				for id in ids:
+					_marks_add_counted(result, bytes, id, corner, size)
+	return result
+
+
+func _marks_in_pieces_16(ids: PackedInt32Array) -> PackedInt32Array:
+	return _marks_in_pieces(ids, 16)
+
+
+func _marks_in_pieces_32(ids: PackedInt32Array) -> PackedInt32Array:
+	return _marks_in_pieces(ids, 32)
+
+
+## The order of matches differs between scripts
+func _marks_get_sorted(result: PackedInt32Array) -> PackedInt32Array:
+	var sorted := PackedInt32Array()
+	@warning_ignore("integer_division")
+	sorted.resize(result.size() / 3)
+	for i in sorted.size():
+		sorted[i] = (((result[3 * i + 2] + 512) << 20) | ((result[3 * i] + 512) << 10) | (result[3 * i + 1] + 512))
+	sorted.sort()
+	return sorted
+
+
+## 10 voxels in the box of 32, 10 more in the one of 64, and 20 more in the one of 128, all of them also in the boxes
+## that start inside of blocks. In ground that is mostly uniform, the first 10 are in two blocks.
+func _marks_get_positions(mixed: bool) -> Array[Vector3i]:
+	var random := RandomNumberGenerator.new()
+	random.seed = 279
+	var positions: Array[Vector3i] = []
+	while positions.size() < 40:
+		var size := 32 if positions.size() < 10 else (64 if positions.size() < 20 else 128)
+		var pos := Vector3i(
+			random.randi_range(5, size - 1), random.randi_range(5, size - 1), random.randi_range(5, size - 1))
+		if size == 32 and not mixed:
+			pos = Vector3i(pos.x, 5 + pos.y % 11, 5 + pos.z % 11)
+		# Larger boxes get their own ones outside of the smaller ones
+		if size > 32 and pos[pos.max_axis_index()] < size / 2 + 5:
+			continue
+		if not positions.has(MARKS_ORIGIN + pos):
+			positions.append(MARKS_ORIGIN + pos)
+	return positions
+
+
+## Returns false if the terrain did not load
+func _wait_for_marks_terrain(terrain: VoxelTerrain) -> bool:
+	var start_msec := Time.get_ticks_msec()
+	while (not _tool.is_area_editable(terrain.bounds)
+			or VoxelEngine.get_stats()["thread_pools"]["general"]["tasks"] > 0):
+		if Time.get_ticks_msec() - start_msec > TIME_LIMIT_MSEC:
+			printerr("FAIL: the terrain did not load")
+			_failed = true
+			return false
+		await process_frame
+	return true
+
+
+func _run_marks() -> void:
+	for depth: int in [VoxelBuffer.DEPTH_8_BIT, VoxelBuffer.DEPTH_16_BIT]:
+		_depth_shift = 0 if depth == VoxelBuffer.DEPTH_8_BIT else 1
+		for mixed: bool in [true, false]:
+			var terrain := _create_terrain(depth)
+			terrain.generator = GroundGenerator.new(mixed, _compressed)
+			@warning_ignore("integer_division")
+			var corner := -MARKS_WORLD_SIZE / 2
+			terrain.bounds = AABB(Vector3(corner, corner, corner),
+				Vector3(MARKS_WORLD_SIZE, MARKS_WORLD_SIZE, MARKS_WORLD_SIZE))
+			root.add_child(terrain)
+			_tool = terrain.get_voxel_tool()
+			_tool.channel = VoxelBuffer.CHANNEL_TYPE
+			if not await _wait_for_marks_terrain(terrain):
+				return
+			var title := "%d bit, %s" % [8 << _depth_shift, "mixed" if mixed else "mostly uniform"]
+			for id_count: int in [1, 4, 8]:
+				var marks := _marks_get_positions(mixed)
+				for i in marks.size():
+					_tool.set_voxel(marks[i], FIRST_MARK_ID + i % id_count)
+				# Meshes are updated
+				await process_frame
+				await process_frame
+				if not await _wait_for_marks_terrain(terrain):
+					return
+				_marks_measure_boxes("%s, %d marked" % [title, id_count],
+					range(FIRST_MARK_ID, FIRST_MARK_ID + id_count))
+				_marks_measure_boxes("%s, %d absent" % [title, id_count],
+					range(FIRST_MISSING_ID, FIRST_MISSING_ID + id_count))
+			if mixed:
+				_marks_measure_boxes(title + ", 1 ore", [ORE])
+			_tool = null
+			terrain.free()
+
+
+func _marks_measure_boxes(title: String, ids: PackedInt32Array) -> void:
+	_map.clear()
+	_map.resize(256 if _depth_shift == 0 else 65536)
+	for id in ids:
+		_map[id] = 1
+	for box_size: int in [32, 64, 128]:
+		for offset: int in [0, 5]:
+			_marks_origin = MARKS_ORIGIN + Vector3i(offset, offset, offset)
+			_marks_size = Vector3i(box_size, box_size, box_size)
+			_marks_buffer.create(box_size, box_size, box_size)
+			_marks_measure("%s, box %d + %d" % [title, box_size, offset], ids)
+
+
+func _marks_measure(title: String, ids: PackedInt32Array) -> void:
+	var ways := {}
+	ways["byte loop"] = _marks_with_byte_loop
+	ways["find"] = _marks_with_find
+	ways["count, find"] = _marks_with_count
+	if ids.size() > 1:
+		ways["remap_values, find"] = _marks_with_remap
+	ways["pieces of 16"] = _marks_in_pieces_16
+	if _marks_size.x > 32:
+		ways["pieces of 32"] = _marks_in_pieces_32
+
+	# Results are compared first. This also warms up, and tells how often to repeat.
+	var expected := PackedInt32Array()
+	var repeat_counts := {}
+	for way: String in ways:
+		var piece_size := 32 if way == "pieces of 32" else 16
+		_marks_piece.create(piece_size, piece_size, piece_size)
+		var result := _marks_get_sorted(ways[way].call(ids))
+		if way == ways.keys()[0]:
+			expected = result
+		elif result != expected:
+			printerr("FAIL: %s: the result of \"%s\" differs" % [title, way])
+			_failed = true
+		var start := Time.get_ticks_usec()
+		for i in 3:
+			ways[way].call(ids)
+		repeat_counts[way] = clampi(roundi(3.0 * MARKS_SAMPLE_USEC / (Time.get_ticks_usec() - start + 1)), 1, 2000)
+
+	var times := {}
+	for way: String in ways:
+		times[way] = PackedFloat64Array()
+	for sample in _sample_count:
+		for way: String in ways:
+			if way != "byte loop" or sample < SLOW_SAMPLE_COUNT:
+				times[way].append(_marks_get_time(ways[way], ids, way, repeat_counts[way]))
+
+	var fastest_time := INF
+	for way: String in times:
+		fastest_time = minf(fastest_time, _get_median(times[way]))
+	print("%s (%d matches):" % [title, expected.size()])
+	for way: String in times:
+		var sorted: PackedFloat64Array = times[way].duplicate()
+		sorted.sort()
+		var median := _get_median(sorted)
+		print("  %-26s %9.1f us (%.1f-%.1f) x%.1f" % [way, median, sorted[0], sorted[-1], median / fastest_time])
+
+
+func _marks_get_time(function: Callable, ids: PackedInt32Array, way: String, repeat_count: int) -> float:
+	var piece_size := 32 if way == "pieces of 32" else 16
+	_marks_piece.create(piece_size, piece_size, piece_size)
+	var start := Time.get_ticks_usec()
+	for i in repeat_count:
+		function.call(ids)
+	return float(Time.get_ticks_usec() - start) / repeat_count
 
 
 # Light at many points ---------------------------------------------------------------------------------------------------
