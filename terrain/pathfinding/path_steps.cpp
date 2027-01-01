@@ -33,6 +33,8 @@
 // `VoxelBoxMover` may do either of both, or something between, depending on speed and gravity.
 // Each part takes some time. A box that would carry the agent only for a single moment never does, so the agent can't
 // have left it either: it stays an obstacle.
+// At the end, the agent may have to fall beside a box it has left. It must not overlap that by `MIN_HANGING_OVERLAP` or
+// more, or it could lie on its edge forever. This only matters there, as the agent moves away from edges on its way.
 // Diagonal steps also need free space at both corners, because the box mover moves along one axis after the other. If
 // it is stopped while falling, it slides away from the diagonal, so nothing may be in the way after a fall. If it meets
 // boxes of different heights at once, it can slide beside the higher one until its next motion, and only climbs that
@@ -48,8 +50,14 @@ namespace {
 
 constexpr int32_t VOXEL_SIZE = PathVoxels::VOXEL_SIZE;
 
-// A bit more than 0.01 voxels, so that rounding of the agent and of boxes to whole units doesn't matter
-constexpr int32_t MIN_GROUND_OVERLAP = 42;
+// A box that is moved is 0.01 voxels smaller than the agent on each side. Rounded down.
+constexpr int32_t MOVED_BOX_MARGIN = VOXEL_SIZE / 100;
+// How much an overlap can change because the agent and boxes are rounded to whole units, by up to half a unit each
+constexpr int32_t MAX_ROUNDING = 1;
+// From here on, a moved box surely overlaps too, so it is carried
+constexpr int32_t MIN_GROUND_OVERLAP = MOVED_BOX_MARGIN + 1 + MAX_ROUNDING;
+// Below this, a moved box surely overlaps nothing, so it falls. Between both, it may do either.
+constexpr int32_t MIN_HANGING_OVERLAP = MOVED_BOX_MARGIN + 1 - MAX_ROUNDING;
 // The head has to be in the way of a box by that much to climb it. Same for a box that is 0.02 lower than the agent.
 constexpr int32_t MIN_CLIMB_OVERLAP = 2 * MIN_GROUND_OVERLAP;
 // A bit more than 0.1 voxels: how far a box can slide with one motion, if none is longer than that
@@ -732,6 +740,17 @@ bool PathSteps::walk_generally(const int32_t start, const Direction direction, W
 		return false;
 	}
 
+	// It could hang on the edge of something it has left. Everything else it touches above the ground is in the way.
+	if (highest_height > ground) {
+		for (const Obstacle &obstacle : _obstacles) {
+			if (obstacle.leave_time >= VOXEL_SIZE + MIN_HANGING_OVERLAP && obstacle.ground_leave_time < VOXEL_SIZE &&
+				obstacle.ground_enter_time < obstacle.ground_leave_time && obstacle.top > ground &&
+				obstacle.top <= highest_height && (obstacle.flags & FLAG_GROUND) != 0) {
+				return false;
+			}
+		}
+	}
+
 	if (is_diagonal) {
 		const int32_t upper = math::max(start, height);
 		const int32_t lower = math::min(start, height);
@@ -779,7 +798,7 @@ bool PathSteps::has_any_flag(const ColumnRect columns, const unsigned int flags)
 }
 
 // Same as `walk_generally` if all shapes are slabs. They are as wide as the columns, so it is known in which order the
-// agent touches and leaves them.
+// agent touches and leaves them. At the end, it touches none of the columns it has left, so it can't hang on an edge.
 bool PathSteps::walk_quickly(const int32_t start, const Direction direction, Walk &out_walk) const {
 	const ColumnRect columns = get_swept_columns(direction);
 
