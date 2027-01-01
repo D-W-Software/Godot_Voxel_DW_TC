@@ -431,6 +431,12 @@ jobs:
           # Fork addition: a blocky library with too many fluids prints an error and still draws the other fluids (see FORK.md). It causes some errors on purpose.
           bash .github/scripts/run_scene_test.sh blocky_fluid_limit 300 "Blocky fluid limit test passed"
 
+      - name: Check that terrains hide with their parents
+        shell: bash
+        run: |
+          # Fork addition: terrains and instances are hidden with their parents, also if they are built meanwhile or enter the tree later (see FORK.md).
+          bash .github/scripts/run_scene_test.sh --no-errors hide_terrains 300 "Hide terrains test passed"
+
       - name: Upload test logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4

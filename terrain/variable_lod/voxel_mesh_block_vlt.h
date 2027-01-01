@@ -120,6 +120,12 @@ public:
 	}
 #endif
 
+#ifdef VOXEL_TESTS
+	bool debug_is_shadow_occluder_shown() const {
+		return _shadow_occluder.debug_is_shown();
+	}
+#endif
+
 private:
 	void set_material_override_internal(Ref<Material> material);
 	void _set_visible(bool visible);

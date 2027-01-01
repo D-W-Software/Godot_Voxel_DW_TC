@@ -368,6 +368,10 @@ private:
 	AABB _b_get_bounds() const;
 	bool _b_try_set_block_data(Vector3i position, Ref<godot::VoxelBuffer> voxel_data);
 	Dictionary _b_get_statistics() const;
+#ifdef VOXEL_TESTS
+	// Gets how many meshes (X) and shadow occluders (Y) of mesh blocks the rendering server can draw
+	Vector2i _b_debug_get_shown_mesh_counts() const;
+#endif
 	PackedInt32Array _b_get_viewer_network_peer_ids_in_area(Vector3i area_origin, Vector3i area_size) const;
 	void _b_rpc_receive_block(PackedByteArray data);
 	void _b_rpc_receive_area(PackedByteArray data);

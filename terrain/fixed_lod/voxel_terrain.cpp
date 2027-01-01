@@ -1989,6 +1989,19 @@ Dictionary VoxelTerrain::_b_get_statistics() const {
 	return d;
 }
 
+#ifdef VOXEL_TESTS
+
+Vector2i VoxelTerrain::_b_debug_get_shown_mesh_counts() const {
+	Vector2i counts;
+	_mesh_map.for_each_block([&counts](const VoxelMeshBlockVT &block) {
+		counts.x += block.debug_is_mesh_shown() ? 1 : 0;
+		counts.y += block.shadow_occluder.debug_is_shown() ? 1 : 0;
+	});
+	return counts;
+}
+
+#endif
+
 void VoxelTerrain::start_updater() {
 	Ref<VoxelMesherBlocky> blocky_mesher = _mesher;
 	if (blocky_mesher.is_valid()) {
@@ -4113,6 +4126,9 @@ void VoxelTerrain::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_mesh_block_size", "size"), &Self::set_mesh_block_size);
 
 	ClassDB::bind_method(D_METHOD("get_statistics"), &Self::_b_get_statistics);
+#ifdef VOXEL_TESTS
+	ClassDB::bind_method(D_METHOD("_debug_get_shown_mesh_counts"), &Self::_b_debug_get_shown_mesh_counts);
+#endif
 
 	ClassDB::bind_method(D_METHOD("save_block", "position"), &Self::_b_save_block);
 

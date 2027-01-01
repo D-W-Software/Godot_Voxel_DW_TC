@@ -76,6 +76,12 @@ public:
 	void set_collision_enabled(bool enable);
 	bool is_collision_enabled() const;
 
+#ifdef VOXEL_TESTS
+	bool debug_is_mesh_shown() const {
+		return _mesh_instance.debug_is_shown();
+	}
+#endif
+
 protected:
 	void _set_visible(bool visible);
 

@@ -2874,6 +2874,21 @@ Dictionary VoxelLodTerrain::_b_get_statistics() const {
 	return d;
 }
 
+#ifdef VOXEL_TESTS
+
+Vector2i VoxelLodTerrain::_b_debug_get_shown_mesh_counts() const {
+	Vector2i counts;
+	for (unsigned int lod_index = 0; lod_index < _mesh_maps_per_lod.size(); ++lod_index) {
+		_mesh_maps_per_lod[lod_index].for_each_block([&counts](const VoxelMeshBlockVLT &block) {
+			counts.x += block.debug_is_mesh_shown() ? 1 : 0;
+			counts.y += block.debug_is_shadow_occluder_shown() ? 1 : 0;
+		});
+	}
+	return counts;
+}
+
+#endif
+
 void VoxelLodTerrain::restart_stream() {
 	_on_stream_params_changed();
 }
@@ -4160,6 +4175,9 @@ void VoxelLodTerrain::_bind_methods() {
 	// Debug
 
 	ClassDB::bind_method(D_METHOD("get_statistics"), &Self::_b_get_statistics);
+#ifdef VOXEL_TESTS
+	ClassDB::bind_method(D_METHOD("_debug_get_shown_mesh_counts"), &Self::_b_debug_get_shown_mesh_counts);
+#endif
 
 	ClassDB::bind_method(D_METHOD("debug_raycast_mesh_block", "origin", "dir"), &Self::debug_raycast_mesh_block);
 	ClassDB::bind_method(D_METHOD("debug_get_data_block_info", "block_pos", "lod"), &Self::debug_get_data_block_info);
