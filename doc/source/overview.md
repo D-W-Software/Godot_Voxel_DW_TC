@@ -128,7 +128,7 @@ tool.do_box(Vector3i(-2, 0, -2), Vector3i(2, 0, 2))
 - **Size:** `max_size` limits the size on each side, 256 voxels by default. An edit that would go beyond it prints an error and changes nothing. `is_area_editable` of the tool tells if a box can be filled.
 - **What is in it:** `get_used_box`, `get_voxel_count` and `is_empty` are fast, also in large volumes.
 - **Signals:** `changed` and `emptied` are emitted in the frame after an edit, at most once per frame.
-- **Saving:** voxels are not saved with scenes. Copy them into a [VoxelBuffer](api/VoxelBuffer.md) with the tool and save that, for example with [VoxelBlockSerializer](api/VoxelBlockSerializer.md).
+- **Saving:** voxels are not saved with scenes. `save_to_bytes` returns all voxels and their metadata as a `PackedByteArray`, which you can store in your own files, and `load_from_bytes` replaces what is in a volume with them. `origin` is saved too: use it for a position you want to remember, for example where the object was built. Values in `CHANNEL_DATA5` are not saved, because that is where terrains store light. The bytes are described [here](specs/volume_format_v1.md).
 
 
 ### Common properties

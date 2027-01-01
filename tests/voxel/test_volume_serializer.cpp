@@ -8,6 +8,7 @@
 #include "../../storage/voxel_format_gd.h"
 #include "../../storage/voxel_light.h"
 #include "../../streams/compressed_data.h"
+#include "../../streams/voxel_block_serializer.h"
 #include "../../terrain/volume/volume_contents.h"
 #include "../../terrain/volume/voxel_volume.h"
 #include "../../util/containers/std_vector.h"
@@ -1064,6 +1065,16 @@ void test_volume_serializer_invalid_metadata() {
 			many_block.add_metadata(meta_pos, METADATA_U64, Bytes(8));
 		}
 		ZN_TEST_ASSERT(target.load(make_volume({ many_block })) == ERR_FILE_CORRUPT);
+		// The block serializer already stops there, and not only the check for positions that are there twice
+		Bytes many_bytes;
+		many_block.write(many_bytes);
+		VoxelBuffer many_voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+		bool metadata_complete = true;
+		ZN_TEST_ASSERT(
+				BlockSerializer::deserialize(to_span_const(many_bytes).sub(16), many_voxels, &metadata_complete)
+		);
+		ZN_TEST_ASSERT(!metadata_complete);
+		ZN_TEST_ASSERT(many_voxels.get_voxel_metadata().size() <= 4096);
 
 		// Metadata of the whole block, which volumes don't have
 		RawBlock block_metadata_block;
