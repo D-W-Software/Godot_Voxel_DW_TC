@@ -54,6 +54,10 @@ This list is not complete yet.
 - **If the database can't be opened at all:** no instances appear, not even generated ones. Before, generated ones did. Check the path and its folder.
 - **If a block has more than 255 items, or more than 65535 instances of one item:** saving it now fails with an error. Before, the block could not be read anymore. Use fewer, or smaller blocks.
 
+#### Generators
+
+- **If a `VoxelGeneratorGraph` has a `Powi` node, or `^` in an `Expression` node, with a constant power of 3 or more:** it now gives the right result, so the terrain changes. Before, `x^3` gave `x^4`. Saved blocks keep their voxels, so there can be steps beside them. To keep the old terrain, set the power to what was calculated: 4 instead of 3, 8 instead of 4, 16 instead of 5.
+
 #### Blocky Libraries
 
 - **If a library has 256 different fluids:** the last one now gives an error. Before, it was invisible without an error. Use 255 or fewer.
@@ -77,6 +81,7 @@ This list is not complete yet.
 - `VoxelStreamRegionFiles` tells when a block could not be written, for example because the disk is full. It does not replace files that can't be opened. Saving took about 6 to 8 microseconds longer per block. If overwriting a block fails, its previous version can be lost, so save again before quitting.
 - `VoxelStreamRegionFiles.convert_files` works, also for smaller blocks. Before, the blocks were not saved in the new files, whatever the settings were, and only the backup of the old files had them. It also keeps the metadata of voxels when the size of blocks changes, and leaves out blocks it can't read, with an error.
 - A `VoxelLodTerrain` keeps edits that are not saved yet when it restarts with the same stream.
+- The GDExtension build loads metadata with vectors that was saved by a build with the other floating-point precision. Before, it gave an error.
 - Errors while opening a database no longer add a second row of settings to it, after which it could not be opened.
 
 #### Terrain
@@ -86,6 +91,11 @@ This list is not complete yet.
 - `VoxelLodTerrain` with `threaded_update_enabled`: settings can change while an update waits, and blocks that arrive during one are neither kept forever nor unloaded too early.
 - `VoxelTerrain` updates meshes, collision, light and instances at the edge when its bounds change, and shows mesh blocks of 32 voxels that start outside the bounds.
 - The area nearest to each viewer is lit first.
+
+#### Smooth Voxels
+
+- Edits of smooth voxels with `strength` 1 always give the same result. Before, it depended a little on the previous voxels.
+- `VoxelModifierMesh` no longer crashes with GPU generation, and is at the right place there.
 
 #### Instances
 
