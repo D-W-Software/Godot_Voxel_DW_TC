@@ -488,6 +488,16 @@ neighbor blocks. Cases: `VoxelTerrain` without and with light and LOD 0 of `Voxe
 "<godot.exe>" --headless --path project -s res://tests/connected_textures_edits.gd   # prints "Connected textures edits test passed", exit code 0
 ```
 
+### Fluid limit test
+
+`project/tests/blocky_fluid_limit.gd` bakes both kinds of blocky library with 255 and with 256 fluids. It checks that only
+the second one prints errors, one for each model of the last fluid, that nothing is drawn for these models, and that the
+first and the last supported fluid are drawn. It prints these errors on purpose. The CI test job runs it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/blocky_fluid_limit.gd   # prints "Blocky fluid limit test passed", exit code 0
+```
+
 ### Terrain benchmark
 
 `project/tests/terrain_bench.gd` measures a blocky `VoxelTerrain` (3D noise with overhangs and caves, one cube model,
@@ -926,3 +936,4 @@ One line per patch: what, why, and whether it should go upstream.
 - `terrain/pathfinding/path_search_queue.*`, `terrain/pathfinding/voxel_pathfinder.*`, `constants/voxel_string_names.*`, `common.py`, `doc/classes/VoxelPathfinder.xml`, `tests/voxel/test_path_search_queue.*`, `project/tests/path_search.gd`, `project/tests/path_search_bench.gd`: `VoxelPathfinder.request_path` searches in the threads of `VoxelEngine`, with priorities, and the signal `path_completed` gives the results on the main thread, a few per frame. Each pathfinder has its own `PathSearchQueue`, which it shares with its tasks. They take the most important request, or the oldest one every eighth time, and let other tasks run after each 1000 cells. Requests of a terrain that is freed or gets another stream or generator end with `STATUS_CANCELLED`, and freeing it does not wait for them. The runner of the threads is not changed. Upstream: maybe.
 - Path search demo (`project/examples/path_search/`, `doc/source/navigation.md`, `project/README.md`, `project/tests/path_search_demo.gd`, CI test job): a scene with 50 agents of three sizes that find their ways through a small world while it is edited, and a section of the manual about `VoxelPathfinder`: an example, kinds of voxels, limits, paths after edits and servers. Upstream: maybe, with the path search.
 - `meshers/blocky/blocky_baked_library.h`, `tests/voxel/test_blocky_baked_library.*`: baking a `VoxelBlockyLibrary` again gives the same models as baking a new one. Before, a model could keep what the one with the same ID had: a removed model still got random ticks and stopped `VoxelBoxMover`, a model that replaced a fluid was still a fluid, one that replaced a cube still had full sides, which hid what is behind it with occlusion culling, and cut sides could have the shape of older neighbors. Lists of vertices and boxes keep their memory. Bug fix: send upstream.
+- Fluids of blocky libraries (`meshers/blocky/voxel_blocky_model_fluid.cpp`, `meshers/blocky/blocky_baked_library.h`, `meshers/blocky/voxel_blocky_model.h`, `doc/classes/VoxelBlockyLibraryBase.xml`, `tests/voxel/test_blocky_baked_library.*`, `project/tests/blocky_fluid_limit.gd`, CI test job): two fixes, for `VoxelBlockyLibrary` and `VoxelBlockyTypeLibrary`. Baking a library again forgets the highest level each fluid had before. It could only grow, so fluids were drawn too low once the model with the highest level was removed, changed, or belonged to another fluid. And a library can have 255 fluids, not 256: the index of the last one means "no fluid", so its models were not drawn and there was no error. Now they get the error, which says what happens to them, and are empty. Bug fix: send upstream.

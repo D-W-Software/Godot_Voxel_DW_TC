@@ -46,10 +46,12 @@ Meshes without tangents get tangents generated from their UVs, in the editor and
 
 Bakes the library. The data of models is optimized in order to combine them more efficiently when generating voxel meshes.
 
+A library can have up to 255 different [VoxelBlockyFluid](VoxelBlockyFluid.md)s. If there are more, an error is printed for each [VoxelBlockyModelFluid](VoxelBlockyModelFluid.md) that uses one of the others, and these models are empty.
+
 ### [Material[]](https://docs.godotengine.org/en/stable/classes/class_material[].html)<span id="i_get_materials"></span> **get_materials**( ) 
 
 Gets a list of all distinct materials found in all models of the library.
 
 Note, if at least one non-empty model has no material, there will be one `null` entry in this list to represent "The default material".
 
-_Generated on Aug 20, 2026_
+_Generated on Dec 31, 2026_

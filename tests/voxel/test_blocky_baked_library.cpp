@@ -535,7 +535,12 @@ void test_blocky_library_too_many_fluids() {
 		}
 		ZN_TEST_ASSERT(baked.models[first_refused_id].empty);
 		for (unsigned int i = 0; i < models.size(); ++i) {
-			if (!is_same(baked.models[i], expected.models[i])) {
+			BakedModel expected_model = expected.models[i];
+			if (with_types && expected_model.empty) {
+				// Types always add this from their base model. It does nothing without collision boxes.
+				expected_model.box_collision_mask = models[i]->get_collision_mask();
+			}
+			if (!is_same(baked.models[i], expected_model)) {
 				ZN_PRINT_ERROR(format("Model {} is not the same", i));
 				ZN_TEST_ASSERT(false);
 			}
