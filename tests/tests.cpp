@@ -24,6 +24,7 @@
 #include "voxel/test_blocky_side_connections.h"
 #include "voxel/test_blocky_tangents.h"
 #include "voxel/test_box_mover.h"
+#include "voxel/test_connected_voxels.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_dropped_mesh_tasks.h"
 #include "voxel/test_edition_funcs.h"
@@ -614,6 +615,17 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_raycast_bounds);
 	VOXEL_TEST(test_raycast_blocky_solid_outside_bounds);
 	VOXEL_TEST(test_voxel_tool_do_box_huge);
+	VOXEL_TEST(test_connected_voxels_random_worlds);
+	VOXEL_TEST(test_connected_voxels_random_shapes_moved);
+	VOXEL_TEST(test_connected_voxels_limits);
+	VOXEL_TEST(test_connected_voxels_limit_of_distance);
+	VOXEL_TEST(test_connected_voxels_not_loaded);
+	VOXEL_TEST(test_connected_voxels_bounds);
+	VOXEL_TEST(test_connected_voxels_sides_and_groups);
+	VOXEL_TEST(test_connected_voxels_large_ids);
+	VOXEL_TEST(test_connected_voxels_filter_answers);
+	VOXEL_TEST(test_connected_voxels_filter_changes_voxels);
+	VOXEL_TEST(test_connected_voxels_during_edits);
 	VOXEL_TEST(test_top_voxels_random);
 	VOXEL_TEST(test_top_voxels_block_borders);
 	VOXEL_TEST(test_top_voxels_read_count);

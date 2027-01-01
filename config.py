@@ -43,6 +43,8 @@ def get_doc_classes():
         "VoxelBoxMover",
         "VoxelBuffer",
         "VoxelColorPalette",
+        "VoxelConnectionResult",
+        "VoxelConnectionRules",
         "VoxelDataBlockEnterInfo",
         "VoxelEngine",
         "VoxelFormat",

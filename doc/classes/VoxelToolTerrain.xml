@@ -20,6 +20,39 @@
 				Operates on a hemisphere, where [code]flat_direction[/code] is pointing away from the flat surface (like a normal). [code]smoothness[/code] determines how the flat part blends with the rounded part, with higher values producing softer more rounded edge.
 			</description>
 		</method>
+		<method name="find_connected_voxels" qualifiers="const">
+			<return type="VoxelConnectionResult" />
+			<param index="0" name="start" type="Vector3i" />
+			<param index="1" name="rules" type="VoxelConnectionRules" />
+			<param index="2" name="max_voxel_count" type="int" />
+			<param index="3" name="max_size" type="Vector3i" default="Vector3i(-1, -1, -1)" />
+			<param index="4" name="max_distance" type="int" default="-1" />
+			<param index="5" name="callback" type="Callable" default="Callable()" />
+			<description>
+				Finds all voxels that hang together with the one at [code]start[/code], such as a structure, a tree, or the leaves around a trunk. Voxels connect through their six sides, if [code]rules[/code] allow it. It searches the channel set with [member VoxelTool.channel], and changes nothing.
+				- [code]max_voxel_count[/code]: the search stops when there are more voxels, from 1 to 16,777,216. The time and memory of a search grow with the number of voxels it finds.
+				- [code]max_size[/code]: the search stops when the box around the voxels gets larger than this. A negative number on an axis means no limit.
+				- [code]max_distance[/code]: voxels that are more steps away from the start are left out. This is not an error, and the search is still finished. A negative number means no limit.
+				Example:
+				[codeblock]
+				# Gets the voxels of a tree, sorted by their distance from where it was cut. Gets nothing if the tree is too large or
+				# not completely loaded.
+				func find_tree(terrain: VoxelTerrain, trunk: Vector3i, rules: VoxelConnectionRules) -&gt; Array[Vector3i]:
+					var vt: VoxelToolTerrain = terrain.get_voxel_tool()
+					vt.channel = VoxelBuffer.CHANNEL_TYPE
+					var result := vt.find_connected_voxels(trunk, rules, 2000, Vector3i(32, 48, 32))
+					var tree: Array[Vector3i] = []
+					if result.is_finished():
+						for i in result.get_voxel_count():
+							tree.append(result.get_position(i))
+					return tree
+				[/codeblock]
+				The search stops with [constant VoxelConnectionResult.STATUS_NOT_LOADED] if a found voxel connects towards a place that is not loaded. The generator is never called. Voxels outside of [member VoxelTerrain.bounds] never belong.
+				[code]callback[/code] can refuse connections that the rules allow. It gets the position and ID of a voxel that was found, and of the one beside it: [code]func(from: Vector3i, from_id: int, to: Vector3i, to_id: int) -&gt; bool[/code]. Each pair of voxels comes up once at most. A script function is called for each of them, which takes far longer than the rest of the search. So only use it for what the rules can't tell, such as metadata.
+				The callback can do anything, also edit or free the terrain, because the search works with copies of the blocks it has reached. But if it changes voxels, the result can have some of them as they were before, and others as they are after that. The same is true if other threads change the terrain meanwhile.
+				Prints an error and returns [code]null[/code] if there are no rules, if [code]max_voxel_count[/code] is out of range, if a size is 0, if the callback is not valid, or if the channel has more than 16 bits per voxel.
+			</description>
+		</method>
 		<method name="for_each_voxel_metadata_in_area">
 			<return type="void" />
 			<param index="0" name="voxel_area" type="AABB" />

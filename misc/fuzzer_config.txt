@@ -29,6 +29,8 @@ VoxelBoxMoveResult
 VoxelBoxMover
 VoxelBuffer
 VoxelColorPalette
+VoxelConnectionResult
+VoxelConnectionRules
 VoxelDataBlockEnterInfo
 VoxelEngine
 VoxelFormat
