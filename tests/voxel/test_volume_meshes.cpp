@@ -769,6 +769,15 @@ void test_volume_meshes_disabled() {
 	// Meshes disappear at once
 	volume.set_build_meshes_when_headless(false);
 	Checker::check_frame(tester);
+
+	// The same when the size of chunks changes, because meshes of the other size would be at wrong positions
+	volume.set_build_meshes_when_headless(true);
+	tester.finish_meshing();
+	ZN_TEST_ASSERT(tester.get_chunk_count() == 3);
+	volume.set_chunk_size(16);
+	ZN_TEST_ASSERT(tester.get_chunk_count() == 0);
+	tester.finish_meshing();
+	ZN_TEST_ASSERT(tester.get_chunk_count() == 2);
 }
 
 } // namespace zylann::voxel::tests
