@@ -793,7 +793,7 @@ void test_voxel_buffer_issue769() {
 // Compares random pastes with a simple one, which reads a copy of the destination.
 void test_voxel_buffer_paste_masked_destination() {
 	static constexpr unsigned int CHANNEL_COUNT = 3;
-	const FixedArray<uint8_t, CHANNEL_COUNT> all_channels = {
+	const std::array<uint8_t, CHANNEL_COUNT> all_channels = {
 		VoxelBuffer::CHANNEL_TYPE,
 		VoxelBuffer::CHANNEL_COLOR,
 		VoxelBuffer::CHANNEL_DATA6 //
