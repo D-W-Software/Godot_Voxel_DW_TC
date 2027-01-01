@@ -2,7 +2,7 @@
 
 Inherits: [Node3D](https://docs.godotengine.org/en/stable/classes/class_node3d.html)
 
-Inherited by: [VoxelLodTerrain](VoxelLodTerrain.md), [VoxelTerrain](VoxelTerrain.md)
+Inherited by: [VoxelLodTerrain](VoxelLodTerrain.md), [VoxelTerrain](VoxelTerrain.md), [VoxelVolume](VoxelVolume.md)
 
 Base class for voxel volumes.
 
@@ -119,4 +119,4 @@ Instances of a [VoxelInstancer](VoxelInstancer.md) that are still loading are no
 
 Saving can fail. The terrain keeps voxels that could not be saved in memory, [VoxelInstancer](VoxelInstancer.md) does the same with instances, and calling this method again tries to save them again. They are not saved again without this call, unless they are modified again. They are lost if the terrain is freed or gets another [stream](VoxelNode.md#i_stream), but not when it reloads with the same one, for example because [generator](VoxelNode.md#i_generator) changes. See [VoxelSaveCompletionTracker](VoxelSaveCompletionTracker.md) for how to check that everything is written before quitting.
 
-_Generated on Dec 31, 2026_
+_Generated on Jan 01, 2027_
