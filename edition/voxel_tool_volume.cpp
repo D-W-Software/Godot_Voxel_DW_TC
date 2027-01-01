@@ -33,7 +33,7 @@ Box3i get_sphere_voxels_box(const ops::SdfSphere &sphere) {
 		return Box3i();
 	}
 	// The voxels that are the farthest on an axis are on the line nearest to the center
-	const Vector3i center = math::round_to_int(sphere.center);
+	const Vector3i center = math::round_to_int(to_vec3(sphere.center));
 	Vector3i min_pos = box.position;
 	Vector3i max_pos = box.position + box.size - Vector3i(1, 1, 1);
 	for (unsigned int axis = 0; axis < 3; ++axis) {
