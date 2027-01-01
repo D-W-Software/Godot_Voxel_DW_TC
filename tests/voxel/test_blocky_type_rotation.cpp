@@ -95,13 +95,14 @@ int to_int(const float v) {
 // Corner of a side: direction of the side, position and texture coordinates, in steps of 1/1000
 using Corner = std::array<int, 8>;
 
-StdVector<Corner> get_corners(const blocky::BakedModel &model, const int turns) {
+template <typename F>
+StdVector<Corner> get_corners(const blocky::BakedModel &model, const F turn) {
 	StdVector<Corner> corners;
 	for (unsigned int side = 0; side < Cube::SIDE_COUNT; ++side) {
-		const Vector3f normal = turn_vector(to_vec3f(Cube::g_side_normals[side]), turns);
+		const Vector3f normal = turn(to_vec3f(Cube::g_side_normals[side]));
 		const blocky::BakedModel::SideSurface &surface = model.model.sides_surfaces[side][0];
 		for (size_t i = 0; i < surface.positions.size(); ++i) {
-			const Vector3f position = turn_vector(surface.positions[i] - Vector3f(0.5f), turns);
+			const Vector3f position = turn(surface.positions[i] - Vector3f(0.5f));
 			corners.push_back(
 					Corner{
 							to_int(normal.x),
@@ -120,11 +121,22 @@ StdVector<Corner> get_corners(const blocky::BakedModel &model, const int turns) 
 	return corners;
 }
 
+StdVector<Corner> get_corners(const blocky::BakedModel &model, const int turns) {
+	return get_corners(model, [turns](const Vector3f v) { return turn_vector(v, turns); });
+}
+
 // Direction in which a side of the base model is. Zero if the model has no such side.
 Vector3i get_side_direction(const blocky::BakedModel &model, const int base_side, const int turns) {
-	for (const Corner &corner : get_corners(model, turns)) {
-		if (corner[6] * ATLAS_SIZE / 1000 == base_side) {
-			return Vector3i(corner[0], corner[1], corner[2]);
+	for (unsigned int side = 0; side < Cube::SIDE_COUNT; ++side) {
+		// Neighbor tiles have corners in common, so the center tells which tile it is
+		const blocky::BakedModel::SideSurface &surface = model.model.sides_surfaces[side][0];
+		float u = 0.f;
+		for (const Vector2f &uv : surface.uvs) {
+			u += uv.x / surface.uvs.size();
+		}
+		if (!surface.uvs.empty() && static_cast<int>(u * ATLAS_SIZE) == base_side) {
+			const Vector3f direction = turn_vector(to_vec3f(Cube::g_side_normals[side]), turns);
+			return Vector3i(to_int(direction.x), to_int(direction.y), to_int(direction.z));
 		}
 	}
 	return Vector3i();
@@ -165,26 +177,16 @@ unsigned int check_models(const Ref<VoxelBlockyAttribute> &attribute, const bool
 	default_direction[is_axis ? attribute->get_default_value() : 0] = 1;
 	const int base_side = Cube::dir_to_side(default_direction);
 
-	const auto looks_same =
-			[&models, &attribute, is_axis, base_side](const int id, const int turned_id, const int turns) {
-				if (is_axis) {
-					// Several can lie along the same line, but only one has the right value. IDs are in the order of
-					// values.
-					int expected_value = attribute->get_used_values()[id - 1];
-					if (turns % 2 != 0 && expected_value != VoxelBlockyAttributeAxis::AXIS_Y) {
-						expected_value =
-								VoxelBlockyAttributeAxis::AXIS_X + VoxelBlockyAttributeAxis::AXIS_Z - expected_value;
-					}
-					if (attribute->get_used_values()[turned_id - 1] != expected_value) {
-						return false;
-					}
-					const Vector3i expected = get_side_direction(models[id], base_side, turns);
-					const Vector3i direction = get_side_direction(models[turned_id], base_side, 0);
-					ZN_TEST_ASSERT(expected != Vector3i() && direction != Vector3i());
-					return direction == expected || direction == -expected;
-				}
-				return get_corners(models[id], turns) == get_corners(models[turned_id], 0);
-			};
+	const auto looks_same = [&models, is_axis, base_side](const int id, const int turned_id, const int turns) {
+		if (is_axis) {
+			// An axis has no direction, so the other models only have to lie along the same line
+			const Vector3i expected = get_side_direction(models[id], base_side, turns);
+			const Vector3i direction = get_side_direction(models[turned_id], base_side, 0);
+			ZN_TEST_ASSERT(expected != Vector3i() && direction != Vector3i());
+			return direction == expected || direction == -expected;
+		}
+		return get_corners(models[id], turns) == get_corners(models[turned_id], 0);
+	};
 
 	unsigned int mapped_count = 0;
 	for (unsigned int id = 1; id < models.size(); ++id) {
@@ -222,7 +224,119 @@ Ref<T> make_attribute(const int default_value) {
 	return attribute;
 }
 
+// Checks models that were made from the base model, which is turned like the default value: turned back from it, and
+// then to their own value, it must look the same.
+void check_baked_models(const Ref<VoxelBlockyAttribute> &attribute) {
+	const auto make_base_model = []() {
+		Ref<VoxelBlockyModelCube> cube = make_cube(0);
+		const AABB box(Vector3(0.125, 0.0, 0.25), Vector3(0.5, 0.75, 0.125));
+		cube->set_collision_aabbs(Span<const AABB>(&box, 1));
+		return cube;
+	};
+	Ref<VoxelBlockyType> plain_type = make_type("plain", Ref<VoxelBlockyAttribute>(), 0);
+	plain_type->set_base_model(make_base_model());
+	Ref<VoxelBlockyType> turning_type = make_type("turning", attribute, 0);
+	turning_type->set_base_model(make_base_model());
+
+	TypedArray<VoxelBlockyType> types;
+	types.append(make_air_type());
+	types.append(plain_type);
+	types.append(turning_type);
+	const Ref<VoxelBlockyTypeLibrary> library = make_library(types);
+	const StdVector<blocky::BakedModel> &models = library->get_baked_data().models;
+	ZN_TEST_ASSERT(models.size() == attribute->get_used_values().size() + 2);
+	const blocky::BakedModel &base_model = models[1];
+	ZN_TEST_ASSERT(base_model.box_collision_aabbs.size() == 1);
+
+	const math::OrthoBasis default_basis = math::get_ortho_basis_from_index(
+			attribute->get_ortho_rotation_index_from_value(attribute->get_default_value())
+	);
+	for (const uint8_t value : attribute->get_used_values()) {
+		const math::OrthoBasis basis =
+				math::get_ortho_basis_from_index(attribute->get_ortho_rotation_index_from_value(value));
+		const auto turn = [&default_basis, &basis](const Vector3f v) {
+			return to_vec3f(basis.x) * math::dot(v, to_vec3f(default_basis.x)) +
+					to_vec3f(basis.y) * math::dot(v, to_vec3f(default_basis.y)) +
+					to_vec3f(basis.z) * math::dot(v, to_vec3f(default_basis.z));
+		};
+		const int id = library->get_model_index_single_attribute("turning", value);
+		ZN_TEST_ASSERT(id > 1);
+		const blocky::BakedModel &model = models[id];
+		ZN_TEST_ASSERT(get_corners(model, 0) == get_corners(base_model, turn));
+
+		ZN_TEST_ASSERT(model.box_collision_aabbs.size() == 1);
+		const AABB base_box = base_model.box_collision_aabbs[0];
+		const Vector3f corner0 = turn(to_vec3f(base_box.position) - Vector3f(0.5f));
+		const Vector3f corner1 = turn(to_vec3f(base_box.position + base_box.size) - Vector3f(0.5f));
+		const Vector3f min_corner = math::min(corner0, corner1) + Vector3f(0.5f);
+		const Vector3f max_corner = math::max(corner0, corner1) + Vector3f(0.5f);
+		// These numbers have no rounding errors
+		ZN_TEST_ASSERT(to_vec3f(model.box_collision_aabbs[0].position) == min_corner);
+		ZN_TEST_ASSERT(to_vec3f(model.box_collision_aabbs[0].size) == max_corner - min_corner);
+	}
+}
+
+// The side of the base model that points to the default direction must point to the direction of each variant
+void check_baked_directions(const Ref<VoxelBlockyAttribute> &attribute, Span<const Vector3i> directions) {
+	TypedArray<VoxelBlockyType> types;
+	types.append(make_air_type());
+	types.append(make_type("turning", attribute, 0));
+	const Ref<VoxelBlockyTypeLibrary> library = make_library(types);
+	const int base_side = Cube::dir_to_side(directions[attribute->get_default_value()]);
+	const bool is_axis = directions.size() == VoxelBlockyAttributeAxis::AXIS_COUNT;
+	for (const uint8_t value : attribute->get_used_values()) {
+		const int id = library->get_model_index_single_attribute("turning", value);
+		const Vector3i direction = get_side_direction(library->get_baked_data().models[id], base_side, 0);
+		ZN_TEST_ASSERT(direction == directions[value] || (is_axis && direction == -directions[value]));
+	}
+}
+
 } // namespace
+
+// Defaults that are not turned: these models never depended on the order of the two rotations
+void test_blocky_type_rotation_baked_models_default_not_turned() {
+	check_baked_models(make_attribute<VoxelBlockyAttributeDirection>(VoxelBlockyAttributeDirection::DIR_NEGATIVE_Z));
+	check_baked_models(make_attribute<VoxelBlockyAttributeAxis>(VoxelBlockyAttributeAxis::AXIS_Z));
+	const Ref<VoxelBlockyAttributeRotation> rotation =
+			make_attribute<VoxelBlockyAttributeRotation>(math::ORTHO_ROTATION_IDENTITY);
+	check_baked_models(rotation);
+	rotation->set_horizontal_roll_enabled(true);
+	check_baked_models(rotation);
+}
+
+void test_blocky_type_rotation_baked_models() {
+	using Axis = VoxelBlockyAttributeAxis;
+	using Direction = VoxelBlockyAttributeDirection;
+	using Rotation = VoxelBlockyAttributeRotation;
+
+	const Vector3i directions[Direction::DIR_COUNT] = { Vector3i(-1, 0, 0), Vector3i(1, 0, 0),	Vector3i(0, -1, 0),
+														Vector3i(0, 1, 0),	Vector3i(0, 0, -1), Vector3i(0, 0, 1) };
+	const Vector3i axes[Axis::AXIS_COUNT] = { Vector3i(1, 0, 0), Vector3i(0, 1, 0), Vector3i(0, 0, 1) };
+
+	for (int default_value = 0; default_value < Direction::DIR_COUNT; ++default_value) {
+		for (int horizontal_only = 0; horizontal_only < 2; ++horizontal_only) {
+			const Ref<Direction> attribute = make_attribute<Direction>(default_value);
+			attribute->set_horizontal_only(horizontal_only == 1);
+			check_baked_models(attribute);
+			check_baked_directions(attribute, Span<const Vector3i>(directions, Direction::DIR_COUNT));
+		}
+	}
+	for (int default_value = 0; default_value < Axis::AXIS_COUNT; ++default_value) {
+		for (int horizontal_only = 0; horizontal_only < 2; ++horizontal_only) {
+			const Ref<Axis> attribute = make_attribute<Axis>(default_value);
+			attribute->set_horizontal_only(horizontal_only == 1);
+			check_baked_models(attribute);
+			check_baked_directions(attribute, Span<const Vector3i>(axes, Axis::AXIS_COUNT));
+		}
+	}
+	for (int default_value = 0; default_value < math::ORTHO_ROTATION_COUNT; ++default_value) {
+		const Ref<Rotation> attribute = make_attribute<Rotation>(default_value);
+		attribute->set_horizontal_roll_enabled(true);
+		check_baked_models(attribute);
+		attribute->set_horizontal_roll_enabled(false);
+		check_baked_models(attribute);
+	}
+}
 
 // Turned types must look like their turned model, whatever the default value is
 void test_blocky_type_rotation_models() {
@@ -231,40 +345,26 @@ void test_blocky_type_rotation_models() {
 	using Rotation = VoxelBlockyAttributeRotation;
 
 	for (int default_value = 0; default_value < Direction::DIR_COUNT; ++default_value) {
-		const bool is_vertical =
-				default_value == Direction::DIR_NEGATIVE_Y || default_value == Direction::DIR_POSITIVE_Y;
 		const Ref<Direction> attribute = make_attribute<Direction>(default_value);
-		const unsigned int mapped_count = check_models(attribute, false);
-		// Up and down have only one rotation
-		if (!is_vertical) {
-			ZN_TEST_ASSERT(mapped_count == 4 * 3);
-			attribute->set_horizontal_only(true);
-			ZN_TEST_ASSERT(check_models(attribute, false) == 4 * 3);
-		}
+		// Up and down have only one rotation, so they can't be mapped
+		ZN_TEST_ASSERT(check_models(attribute, false) == 4 * 3);
+		attribute->set_horizontal_only(true);
+		ZN_TEST_ASSERT(check_models(attribute, false) == 4 * 3);
 	}
 	for (int default_value = 0; default_value < Axis::AXIS_COUNT; ++default_value) {
 		const Ref<Axis> attribute = make_attribute<Axis>(default_value);
-		const unsigned int mapped_count = check_models(attribute, true);
-		if (default_value != Axis::AXIS_Y) {
-			ZN_TEST_ASSERT(mapped_count >= 2 * 3);
-			attribute->set_horizontal_only(true);
-			ZN_TEST_ASSERT(check_models(attribute, true) == 2 * 3);
-		}
+		ZN_TEST_ASSERT(check_models(attribute, true) == 3 * 3);
+		attribute->set_horizontal_only(true);
+		ZN_TEST_ASSERT(check_models(attribute, true) == 2 * 3);
 	}
-	ZN_TEST_ASSERT(check_models(make_attribute<Axis>(Axis::AXIS_Z), true) == 3 * 3);
 	for (int default_value = 0; default_value < math::ORTHO_ROTATION_COUNT; ++default_value) {
 		const Ref<Rotation> attribute = make_attribute<Rotation>(default_value);
 		attribute->set_horizontal_roll_enabled(true);
 		// All rotations exist
 		ZN_TEST_ASSERT(check_models(attribute, false) == math::ORTHO_ROTATION_COUNT * 3);
 		attribute->set_horizontal_roll_enabled(false);
-		if (attribute->is_value_used(default_value)) {
-			const unsigned int mapped_count = check_models(attribute, false);
-			const int basis_index = attribute->get_ortho_rotation_index_from_value(default_value);
-			if (math::get_ortho_basis_from_index(basis_index).y == Vector3i(0, 1, 0)) {
-				ZN_TEST_ASSERT(mapped_count == attribute->get_used_values().size() * 3);
-			}
-		}
+		// The used rotations can be turned into each other
+		ZN_TEST_ASSERT(check_models(attribute, false) == attribute->get_used_values().size() * 3);
 	}
 }
 

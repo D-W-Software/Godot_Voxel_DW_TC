@@ -630,6 +630,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_connected_voxels_filter_answers);
 	VOXEL_TEST(test_connected_voxels_filter_changes_voxels);
 	VOXEL_TEST(test_connected_voxels_during_edits);
+	VOXEL_TEST(test_blocky_type_rotation_baked_models_default_not_turned);
+	VOXEL_TEST(test_blocky_type_rotation_baked_models);
 	VOXEL_TEST(test_blocky_type_rotation_models);
 	VOXEL_TEST(test_blocky_type_rotation_own_models);
 	VOXEL_TEST(test_blocky_type_rotation_random_buffers);

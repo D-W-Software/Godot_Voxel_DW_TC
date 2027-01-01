@@ -3,6 +3,8 @@
 
 namespace zylann::voxel::tests {
 
+void test_blocky_type_rotation_baked_models_default_not_turned();
+void test_blocky_type_rotation_baked_models();
 void test_blocky_type_rotation_models();
 void test_blocky_type_rotation_own_models();
 void test_blocky_type_rotation_random_buffers();
