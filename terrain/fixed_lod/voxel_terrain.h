@@ -76,8 +76,9 @@ public:
 	// `update_mesh` is false if the edit cannot change meshes nor light (voxel metadata)
 	void post_edit_area(Box3i box_in_voxels, bool update_mesh);
 	// Fork addition: same for an edit that can change meshes and light, if it is known which blocks in the box it
-	// concerns. Only `changed_blocks` are marked as modified, and only the meshes of `blocks_to_mesh` are updated. These
-	// are data blocks that have changed voxels in them or right beside them. Everything else is done with the box.
+	// concerns. Only `changed_blocks` are marked as modified, and only the meshes of `blocks_to_mesh` are updated.
+	// These are data blocks that have changed voxels in them or right beside them. Everything else is done with the
+	// box.
 	void post_edit_blocks(
 			const Box3i box_in_voxels,
 			Span<const Vector3i> changed_blocks,

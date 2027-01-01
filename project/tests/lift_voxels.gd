@@ -412,12 +412,21 @@ func _test_scattered(with_light: bool, mesh_block_size: int) -> void:
 		var edit_name := what + (": lifting" if edit == lift else ": placing")
 		# Light of large boxes can take so long that meshes don't wait for it, then they are built twice
 		await _check_edit(terrain, with_light, edit_name, edit, mesh_count)
-		# New light can change more meshes
-		_check(mesh_count[0] == near.size() or (with_light and mesh_count[0] > near.size()),
+		# New light can change more meshes, but not all
+		_check(mesh_count[0] == near.size()
+			or (with_light and mesh_count[0] > near.size() and mesh_count[0] < expected[0][1].size()),
 			"%s: %d meshes were built, not %d" % [edit_name, mesh_count[0], near.size()])
 		_check_same(terrain, with_light, expected[1 if edit == lift else 0], edit_name)
 		var saved := await _save(terrain)
 		_check(saved == changed_blocks, "%s: modified blocks: %s, not %s" % [edit_name, saved, changed_blocks])
+	if with_light:
+		found = vt.find_connected_voxels(positions[0], rules, 10000)
+		var lift_and_turn_off := func() -> VoxelTransferResult:
+			var result := vt.lift_connected_voxels(found)
+			terrain.light_enabled = false
+			return result
+		await _check_edit(terrain, false, what + ": turned off while meshes wait for it", lift_and_turn_off, mesh_count)
+		_check(mesh_count[0] == near.size(), "%s: %d meshes were built without it" % [what, mesh_count[0]])
 	terrain.free()
 	viewer.free()
 	await process_frame

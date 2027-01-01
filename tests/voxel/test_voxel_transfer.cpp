@@ -223,9 +223,10 @@ void check_edited_blocks(const VoxelTransfer &result, const StdVector<Vector3i> 
 	for (const Vector3i found_position : positions) {
 		const Vector3i position = found_position + motion;
 		changed_blocks.insert(position >> constants::DEFAULT_BLOCK_SIZE_PO2);
-		Box3i(position - Vector3i(1, 1, 1), Vector3i(3, 3, 3)).for_each_cell([&blocks_to_mesh](const Vector3i neighbor) {
-			blocks_to_mesh.insert(neighbor >> constants::DEFAULT_BLOCK_SIZE_PO2);
-		});
+		Box3i(position - Vector3i(1, 1, 1), Vector3i(3, 3, 3))
+				.for_each_cell([&blocks_to_mesh](const Vector3i neighbor) {
+					blocks_to_mesh.insert(neighbor >> constants::DEFAULT_BLOCK_SIZE_PO2);
+				});
 	}
 	ZN_TEST_ASSERT(has_same_positions(result.changed_blocks, changed_blocks));
 	ZN_TEST_ASSERT(has_same_positions(result.blocks_to_mesh, blocks_to_mesh));

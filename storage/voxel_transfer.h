@@ -54,8 +54,8 @@ struct VoxelTransfer {
 	Box3i box;
 	// Voxels that have changed or would be replaced, depending on the status
 	StdVector<Vector3i> conflicts;
-	// Blocks in which voxels were changed, once each. Only if something was changed. Shapes can have large boxes in which
-	// most blocks remain the same.
+	// Blocks in which voxels were changed, once each. Only if something was changed. Shapes can have large boxes in
+	// which most blocks remain the same.
 	StdVector<Vector3i> changed_blocks;
 	// Blocks that have changed voxels in them or right beside them, also diagonally, once each. Their meshes can look
 	// different. They can be outside of the bounds.
