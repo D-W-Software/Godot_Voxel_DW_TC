@@ -96,4 +96,4 @@ var voxel := Vector3i(ground_voxels[i * 3], ground_voxels[i * 3 + 1], ground_vox
 
 Gets by how much to move each box, in world space. These are the motions that [VoxelBoxMover.get_motion](VoxelBoxMover.md#i_get_motion) would return.
 
-_Generated on Dec 30, 2026_
+_Generated on Jan 01, 2027_

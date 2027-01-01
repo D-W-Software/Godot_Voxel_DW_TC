@@ -1749,7 +1749,10 @@ Vector3 VoxelBoxMover::_b_move_box_against(
 
 	for (unsigned int i = 0; i < max_count; ++i) {
 		// Null if it was freed
-		const VoxelNode *voxel_node = Object::cast_to<VoxelNode>(p_nodes[i].get_validated_object());
+		Object *object = p_nodes[i].get_validated_object();
+		// Casts are the slowest part for volumes that are out of reach, and most nodes are volumes
+		const VoxelVolume *volume = Object::cast_to<VoxelVolume>(object);
+		const VoxelNode *voxel_node = volume != nullptr ? volume : Object::cast_to<VoxelNode>(object);
 		if (voxel_node == nullptr) {
 			ZN_PRINT_ERROR(format("Can't move a box against node {}: it was freed, or is not a voxel node", i));
 			continue;
@@ -1763,7 +1766,6 @@ Vector3 VoxelBoxMover::_b_move_box_against(
 		node.voxels = &voxel_node->get_storage();
 		node.mesher = *mesher;
 		node.to_world = voxel_node->get_global_transform();
-		const VoxelVolume *volume = Object::cast_to<VoxelVolume>(voxel_node);
 		if (volume != nullptr) {
 			node.used_box = volume->get_used_box();
 			node.has_used_box = true;
