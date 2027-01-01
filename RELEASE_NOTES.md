@@ -74,7 +74,7 @@ This list is not complete yet.
 
 - Voxels of a `VoxelLodTerrain` and instances that could not be saved are saved again by the next `save_modified_blocks`. Before, this needed another edit.
 - `VoxelStreamRegionFiles` tells when a block could not be written, for example because the disk is full. It does not replace files that can't be opened. Saving took about 6 to 8 microseconds longer per block. If overwriting a block fails, its previous version can be lost, so save again before quitting.
-- `VoxelStreamRegionFiles.convert_files` can make blocks smaller. Before, the new files had no blocks then. It also keeps the metadata of voxels when the size of blocks changes, and leaves out blocks it can't read.
+- `VoxelStreamRegionFiles.convert_files` works, also for smaller blocks. Before, the blocks were not saved in the new files, whatever the settings were, and only the backup of the old files had them. It also keeps the metadata of voxels when the size of blocks changes, and leaves out blocks it can't read, with an error.
 - A `VoxelLodTerrain` keeps edits that are not saved yet when it restarts with the same stream.
 - Errors while opening a database no longer add a second row of settings to it, after which it could not be opened.
 
