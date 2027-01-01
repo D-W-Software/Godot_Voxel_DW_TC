@@ -15,7 +15,6 @@
 #include "util/test_threaded_task_runner.h"
 
 #include "voxel/test_block_serializer.h"
-#include "voxel/test_blocky_type_rotation.h"
 #include "voxel/test_blocky_baked_library.h"
 #include "voxel/test_blocky_connected_textures.h"
 #include "voxel/test_blocky_connectivity.h"
@@ -24,6 +23,7 @@
 #include "voxel/test_blocky_shader_data.h"
 #include "voxel/test_blocky_side_connections.h"
 #include "voxel/test_blocky_tangents.h"
+#include "voxel/test_blocky_type_rotation.h"
 #include "voxel/test_box_mover.h"
 #include "voxel/test_connected_voxels.h"
 #include "voxel/test_curve_range.h"
