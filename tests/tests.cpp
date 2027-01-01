@@ -683,6 +683,11 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_turned_box_mover_same_as_move_box);
 	VOXEL_TEST(test_turned_box_mover_rests_on_slopes);
 	VOXEL_TEST(test_turned_box_mover_walks_on_slopes);
+	VOXEL_TEST(test_turned_box_mover_way);
+	VOXEL_TEST(test_turned_box_mover_lets_out);
+	VOXEL_TEST(test_turned_box_mover_stuck);
+	VOXEL_TEST(test_turned_box_mover_unloaded);
+	VOXEL_TEST(test_turned_box_mover_scales);
 	VOXEL_TEST(test_path_voxel_reader);
 	VOXEL_TEST(test_path_voxel_reader_generator_edits);
 	VOXEL_TEST(test_path_voxel_reader_keeps_buffers);

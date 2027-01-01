@@ -79,6 +79,128 @@ struct Floor {
 	}
 };
 
+// Searches the largest part of a box that is free, by cutting off slices at its sides. A floor made of several voxels
+// also has sides between them, so the smallest cut for each voxel alone is not always the best.
+class FreePartFinder {
+public:
+	FreePartFinder(
+			Span<const TurnedBoxFrame> p_frames,
+			Span<const TurnedBoxObstacle> p_obstacles,
+			const TurnedBoxMoveSettings &p_settings
+	) :
+			frames(p_frames), obstacles(p_obstacles), settings(p_settings) {}
+
+	// Corners are relative to the middle of the box. Returns false if nothing of it is free.
+	bool find(Vector3d &out_min, Vector3d &out_max) {
+		const Vector3d half_size = settings.box_size * 0.5;
+		search(-half_size, half_size);
+		out_min = best_min;
+		out_max = best_max;
+		return best_volume > 0;
+	}
+
+private:
+	static constexpr unsigned int SIDE_COUNT = 6;
+	// Limits the time. The first tries already are good ones.
+	static constexpr unsigned int MAX_TRIES = 100;
+
+	struct Cuts {
+		// How much has to be cut off at the negative and positive side of each axis, if only that side is cut
+		FixedArray<double, SIDE_COUNT> sizes;
+		double distance = -MAX_DOUBLE;
+	};
+
+	Cuts get_cuts(const TurnedBoxObstacle &obstacle, const Vector3d min_pos, const Vector3d max_pos) const {
+		const SeparatingAxes &axes = frames[obstacle.frame_index].axes;
+		const Vector3d relative = (min_pos + max_pos) * 0.5 - obstacle.shape.center;
+		const Vector3d half_size = (max_pos - min_pos) * 0.5;
+		Cuts cuts;
+		fill(cuts.sizes, MAX_DOUBLE);
+		for (unsigned int i = 0; i < axes.count; ++i) {
+			const Vector3d axis = axes.directions[i];
+			const double extents =
+					math::dot(math::abs(axis), half_size) + math::dot(axes.obstacle_factors[i], obstacle.size);
+			const double position = math::dot(axis, relative);
+			for (const double direction : { -1.0, 1.0 }) {
+				const double distance = position * direction - extents;
+				cuts.distance = math::max(cuts.distance, distance);
+				for (unsigned int j = 0; j < Vector3d::AXIS_COUNT; ++j) {
+					const double speed = axis[j] * direction;
+					if (Math::abs(speed) > 1.0e-6) {
+						// The side that looks towards the obstacle
+						double &size = cuts.sizes[2 * j + (speed < 0 ? 1 : 0)];
+						size = math::min(size, (settings.margin - distance) / Math::abs(speed));
+					}
+				}
+			}
+		}
+		return cuts;
+	}
+
+	void search(const Vector3d min_pos, const Vector3d max_pos) {
+		const Vector3d size = max_pos - min_pos;
+		const double min_size = 2 * settings.margin;
+		if (size.x < min_size || size.y < min_size || size.z < min_size || size.x * size.y * size.z <= best_volume ||
+			try_count == MAX_TRIES) {
+			return;
+		}
+		++try_count;
+
+		// What is the deepest in the box decides the most
+		Cuts cuts;
+		cuts.distance = settings.margin - settings.tolerance;
+		bool is_free = true;
+		for (const TurnedBoxObstacle &obstacle : obstacles) {
+			const Cuts obstacle_cuts = get_cuts(obstacle, min_pos, max_pos);
+			if (obstacle_cuts.distance < cuts.distance) {
+				cuts = obstacle_cuts;
+				is_free = false;
+			}
+		}
+		if (is_free) {
+			best_volume = size.x * size.y * size.z;
+			best_min = min_pos;
+			best_max = max_pos;
+			return;
+		}
+
+		// Begin with what leaves the most
+		FixedArray<bool, SIDE_COUNT> done;
+		fill(done, false);
+		for (unsigned int i = 0; i < SIDE_COUNT; ++i) {
+			unsigned int best_side = SIDE_COUNT;
+			double best_part = 1;
+			for (unsigned int side = 0; side < SIDE_COUNT; ++side) {
+				const double part = cuts.sizes[side] / size[side / 2];
+				if (!done[side] && part < best_part) {
+					best_part = part;
+					best_side = side;
+				}
+			}
+			if (best_side == SIDE_COUNT) {
+				return;
+			}
+			done[best_side] = true;
+			Vector3d new_min = min_pos;
+			Vector3d new_max = max_pos;
+			if (best_side % 2 == 0) {
+				new_min[best_side / 2] += cuts.sizes[best_side];
+			} else {
+				new_max[best_side / 2] -= cuts.sizes[best_side];
+			}
+			search(new_min, new_max);
+		}
+	}
+
+	const Span<const TurnedBoxFrame> frames;
+	const Span<const TurnedBoxObstacle> obstacles;
+	const TurnedBoxMoveSettings &settings;
+	Vector3d best_min;
+	Vector3d best_max;
+	double best_volume = 0;
+	unsigned int try_count = 0;
+};
+
 class Mover {
 public:
 	Mover(Span<const TurnedBoxFrame> p_frames,
@@ -92,6 +214,15 @@ public:
 	TurnedBoxMoveResult move();
 
 private:
+	// Only for tests: remembers where the box went in a straight line
+	void add_to_path([[maybe_unused]] const Vector3d position) const {
+#ifdef VOXEL_TESTS
+		if (settings.testing_path != nullptr) {
+			settings.testing_path->push_back(position);
+		}
+#endif
+	}
+
 	const SeparatingAxes &get_axes(const TurnedBoxObstacle &obstacle) const {
 		return frames[obstacle.frame_index].axes;
 	}
@@ -134,12 +265,14 @@ private:
 			double &out_distance
 	) const;
 	bool is_way_free(const Vector3d position, const Vector3d direction, const double distance) const;
-	bool let_out(Vector3d &position) const;
+	// The box goes to `out_corner` first, which is the start if it can go straight
+	bool let_out(Vector3d &position, Vector3d &out_corner) const;
+	bool move_free_part(TurnedBoxMoveResult &result) const;
 
 	const Span<const TurnedBoxFrame> frames;
 	const Span<const TurnedBoxObstacle> obstacles;
 	const TurnedBoxMoveSettings &settings;
-	// Distance to keep. Negative if the box is stuck: then it can go anywhere where it does not get deeper.
+	// Distance to keep. Negative if nothing of the box is free: then it can go where it does not get deeper.
 	double margin;
 	// Ways are only blocked by what they get closer to than this. It is less than the distance to keep, so a box can't
 	// be caught by the seams between voxels when it goes along them.
@@ -212,6 +345,7 @@ Vector3d Mover::move_vertically(const Vector3d position, const double motion, bo
 			// Rounding must not move boxes that stand still
 		} else {
 			pos += direction * (remaining * hit.t);
+			add_to_path(pos);
 		}
 		if (!hit.found || motion > 0 || is_walkable(hit.normal)) {
 			break;
@@ -302,6 +436,9 @@ Vector3d Mover::limit_direction(const Vector3d horizontal_motion, const Normals 
 // something turned. In that case the position is not changed.
 bool Mover::walk_along_axes(Vector3d &position, const Vector3d motion, Walls &out_walls) const {
 	Vector3d pos = position;
+#ifdef VOXEL_TESTS
+	const size_t path_size = settings.testing_path != nullptr ? settings.testing_path->size() : 0;
+#endif
 	for (const Vector3d leg : { Vector3d(motion.x, 0, 0), Vector3d(0, 0, motion.z) }) {
 		if (leg.x == 0 && leg.z == 0) {
 			continue;
@@ -310,11 +447,17 @@ bool Mover::walk_along_axes(Vector3d &position, const Vector3d motion, Walls &ou
 		if (hit.found) {
 			if (!is_world_axis(hit.normal)) {
 				out_walls.count = 0;
+#ifdef VOXEL_TESTS
+				if (settings.testing_path != nullptr) {
+					settings.testing_path->resize(path_size);
+				}
+#endif
 				return false;
 			}
 			out_walls.add({ pos, leg, hit.normal });
 		}
 		pos += leg * hit.t;
+		add_to_path(pos);
 	}
 	position = pos;
 	return true;
@@ -336,6 +479,7 @@ void Mover::walk_straight(Vector3d &position, const Vector3d motion, const Floor
 		}
 		const Hit hit = sweep(position, way);
 		position += way * hit.t;
+		add_to_path(position);
 		if (!hit.found) {
 			break;
 		}
@@ -371,6 +515,7 @@ void Mover::snap_to_floor(Vector3d &position, const Floor &start_floor, const do
 	if (hit.found && is_walkable(hit.normal) && (start_floor.is_turned() || hit.normal.y != 1) &&
 		hit.t * distance > settings.tolerance) {
 		position.y -= hit.t * distance;
+		add_to_path(position);
 	}
 }
 
@@ -409,6 +554,7 @@ void Mover::restore_margin(Vector3d &position) const {
 			return;
 		}
 		position += normal * distance;
+		add_to_path(position);
 	}
 }
 
@@ -431,6 +577,16 @@ bool Mover::climb(
 	bool found = false;
 
 	double previous_top = 0;
+
+#ifdef VOXEL_TESTS
+	// The way without climbing. Tries that are not used must not be in the result.
+	StdVector<Vector3d> walked_path;
+	StdVector<Vector3d> best_path;
+	if (settings.testing_path != nullptr) {
+		walked_path = *settings.testing_path;
+		best_path = walked_path;
+	}
+#endif
 
 	while (true) {
 		// Search the lowest thing in the way that is higher than the last one. Heights are those the box has to go up
@@ -515,6 +671,16 @@ bool Mover::climb(
 				: Vector3d();
 		const Vector3d start = walked_along_axes ? base : wall.position;
 		Vector3d pos = start;
+#ifdef VOXEL_TESTS
+		if (settings.testing_path != nullptr) {
+			// Up to where the box begins to climb
+			size_t path_size = walked_path.size();
+			while (path_size > 0 && walked_path[path_size - 1] != start) {
+				--path_size;
+			}
+			settings.testing_path->assign(walked_path.begin(), walked_path.begin() + path_size);
+		}
+#endif
 		double lift = top;
 		if (falling) {
 			lift = math::min(lift, max_y - pos.y);
@@ -524,6 +690,7 @@ bool Mover::climb(
 			break;
 		}
 		pos.y += lift;
+		add_to_path(pos);
 
 		Walls unused_walls;
 		walk(pos, (walked_along_axes ? motion : wall.motion) + extra, floor, unused_walls);
@@ -540,10 +707,12 @@ bool Mover::climb(
 				continue;
 			}
 			pos.y -= lowering * hit.t;
+			add_to_path(pos);
 		}
 		restore_margin(pos);
 		if (falling) {
 			pos.y = math::min(pos.y, max_y);
+			add_to_path(pos);
 		}
 		const double progress = dot_horizontal(pos - base, motion_direction);
 		if (progress <= best_progress + MIN_CLIMB_PROGRESS) {
@@ -553,7 +722,17 @@ bool Mover::climb(
 		position = pos;
 		out_climbed_height = math::max(pos.y - path_y, 0.0);
 		found = true;
+#ifdef VOXEL_TESTS
+		if (settings.testing_path != nullptr) {
+			best_path = *settings.testing_path;
+		}
+#endif
 	}
+#ifdef VOXEL_TESTS
+	if (settings.testing_path != nullptr) {
+		*settings.testing_path = best_path;
+	}
+#endif
 	return found;
 }
 
@@ -689,7 +868,8 @@ bool Mover::find_exit(
 	return is_way_free(position, direction, distance);
 }
 
-bool Mover::let_out(Vector3d &position) const {
+bool Mover::let_out(Vector3d &position, Vector3d &out_corner) const {
+	out_corner = position;
 	ShortList<Vector3d, 64> directions;
 	double max_step_height = 0;
 	const auto add_direction = [&directions](const Vector3d direction) {
@@ -757,6 +937,7 @@ bool Mover::let_out(Vector3d &position) const {
 				if (exit_distance < best_distance) {
 					best_distance = exit_distance;
 					position = exit;
+					out_corner = corner;
 					found = true;
 				}
 			}
@@ -765,12 +946,51 @@ bool Mover::let_out(Vector3d &position) const {
 	return found;
 }
 
+// A box that is stuck can only move as far as the part of it that is free, so it does not get deeper into anything
+bool Mover::move_free_part(TurnedBoxMoveResult &result) const {
+	Vector3d min_pos;
+	Vector3d max_pos;
+	if (!FreePartFinder(frames, obstacles, settings).find(min_pos, max_pos)) {
+		return false;
+	}
+	const Vector3d center = (min_pos + max_pos) * 0.5;
+
+	TurnedBoxMoveSettings part_settings = settings;
+	part_settings.box_size = max_pos - min_pos;
+	part_settings.can_climb = false;
+
+	// This is rare, so it does not need reused buffers
+	StdVector<TurnedBoxFrame> part_frames;
+	part_frames.reserve(frames.size());
+	for (TurnedBoxFrame frame : frames) {
+		frame.axes = get_separating_axes(BoxAxes(), part_settings.box_size, frame.box_axes);
+		part_frames.push_back(frame);
+	}
+	StdVector<TurnedBoxObstacle> part_obstacles;
+	part_obstacles.reserve(obstacles.size());
+	for (TurnedBoxObstacle obstacle : obstacles) {
+		obstacle.shape = get_grown_obstacle(
+				part_frames[obstacle.frame_index].axes, obstacle.shape.center - center, obstacle.size
+		);
+		part_obstacles.push_back(obstacle);
+	}
+
+	result = Mover(to_span(part_frames), to_span(part_obstacles), part_settings).move();
+	result.ground_position += center;
+	return true;
+}
+
 TurnedBoxMoveResult Mover::move() {
 	TurnedBoxMoveResult result;
 	const Vector3d motion = settings.motion;
 	Vector3d start;
+	Vector3d exit_corner;
 
-	if (zylann::voxel::is_overlapping(frames, obstacles, settings.tolerance) && !let_out(start)) {
+	if (zylann::voxel::is_overlapping(frames, obstacles, settings.tolerance) && !let_out(start, exit_corner)) {
+		if (move_free_part(result)) {
+			result.stuck = true;
+			return result;
+		}
 		result.stuck = true;
 		// Only what would be deeper than now is in the way
 		double depth = 0;
@@ -780,6 +1000,9 @@ TurnedBoxMoveResult Mover::move() {
 		margin = -depth;
 		inner_margin = -depth - settings.margin;
 	}
+	add_to_path(Vector3d());
+	add_to_path(exit_corner);
+	add_to_path(start);
 
 	bool slid = false;
 	Vector3d pos = move_vertically(start, motion.y, slid);
@@ -792,7 +1015,8 @@ TurnedBoxMoveResult Mover::move() {
 
 	if (walking) {
 		Floor floor;
-		if (!rising && !slid) {
+		// What a stuck box is in does not carry it
+		if (!rising && !slid && !result.stuck) {
 			floor = find_floor(pos);
 		}
 		const Vector3d base = pos;

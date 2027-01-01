@@ -2,12 +2,14 @@
 #define VOXEL_BOX_MOVER_H
 
 #include "../../util/containers/span.h"
+#include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/ref_counted.h"
 #include "../../util/godot/core/array.h"
 #include "../../util/godot/core/packed_arrays.h"
 #include "../../util/godot/macros.h"
 #include "../../util/math/box3i.h"
 #include "../../util/math/funcs.h"
+#include "../../util/math/vector3d.h"
 #include "voxel_box_move_batch.h"
 #include "voxel_box_move_result.h"
 #include <cstddef>
@@ -109,6 +111,12 @@ public:
 		_testing_always_exact = enabled;
 	}
 
+	// Corners of the way the box took in the last `move_box_against`, relative to the start. Empty if the exact method
+	// was not used.
+	const StdVector<Vector3d> &testing_get_path() const {
+		return _testing_path;
+	}
+
 	// Gets how many elements fit in the buffers the current thread reuses for each call
 	static size_t testing_get_buffers_capacity();
 #endif
@@ -172,6 +180,7 @@ private:
 	real_t _max_ground_angle = math::PI<real_t> * 0.25;
 #ifdef VOXEL_TESTS
 	bool _testing_always_exact = false;
+	StdVector<Vector3d> _testing_path;
 #endif
 
 	// States

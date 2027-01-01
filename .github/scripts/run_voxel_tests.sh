@@ -194,6 +194,8 @@ expected_errors=(
 	'ERROR: Condition "!positions[i].is_finite() || !Math::is_finite(radii[i])" is true.'
 	# test_voxel_volume_freed_before_tool
 	'ERROR: Condition "volume == nullptr" is true.'
+	# test_turned_box_mover_scales
+	"ERROR: Can't move a box against a node that does not have the same scale on all axes"
 )
 
 if [ "$status" -ne 0 ]; then

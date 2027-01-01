@@ -134,6 +134,9 @@ TestNode make_node(const Box3i box, const Transform3D to_world, F get_value) {
 struct SlowBox {
 	Vector3d corners[8];
 	Vector3d edges[3];
+	// Sphere around it
+	Vector3d middle;
+	double radius;
 };
 
 struct SlowSeparation {
@@ -154,16 +157,22 @@ SlowBox make_slow_box(const Vector3d begin, const Vector3d x, const Vector3d y, 
 	box.edges[0] = x / math::length(x);
 	box.edges[1] = y / math::length(y);
 	box.edges[2] = z / math::length(z);
+	box.middle = (box.corners[0] + box.corners[7]) * 0.5;
+	box.radius = math::length(box.corners[7] - box.middle);
 	return box;
 }
 
-SlowBox make_slow_box(const Vector3 pos, const AABB aabb) {
+SlowBox make_slow_box(const Vector3d pos, const AABB aabb) {
 	return make_slow_box(
-			to_double(pos) + to_double(aabb.position),
+			pos + to_double(aabb.position),
 			Vector3d(aabb.size.x, 0, 0),
 			Vector3d(0, aabb.size.y, 0),
 			Vector3d(0, 0, aabb.size.z)
 	);
+}
+
+SlowBox make_slow_box(const Vector3 pos, const AABB aabb) {
+	return make_slow_box(to_double(pos), aabb);
 }
 
 SlowSeparation get_slow_separation(const SlowBox &a, const SlowBox &b) {
@@ -204,6 +213,12 @@ SlowSeparation get_slow_separation(const SlowBox &a, const SlowBox &b) {
 	return result;
 }
 
+// Tells if the spheres around two boxes don't touch, which is faster than getting the distance
+bool is_far(const SlowBox &a, const SlowBox &b) {
+	const double min_distance = a.radius + b.radius + 0.1;
+	return math::length_squared(a.middle - b.middle) > min_distance * min_distance;
+}
+
 struct SlowWorld {
 	StdVector<SlowBox> boxes;
 
@@ -223,13 +238,36 @@ struct SlowWorld {
 		});
 	}
 
+	// Negative if the box is in something. Large if nothing is near.
 	double get_distance(const Vector3 pos, const AABB aabb) const {
+		return get_distance(to_double(pos), aabb);
+	}
+
+	double get_distance(const Vector3d pos, const AABB aabb) const {
 		const SlowBox a = make_slow_box(pos, aabb);
 		double distance = std::numeric_limits<double>::max();
 		for (const SlowBox &b : boxes) {
-			distance = math::min(distance, get_slow_separation(a, b).distance);
+			if (!is_far(a, b)) {
+				distance = math::min(distance, get_slow_separation(a, b).distance);
+			}
 		}
 		return distance;
+	}
+
+	// Gets what is not farther from a position than a distance, to search less
+	SlowWorld get_near(const Vector3 pos, const double max_distance) const {
+		SlowWorld near;
+		for (const SlowBox &b : boxes) {
+			if (math::length(b.middle - to_double(pos)) < max_distance + b.radius) {
+				near.boxes.push_back(b);
+			}
+		}
+		return near;
+	}
+
+	// How deep the box is in something
+	double get_depth(const Vector3d pos, const AABB aabb) const {
+		return math::max(-get_distance(pos, aabb), 0.0);
 	}
 
 	// Tells if something stops the box within a distance
@@ -254,6 +292,26 @@ AABB make_random_aabb(RandomPCG &rng) {
 	const double y = get_random(rng, 0.3, 2.0);
 	const double z = get_random(rng, 0.2, 1.2);
 	return make_centered_aabb(Vector3(x, y, z));
+}
+
+// Prints the result if it is not as expected, because the condition alone does not tell much
+bool check(const bool condition, const BoxMoveInfo &info) {
+	if (!condition) {
+		print_line(format(
+				"Unexpected result: motion {} ground {} (node {}, voxel {}, normal {}) sides {} climbed {} stuck {} "
+				"loaded {}",
+				info.motion,
+				info.on_ground,
+				info.ground_node_index,
+				info.ground_voxel,
+				info.ground_normal,
+				int(info.blocked_sides),
+				info.climbed_height,
+				info.stuck,
+				info.area_loaded
+		));
+	}
+	return condition;
 }
 
 Basis make_random_basis(RandomPCG &rng, const unsigned int kind) {
@@ -505,14 +563,14 @@ void test_turned_box_mover_same_as_move_box() {
 				mover.testing_set_always_exact(false);
 				const BoxMoveInfo same =
 						mover.move_box_against(pos, motion, aabb, Span<const BoxMoverNode>(&whole_node, 1));
-				ZN_TEST_ASSERT(same.motion == expected.motion);
-				ZN_TEST_ASSERT(same.on_ground == expected.on_ground);
-				ZN_TEST_ASSERT(same.ground_voxel == expected.ground_voxel);
-				ZN_TEST_ASSERT(same.ground_position == expected.ground_position);
-				ZN_TEST_ASSERT(same.blocked_sides == expected.blocked_sides);
-				ZN_TEST_ASSERT(same.stepped_up == expected.stepped_up);
-				ZN_TEST_ASSERT(same.climbed_height == expected.climbed_height);
-				ZN_TEST_ASSERT(same.area_loaded == expected.area_loaded);
+				ZN_TEST_ASSERT(check(same.motion == expected.motion, same) || check(false, expected));
+				ZN_TEST_ASSERT(check(same.on_ground == expected.on_ground, same) || check(false, expected));
+				ZN_TEST_ASSERT(check(same.ground_voxel == expected.ground_voxel, same) || check(false, expected));
+				ZN_TEST_ASSERT(check(same.ground_position == expected.ground_position, same) || check(false, expected));
+				ZN_TEST_ASSERT(check(same.blocked_sides == expected.blocked_sides, same) || check(false, expected));
+				ZN_TEST_ASSERT(check(same.stepped_up == expected.stepped_up, same) || check(false, expected));
+				ZN_TEST_ASSERT(check(same.climbed_height == expected.climbed_height, same) || check(false, expected));
+				ZN_TEST_ASSERT(check(same.area_loaded == expected.area_loaded, same) || check(false, expected));
 
 				mover.testing_set_always_exact(true);
 				for (unsigned int method = 0; method < 2; ++method) {
@@ -698,6 +756,676 @@ void test_turned_box_mover_walks_on_slopes() {
 					const Vector3 difference = pos - start - walk;
 					ZN_TEST_ASSERT(Math::abs(difference.x) < 0.005 && Math::abs(difference.z) < 0.005);
 				}
+			}
+		}
+	}
+}
+
+namespace {
+
+// Starts in the middle of one of the grown boxes more often than not, if `inside` is true
+Vector3 get_start_position(RandomPCG &rng, const SlowWorld &world, const Vector3 center, const double range) {
+	if (world.boxes.size() > 0 && rng.rand(4) != 0) {
+		const SlowBox &box = world.boxes[rng.rand(world.boxes.size())];
+		return Vector3(box.middle.x, box.middle.y, box.middle.z) + get_random_vector(rng, 0.8);
+	}
+	return center + get_random_vector(rng, range);
+}
+
+struct TestWorld {
+	StdVector<TestNode> nodes;
+	StdVector<BoxMoverNode> mover_nodes;
+	SlowWorld slow_world;
+	double max_scale = 0;
+};
+
+// Floors, thin walls and blocks at any angle
+void make_random_world(
+		RandomPCG &rng,
+		const VoxelMesher &mesher,
+		const Vector3 center,
+		const unsigned int max_density,
+		// If true, most of the voxels are full
+		const bool is_dense,
+		TestWorld &world
+) {
+	const unsigned int node_count = 1 + rng.rand(3);
+	for (unsigned int i = 0; i < node_count; ++i) {
+		Basis basis = make_random_basis(rng, rng.rand(4));
+		double scale = 1;
+		if (rng.rand(3) == 0) {
+			scale = get_random(rng, 0.5, 2);
+			basis = basis * Basis::from_scale(Vector3(scale, scale, scale));
+		}
+		if (rng.rand(5) == 0) {
+			// Mirrored
+			basis = basis * Basis::from_scale(Vector3(-1, 1, 1));
+		}
+		world.max_scale = math::max(world.max_scale, scale);
+		const Box3i box(
+				-Vector3i(1 + rng.rand(3), 1 + rng.rand(3), 1 + rng.rand(3)),
+				Vector3i(3 + rng.rand(4), 3 + rng.rand(4), 3 + rng.rand(4))
+		);
+		const int floor_y = box.position.y;
+		const unsigned int density = 2 + rng.rand(max_density);
+		world.nodes.push_back(
+				make_node(box, Transform3D(basis, center + get_random_vector(rng, 2)), [&](const Vector3i pos) {
+					if (is_dense && rng.rand(4) != 0) {
+						return uint32_t(MODEL_CUBE);
+					}
+					return pos.y == floor_y ? uint32_t(MODEL_BOTTOM_HALF)
+											: (rng.rand(density) == 0 ? rng.rand(MODEL_COUNT) : 0);
+				})
+		);
+		world.slow_world.add(world.nodes.back());
+	}
+	for (const TestNode &node : world.nodes) {
+		world.mover_nodes.push_back(node.get_mover_node(mesher));
+	}
+}
+
+} // namespace
+
+// Follows the way of fast boxes in small steps. They must not go through anything, no matter how thin it is.
+void test_turned_box_mover_way() {
+	const Ref<VoxelMesherBlocky> mesher = make_mesher();
+	RandomPCG rng;
+	rng.seed(77123);
+
+	static constexpr double STEP = 0.02;
+	// Shorter than this, a box could be between two steps while it goes over a corner
+	static constexpr double LONG_MOTION = 1.5;
+
+	unsigned int move_count = 0;
+	unsigned int long_count = 0;
+	unsigned int stopped_long_count = 0;
+	unsigned int climb_count = 0;
+	double max_depth = 0;
+
+	for (unsigned int world_index = 0; world_index < 300; ++world_index) {
+		TestWorld world;
+		const Vector3 center = get_random_vector(rng, 10);
+		make_random_world(rng, **mesher, center, 6, false, world);
+
+		Ref<VoxelBoxMover> mover_ref;
+		mover_ref.instantiate();
+		VoxelBoxMover &mover = **mover_ref;
+		mover.testing_set_always_exact(true);
+		mover.set_step_climbing_enabled(rng.rand(4) != 0);
+		mover.set_falling_step_climbing_enabled(rng.rand(2) == 0);
+
+		for (unsigned int i = 0; i < 20; ++i) {
+			const AABB aabb = make_random_aabb(rng);
+			Vector3 pos = center + get_random_vector(rng, 3.5);
+			if (world.slow_world.get_distance(pos, aabb) < MARGIN) {
+				continue;
+			}
+			Vector3 motion = get_random_vector(rng, rng.rand(3) == 0 ? 0.5 : 5);
+			if (rng.rand(3) != 0) {
+				// Walk on what is below
+				motion.y *= 0.05;
+				pos += mover.move_box_against(pos, Vector3(0, -4, 0), aabb, to_span(world.mover_nodes)).motion;
+			}
+			const BoxMoveInfo info = mover.move_box_against(pos, motion, aabb, to_span(world.mover_nodes));
+			const StdVector<Vector3d> &path = mover.testing_get_path();
+			if (path.size() == 0) {
+				// Nothing is near
+				ZN_TEST_ASSERT(info.motion == motion);
+				continue;
+			}
+			++move_count;
+			const bool is_long = motion.length() > LONG_MOTION;
+			long_count += is_long;
+			stopped_long_count += is_long && info.blocked_sides != 0;
+			climb_count += info.stepped_up;
+
+			// The way begins and ends where it should
+			ZN_TEST_ASSERT(path[0] == Vector3d());
+			ZN_TEST_ASSERT(math::length(path[path.size() - 1] - to_double(info.motion)) < ROUNDING);
+
+			double highest_rise = 0;
+			for (unsigned int corner = 1; corner < path.size(); ++corner) {
+				const Vector3d begin = path[corner - 1];
+				const Vector3d leg = path[corner] - begin;
+				const double length = math::length(leg);
+				if (leg.x == 0 && leg.z == 0) {
+					highest_rise = math::max(highest_rise, leg.y);
+				}
+				const unsigned int step_count = 1 + static_cast<unsigned int>(length / STEP);
+				for (unsigned int step = 1; step <= step_count; ++step) {
+					const Vector3d p = begin + leg * (double(step) / step_count);
+					const double depth = world.slow_world.get_depth(to_double(pos) + p, aabb);
+					max_depth = math::max(max_depth, depth);
+					if (depth > ROUNDING) {
+						print_line(
+								format("world {} move {}: pos {} size {} motion {} result {} leg {} of {} depth {} "
+									   "climbed {}",
+									   world_index,
+									   i,
+									   pos,
+									   aabb.size,
+									   motion,
+									   info.motion,
+									   corner,
+									   path.size() - 1,
+									   depth,
+									   info.stepped_up)
+						);
+						ZN_TEST_ASSERT(false);
+					}
+				}
+			}
+			// Going up is only allowed for steps, and not higher than they can be. The floor is at most 45 degrees
+			// steep, and the height is measured along its normal.
+			if (info.stepped_up) {
+				ZN_TEST_ASSERT(mover.is_step_climbing_enabled());
+				const double max_rise = 0.5 * world.max_scale * math::sqrt(2.0) + 0.01;
+				ZN_TEST_ASSERT(highest_rise <= max_rise);
+				ZN_TEST_ASSERT(info.climbed_height <= max_rise);
+			} else if (motion.y <= 0) {
+				// Only to keep the margin
+				ZN_TEST_ASSERT(highest_rise < 0.01);
+			}
+		}
+	}
+	print_line(
+			format("{} moves, {} long, {} of them stopped, {} climbed, max depth {}",
+				   move_count,
+				   long_count,
+				   stopped_long_count,
+				   climb_count,
+				   max_depth)
+	);
+	ZN_TEST_ASSERT(stopped_long_count > 500);
+	ZN_TEST_ASSERT(climb_count > 20);
+}
+
+namespace {
+
+bool is_point_free(const SlowWorld &world, const Vector3d point, const double min_distance) {
+	for (const SlowBox &box : world.boxes) {
+		const Vector3d relative = point - box.middle;
+		const Vector3d diagonal = box.corners[7] - box.corners[0];
+		bool is_inside = true;
+		for (const Vector3d edge : box.edges) {
+			is_inside = is_inside &&
+					Math::abs(math::dot(edge, relative)) < Math::abs(math::dot(edge, diagonal)) * 0.5 + min_distance;
+		}
+		if (is_inside) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Checks points all over a box, and a bit around it
+void get_free_points(
+		const SlowWorld &world,
+		const Vector3d pos,
+		const AABB aabb,
+		const int count,
+		StdVector<Vector3d> &points
+) {
+	for (int z = 0; z <= count; ++z) {
+		for (int y = 0; y <= count; ++y) {
+			for (int x = 0; x <= count; ++x) {
+				const Vector3d part = Vector3d(x, y, z) / double(count) - Vector3d(0.5);
+				const Vector3d size = to_double(aabb.size) + Vector3d(0.01);
+				const Vector3d point = pos + Vector3d(part.x * size.x, part.y * size.y, part.z * size.z);
+				if (is_point_free(world, point, 0)) {
+					points.push_back(point);
+				}
+			}
+		}
+	}
+}
+
+bool are_free(const SlowWorld &world, const StdVector<Vector3d> &points, const Vector3d offset) {
+	for (const Vector3d point : points) {
+		if (!is_point_free(world, point + offset, 0.005)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+} // namespace
+
+// Boxes that start in something, compared with a slow search of the nearest free place
+void test_turned_box_mover_lets_out() {
+	const Ref<VoxelMesherBlocky> mesher = make_mesher();
+	RandomPCG rng;
+	rng.seed(5150);
+
+	static constexpr double STEP = 0.04;
+
+	unsigned int up_count = 0;
+	unsigned int side_count = 0;
+	unsigned int stuck_count = 0;
+	unsigned int free_way_count = 0;
+	unsigned int complete_way_count = 0;
+
+	for (unsigned int world_index = 0; world_index < 60; ++world_index) {
+		TestWorld world;
+		const Vector3 center = get_random_vector(rng, 10);
+		make_random_world(rng, **mesher, center, 2, world_index % 2 == 1, world);
+
+		Ref<VoxelBoxMover> mover_ref;
+		mover_ref.instantiate();
+		VoxelBoxMover &mover = **mover_ref;
+		mover.set_step_climbing_enabled(rng.rand(2) == 0);
+
+		for (unsigned int start_index = 0; start_index < 8; ++start_index) {
+			const AABB aabb = make_random_aabb(rng);
+			const Vector3 pos = get_start_position(rng, world.slow_world, center, 2.5);
+			// A box does not go farther than half of its size and 1.5 voxels, and its corners are less than 1.4 away
+			const SlowWorld slow_world = world.slow_world.get_near(pos, 1.0 + 1.5 * 2.0 + 1.4 + 0.5);
+			if (slow_world.get_distance(pos, aabb) > -0.001) {
+				continue;
+			}
+			const BoxMoveInfo info = mover.move_box_against(pos, Vector3(), aabb, to_span(world.mover_nodes));
+			const double moved_distance = info.motion.length();
+
+			// Search along the axes of the world and of what the box is in
+			StdVector<Vector3d> directions;
+			directions.push_back(Vector3d(0, 1, 0));
+			for (const double side : { -1.0, 1.0 }) {
+				directions.push_back(Vector3d(side, 0, 0));
+				directions.push_back(Vector3d(0, side, 0));
+				directions.push_back(Vector3d(0, 0, side));
+			}
+			StdVector<bool> touched;
+			double min_step_height = 1000;
+			const SlowBox start_box = make_slow_box(pos, aabb);
+			for (const SlowBox &box : slow_world.boxes) {
+				touched.push_back(get_slow_separation(start_box, box).distance < 0);
+				if (touched.back()) {
+					for (const Vector3d edge : box.edges) {
+						directions.push_back(edge);
+						directions.push_back(-edge);
+					}
+				}
+			}
+			for (const TestNode &node : world.nodes) {
+				min_step_height = math::min(min_step_height, 0.5 * node.to_world.basis.get_column(0).length());
+			}
+			const Vector3 size = aabb.size;
+			const double max_distance = math::max(size.x, math::max(size.y, size.z)) * 0.5 + 1.5 * world.max_scale;
+			double nearest = 1000;
+			bool is_up_free = false;
+			for (unsigned int i = 0; i < directions.size(); ++i) {
+				for (double distance = STEP; distance < math::min(max_distance, nearest); distance += STEP) {
+					const SlowBox box = make_slow_box(to_double(pos) + directions[i] * distance, aabb);
+					double free_distance = 1000;
+					bool through = false;
+					for (unsigned int j = 0; j < slow_world.boxes.size(); ++j) {
+						if (is_far(box, slow_world.boxes[j])) {
+							continue;
+						}
+						const double d = get_slow_separation(box, slow_world.boxes[j]).distance;
+						free_distance = math::min(free_distance, d);
+						through = through || (!touched[j] && d < 0.01);
+					}
+					if (through) {
+						break;
+					}
+					if (free_distance > 0.01) {
+						nearest = distance;
+						is_up_free = is_up_free || (i == 0 && distance <= min_step_height);
+						break;
+					}
+				}
+			}
+
+			const double end_distance = slow_world.get_distance(pos + info.motion, aabb);
+			const bool is_up = info.motion.y > 0 && Math::abs(info.motion.x) + Math::abs(info.motion.z) < 0.005;
+			bool ok;
+			if (info.stuck) {
+				ok = info.motion == Vector3() && nearest == 1000;
+				++stuck_count;
+			} else {
+				ok = end_distance >= -ROUNDING && (is_up_free ? is_up : (is_up || moved_distance <= nearest + 0.005));
+				up_count += is_up;
+				side_count += !is_up;
+			}
+			if (!ok) {
+				print_line(
+						format("world {} start {}: pos {} size {} result {} stuck {} distance {} nearest {} up {}",
+							   world_index,
+							   start_index,
+							   pos,
+							   aabb.size,
+							   info.motion,
+							   info.stuck,
+							   end_distance,
+							   nearest,
+							   is_up_free)
+				);
+				ZN_TEST_ASSERT(false);
+			}
+
+			// Moving at the same time
+			const Vector3 motion = get_random_vector(rng, 0.5);
+			const BoxMoveInfo move_info = mover.move_box_against(pos, motion, aabb, to_span(world.mover_nodes));
+			ZN_TEST_ASSERT(move_info.stuck == info.stuck);
+			if (!info.stuck) {
+				ZN_TEST_ASSERT(slow_world.get_distance(pos + move_info.motion, aabb) >= -ROUNDING);
+				continue;
+			}
+
+			// It can go where no part of it gets into anything else, and it never gets completely into something if a
+			// part of it was free
+			Vector3 stuck_pos = pos;
+			const SlowWorld stuck_world = world.slow_world.get_near(pos, 1.4 + 10 * 0.1 * 1.8);
+			for (unsigned int i = 0; i < 10; ++i) {
+				Vector3 stuck_motion = get_random_vector(rng, 0.1);
+				if (i % 2 == 0) {
+					const unsigned int axis = rng.rand(3);
+					const real_t length = stuck_motion[axis];
+					stuck_motion = Vector3();
+					stuck_motion[axis] = length;
+				}
+				const BoxMoveInfo stuck_info =
+						mover.move_box_against(stuck_pos, stuck_motion, aabb, to_span(world.mover_nodes));
+				if (!stuck_info.stuck) {
+					break;
+				}
+				StdVector<Vector3d> free_points;
+				get_free_points(stuck_world, to_double(stuck_pos), aabb, 10, free_points);
+				// Thin parts can be between the points
+				bool is_way_free = i % 2 == 0 && free_points.size() > 250;
+				for (unsigned int step = 1; step <= 10 && is_way_free; ++step) {
+					is_way_free = are_free(stuck_world, free_points, to_double(stuck_motion) * (step / 10.0));
+				}
+				free_way_count += is_way_free;
+				const double way_difference = is_way_free ? (stuck_info.motion - stuck_motion).length() : 0.0;
+				complete_way_count += is_way_free && way_difference < ROUNDING;
+				// Something can be between the points
+				const double max_way_difference = 0.1 * math::max(size.x, math::max(size.y, size.z));
+				StdVector<Vector3d> end_free_points;
+				get_free_points(stuck_world, to_double(stuck_pos + stuck_info.motion), aabb, 10, end_free_points);
+				if (end_free_points.size() == 0 && free_points.size() > 250) {
+					// It can be between the points
+					get_free_points(stuck_world, to_double(stuck_pos + stuck_info.motion), aabb, 40, end_free_points);
+				}
+				if ((free_points.size() > 250 && end_free_points.size() == 0) || way_difference > max_way_difference) {
+					print_line(
+							format("world {} start {} move {}: pos {} size {} motion {} result {} free {} to {}",
+								   world_index,
+								   start_index,
+								   i,
+								   stuck_pos,
+								   aabb.size,
+								   stuck_motion,
+								   stuck_info.motion,
+								   free_points.size(),
+								   end_free_points.size())
+					);
+					ZN_TEST_ASSERT(false);
+				}
+				stuck_pos += stuck_info.motion;
+			}
+		}
+	}
+	print_line(
+			format("{} up, {} to a side, {} stuck, {} free ways of stuck boxes, {} complete",
+				   up_count,
+				   side_count,
+				   stuck_count,
+				   free_way_count,
+				   complete_way_count)
+	);
+	ZN_TEST_ASSERT(up_count > 30);
+	ZN_TEST_ASSERT(side_count > 100);
+	ZN_TEST_ASSERT(stuck_count > 20);
+	ZN_TEST_ASSERT(free_way_count > 0);
+}
+
+// Simple cases of boxes that start in something
+void test_turned_box_mover_stuck() {
+	const Ref<VoxelMesherBlocky> mesher = make_mesher();
+	const AABB aabb = make_centered_aabb(Vector3(0.6, 1.8, 0.6));
+	Ref<VoxelBoxMover> mover_ref;
+	mover_ref.instantiate();
+	VoxelBoxMover &mover = **mover_ref;
+
+	const auto is_close = [](const Vector3 a, const Vector3 b) { //
+		return (a - b).length() < 0.003;
+	};
+
+	for (const double yaw : { 0.0, 30.0, 45.0 }) {
+		const Basis basis(Vector3(0, 1, 0), math::deg_to_rad(yaw));
+		const Transform3D to_world(basis, Vector3(5, 6, 7));
+
+		// A floor with its top at 0, and a wall that begins at 4 on X
+		const TestNode floor =
+				make_node(Box3i(Vector3i(-4, -3, -8), Vector3i(12, 7, 16)), to_world, [](const Vector3i pos) {
+					return pos.y < 0 || pos.x >= 4 ? uint32_t(MODEL_CUBE) : 0u;
+				});
+		const BoxMoverNode node = floor.get_mover_node(**mesher);
+		const Span<const BoxMoverNode> nodes(&node, 1);
+
+		// Up, within the step height
+		Vector3 pos = to_world.xform(Vector3(0.5, 0.9 - 0.4, 0.5));
+		BoxMoveInfo info = mover.move_box_against(pos, Vector3(), aabb, nodes);
+		ZN_TEST_ASSERT(check(!info.stuck && info.on_ground && !info.stepped_up, info));
+		ZN_TEST_ASSERT(check(is_close(info.motion, Vector3(0, 0.4 + MARGIN, 0)), info));
+		// It also moves as asked
+		const Vector3 walk = basis.xform(Vector3(0.1, 0, 0.05));
+		info = mover.move_box_against(pos, walk, aabb, nodes);
+		ZN_TEST_ASSERT(check(is_close(info.motion, walk + Vector3(0, 0.4 + MARGIN, 0)), info));
+		ZN_TEST_ASSERT(check(info.blocked_sides == 0, info));
+
+		// Into the wall, to the nearest side
+		const double half_width = 0.3 * (Math::abs(basis.get_column(0).x) + Math::abs(basis.get_column(0).z));
+		pos = to_world.xform(Vector3(4 - half_width + 0.3, 1.5, 0.5));
+		info = mover.move_box_against(pos, Vector3(), aabb, nodes);
+		ZN_TEST_ASSERT(check(!info.stuck && !info.on_ground, info));
+		ZN_TEST_ASSERT(check(is_close(info.motion, basis.xform(Vector3(-0.3 - MARGIN, 0, 0))), info));
+
+		// Between a floor and a ceiling that are too near, without an end to the sides
+		const TestNode gap =
+				make_node(Box3i(Vector3i(-8, -5, -8), Vector3i(16, 11, 16)), to_world, [](const Vector3i pos) {
+					return pos.y != 0 ? uint32_t(MODEL_CUBE) : 0u;
+				});
+		const BoxMoverNode gap_node = gap.get_mover_node(**mesher);
+		const Span<const BoxMoverNode> gap_nodes(&gap_node, 1);
+		for (const real_t x : { -0.1, 0.0, 0.1, 0.3, 0.5 }) {
+			pos = to_world.xform(Vector3(x, 0.5, 0.1));
+			info = mover.move_box_against(pos, Vector3(), aabb, gap_nodes);
+			ZN_TEST_ASSERT(check(info.stuck && info.motion == Vector3() && !info.stepped_up && info.area_loaded, info));
+			// It can walk, but neither go up nor down
+			for (const Vector3 motion : { Vector3(0.3, 0, 0), Vector3(0, 0, -0.3), Vector3(0.2, 0, 0.2) }) {
+				info = mover.move_box_against(pos, motion, aabb, gap_nodes);
+				ZN_TEST_ASSERT(check(info.stuck && is_close(info.motion, motion) && info.blocked_sides == 0, info));
+			}
+			for (const real_t y : { -0.2, 0.2 }) {
+				info = mover.move_box_against(pos, Vector3(0, y, 0), aabb, gap_nodes);
+				if (!info.stuck || !is_close(info.motion, Vector3()) || info.blocked_sides == 0) {
+					print_line(
+							format("yaw {} y {}: stuck {} motion {} sides {}",
+								   yaw,
+								   y,
+								   info.stuck,
+								   info.motion,
+								   int(info.blocked_sides))
+					);
+					ZN_TEST_ASSERT(false);
+				}
+			}
+		}
+	}
+}
+
+// What is not loaded is a wall, but not ground
+void test_turned_box_mover_unloaded() {
+	const Ref<VoxelMesherBlocky> mesher = make_mesher();
+	const AABB aabb = make_centered_aabb(Vector3(0.6, 1.8, 0.6));
+
+	for (const double yaw : { 0.0, 30.0, 45.0, 200.0 }) {
+		for (const double tilt : { 0.0, 8.0 }) {
+			const Basis basis =
+					Basis(Vector3(1, 0, 0), math::deg_to_rad(tilt)) * Basis(Vector3(0, 1, 0), math::deg_to_rad(yaw));
+			const Transform3D to_world(basis, Vector3(3, 4, 5));
+
+			// Blocks from -1 to 1. Those at 1 on X, and those at -1 on Y, are missing.
+			TestNode node;
+			node.data = make_shared_instance<VoxelData>();
+			node.to_world = to_world;
+			const Box3i block_box(Vector3i(-1, -1, -1), Vector3i(3, 3, 3));
+			node.data->set_bounds(Box3i(block_box.position * BLOCK_SIZE, block_box.size * BLOCK_SIZE));
+			ZN_TEST_ASSERT(node.data->is_streaming_enabled());
+			block_box.for_each_cell([&](const Vector3i bpos) {
+				if (bpos.x == 1 || bpos.y == -1) {
+					return;
+				}
+				std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_DEFAULT);
+				voxels->create(Vector3iUtil::create(BLOCK_SIZE));
+				ZN_TEST_ASSERT(node.data->try_set_block(bpos, VoxelDataBlock(voxels, 0)));
+			});
+			BoxMoverNode mover_node = node.get_mover_node(**mesher);
+			mover_node.has_used_box = false;
+			const Span<const BoxMoverNode> nodes(&mover_node, 1);
+
+			SlowWorld unloaded;
+			for (const Vector3i begin : { Vector3i(16, -16, -16), Vector3i(-16, -16, -16) }) {
+				const Vector3 size = begin.x == 16 ? Vector3(16, 48, 48) : Vector3(48, 16, 48);
+				unloaded.boxes.push_back(make_slow_box(
+						to_double(to_world.xform(begin)),
+						to_double(basis.get_column(0)) * size.x,
+						to_double(basis.get_column(1)) * size.y,
+						to_double(basis.get_column(2)) * size.z
+				));
+			}
+
+			Ref<VoxelBoxMover> mover_ref;
+			mover_ref.instantiate();
+			VoxelBoxMover &mover = **mover_ref;
+			mover.set_step_climbing_enabled(true);
+
+			// Far from the missing ones
+			Vector3 pos = to_world.xform(Vector3(5, 8, 5));
+			BoxMoveInfo info = mover.move_box_against(pos, Vector3(0.1, 0, 0), aabb, nodes);
+			ZN_TEST_ASSERT(
+					check(info.area_loaded && info.motion == Vector3(0.1, 0, 0) && info.blocked_sides == 0, info)
+			);
+
+			// Beside them, in small steps and with one fast move
+			for (const double speed : { 0.3, 20.0 }) {
+				pos = to_world.xform(Vector3(12, 8, 5));
+				const Vector3 direction = basis.xform(Vector3(speed, 0, 0));
+				const Vector3 motion(direction.x, 0, direction.z);
+				for (unsigned int i = 0; i < 20; ++i) {
+					info = mover.move_box_against(pos, motion, aabb, nodes);
+					pos += info.motion;
+				}
+				const double distance = unloaded.get_distance(pos, aabb);
+				if (distance < MARGIN - ROUNDING || distance > MARGIN + ROUNDING) {
+					print_line(format("yaw {} tilt {} speed {}: distance {}", yaw, tilt, speed, distance));
+					ZN_TEST_ASSERT(false);
+				}
+				ZN_TEST_ASSERT(check(!info.area_loaded && info.blocked_sides != 0 && !info.stuck, info));
+				// It can go back
+				info = mover.move_box_against(pos, -motion * 0.01, aabb, nodes);
+				ZN_TEST_ASSERT(check((info.motion + motion * 0.01).length() < ROUNDING, info));
+			}
+
+			// Above them
+			pos = to_world.xform(Vector3(5, 2, 5));
+			for (unsigned int i = 0; i < 20; ++i) {
+				info = mover.move_box_against(pos, Vector3(0, -0.3, 0), aabb, nodes);
+				pos += info.motion;
+				ZN_TEST_ASSERT(check(!info.on_ground && info.ground_node_index == -1, info));
+			}
+			const double distance = unloaded.get_distance(pos, aabb);
+			ZN_TEST_ASSERT(distance > MARGIN - ROUNDING && distance < MARGIN + ROUNDING);
+			ZN_TEST_ASSERT(
+					check(!info.area_loaded && (info.blocked_sides & VoxelBoxMoveResult::SIDE_NEGATIVE_Y) != 0, info)
+			);
+
+			// In them, where nothing is known
+			pos = to_world.xform(Vector3(5, -3, 5));
+			for (const Vector3 motion : { Vector3(), Vector3(0, 1, 0), Vector3(0.1, 0.1, 0.1) }) {
+				info = mover.move_box_against(pos, motion, aabb, nodes);
+				ZN_TEST_ASSERT(
+						check(info.motion == Vector3() && !info.area_loaded && !info.stuck && !info.on_ground, info)
+				);
+			}
+
+			// Outside of the bounds there is nothing
+			pos = to_world.xform(Vector3(5, 40, 5));
+			info = mover.move_box_against(pos, Vector3(0.1, 0.1, 0.1), aabb, nodes);
+			ZN_TEST_ASSERT(check(info.motion == Vector3(0.1, 0.1, 0.1) && info.area_loaded, info));
+
+			// Without streaming, everything is missing until all is loaded
+			node.data->set_streaming_enabled(false);
+			node.data->set_full_load_completed(false);
+			pos = to_world.xform(Vector3(5, 8, 5));
+			info = mover.move_box_against(pos, Vector3(0.1, 0, 0), aabb, nodes);
+			ZN_TEST_ASSERT(check(info.motion == Vector3() && !info.area_loaded, info));
+			node.data->set_full_load_completed(true);
+			info = mover.move_box_against(pos, Vector3(0.1, 0, 0), aabb, nodes);
+			ZN_TEST_ASSERT(check(info.motion == Vector3(0.1, 0, 0) && info.area_loaded, info));
+		}
+	}
+}
+
+void test_turned_box_mover_scales() {
+	const Ref<VoxelMesherBlocky> mesher = make_mesher();
+	const AABB aabb = make_centered_aabb(Vector3(0.6, 1.8, 0.6));
+	Ref<VoxelBoxMover> mover_ref;
+	mover_ref.instantiate();
+	VoxelBoxMover &mover = **mover_ref;
+	mover.set_step_climbing_enabled(true);
+
+	// A node with another scale on one axis prints an error and is left out. The others still count.
+	const TestNode floor = make_platform(Basis(Vector3(0, 1, 0), 0.5), Vector3());
+	for (const Vector3 scale : { Vector3(1, 2, 1), Vector3(1, 1, 1.01), Vector3(0, 0, 0) }) {
+		const TestNode uneven = make_platform(Basis::from_scale(scale), Vector3(0, 1.5, 0));
+		const BoxMoverNode nodes[] = { uneven.get_mover_node(**mesher), floor.get_mover_node(**mesher) };
+		const BoxMoveInfo info =
+				mover.move_box_against(Vector3(0, 3, 0), Vector3(0, -5, 0), aabb, Span<const BoxMoverNode>(nodes, 2));
+		ZN_TEST_ASSERT(check(Math::abs(info.motion.y + 2.1 - MARGIN) < 0.0001, info));
+		ZN_TEST_ASSERT(check(info.on_ground && info.ground_node_index == 1, info));
+	}
+
+	// The step height is in voxels of the node that is stepped on. A floor with a scale of 1, and steps that are one
+	// half block of another node.
+	for (const double yaw : { 0.0, 30.0 }) {
+		for (const double scale : { 0.5, 1.0, 2.0 }) {
+			for (const uint32_t model : { uint32_t(MODEL_BOTTOM_HALF), uint32_t(MODEL_CUBE) }) {
+				const Basis basis(Vector3(0, 1, 0), math::deg_to_rad(yaw));
+				const TestNode ground = make_platform(basis, Vector3());
+				const TestNode step = make_node(
+						Box3i(Vector3i(0, 0, -8), Vector3i(4, 1, 16)),
+						Transform3D(
+								basis * Basis::from_scale(Vector3(scale, scale, scale)), basis.xform(Vector3(1, 0, 0))
+						),
+						[model](Vector3i) { return model; }
+				);
+				const BoxMoverNode nodes[] = { ground.get_mover_node(**mesher), step.get_mover_node(**mesher) };
+				Vector3 pos(0, 0.9 + MARGIN, 0);
+				bool stepped_up = false;
+				BoxMoveInfo info;
+				for (unsigned int i = 0; i < 15; ++i) {
+					info = mover.move_box_against(
+							pos,
+							basis.xform(Vector3(0.1, 0, 0)) - Vector3(0, 0.05, 0),
+							aabb,
+							Span<const BoxMoverNode>(nodes, 2)
+					);
+					pos += info.motion;
+					stepped_up = stepped_up || info.stepped_up;
+				}
+				const bool can_climb = model == MODEL_BOTTOM_HALF;
+				const double expected_y = 0.9 + MARGIN + (can_climb ? 0.5 * scale : 0.0);
+				// Alone, a node that is not turned has the margin of `move_box`, which is in voxels
+				const double max_difference = Math::abs(scale - 1.0) * MARGIN + ROUNDING;
+				if (stepped_up != can_climb || Math::abs(pos.y - expected_y) > max_difference) {
+					print_line(format("yaw {} scale {} model {}: {} {}", yaw, scale, model, stepped_up, pos));
+					ZN_TEST_ASSERT(false);
+				}
+				ZN_TEST_ASSERT(check(info.ground_node_index == (can_climb ? 1 : 0), info));
 			}
 		}
 	}

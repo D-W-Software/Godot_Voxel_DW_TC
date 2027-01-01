@@ -8,6 +8,11 @@ void test_turned_box_mover_closed_rooms();
 void test_turned_box_mover_same_as_move_box();
 void test_turned_box_mover_rests_on_slopes();
 void test_turned_box_mover_walks_on_slopes();
+void test_turned_box_mover_way();
+void test_turned_box_mover_lets_out();
+void test_turned_box_mover_stuck();
+void test_turned_box_mover_unloaded();
+void test_turned_box_mover_scales();
 
 } // namespace zylann::voxel::tests
 

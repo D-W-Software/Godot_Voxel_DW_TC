@@ -2,6 +2,7 @@
 #define VOXEL_TURNED_BOX_MOVE_H
 
 #include "../../util/containers/span.h"
+#include "../../util/containers/std_vector.h"
 #include "../../util/math/vector3i.h"
 #include "turned_box_geometry.h"
 
@@ -42,6 +43,10 @@ struct TurnedBoxMoveSettings {
 	double max_exit_distance = 2;
 	bool can_climb = false;
 	bool can_climb_when_falling = false;
+#ifdef VOXEL_TESTS
+	// If not null, gets the corners of the way the box takes, from the start to the end
+	StdVector<Vector3d> *testing_path = nullptr;
+#endif
 };
 
 struct TurnedBoxMoveResult {

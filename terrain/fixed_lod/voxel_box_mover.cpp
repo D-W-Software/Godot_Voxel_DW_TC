@@ -1384,6 +1384,9 @@ BoxMoveInfo VoxelBoxMover::move_box_against(
 	ZN_PROFILE_SCOPE();
 
 	_has_stepped_up = false;
+#ifdef VOXEL_TESTS
+	_testing_path.clear();
+#endif
 
 	BoxMoveInfo info;
 	if (!pos_world.is_finite() || !motion_world.is_finite() || !aabb_world.is_finite()) {
@@ -1409,6 +1412,9 @@ BoxMoveInfo VoxelBoxMover::move_box_against(
 	settings.min_ground_normal_y = math::cos(static_cast<double>(_max_ground_angle)) - 0.00001;
 	settings.can_climb = _step_climbing_enabled && max_step_height > 0;
 	settings.can_climb_when_falling = _falling_step_climbing_enabled;
+#ifdef VOXEL_TESTS
+	settings.testing_path = &_testing_path;
+#endif
 
 	double max_scale = 0;
 	for (const BoxMoverNode &node : nodes) {
@@ -1725,15 +1731,20 @@ Vector3 VoxelBoxMover::_b_move_box_against(
 	static constexpr unsigned int MAX_FEW_NODES = 16;
 	FixedArray<BoxMoverNode, MAX_FEW_NODES> few_nodes;
 	FixedArray<ObjectID, MAX_FEW_NODES> few_ids;
+	// A script could replace the mesher of a node
+	FixedArray<Ref<VoxelMesher>, MAX_FEW_NODES> few_meshers;
 	StdVector<BoxMoverNode> many_nodes;
 	StdVector<ObjectID> many_ids;
+	StdVector<Ref<VoxelMesher>> many_meshers;
 	const unsigned int max_count = p_nodes.size();
 	if (max_count > MAX_FEW_NODES) {
 		many_nodes.resize(max_count);
 		many_ids.resize(max_count);
+		many_meshers.resize(max_count);
 	}
 	Span<BoxMoverNode> nodes = max_count > MAX_FEW_NODES ? to_span(many_nodes) : to_span(few_nodes);
 	Span<ObjectID> ids = max_count > MAX_FEW_NODES ? to_span(many_ids) : to_span(few_ids);
+	Span<Ref<VoxelMesher>> meshers = max_count > MAX_FEW_NODES ? to_span(many_meshers) : to_span(few_meshers);
 	unsigned int count = 0;
 
 	for (unsigned int i = 0; i < max_count; ++i) {
@@ -1743,7 +1754,6 @@ Vector3 VoxelBoxMover::_b_move_box_against(
 			ZN_PRINT_ERROR(format("Can't move a box against node {}: it was freed, or is not a voxel node", i));
 			continue;
 		}
-		// Nodes keep their mesher, so the pointer stays valid
 		const Ref<VoxelMesher> mesher = voxel_node->get_mesher();
 		if (mesher.is_null()) {
 			ZN_PRINT_ERROR(format("Can't move a box against node {}: it has no mesher", i));
@@ -1759,6 +1769,7 @@ Vector3 VoxelBoxMover::_b_move_box_against(
 			node.has_used_box = true;
 		}
 		ids[count] = voxel_node->get_instance_id();
+		meshers[count] = mesher;
 		++count;
 	}
 
