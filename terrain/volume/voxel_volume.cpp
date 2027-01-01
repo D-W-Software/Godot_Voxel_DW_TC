@@ -145,10 +145,10 @@ PackedByteArray VoxelVolume::save_to_bytes() const {
 	for (auto it = _blocks.begin(); it != _blocks.end(); ++it) {
 		positions.push_back(it->first);
 	}
-	StdVector<uint8_t> data;
+	StdVector<uint8_t> encoded;
 	PackedByteArray bytes;
-	if (VolumeSerializer::save(*_data, std::move(positions), _origin, data)) {
-		copy_to(bytes, to_span_const(data));
+	if (VolumeSerializer::save(*_data, std::move(positions), _origin, encoded)) {
+		copy_to(bytes, to_span_const(encoded));
 	}
 	return bytes;
 }
