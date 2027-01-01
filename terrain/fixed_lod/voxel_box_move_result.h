@@ -2,6 +2,7 @@
 #define VOXEL_BOX_MOVE_RESULT_H
 
 #include "../../util/godot/classes/ref_counted.h"
+#include "../../util/godot/classes/object.h"
 #include "../../util/godot/core/class_db.h"
 #include "../../util/math/vector3.h"
 #include "../../util/math/vector3i.h"
@@ -25,6 +26,15 @@ struct BoxMoveInfo {
 	bool stepped_up = false;
 	// Tells if all voxels that were searched are loaded. False if they could not be searched.
 	bool area_loaded = false;
+
+	// Only known after `move_box_against`
+
+	// The box overlaps something, and there is no free place near it
+	bool stuck = false;
+	// In the list of nodes. -1 if not on ground.
+	int ground_node_index = -1;
+	// In world space. Zero if not on ground.
+	Vector3 ground_normal;
 };
 
 // Reports to scripts what happened to a box moved by `VoxelBoxMover`. It can be used again for each move, so moves
@@ -44,6 +54,8 @@ public:
 	};
 
 	BoxMoveInfo info;
+	// Zero if not on ground
+	ObjectID ground_node_id;
 
 private:
 	Vector3 _b_get_motion() const;
@@ -54,6 +66,9 @@ private:
 	Vector3i _b_get_ground_voxel() const;
 	Vector3 _b_get_ground_position() const;
 	bool _b_is_area_loaded() const;
+	bool _b_is_stuck() const;
+	Object *_b_get_ground_node() const;
+	Vector3 _b_get_ground_normal() const;
 
 	static void _bind_methods();
 };

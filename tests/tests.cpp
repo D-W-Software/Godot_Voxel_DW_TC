@@ -63,6 +63,7 @@
 
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 #include "voxel/test_transvoxel.h"
+#include "voxel/test_turned_box_mover.h"
 #ifdef VOXEL_ENABLE_GPU
 #include "voxel/test_detail_rendering_gpu.h"
 #endif
@@ -677,6 +678,11 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_box_mover_batch_keeps_arrays);
 	VOXEL_TEST(test_box_mover_batch_nested_in_generator);
 	VOXEL_TEST(test_box_mover_bench);
+	VOXEL_TEST(test_turned_box_mover_random_volumes);
+	VOXEL_TEST(test_turned_box_mover_closed_rooms);
+	VOXEL_TEST(test_turned_box_mover_same_as_move_box);
+	VOXEL_TEST(test_turned_box_mover_rests_on_slopes);
+	VOXEL_TEST(test_turned_box_mover_walks_on_slopes);
 	VOXEL_TEST(test_path_voxel_reader);
 	VOXEL_TEST(test_path_voxel_reader_generator_edits);
 	VOXEL_TEST(test_path_voxel_reader_keeps_buffers);
