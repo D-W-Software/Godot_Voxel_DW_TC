@@ -1,9 +1,9 @@
 #include "voxel_blocky_model_fluid.h"
 // #include "../../util/godot/classes/object.h"
-// #include "../../util/string/format.h"
 #include "../../constants/voxel_string_names.h"
 #include "../../util/containers/container_funcs.h"
 #include "../../util/godot/core/array.h"
+#include "../../util/string/format.h"
 #include "blocky_fluids.h"
 #include "blocky_material_indexer.h"
 #include "blocky_model_baking_context.h"
@@ -118,11 +118,19 @@ void bake_fluid_model(
 		fluid_index = indexed_fluids.size();
 
 		if (fluid_index >= VoxelBlockyLibraryBase::MAX_FLUIDS) {
-			ZN_PRINT_ERROR("Reached maximum fluids");
+			ZN_PRINT_ERROR(
+					format("Reached maximum supported fluids {}. A model of another fluid will be empty.",
+						   VoxelBlockyLibraryBase::MAX_FLUIDS)
+			);
 			return;
 		}
 
 		indexed_fluids.push_back(fluid);
+
+		// Fork patch: forget the levels of the fluid that had this index when the library was baked before
+		if (fluid_index < baked_fluids.size()) {
+			baked_fluids[fluid_index].max_level = 1;
+		}
 	}
 
 	baked_model.fluid_index = fluid_index;

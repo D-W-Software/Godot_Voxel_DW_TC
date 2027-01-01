@@ -151,6 +151,8 @@ expected_errors=(
 	"ERROR: Saved instances at block (1, 0, 0) lod 0 are damaged, they can't be loaded."
 	# test_blocky_side_connections_properties
 	"ERROR: connect_uv_offsets must have exactly 4 entries"
+	# test_blocky_library_too_many_fluids
+	"ERROR: Reached maximum supported fluids "
 	# test_voxel_buffer_sdf_3d_texture_invalid_arguments
 	"ERROR: Image format not supported."
 	"ERROR: Channel depth not supported."

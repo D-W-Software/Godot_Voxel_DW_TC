@@ -20,8 +20,8 @@ namespace zylann::voxel::blocky {
 // states don't even reach a quarter of that limit. Needing more sounds like it's not the
 // right approach.
 static constexpr unsigned int MAX_MODELS = 65536;
-// Limit related to how we index baked fluids
-static constexpr unsigned int MAX_FLUIDS = 256;
+// Limit related to how we index baked fluids. The index after the last one means "no fluid".
+static constexpr unsigned int MAX_FLUIDS = 255;
 
 // Materials must be kept to a minimum. 256 is already a lot, but that only affects performance. This limit is
 // the one beyond which the code stops working. Could still be increased in theory (requires some code changes to
@@ -31,7 +31,7 @@ static constexpr unsigned int MAX_MATERIALS = 65536;
 // Convention to mean "nothing".
 // Don't assign a non-empty model at this index.
 static const uint16_t AIR_ID = 0;
-static const uint8_t NULL_FLUID_INDEX = 255;
+static const uint8_t NULL_FLUID_INDEX = MAX_FLUIDS;
 static constexpr uint32_t MAX_SURFACES = 2;
 // Fork patch: how many UV offsets a model has for the joined tiles of connected textures.
 static constexpr unsigned int CONNECT_UV_OFFSET_COUNT = 4;
