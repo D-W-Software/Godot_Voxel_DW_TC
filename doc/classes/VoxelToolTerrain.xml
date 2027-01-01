@@ -30,6 +30,39 @@
 				IMPORTANT: inserting new or removing metadata from inside this function is not allowed.
 			</description>
 		</method>
+		<method name="get_top_voxels" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<param index="0" name="position" type="Vector3i" />
+			<param index="1" name="size" type="Vector3i" />
+			<param index="2" name="ids" type="PackedInt32Array" />
+			<description>
+				Finds the highest voxel of each column of an area that has one of the values in [code]ids[/code], in the channel set with [member VoxelTool.channel]. This is useful for maps, weather and finding places on the ground. It is much faster than reading voxels one by one, or searching a copy of the area made with [method VoxelTool.copy]. It gains the least with more than 4 values that are in few columns or only deep in the ground.
+				[code]position[/code] is the lowest corner of the area, in voxels of the terrain. Only voxels inside of the area count.
+				The result has two numbers for each column: the height (Y of the voxel) and its value. The column at [code](position.x + dx, position.z + dz)[/code] starts at index [code]2 * (dx + dz * size.x)[/code]. If a column has no result, the value is [code]-1[/code] and the height is one of these:
+				- [constant TOP_VOXEL_NOT_FOUND]: no voxel of the column has one of the values.
+				- [constant TOP_VOXEL_NOT_LOADED]: going down from the top of the area, a voxel that is not loaded was met before a match. A higher match could be there, so the rest of the column is not searched. What is not loaded below a match does not matter.
+				Example: a map of the ground around the origin, where values 1 to 3 are ground:
+				[codeblock]
+				var vt: VoxelToolTerrain = terrain.get_voxel_tool()
+				vt.channel = VoxelBuffer.CHANNEL_TYPE
+				var origin := Vector3i(-32, -64, -32)
+				var size := Vector3i(64, 128, 64)
+				var tops := vt.get_top_voxels(origin, size, [1, 2, 3])
+				for dz in size.z:
+				    for dx in size.x:
+				        var i := 2 * (dx + dz * size.x)
+				        if tops[i + 1] == -1:
+				            # Nothing found, or not loaded. Could be tried again later.
+				            continue
+				        var ground_position := Vector3i(origin.x + dx, tops[i], origin.z + dz)
+				        var ground_id := tops[i + 1]
+				[/codeblock]
+				The generator is never called. Where the terrain has not loaded voxels yet, or only knows that they come from the generator, they are not loaded. Voxels outside of [member VoxelTerrain.bounds] count as loaded with value 0, as in [method VoxelTool.get_voxel]. So if [code]ids[/code] contains 0, it can be found above the bounds.
+				[code]ids[/code] can have up to 65536 values from 0 to 65535, in any order. If it is empty, nothing is found.
+				Blocks of voxels are read one after the other, so if other threads change the terrain meanwhile, the result can contain changes in some blocks and not in others.
+				Prints an error and returns an empty array if a size is not positive, if the area has more than 1,048,576 columns or is outside of the range of 32-bit coordinates, if a value is out of range, or if the channel has more than 16 bits per voxel.
+			</description>
+		</method>
 		<method name="run_blocky_random_tick">
 			<return type="void" />
 			<param index="0" name="area" type="AABB" />
@@ -46,4 +79,12 @@
 			</description>
 		</method>
 	</methods>
+	<constants>
+		<constant name="TOP_VOXEL_NOT_LOADED" value="-2147483648">
+			Height that [method get_top_voxels] gives for columns where a voxel that is not loaded was met before a match.
+		</constant>
+		<constant name="TOP_VOXEL_NOT_FOUND" value="-2147483647">
+			Height that [method get_top_voxels] gives for columns without a match.
+		</constant>
+	</constants>
 </class>

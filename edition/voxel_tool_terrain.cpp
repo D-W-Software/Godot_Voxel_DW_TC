@@ -2,6 +2,7 @@
 #include "../meshers/blocky/voxel_mesher_blocky.h"
 #include "../meshers/cubes/voxel_mesher_cubes.h"
 #include "../storage/metadata/voxel_metadata_variant.h"
+#include "../storage/voxel_area_reader.h"
 #include "../storage/voxel_buffer_gd.h"
 #include "../storage/voxel_data.h"
 #include "../storage/voxel_light.h"
@@ -12,6 +13,7 @@
 #include "../util/math/box3i_areas.h"
 #include "../util/math/conv.h"
 #include "raycast.h"
+#include <limits>
 
 using namespace zylann::godot;
 
@@ -393,6 +395,47 @@ void VoxelToolTerrain::do_mesh(const VoxelMeshSDF &mesh_sdf, const Transform3D &
 }
 #endif
 
+PackedInt32Array VoxelToolTerrain::get_top_voxels(
+		const Vector3i position,
+		const Vector3i size,
+		const PackedInt32Array ids
+) const {
+	static constexpr int64_t MAX_COLUMNS = 1024 * 1024;
+	static constexpr int64_t MAX_COORDINATE = std::numeric_limits<int32_t>::max();
+
+	ERR_FAIL_COND_V(_terrain == nullptr, PackedInt32Array());
+	ERR_FAIL_COND_V_MSG(
+			size.x <= 0 || size.y <= 0 || size.z <= 0, PackedInt32Array(), "The size of the area must be positive"
+	);
+	const int64_t column_count = static_cast<int64_t>(size.x) * size.z;
+	ERR_FAIL_COND_V_MSG(column_count > MAX_COLUMNS, PackedInt32Array(), "The area has more than 1,048,576 columns");
+	ERR_FAIL_COND_V_MSG(
+			static_cast<int64_t>(position.x) + size.x > MAX_COORDINATE ||
+					static_cast<int64_t>(position.y) + size.y > MAX_COORDINATE ||
+					static_cast<int64_t>(position.z) + size.z > MAX_COORDINATE ||
+					// The lowest heights stand for columns without a result
+					position.y <= TOP_VOXEL_NOT_FOUND,
+			PackedInt32Array(),
+			"The area is outside of the range of coordinates"
+	);
+	ERR_FAIL_COND_V_MSG(
+			ids.size() > static_cast<int64_t>(VoxelIdSet::ID_COUNT), PackedInt32Array(), "There are more than 65536 IDs"
+	);
+	VoxelData &data = _terrain->get_storage();
+	ERR_FAIL_COND_V_MSG(
+			VoxelBuffer::get_depth_bit_count(data.get_format().depths[_channel]) > 16,
+			PackedInt32Array(),
+			"Channels with more than 16 bits per voxel are not supported"
+	);
+	VoxelIdSet id_set;
+	ERR_FAIL_COND_V_MSG(!id_set.add(to_span(ids)), PackedInt32Array(), "IDs must be from 0 to 65535");
+
+	PackedInt32Array results;
+	results.resize(2 * column_count);
+	find_top_voxels(data, position, size, _channel, id_set, Span<int32_t>(results.ptrw(), results.size()));
+	return results;
+}
+
 VoxelFormat VoxelToolTerrain::get_format() const {
 	ZN_ASSERT(_terrain != nullptr);
 	return _terrain->get_storage().get_format();
@@ -414,6 +457,10 @@ void VoxelToolTerrain::_bind_methods() {
 			&VoxelToolTerrain::do_hemisphere,
 			DEFVAL(0.0)
 	);
+	ClassDB::bind_method(D_METHOD("get_top_voxels", "position", "size", "ids"), &VoxelToolTerrain::get_top_voxels);
+
+	BIND_CONSTANT(TOP_VOXEL_NOT_LOADED);
+	BIND_CONSTANT(TOP_VOXEL_NOT_FOUND);
 }
 
 } // namespace zylann::voxel
