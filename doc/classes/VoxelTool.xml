@@ -327,7 +327,7 @@
 			When editing [constant VoxelBuffer.CHANNEL_SDF], will add matter. Useful for building.
 		</constant>
 		<constant name="MODE_REMOVE" value="1" enum="Mode">
-			When editing [constant VoxelBuffer.CHANNEL_SDF], will subtract matter. Useful for digging.
+			When editing [constant VoxelBuffer.CHANNEL_SDF], will subtract matter. Useful for digging. When editing blocky voxels, writes [member eraser_value].
 		</constant>
 		<constant name="MODE_SET" value="2" enum="Mode">
 			Replace voxel values without any blending. Useful for blocky voxels.
