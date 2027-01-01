@@ -203,6 +203,7 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_blocky_shader_data.cpp",
             "tests/voxel/test_blocky_side_connections.cpp",
             "tests/voxel/test_blocky_tangents.cpp",
+            "tests/voxel/test_blocky_type_rotation.cpp",
             "tests/voxel/test_box_mover.cpp",
             "tests/voxel/test_curve_range.cpp",
             "tests/voxel/test_dropped_mesh_tasks.cpp",

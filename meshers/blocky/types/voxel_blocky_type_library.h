@@ -1,6 +1,7 @@
 #ifndef VOXEL_BLOCKY_TYPE_LIBRARY_H
 #define VOXEL_BLOCKY_TYPE_LIBRARY_H
 
+#include "../../../storage/voxel_buffer_gd.h"
 #include "../../../util/containers/std_vector.h"
 #include "../voxel_blocky_library_base.h"
 #include "voxel_blocky_type.h"
@@ -50,6 +51,15 @@ public:
 	//
 	int get_model_index_with_attributes(StringName type_name, Dictionary attribs_dict) const;
 
+	// Fork addition: turns a buffer around the Y axis with its metadata, like `VoxelBuffer::rotate_90`, and replaces
+	// IDs in `channel` with those of the turned variants of their types. IDs for which there is none keep their value,
+	// and are returned in ascending order.
+	PackedInt32Array rotate_buffer_90(
+			Ref<godot::VoxelBuffer> buffer,
+			const int turns,
+			const godot::VoxelBuffer::ChannelId channel
+	) const;
+
 	Ref<VoxelBlockyType> get_type_from_name(StringName p_name) const;
 
 	// Returned array has two elements:
@@ -86,6 +96,9 @@ private:
 	static bool parse_voxel_id(const String &str, VoxelID &out_id);
 
 	int get_model_index(const VoxelID queried_id) const;
+
+	// Returns -1 if there is none
+	int get_turned_model_index(const unsigned int model_index, const int turns) const;
 
 	PackedStringArray _b_get_id_map();
 	void _b_set_id_map(PackedStringArray sarray);

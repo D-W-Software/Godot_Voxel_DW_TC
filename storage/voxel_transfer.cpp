@@ -476,8 +476,7 @@ void lift_voxels(
 						set_values(*block.voxels, channel, block_voxels, &MovedVoxel::block_index, replacement);
 						continue;
 					}
-					const uint64_t default_value =
-							get_default_value(channel, block.voxels->get_channel_depth(channel));
+					const uint64_t default_value = get_default_value(channel, block.voxels->get_channel_depth(channel));
 					uint64_t uniform_value;
 					if (get_uniform_value(*block.voxels, channel, uniform_value) && uniform_value == default_value) {
 						continue;
@@ -521,9 +520,7 @@ void lift_voxels(
 	Span<const uint64_t> remaining_values = to_span_const(lifted_values);
 	for (const LiftedChannel &lifted_channel : lifted_channels) {
 		const Span<const MovedVoxel> block_voxels = parts.get_voxels(parts.blocks[lifted_channel.block_index]);
-		write_values(
-				lifted, lifted_channel.channel, block_voxels, remaining_values.sub(0, block_voxels.size())
-		);
+		write_values(lifted, lifted_channel.channel, block_voxels, remaining_values.sub(0, block_voxels.size()));
 		remaining_values = remaining_values.sub(block_voxels.size());
 	}
 	lifted.clear_and_set_voxel_metadata(to_span(metadata));

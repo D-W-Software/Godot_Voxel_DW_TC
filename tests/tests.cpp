@@ -15,6 +15,7 @@
 #include "util/test_threaded_task_runner.h"
 
 #include "voxel/test_block_serializer.h"
+#include "voxel/test_blocky_type_rotation.h"
 #include "voxel/test_blocky_baked_library.h"
 #include "voxel/test_blocky_connected_textures.h"
 #include "voxel/test_blocky_connectivity.h"
@@ -629,6 +630,10 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_connected_voxels_filter_answers);
 	VOXEL_TEST(test_connected_voxels_filter_changes_voxels);
 	VOXEL_TEST(test_connected_voxels_during_edits);
+	VOXEL_TEST(test_blocky_type_rotation_models);
+	VOXEL_TEST(test_blocky_type_rotation_own_models);
+	VOXEL_TEST(test_blocky_type_rotation_random_buffers);
+	VOXEL_TEST(test_blocky_type_rotation_unmapped_ids);
 	VOXEL_TEST(test_voxel_transfer_random_worlds);
 	VOXEL_TEST(test_voxel_transfer_lift_refusals);
 	VOXEL_TEST(test_voxel_transfer_place_refusals);
