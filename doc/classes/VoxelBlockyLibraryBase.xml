@@ -30,6 +30,13 @@
 			Meshes without tangents get tangents generated from their UVs, in the editor and in exported projects. This doesn't work if surfaces without tangents were transformed or merged with others, for example with [code]SurfaceTool.append_from[/code]: generate tangents in the mesh itself in that case. Fluids don't have tangents of their own: if they share a material with models having them, they get arbitrary ones.
 		</member>
 	</members>
+	<signals>
+		<signal name="baked">
+			<description>
+				Emitted after [method bake], in the thread that called it. [VoxelVolume] builds its meshes again then.
+			</description>
+		</signal>
+	</signals>
 	<constants>
 		<constant name="MAX_MODELS" value="65536">
 		</constant>
