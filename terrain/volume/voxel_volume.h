@@ -2,6 +2,7 @@
 #define VOXEL_VOLUME_H
 
 #include "../../util/containers/std_unordered_map.h"
+#include "../../util/godot/core/packed_byte_array.h"
 #include "../../util/math/box3i.h"
 #include "../voxel_node.h"
 #include "interpolated_transform.h"
@@ -52,6 +53,15 @@ public:
 	int64_t get_voxel_count() const;
 	bool is_empty() const;
 	void clear();
+
+	// Position in voxels that is saved with the volume. It changes nothing.
+	void set_origin(const Vector3i origin);
+	Vector3i get_origin() const;
+
+	// Returns an empty array if the volume can't be saved
+	PackedByteArray save_to_bytes() const;
+	// If it fails, nothing changes
+	Error load_from_bytes(const PackedByteArray bytes);
 
 	// Edits are written directly to the storage. Before, if they can turn voxels of a box into something else than air,
 	// or give them metadata, `can_add_box` has to be true. After, `post_edit` must be called with all of the edited
@@ -116,6 +126,7 @@ private:
 	Box3i _used_box;
 	uint64_t _voxel_count = 0;
 
+	Vector3i _origin;
 	int _max_size = DEFAULT_MAX_SIZE;
 	int _chunk_size = 16;
 

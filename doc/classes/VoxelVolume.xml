@@ -5,7 +5,7 @@
 	</brief_description>
 	<description>
 		Holds the voxels of an object that is not part of a terrain, for example something that is built from voxels and moves. All of its voxels are always in memory. It needs no [VoxelViewer], has no stream and no generator, and can be edited outside of the scene tree.
-		It has no colliders yet. Voxels are not saved with scenes, only the properties are.
+		It has no colliders yet. Voxels are not saved with scenes, only the properties are. Use [method save_to_bytes] to store them in your own files.
 		With a [VoxelMesherBlocky] or a [VoxelMesherCubes] as [member VoxelNode.mesher], voxels are drawn with the same meshes as in a [VoxelTerrain]. Meshes are built by the threads of [VoxelEngine], and only those that an edit affects. All meshes of an edit appear in the same frame, so there are no gaps between them meanwhile. If edits follow each other faster than they can be meshed, some of the states between them are never shown, but each state that is shown is complete. See [method is_meshed] and [signal meshed]. Voxels outside of the volume count as air. If the mesher uses light, the volume looks as in full daylight, because volumes have no light of their own yet.
 		Meshes are built again when another mesher or library is set, and when the library is baked. Changes of other settings of the mesher, such as [member VoxelMesherBlocky.occlusion_enabled], only show after calling [method remesh_all_blocks].
 		Moving a volume does not mesh anything. With [member SceneTree.physics_interpolation], volumes that are moved in physics frames are drawn between their last two positions, like other nodes. The global transform is interpolated, so under a parent that turns, a volume can be drawn slightly off other children of this parent between two physics frames. Moves outside of physics frames show immediately. Call [method Node.reset_physics_interpolation] after moving a volume to a place where it should appear at once.
@@ -34,7 +34,7 @@
 		<method name="clear">
 			<return type="void" />
 			<description>
-				Removes all voxels and metadata.
+				Removes all voxels and metadata. [member origin] stays as it is.
 			</description>
 		</method>
 		<method name="get_used_box" qualifiers="const">
@@ -62,10 +62,45 @@
 				Returns [code]true[/code] if the meshes show the latest voxels and [signal meshed] was emitted for them. It is [code]false[/code] from an edit until then, even if the edit changes nothing that is visible or there is no mesher.
 			</description>
 		</method>
+		<method name="load_from_bytes">
+			<return type="int" enum="Error" />
+			<param index="0" name="bytes" type="PackedByteArray" />
+			<description>
+				Replaces all voxels, metadata and [member origin] with those that [method save_to_bytes] returned. Other properties are not in the data and stay as they are. The signals are the same as after an edit: [signal changed] has a box around everything that was there before and that is there now.
+				Returns [code]OK[/code] if it worked. Otherwise it prints an error, and the volume stays as it was:
+				- [code]ERR_FILE_UNRECOGNIZED[/code]: the data is not a volume, or has a version that is not supported.
+				- [code]ERR_FILE_CORRUPT[/code]: the data is damaged or not complete. A checksum finds changes that happened by accident.
+				- [code]ERR_INVALID_PARAMETER[/code]: [member VoxelNode.format] has other depths than the volume that was saved. Voxels are never converted, so set the same format before loading. The depth of [constant VoxelBuffer.CHANNEL_DATA5] doesn't matter.
+				- [code]ERR_PARAMETER_RANGE_ERROR[/code]: the saved volume is larger than [member max_size].
+				- [code]ERR_UNAUTHORIZED[/code]: metadata has something that [method save_to_bytes] would refuse. Objects are never created from the data, so it can't run code.
+				The data can come from somebody else: sizes are checked before memory is reserved for them. Metadata is limited to 16 MiB, but can take about 20 times as much memory once it is loaded, and loading can take several seconds if one block has thousands of entries and some of them are very large. If that matters, limit the size of [code]bytes[/code] and how often you load.
+			</description>
+		</method>
 		<method name="remesh_all_blocks">
 			<return type="void" />
 			<description>
 				Builds all meshes again. Call this after changing settings of the mesher other than its library. The old meshes remain visible until the new ones are ready. Does nothing without a mesher.
+			</description>
+		</method>
+		<method name="save_to_bytes" qualifiers="const">
+			<return type="PackedByteArray" />
+			<description>
+				Returns all voxels, their metadata and [member origin] as bytes, which [method load_from_bytes] can load again. This also works if the volume is empty. They are always compressed with LZ4, whatever the project settings say. The same voxels and metadata always give the same bytes, whatever the order of edits was, as long as the version of this library is the same. Dictionaries are only the same if their keys have the same order.
+				Values in [constant VoxelBuffer.CHANNEL_DATA5] are [b]not[/b] saved, and are 0 after loading. Terrains store computed light there, and a volume can't tell if it is used for something else. If you need to save values of your own, use [constant VoxelBuffer.CHANNEL_DATA6], [constant VoxelBuffer.CHANNEL_DATA7] or metadata.
+				Prints an error and returns an empty array if the volume can't be saved:
+				- Metadata has objects, callables, signals or RIDs, or arrays or dictionaries that are typed for objects. Objects that are [code]null[/code] are fine.
+				- Metadata has more than 100 arrays and dictionaries inside of each other.
+				- The encoded metadata of all voxels takes more than 16 MiB, or all blocks together take more than about 2 GB before compression.
+				[codeblock]
+				var file := FileAccess.open("user://ship.bin", FileAccess.WRITE)
+				file.store_buffer(volume.save_to_bytes())
+				file.close()
+
+				var error := other_volume.load_from_bytes(FileAccess.get_file_as_bytes("user://ship.bin"))
+				if error != OK:
+					print("The volume could not be loaded: ", error_string(error))
+				[/codeblock]
+				The format is described in the page "Voxel volume format v1" of the documentation.
 			</description>
 		</method>
 	</methods>
@@ -78,6 +113,9 @@
 		</member>
 		<member name="max_size" type="int" setter="set_max_size" getter="get_max_size" default="256">
 			How large the box of [method get_used_box] can be on each side, from 1 to 1024. An edit that would make it larger prints an error and changes nothing, see [VoxelToolVolume]. This can't be set to less than what is already used.
+		</member>
+		<member name="origin" type="Vector3i" setter="set_origin" getter="get_origin" default="Vector3i(0, 0, 0)">
+			A position in voxels that you can use as you like, for example for where the object was in a terrain. It changes nothing in the volume. It is stored with scenes and by [method save_to_bytes], and [method load_from_bytes] replaces it.
 		</member>
 	</members>
 	<signals>

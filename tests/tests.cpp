@@ -39,6 +39,7 @@
 #include "voxel/test_storage_funcs.h"
 #include "voxel/test_unreadable_blocks.h"
 #include "voxel/test_volume_meshes.h"
+#include "voxel/test_volume_serializer.h"
 #include "voxel/test_voxel_a_star_grid_3d.h"
 #include "voxel/test_voxel_area_reader.h"
 #include "voxel/test_voxel_blocky_model_cube.h"
@@ -638,6 +639,16 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_volume_meshes_edit_during_meshing);
 	VOXEL_TEST(test_volume_meshes_show_single_moments);
 	VOXEL_TEST(test_volume_meshes_threaded_resources);
+	VOXEL_TEST(test_volume_serializer_random_volumes);
+	VOXEL_TEST(test_volume_serializer_order_of_edits);
+	VOXEL_TEST(test_volume_serializer_light);
+	VOXEL_TEST(test_volume_serializer_version_1);
+	VOXEL_TEST(test_volume_serializer_cut_data);
+	VOXEL_TEST(test_volume_serializer_random_damage);
+	VOXEL_TEST(test_volume_serializer_invalid_header);
+	VOXEL_TEST(test_volume_serializer_invalid_blocks);
+	VOXEL_TEST(test_volume_serializer_invalid_metadata);
+	VOXEL_TEST(test_volume_serializer_limits);
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box);
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box_consistency);
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box_unloading);

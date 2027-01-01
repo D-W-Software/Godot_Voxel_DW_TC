@@ -8,7 +8,7 @@ A finite set of blocky voxels that grows and shrinks with edits.
 
 Holds the voxels of an object that is not part of a terrain, for example something that is built from voxels and moves. All of its voxels are always in memory. It needs no [VoxelViewer](VoxelViewer.md), has no stream and no generator, and can be edited outside of the scene tree.
 
-It has no colliders yet. Voxels are not saved with scenes, only the properties are.
+It has no colliders yet. Voxels are not saved with scenes, only the properties are. Use [save_to_bytes](VoxelVolume.md#i_save_to_bytes) to store them in your own files.
 
 With a [VoxelMesherBlocky](VoxelMesherBlocky.md) or a [VoxelMesherCubes](VoxelMesherCubes.md) as [VoxelNode.mesher](VoxelNode.md#i_mesher), voxels are drawn with the same meshes as in a [VoxelTerrain](VoxelTerrain.md). Meshes are built by the threads of [VoxelEngine](VoxelEngine.md), and only those that an edit affects. All meshes of an edit appear in the same frame, so there are no gaps between them meanwhile. If edits follow each other faster than they can be meshed, some of the states between them are never shown, but each state that is shown is complete. See [is_meshed](VoxelVolume.md#i_is_meshed) and [VoxelVolume.meshed](VoxelVolume.md#signals). Voxels outside of the volume count as air. If the mesher uses light, the volume looks as in full daylight, because volumes have no light of their own yet.
 
@@ -41,24 +41,27 @@ func _ready() -> void:
 ## Properties: 
 
 
-Type                                                                            | Name                                       | Default 
-------------------------------------------------------------------------------- | ------------------------------------------ | --------
-[int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [chunk_size](#i_chunk_size)                | 16      
-[Material](https://docs.godotengine.org/en/stable/classes/class_material.html)  | [material_override](#i_material_override)  |         
-[int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [max_size](#i_max_size)                    | 256     
+Type                                                                            | Name                                       | Default           
+------------------------------------------------------------------------------- | ------------------------------------------ | ------------------
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [chunk_size](#i_chunk_size)                | 16                
+[Material](https://docs.godotengine.org/en/stable/classes/class_material.html)  | [material_override](#i_material_override)  |                   
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [max_size](#i_max_size)                    | 256               
+[Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html)  | [origin](#i_origin)                        | Vector3i(0, 0, 0) 
 <p></p>
 
 ## Methods: 
 
 
-Return                                                                  | Signature                                       
------------------------------------------------------------------------ | ------------------------------------------------
-[void](#)                                                               | [clear](#i_clear) ( )                           
-[AABB](https://docs.godotengine.org/en/stable/classes/class_aabb.html)  | [get_used_box](#i_get_used_box) ( ) const       
-[int](https://docs.godotengine.org/en/stable/classes/class_int.html)    | [get_voxel_count](#i_get_voxel_count) ( ) const 
-[bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)  | [is_empty](#i_is_empty) ( ) const               
-[bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)  | [is_meshed](#i_is_meshed) ( ) const             
-[void](#)                                                               | [remesh_all_blocks](#i_remesh_all_blocks) ( )   
+Return                                                                                        | Signature                                                                                                                                     
+--------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------
+[void](#)                                                                                     | [clear](#i_clear) ( )                                                                                                                         
+[AABB](https://docs.godotengine.org/en/stable/classes/class_aabb.html)                        | [get_used_box](#i_get_used_box) ( ) const                                                                                                     
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)                          | [get_voxel_count](#i_get_voxel_count) ( ) const                                                                                               
+[bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)                        | [is_empty](#i_is_empty) ( ) const                                                                                                             
+[bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)                        | [is_meshed](#i_is_meshed) ( ) const                                                                                                           
+[Error](https://docs.godotengine.org/en/stable/classes/class_error.html)                      | [load_from_bytes](#i_load_from_bytes) ( [PackedByteArray](https://docs.godotengine.org/en/stable/classes/class_packedbytearray.html) bytes )  
+[void](#)                                                                                     | [remesh_all_blocks](#i_remesh_all_blocks) ( )                                                                                                 
+[PackedByteArray](https://docs.godotengine.org/en/stable/classes/class_packedbytearray.html)  | [save_to_bytes](#i_save_to_bytes) ( ) const                                                                                                   
 <p></p>
 
 ## Signals: 
@@ -89,11 +92,15 @@ Material for all meshes of the volume, instead of those of the models or the mes
 
 How large the box of [get_used_box](VoxelVolume.md#i_get_used_box) can be on each side, from 1 to 1024. An edit that would make it larger prints an error and changes nothing, see [VoxelToolVolume](VoxelToolVolume.md). This can't be set to less than what is already used.
 
+### [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html)<span id="i_origin"></span> **origin** = Vector3i(0, 0, 0)
+
+A position in voxels that you can use as you like, for example for where the object was in a terrain. It changes nothing in the volume. It is stored with scenes and by [save_to_bytes](VoxelVolume.md#i_save_to_bytes), and [load_from_bytes](VoxelVolume.md#i_load_from_bytes) replaces it.
+
 ## Method Descriptions
 
 ### [void](#)<span id="i_clear"></span> **clear**( ) 
 
-Removes all voxels and metadata.
+Removes all voxels and metadata. [origin](VoxelVolume.md#i_origin) stays as it is.
 
 ### [AABB](https://docs.godotengine.org/en/stable/classes/class_aabb.html)<span id="i_get_used_box"></span> **get_used_box**( ) 
 
@@ -113,8 +120,51 @@ Returns `true` if all voxels are air. There can still be metadata, which [get_us
 
 Returns `true` if the meshes show the latest voxels and [VoxelVolume.meshed](VoxelVolume.md#signals) was emitted for them. It is `false` from an edit until then, even if the edit changes nothing that is visible or there is no mesher.
 
+### [Error](https://docs.godotengine.org/en/stable/classes/class_error.html)<span id="i_load_from_bytes"></span> **load_from_bytes**( [PackedByteArray](https://docs.godotengine.org/en/stable/classes/class_packedbytearray.html) bytes ) 
+
+Replaces all voxels, metadata and [origin](VoxelVolume.md#i_origin) with those that [save_to_bytes](VoxelVolume.md#i_save_to_bytes) returned. Other properties are not in the data and stay as they are. The signals are the same as after an edit: [VoxelVolume.changed](VoxelVolume.md#signals) has a box around everything that was there before and that is there now.
+
+Returns `OK` if it worked. Otherwise it prints an error, and the volume stays as it was:
+
+- `ERR_FILE_UNRECOGNIZED`: the data is not a volume, or has a version that is not supported.
+
+- `ERR_FILE_CORRUPT`: the data is damaged or not complete. A checksum finds changes that happened by accident.
+
+- `ERR_INVALID_PARAMETER`: [VoxelNode.format](VoxelNode.md#i_format) has other depths than the volume that was saved. Voxels are never converted, so set the same format before loading. The depth of [VoxelBuffer.CHANNEL_DATA5](VoxelBuffer.md#i_CHANNEL_DATA5) doesn't matter.
+
+- `ERR_PARAMETER_RANGE_ERROR`: the saved volume is larger than [max_size](VoxelVolume.md#i_max_size).
+
+- `ERR_UNAUTHORIZED`: metadata has something that [save_to_bytes](VoxelVolume.md#i_save_to_bytes) would refuse. Objects are never created from the data, so it can't run code.
+
+The data can come from somebody else: sizes are checked before memory is reserved for them. Metadata is limited to 16 MiB, but can take about 20 times as much memory once it is loaded, and loading can take several seconds if one block has thousands of entries and some of them are very large. If that matters, limit the size of `bytes` and how often you load.
+
 ### [void](#)<span id="i_remesh_all_blocks"></span> **remesh_all_blocks**( ) 
 
 Builds all meshes again. Call this after changing settings of the mesher other than its library. The old meshes remain visible until the new ones are ready. Does nothing without a mesher.
+
+### [PackedByteArray](https://docs.godotengine.org/en/stable/classes/class_packedbytearray.html)<span id="i_save_to_bytes"></span> **save_to_bytes**( ) 
+
+Returns all voxels, their metadata and [origin](VoxelVolume.md#i_origin) as bytes, which [load_from_bytes](VoxelVolume.md#i_load_from_bytes) can load again. This also works if the volume is empty. They are always compressed with LZ4, whatever the project settings say. The same voxels and metadata always give the same bytes, whatever the order of edits was, as long as the version of this library is the same. Dictionaries are only the same if their keys have the same order.
+
+Values in [VoxelBuffer.CHANNEL_DATA5](VoxelBuffer.md#i_CHANNEL_DATA5) are [b]not[/b] saved, and are 0 after loading. Terrains store computed light there, and a volume can't tell if it is used for something else. If you need to save values of your own, use [VoxelBuffer.CHANNEL_DATA6](VoxelBuffer.md#i_CHANNEL_DATA6), [VoxelBuffer.CHANNEL_DATA7](VoxelBuffer.md#i_CHANNEL_DATA7) or metadata.
+
+Prints an error and returns an empty array if the volume can't be saved:
+
+- Metadata has objects, callables, signals or RIDs, or arrays or dictionaries that are typed for objects. Objects that are `null` are fine.
+
+- Metadata has more than 100 arrays and dictionaries inside of each other.
+
+- The encoded metadata of all voxels takes more than 16 MiB, or all blocks together take more than about 2 GB before compression.
+
+```
+var file := FileAccess.open("user://ship.bin", FileAccess.WRITE)
+file.store_buffer(volume.save_to_bytes())
+file.close()
+
+var error := other_volume.load_from_bytes(FileAccess.get_file_as_bytes("user://ship.bin"))
+if error != OK:
+	print("The volume could not be loaded: ", error_string(error))
+```
+The format is described in the page "Voxel volume format v1" of the documentation.
 
 _Generated on Jan 01, 2027_

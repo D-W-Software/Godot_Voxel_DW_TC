@@ -130,6 +130,7 @@ nav:
     - 'specs/region_format_v3.md'
     - 'specs/sqlite_format_v0.md'
     - 'specs/sqlite_format_v1.md'
+    - 'specs/volume_format_v1.md'
 
 markdown_extensions:
     # Makes permalinks appear on headings

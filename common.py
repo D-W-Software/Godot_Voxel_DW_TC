@@ -235,6 +235,7 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_voxel_terrain_saving.cpp",
             "tests/voxel/test_voxel_terrain_visibility_range.cpp",
             "tests/voxel/test_voxel_volume.cpp",
+            "tests/voxel/test_volume_serializer.cpp",
         ]
 
     if smoosh_meshing_enabled:

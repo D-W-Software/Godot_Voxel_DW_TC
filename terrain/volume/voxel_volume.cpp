@@ -5,14 +5,17 @@
 #include "../../engine/voxel_engine_updater.h"
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../storage/voxel_data.h"
+#include "../../storage/voxel_data_block.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/engine.h"
 #include "../../util/godot/classes/mesh_instance_3d.h"
 #include "../../util/godot/classes/os.h"
 #include "../../util/godot/classes/scene_tree.h"
 #include "../../util/godot/core/class_db.h"
+#include "../../util/godot/core/packed_arrays.h"
 #include "../../util/godot/object_weak_ref.h"
 #include "../../util/profiling.h"
+#include "volume_serializer.h"
 
 using namespace zylann::godot;
 
@@ -338,6 +341,49 @@ void VoxelVolume::clear() {
 	schedule_signals(box);
 }
 
+void VoxelVolume::set_origin(const Vector3i origin) {
+	_origin = origin;
+}
+
+Vector3i VoxelVolume::get_origin() const {
+	return _origin;
+}
+
+PackedByteArray VoxelVolume::save_to_bytes() const {
+	StdVector<Vector3i> positions;
+	positions.reserve(_blocks.size());
+	for (auto it = _blocks.begin(); it != _blocks.end(); ++it) {
+		positions.push_back(it->first);
+	}
+	StdVector<uint8_t> encoded;
+	PackedByteArray bytes;
+	if (VolumeSerializer::save(*_data, std::move(positions), _origin, encoded)) {
+		copy_to(bytes, to_span_const(encoded));
+	}
+	return bytes;
+}
+
+Error VoxelVolume::load_from_bytes(const PackedByteArray bytes) {
+	ZN_PROFILE_SCOPE();
+
+	VolumeSerializer::LoadedVolume loaded;
+	const Error error =
+			VolumeSerializer::load(to_span(bytes), _data->get_format(), _data->get_bounds(), _max_size, loaded);
+	if (error != OK) {
+		return error;
+	}
+
+	clear();
+	for (VolumeSerializer::Block &block : loaded.blocks) {
+		_data->try_set_block(block.position, VoxelDataBlock(block.voxels, 0));
+	}
+	if (!loaded.used_box.is_empty()) {
+		post_edit(loaded.used_box);
+	}
+	_origin = loaded.origin;
+	return OK;
+}
+
 bool VoxelVolume::can_add_box(const Box3i box) const {
 	// Checking the position first keeps the calculations after it within the range of integers
 	const Box3i bounds = _data->get_bounds();
@@ -520,6 +566,10 @@ void VoxelVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("remesh_all_blocks"), &VoxelVolume::remesh_all_blocks);
 	ClassDB::bind_method(D_METHOD("set_material_override", "material"), &VoxelVolume::set_material_override);
 	ClassDB::bind_method(D_METHOD("get_material_override"), &VoxelVolume::get_material_override);
+	ClassDB::bind_method(D_METHOD("set_origin", "origin"), &VoxelVolume::set_origin);
+	ClassDB::bind_method(D_METHOD("get_origin"), &VoxelVolume::get_origin);
+	ClassDB::bind_method(D_METHOD("save_to_bytes"), &VoxelVolume::save_to_bytes);
+	ClassDB::bind_method(D_METHOD("load_from_bytes", "bytes"), &VoxelVolume::load_from_bytes);
 
 	// Internal
 	ClassDB::bind_method(D_METHOD("_on_mesher_changed"), &VoxelVolume::on_mesher_changed);
@@ -535,6 +585,7 @@ void VoxelVolume::_bind_methods() {
 			"set_chunk_size",
 			"get_chunk_size"
 	);
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3I, "origin"), "set_origin", "get_origin");
 
 	ADD_PROPERTY(
 			PropertyInfo(
