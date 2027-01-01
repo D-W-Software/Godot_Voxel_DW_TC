@@ -136,6 +136,7 @@ private:
 			const PackedInt32Array &replaceable_ids,
 			const bool check_only
 	) const;
+	void post_edit_transfer(VoxelTransfer &transfer) const;
 
 	VoxelTerrain *_terrain = nullptr;
 	RandomPCG _random;

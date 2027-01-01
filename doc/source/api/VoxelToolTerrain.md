@@ -136,7 +136,7 @@ Takes voxels that were found with [find_connected_voxels](VoxelToolTerrain.md#i_
 
 - The box around the voxels can have 67,108,864 voxels at most, for example 1024 x 256 x 256, because the buffer has memory for all of them.
 
-All blocks that touch the box count as modified, also if no voxel was lifted from them.
+Only blocks from which voxels were lifted count as modified, and only the meshes that show these voxels or the ones right beside them update. Light updates in the whole box, and [VoxelTerrain._on_area_edited](VoxelTerrain.md#i__on_area_edited) and multiplayer synchronizers also get the whole box. So voxels that are far apart take longer than the same number close together.
 
 Example:
 
@@ -171,7 +171,7 @@ Puts all voxels of a buffer that are not air into the terrain, such as those of 
 
 - The buffer can have 67,108,864 voxels at most.
 
-All blocks that touch the box around the placed voxels count as modified, also if no voxel was placed in them.
+Only blocks in which voxels were placed count as modified. What updates is the same as with [lift_connected_voxels](VoxelToolTerrain.md#i_lift_connected_voxels).
 
 To turn a buffer before, use [VoxelBlockyTypeLibrary.rotate_buffer_90](VoxelBlockyTypeLibrary.md#i_rotate_buffer_90), or [VoxelBuffer.rotate_90](VoxelBuffer.md#i_rotate_90) if there are no types.
 

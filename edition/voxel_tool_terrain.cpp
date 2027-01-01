@@ -551,13 +551,12 @@ Ref<VoxelTransferResult> VoxelToolTerrain::lift_connected_voxels(
 	lift_voxels(data, found_voxels->get_voxels(), channels_mask, replacement_value, buffer->get_buffer(), transfer);
 
 	const bool is_ok = transfer.status == VoxelTransfer::STATUS_OK;
-	const Box3i box = transfer.box;
+	if (is_ok) {
+		post_edit_transfer(transfer);
+	}
 	Ref<VoxelTransferResult> result;
 	result.instantiate();
 	result->set_result(std::move(transfer), is_ok ? buffer : Ref<godot::VoxelBuffer>());
-	if (is_ok) {
-		_post_edit(box);
-	}
 	return result;
 }
 
@@ -566,11 +565,7 @@ Ref<VoxelTransferResult> VoxelToolTerrain::place_voxels(
 		Ref<godot::VoxelBuffer> buffer,
 		const PackedInt32Array replaceable_ids
 ) {
-	Ref<VoxelTransferResult> result = place_or_check_voxels(position, buffer, replaceable_ids, false);
-	if (result.is_valid() && result->is_ok()) {
-		_post_edit(Box3i(result->get_box_position(), result->get_box_size()));
-	}
-	return result;
+	return place_or_check_voxels(position, buffer, replaceable_ids, false);
 }
 
 Ref<VoxelTransferResult> VoxelToolTerrain::check_place_voxels(
@@ -579,6 +574,12 @@ Ref<VoxelTransferResult> VoxelToolTerrain::check_place_voxels(
 		const PackedInt32Array replaceable_ids
 ) const {
 	return place_or_check_voxels(position, buffer, replaceable_ids, true);
+}
+
+void VoxelToolTerrain::post_edit_transfer(VoxelTransfer &transfer) const {
+	_terrain->post_edit_blocks(transfer.box, to_span(transfer.changed_blocks), std::move(transfer.blocks_to_mesh));
+	// The result given to scripts does not need them
+	transfer.changed_blocks = StdVector<Vector3i>();
 }
 
 Ref<VoxelTransferResult> VoxelToolTerrain::place_or_check_voxels(
@@ -611,6 +612,9 @@ Ref<VoxelTransferResult> VoxelToolTerrain::place_or_check_voxels(
 	zylann::voxel::place_voxels(
 			data, position, buffer->get_buffer(), _channel, channels_mask, id_set, check_only, transfer
 	);
+	if (transfer.status == VoxelTransfer::STATUS_OK && !check_only) {
+		post_edit_transfer(transfer);
+	}
 	Ref<VoxelTransferResult> result;
 	result.instantiate();
 	result->set_result(std::move(transfer), Ref<godot::VoxelBuffer>());

@@ -969,6 +969,20 @@ void VoxelData::get_block_positions_in_voxel_area(
 	});
 }
 
+void VoxelData::mark_blocks_modified(const Box3i &blocks_box, Span<const Vector3i> block_positions) {
+	Lod &data_lod0 = _lods[0];
+	SpatialLock3D::Write swlock(data_lod0.spatial_lock, BoxBounds3i(blocks_box));
+	// Locking map for read because we won't add or remove blocks
+	RWLockRead rlock(data_lod0.map_lock);
+	for (const Vector3i &position : block_positions) {
+		VoxelDataBlock *block = data_lod0.map.get_block(position);
+		if (block != nullptr && block->has_voxels()) {
+			block->set_modified(true);
+			block->set_edited(true);
+		}
+	}
+}
+
 void VoxelData::mark_area_modified(
 		Box3i p_voxel_box,
 		StdVector<Vector3i> *lod0_new_blocks_to_lod,

@@ -118,7 +118,7 @@
 				- Each voxel must still have the ID that was found. Other channels and metadata may have changed since the search, and are lifted as they are now.
 				- The search must be finished. That is also the case if it left out voxels that are farther away than its [code]max_distance[/code]. They stay in the terrain, so a structure that is larger than that is cut apart. If it should only be lifted as a whole, limit the search with [code]max_voxel_count[/code] or [code]max_size[/code] instead, which stop it.
 				- The box around the voxels can have 67,108,864 voxels at most, for example 1024 x 256 x 256, because the buffer has memory for all of them.
-				All blocks that touch the box count as modified, also if no voxel was lifted from them.
+				Only blocks from which voxels were lifted count as modified, and only the meshes that show these voxels or the ones right beside them update. Light updates in the whole box, and [method VoxelTerrain._on_area_edited] and multiplayer synchronizers also get the whole box. So voxels that are far apart take longer than the same number close together.
 				Example:
 				[codeblock]
 				# Moves a structure by some voxels. Puts it back if something is in the way there.
@@ -149,7 +149,7 @@
 				- The buffer does not change, so it can be placed again. Another thread must not change it meanwhile.
 				- Each channel must have the same depth as in the terrain, unless the buffer only has default values there.
 				- The buffer can have 67,108,864 voxels at most.
-				All blocks that touch the box around the placed voxels count as modified, also if no voxel was placed in them.
+				Only blocks in which voxels were placed count as modified. What updates is the same as with [method lift_connected_voxels].
 				To turn a buffer before, use [method VoxelBlockyTypeLibrary.rotate_buffer_90], or [method VoxelBuffer.rotate_90] if there are no types.
 				Use [method VoxelTool.paste] or [method VoxelTool.paste_masked] to replace everything in an area, or to place what fits.
 				Prints an error and returns [code]null[/code] if [code]buffer[/code] is null, if the channel has more than 16 bits per voxel, or if [code]replaceable_ids[/code] has more than 65,536 values or one that is not from 0 to 65,535.

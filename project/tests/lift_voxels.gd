@@ -1,7 +1,8 @@
 extends SceneTree
 ## Tests VoxelToolTerrain.lift_connected_voxels, place_voxels and check_place_voxels from a script (fork addition, see
 ## FORK.md): light and meshes after each edit equal those of a terrain edited voxel by voxel, and each mesh block is
-## built once for each edit. Also refusals, areas that are only partly loaded, saving, and calls that can't work.
+## built once for each edit. If the voxels are far apart, only the blocks that changed are modified and only the meshes
+## that show them are built. Also the examples of the documentation, refusals, areas that are only partly loaded, saving, and calls that can't work.
 ## Exits with 1 if anything is wrong. It prints some errors on purpose.
 ##   godot --headless --path project -s res://tests/lift_voxels.gd
 
@@ -28,6 +29,32 @@ class FlatStone extends VoxelGeneratorScript:
 			out_buffer.fill(STONE, VoxelBuffer.CHANNEL_TYPE)
 
 
+## Remembers which blocks were saved. Nothing can be loaded.
+class SaveCounter extends VoxelStreamScript:
+	var _mutex := Mutex.new()
+	var _saved: Array[Vector3i] = []
+
+	func _get_used_channels_mask() -> int:
+		return 1 << VoxelBuffer.CHANNEL_TYPE
+
+	func _load_voxel_block(_out_buffer: VoxelBuffer, _position_in_blocks: Vector3i, _lod: int) -> int:
+		return VoxelStream.RESULT_BLOCK_NOT_FOUND
+
+	func _save_voxel_block(_buffer: VoxelBuffer, position_in_blocks: Vector3i, _lod: int) -> void:
+		_mutex.lock()
+		_saved.append(position_in_blocks)
+		_mutex.unlock()
+
+	## Sorted
+	func take_saved() -> Array[Vector3i]:
+		_mutex.lock()
+		var saved := _saved.duplicate()
+		_saved.clear()
+		_mutex.unlock()
+		saved.sort()
+		return saved
+
+
 class NotifyingTerrain extends VoxelTerrain:
 	var edited_areas: Array[AABB] = []
 
@@ -35,7 +62,11 @@ class NotifyingTerrain extends VoxelTerrain:
 		edited_areas.append(AABB(area_origin, area_size))
 
 
+# Of the example in the documentation
+const GRASS = 3
+
 var _failed := false
+var _library: VoxelBlockyTypeLibrary
 var _region_dir := "user://lift_voxels_regions_%d" % OS.get_process_id()
 
 
@@ -50,9 +81,13 @@ func _run() -> void:
 		await process_frame
 	await _test_edits(false)
 	await _test_edits(true)
+	await _test_scattered(false, 16)
+	await _test_scattered(false, 32)
+	await _test_scattered(true, 16)
 	await _test_partly_loaded()
 	await _test_saving()
 	_test_types()
+	await _test_examples()
 	await _test_refusals()
 	print("Lift voxels test ", "FAILED" if _failed else "passed")
 	quit(1 if _failed else 0)
@@ -185,8 +220,10 @@ func _find(terrain: VoxelTerrain) -> VoxelConnectionResult:
 	return _get_tool(terrain).find_connected_voxels(Vector3i(-1, 10, 0), rules, 10000)
 
 
-## Runs an edit, and checks that it was one edit and that each mesh block was built once at most
-func _check_edit(terrain: NotifyingTerrain, with_light: bool, what: String, edit: Callable) -> VoxelTransferResult:
+## Runs an edit, and checks that it was one edit and that each mesh block was built once at most. The number of mesh
+## blocks that were built goes into `out_mesh_count[0]`.
+func _check_edit(terrain: NotifyingTerrain, with_light: bool, what: String, edit: Callable,
+		out_mesh_count := [0]) -> VoxelTransferResult:
 	terrain.edited_areas.clear()
 	var meshes := _get_meshes(terrain)
 	# All objects are kept, so none gets the place of another
@@ -210,6 +247,7 @@ func _check_edit(terrain: NotifyingTerrain, with_light: bool, what: String, edit
 	_check(terrain.edited_areas == [AABB(result.get_box_position(), result.get_box_size())],
 		"%s: edited areas: %s" % [what, terrain.edited_areas])
 	_check(builds.size() >= 2, "%s: only %d mesh blocks were built" % [what, builds.size()])
+	out_mesh_count[0] = builds.size()
 	var most_builds := 0
 	for block_name: String in builds:
 		most_builds = maxi(most_builds, builds[block_name].size())
@@ -294,6 +332,92 @@ func _test_edits(with_light: bool) -> void:
 		if completed or _failed:
 			break
 	_check(completed, what + ": mesh blocks were built several times in each attempt")
+	terrain.free()
+	viewer.free()
+	await process_frame
+
+
+## Along three sides of a box that has 32 blocks. Passes beside other blocks, and touches the ground.
+func _get_scattered_positions() -> Array[Vector3i]:
+	var positions: Array[Vector3i] = []
+	for x in range(-30, 25):
+		positions.append(Vector3i(x, 20, -17))
+	for z in range(-17, 28):
+		positions.append(Vector3i(25, 20, z))
+	for y in 21:
+		positions.append(Vector3i(25, y, 28))
+	return positions
+
+
+func _save(terrain: VoxelTerrain) -> Array[Vector3i]:
+	var tracker := terrain.save_modified_blocks()
+	await _wait_until("saving", func() -> bool: return tracker.is_complete())
+	return (terrain.stream as SaveCounter).take_saved()
+
+
+## Voxels that are in few of the blocks in the box around them
+func _test_scattered(with_light: bool, mesh_block_size: int) -> void:
+	var what := "Scattered, light %s, meshes of %d" % ["on" if with_light else "off", mesh_block_size]
+	var positions := _get_scattered_positions()
+	var changed := {}
+	var near := {}
+	for position in positions:
+		changed[Vector3i((Vector3(position) / 16).floor())] = true
+		for i in 27:
+			var neighbor := position + Vector3i(i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1)
+			near[Vector3i((Vector3(neighbor) / mesh_block_size).floor())] = true
+	var changed_blocks: Array[Vector3i] = []
+	changed_blocks.assign(changed.keys())
+	changed_blocks.sort()
+
+	var viewer := _make_viewer(64)
+	# Made voxel by voxel: with the voxels, and without them. The last one is for the edits.
+	var expected: Array[Array] = []
+	var terrain: NotifyingTerrain
+	for i in 3:
+		terrain = _make_terrain(with_light)
+		terrain.mesh_block_size = mesh_block_size
+		terrain.bounds = AABB(Vector3(-32, -32, -32), Vector3(64, 64, 64))
+		terrain.stream = SaveCounter.new()
+		await _settle(terrain, what + ": loading")
+		var vt := _get_tool(terrain)
+		# So each block has a mesh, and it can be seen if it is built
+		for z in range(-24, 32, 16):
+			for x in range(-24, 32, 16):
+				for y in [8, 24]:
+					vt.set_voxel(Vector3i(x, y, z), STONE)
+		if i != 1:
+			for position in positions:
+				vt.set_voxel(position, BRICK)
+		await _settle(terrain, what + ": voxels")
+		if i < 2:
+			expected.append([_get_voxels(terrain, with_light), _get_mesh_arrays(terrain)])
+			terrain.free()
+	_check(near.size() < expected[0][1].size(), what + ": all meshes change")
+	await _save(terrain)
+
+	var rules := VoxelConnectionRules.new()
+	rules.set_voxel(BRICK)
+	var vt := _get_tool(terrain)
+	var found := vt.find_connected_voxels(positions[0], rules, 10000)
+	_check(found.get_voxel_count() == positions.size(), what + ": search")
+	var lifted: Array[VoxelTransferResult] = []
+	var mesh_count := [0]
+	var lift := func() -> VoxelTransferResult:
+		lifted.append(vt.lift_connected_voxels(found))
+		return lifted[0]
+	var place := func() -> VoxelTransferResult:
+		return vt.place_voxels(lifted[0].get_box_position(), lifted[0].get_buffer())
+	for edit: Callable in [lift, place]:
+		var edit_name := what + (": lifting" if edit == lift else ": placing")
+		# Light of large boxes can take so long that meshes don't wait for it, then they are built twice
+		await _check_edit(terrain, with_light, edit_name, edit, mesh_count)
+		# New light can change more meshes
+		_check(mesh_count[0] == near.size() or (with_light and mesh_count[0] > near.size()),
+			"%s: %d meshes were built, not %d" % [edit_name, mesh_count[0], near.size()])
+		_check_same(terrain, with_light, expected[1 if edit == lift else 0], edit_name)
+		var saved := await _save(terrain)
+		_check(saved == changed_blocks, "%s: modified blocks: %s, not %s" % [edit_name, saved, changed_blocks])
 	terrain.free()
 	viewer.free()
 	await process_frame
@@ -395,6 +519,105 @@ func _test_types() -> void:
 	_check(buffer.get_size() == Vector3i(1, 1, 3), "the size of the turned buffer")
 	_check(buffer.get_voxel(0, 0, 0) == get_id.call(VoxelBlockyAttributeDirection.DIR_POSITIVE_Z), "the turned ID")
 	_check(buffer.get_voxel(0, 0, 1) == up and buffer.get_voxel(0, 0, 2) == 1000, "IDs must remain")
+
+
+## Example of VoxelToolTerrain.lift_connected_voxels in the class reference
+func move_structure(vt: VoxelToolTerrain, start: Vector3i, rules: VoxelConnectionRules, motion: Vector3i) -> bool:
+	var found := vt.find_connected_voxels(start, rules, 10000)
+	var lifted := vt.lift_connected_voxels(found)
+	if not lifted.is_ok():
+		return false
+	var origin := lifted.get_box_position()
+	if vt.place_voxels(origin + motion, lifted.get_buffer()).is_ok():
+		return true
+	vt.place_voxels(origin, lifted.get_buffer())
+	return false
+
+
+## Example of "Moving structures" in doc/source/blocky_terrain.md
+func turn_structure(vt: VoxelToolTerrain, start: Vector3i, rules: VoxelConnectionRules) -> bool:
+	var found := vt.find_connected_voxels(start, rules, 10000)
+	# This fails if the search was stopped, for example because there are more voxels
+	var lifted := vt.lift_connected_voxels(found)
+	if not lifted.is_ok():
+		return false
+	var origin := lifted.get_box_position()
+	var buffer := lifted.get_buffer()
+	# Types with a rotation attribute get the IDs of their turned variants.
+	# With a VoxelBlockyLibrary, use buffer.rotate_90(Vector3i.AXIS_Y, 1) instead.
+	var unmapped_ids := _library.rotate_buffer_90(buffer, 1)
+	if unmapped_ids.size() > 0:
+		print("These voxels keep their rotation: ", unmapped_ids)
+	# Only air and grass may be replaced
+	var placed := vt.place_voxels(origin, buffer, [GRASS])
+	if placed.is_ok():
+		return true
+	print(placed.get_conflict_count(), " voxels are in the way")
+	_library.rotate_buffer_90(buffer, -1)
+	vt.place_voxels(origin, buffer)
+	return false
+
+
+func _test_examples() -> void:
+	_library = VoxelBlockyTypeLibrary.new()
+	var types: Array[VoxelBlockyType] = []
+	for type_name: StringName in [&"air", &"stone", &"dirt", &"grass", &"chest"]:
+		var type := VoxelBlockyType.new()
+		type.unique_name = type_name
+		type.base_model = VoxelBlockyModelEmpty.new() if type_name == &"air" else VoxelBlockyModelCube.new()
+		types.append(type)
+	types[4].attributes = [VoxelBlockyAttributeDirection.new()]
+	_library.types = types
+	_library.bake()
+	_check(_library.get_model_index_default(&"grass") == GRASS, "the ID of grass")
+	var get_chest := func(value: int) -> int: return _library.get_model_index_single_attribute(&"chest", value)
+	var east: int = get_chest.call(VoxelBlockyAttributeDirection.DIR_POSITIVE_X)
+	var south: int = get_chest.call(VoxelBlockyAttributeDirection.DIR_POSITIVE_Z)
+	var up: int = get_chest.call(VoxelBlockyAttributeDirection.DIR_POSITIVE_Y)
+	var dirt := _library.get_model_index_default(&"dirt")
+
+	var viewer := _make_viewer(64)
+	var terrain := _make_terrain(false)
+	(terrain.mesher as VoxelMesherBlocky).library = _library
+	await _settle(terrain, "examples: loading")
+	var vt := _get_tool(terrain)
+	var rules := VoxelConnectionRules.new()
+	rules.set_voxels([dirt, east, south, up])
+	var set_row := func(position: Vector3i, direction: Vector3i, ids: Array[int]) -> void:
+		for i in ids.size():
+			vt.set_voxel(position + i * direction, ids[i])
+			vt.set_voxel_metadata(position + i * direction, i if ids[i] != 0 else null)
+	var is_row := func(position: Vector3i, direction: Vector3i, ids: Array[int]) -> bool:
+		for i in ids.size():
+			if (vt.get_voxel(position + i * direction) != ids[i]
+				or vt.get_voxel_metadata(position + i * direction) != (i if ids[i] != 0 else null)):
+				return false
+		return true
+	var right := Vector3i(1, 0, 0)
+	var forward := Vector3i(0, 0, 1)
+	var start := Vector3i(-1, 5, 0)
+	var moved_start := start + Vector3i(4, 6, -3)
+
+	set_row.call(start, right, [east, up, dirt] as Array[int])
+	_check(move_structure(vt, start, rules, moved_start - start), "example: moving")
+	_check(is_row.call(moved_start, right, [east, up, dirt] as Array[int])
+		and is_row.call(start, right, [0, 0, 0] as Array[int]), "example: moved voxels")
+	vt.set_voxel(start + 2 * right, STONE)
+	_check(not move_structure(vt, moved_start, rules, start - moved_start), "example: moving into something")
+	_check(is_row.call(moved_start, right, [east, up, dirt] as Array[int])
+		and is_row.call(start, right, [0, 0] as Array[int]), "example: not moved voxels")
+
+	vt.set_voxel(moved_start + forward, GRASS)
+	_check(turn_structure(vt, moved_start, rules), "example: turning")
+	_check(is_row.call(moved_start, forward, [south, up, dirt] as Array[int])
+		and vt.get_voxel(moved_start + right) == 0, "example: turned voxels")
+	vt.set_voxel(moved_start + right, STONE)
+	_check(not turn_structure(vt, moved_start, rules), "example: turning into something")
+	_check(is_row.call(moved_start, forward, [south, up, dirt] as Array[int])
+		and vt.get_voxel(moved_start + right) == STONE, "example: not turned voxels")
+	terrain.free()
+	viewer.free()
+	await process_frame
 
 
 func _test_refusals() -> void:

@@ -8,6 +8,7 @@
 #include "../../storage/voxel_data.h"
 #include "../../storage/voxel_transfer.h"
 #include "../../util/containers/std_unordered_map.h"
+#include "../../util/containers/std_unordered_set.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/core/random_pcg.h"
 #include "../../util/memory/memory.h"
@@ -199,10 +200,35 @@ VoxelTransfer place(
 	ZN_TEST_ASSERT(check.status == result.status);
 	ZN_TEST_ASSERT(check.box == result.box);
 	ZN_TEST_ASSERT(check.conflicts == result.conflicts);
+	ZN_TEST_ASSERT(check.changed_blocks.size() == 0);
+	ZN_TEST_ASSERT(check.blocks_to_mesh.size() == 0);
 	if (result.status != VoxelTransfer::STATUS_OK) {
 		ZN_TEST_ASSERT(is_same(before, Snapshot(data)));
+		ZN_TEST_ASSERT(result.changed_blocks.size() == 0);
+		ZN_TEST_ASSERT(result.blocks_to_mesh.size() == 0);
 	}
 	return result;
+}
+
+bool has_same_positions(const StdVector<Vector3i> &list, const StdUnorderedSet<Vector3i> &expected) {
+	const StdUnorderedSet<Vector3i> set(list.begin(), list.end());
+	// The list must have each position once
+	return list.size() == expected.size() && set == expected;
+}
+
+// Compares the blocks of a result with those found voxel by voxel
+void check_edited_blocks(const VoxelTransfer &result, const StdVector<Vector3i> &positions, const Vector3i motion) {
+	StdUnorderedSet<Vector3i> changed_blocks;
+	StdUnorderedSet<Vector3i> blocks_to_mesh;
+	for (const Vector3i found_position : positions) {
+		const Vector3i position = found_position + motion;
+		changed_blocks.insert(position >> constants::DEFAULT_BLOCK_SIZE_PO2);
+		Box3i(position - Vector3i(1, 1, 1), Vector3i(3, 3, 3)).for_each_cell([&blocks_to_mesh](const Vector3i neighbor) {
+			blocks_to_mesh.insert(neighbor >> constants::DEFAULT_BLOCK_SIZE_PO2);
+		});
+	}
+	ZN_TEST_ASSERT(has_same_positions(result.changed_blocks, changed_blocks));
+	ZN_TEST_ASSERT(has_same_positions(result.blocks_to_mesh, blocks_to_mesh));
 }
 
 void add_ids(VoxelIdSet &set, const StdVector<int32_t> &ids) {
@@ -291,6 +317,7 @@ void test_voxel_transfer_random_worlds() {
 			ZN_TEST_ASSERT(lifted.status == VoxelTransfer::STATUS_OK);
 			ZN_TEST_ASSERT(lifted.box == found.box);
 			ZN_TEST_ASSERT(lifted.conflicts.size() == 0);
+			check_edited_blocks(lifted, found.positions, Vector3i());
 
 			// The same voxel by voxel
 			Snapshot expected_world(data);
@@ -373,6 +400,7 @@ void test_voxel_transfer_random_worlds() {
 					++overlap_count;
 				} else {
 					ZN_TEST_ASSERT(placed.status == VoxelTransfer::STATUS_OK);
+					check_edited_blocks(placed, found.positions, origin - found.box.position);
 					ZN_TEST_ASSERT(is_same(expected, Snapshot(data)));
 					++ok_count;
 					// Put back what was there

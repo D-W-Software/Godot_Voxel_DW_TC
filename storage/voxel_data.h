@@ -203,6 +203,10 @@ public:
 	// Optionally, returns a list of affected block positions which did not require LOD updates before.
 	void mark_area_modified(Box3i p_voxel_box, StdVector<Vector3i> *lod0_new_blocks_to_lod, bool require_lod_updates);
 
+	// Fork addition: flags blocks as modified at LOD0, if only some of an area are. Does not require LOD updates.
+	// All positions must be in `blocks_box`, which is locked.
+	void mark_blocks_modified(const Box3i &blocks_box, Span<const Vector3i> block_positions);
+
 	////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	// Block-aware API
 

@@ -39,19 +39,26 @@ func _is_idle() -> bool:
 		and s.light_tasks_running == 0)
 
 
-## Waits until meshes and light are up to date. Returns the longest time between two frames, in microseconds.
-func _settle() -> int:
+## Waits until meshes and light are up to date. Returns the longest time between two frames, and how long all took, in
+## microseconds.
+func _settle() -> Vector2i:
+	var begin := Time.get_ticks_usec()
+	var last_busy := begin
 	var longest := 0
 	var quiet := 0
 	for i in TIMEOUT_FRAMES:
 		var time := Time.get_ticks_usec()
 		await process_frame
 		longest = maxi(longest, Time.get_ticks_usec() - time)
-		quiet = quiet + 1 if _is_idle() else 0
+		if _is_idle():
+			quiet += 1
+		else:
+			quiet = 0
+			last_busy = Time.get_ticks_usec()
 		if quiet == 4:
-			return longest
+			return Vector2i(longest, last_busy - begin)
 	_check(false, "the terrain did not get ready")
-	return longest
+	return Vector2i(longest, last_busy - begin)
 
 
 ## Starts with a new, empty terrain that is loaded from 0 to `size`
@@ -115,18 +122,20 @@ func _get_line(size: Vector3i) -> Array[Vector3i]:
 	return positions
 
 
-## Stairs along all three axes, which are reflected by the sides of the world
+## Stairs along all three axes, which are reflected near the sides of the world
 func _get_stairs(size: Vector3i) -> Array[Vector3i]:
 	var positions: Array[Vector3i] = []
 	var known := {}
 	var position := Vector3i(0, 40, 90)
 	var direction := Vector3i(1, 1, 1)
+	# Different for each axis, or the stairs would soon come back to where they began
+	var last := size - Vector3i(1, 4, 9)
 	var axis := 0
 	while positions.size() < COUNT:
 		if not known.has(position):
 			known[position] = true
 			positions.append(position)
-		if position[axis] + direction[axis] < 0 or position[axis] + direction[axis] >= size[axis]:
+		if position[axis] + direction[axis] < 0 or position[axis] + direction[axis] > last[axis]:
 			direction[axis] = -direction[axis]
 		position[axis] += direction[axis]
 		axis = (axis + 1) % 3
@@ -153,9 +162,11 @@ func _measure(what: String, size: Vector3i, positions: Array[Vector3i]) -> void:
 	var find_times := PackedInt64Array()
 	var lift_times := PackedInt64Array()
 	var lift_frames := PackedInt64Array()
+	var lift_updates := PackedInt64Array()
 	var check_times := PackedInt64Array()
 	var place_times := PackedInt64Array()
 	var place_frames := PackedInt64Array()
+	var place_updates := PackedInt64Array()
 	var box_size := Vector3i()
 	for sample in _sample_count:
 		var time := Time.get_ticks_usec()
@@ -171,7 +182,9 @@ func _measure(what: String, size: Vector3i, positions: Array[Vector3i]) -> void:
 		if not _check(lifted.is_ok(), "%s: lifting, status %d" % [what, lifted.get_status()]):
 			return
 		_check(_tool.get_voxel(positions[COUNT / 2]) == 0, "%s: a voxel was not lifted" % what)
-		lift_frames.append(await _settle())
+		var update := await _settle()
+		lift_frames.append(update.x)
+		lift_updates.append(update.y)
 
 		time = Time.get_ticks_usec()
 		var checked := _tool.check_place_voxels(lifted.get_box_position(), lifted.get_buffer())
@@ -182,7 +195,9 @@ func _measure(what: String, size: Vector3i, positions: Array[Vector3i]) -> void:
 		var placed := _tool.place_voxels(lifted.get_box_position(), lifted.get_buffer())
 		place_times.append(Time.get_ticks_usec() - time)
 		_check(placed.is_ok(), "%s: placing, status %d" % [what, placed.get_status()])
-		place_frames.append(await _settle())
+		update = await _settle()
+		place_frames.append(update.x)
+		place_updates.append(update.y)
 	for i in range(0, COUNT, METADATA_STEP):
 		_check(_tool.get_voxel_metadata(positions[i]) == i, "%s: metadata was lost" % what)
 
@@ -193,9 +208,11 @@ func _measure(what: String, size: Vector3i, positions: Array[Vector3i]) -> void:
 	_print_times("find_connected_voxels", find_times)
 	_print_times("lift_connected_voxels", lift_times)
 	_print_times("longest frame after it", lift_frames)
+	_print_times("until all is updated", lift_updates)
 	_print_times("check_place_voxels", check_times)
 	_print_times("place_voxels", place_times)
 	_print_times("longest frame after it", place_frames)
+	_print_times("until all is updated", place_updates)
 
 
 func _run() -> void:
@@ -210,6 +227,8 @@ func _run() -> void:
 		else:
 			_check(false, "unknown argument " + argument)
 	_check(shape in ["", "box", "line", "stairs"], "unknown shape " + shape)
+	# Without this, frames without a window take 6.9 ms at least
+	OS.low_processor_usage_mode_sleep_usec = 0
 	_viewer = VoxelViewer.new()
 	_viewer.view_distance = 512
 	root.add_child(_viewer)

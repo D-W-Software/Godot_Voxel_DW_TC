@@ -54,13 +54,19 @@ struct VoxelTransfer {
 	Box3i box;
 	// Voxels that have changed or would be replaced, depending on the status
 	StdVector<Vector3i> conflicts;
+	// Blocks in which voxels were changed, once each. Only if something was changed. Shapes can have large boxes in which
+	// most blocks remain the same.
+	StdVector<Vector3i> changed_blocks;
+	// Blocks that have changed voxels in them or right beside them, also diagonally, once each. Their meshes can look
+	// different. They can be outside of the bounds.
+	StdVector<Vector3i> blocks_to_mesh;
 };
 
 // Moves voxels that were found into `dst`, which gets the size of the box around them and the format of `data`.
 // Each voxel is compared with what the search has found. The values of all channels in `channels_mask` and the metadata
 // are moved. What remains is `replacement` in the channel of the search, and default values in the others.
 // `dst` has air where no voxel was found. It is only changed if the status is `STATUS_OK`.
-// The caller must do what follows edits, in the box of the result: blocks are not marked as modified.
+// The caller must do what follows edits, with the box and the blocks of the result: none is marked as modified.
 void lift_voxels(
 		VoxelData &data,
 		const ConnectedVoxels &voxels,
@@ -74,7 +80,7 @@ void lift_voxels(
 // `src` goes. They only replace air, and values in `replaceable_ids`. What is replaced loses its metadata.
 // Channels that are not in `channels_mask` remain as they are.
 // If `check_only` is true, nothing is changed, and the status tells if it would work.
-// The caller must do what follows edits, in the box of the result: blocks are not marked as modified.
+// The caller must do what follows edits, with the box and the blocks of the result: none is marked as modified.
 void place_voxels(
 		VoxelData &data,
 		const Vector3i origin,
