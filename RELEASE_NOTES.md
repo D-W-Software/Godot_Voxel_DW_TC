@@ -122,7 +122,7 @@ What changes since v0.1.0. What is in "New Options" changes nothing until you us
 #### Buffers And Metadata
 
 - **If you set block metadata of a `VoxelBuffer` and then call `create`, `clear`, `VoxelFormat.configure_buffer` or `VoxelTool.copy` on it:** set the metadata afterwards. These calls now clear it in the buffer they write to. Before, metadata of the previous content stayed.
-- **If you compare buffers with `VoxelBuffer.equals`:** it now returns `false` if voxel metadata has different values at the same positions. Before, such buffers counted as equal. Check code that relies on the result.
+- **If you have C++ code that compares buffers with `VoxelBuffer::equals`** (scripts don't have it): it now returns `false` if voxel metadata has different values at the same positions. Before, such buffers counted as equal. Check code that relies on the result.
 - **If you turn or mirror buffers that are not cubes** (`VoxelBuffer.rotate_90` and `mirror`): the size, the voxels and the positions of metadata are right now. Remove code that corrected them. Some models in `.vox` files that are turned around all three axes are imported differently too, so look at them again.
 
 #### Raycasts
