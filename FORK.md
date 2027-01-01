@@ -801,8 +801,9 @@ gh run download <run-id> -R D-W-Software/Godot_Voxel_DW_TC -n libvoxel
 
 ### Addon package
 
-`extension_release.yml` (by hand, on any branch or tag) builds all libraries of one commit without tests and without a
-compilation cache, makes the addon, checks it, and tests it in an empty project. It publishes nothing and does not
+`extension_release.yml` (when a release is published, or by hand on any branch or tag) builds all libraries of one commit
+without tests and without a compilation cache, makes the addon, checks it, and tests it in an empty project. On a branch
+it is a trial that publishes nothing, and shows the release notes in its summary. For releases, see below. It does not
 cancel a CI run of the same branch:
 
 ```sh
@@ -824,6 +825,47 @@ version (the tag, or "development build"), the commit, the commit of godot-cpp a
   debug library, then with the release library: right commit, meshes, and an edit that is saved and read again. It runs
   with the newest stable Godot on Windows and Linux (x86_64, arm64), and with the oldest one on Linux x86_64. It needs
   the path of Godot in `GODOT`: `bash .github/scripts/test_addon.sh GodotVoxelExtension.zip windows.x86_64`.
+
+### Releases
+
+When a release `vX.Y.Z` is published on GitHub, `extension_release.yml` starts by itself. After about the time of a full
+build, its page has two more files, `voxel-tools-dw-X.Y.Z.zip` and `voxel-tools-dw-X.Y.Z.zip.sha256`, and below its text
+the part of the version from `RELEASE_NOTES.md`. A release with both files is complete, because the checksum comes last.
+
+Before publishing, start a trial on the release branch: it builds and tests the same, and shows the notes.
+
+Nothing is published unless every build, check and test succeeded, the tag still points to the commit that was built, and
+`RELEASE_NOTES.md` of the tagged commit has a right part for the version. To correct notes later, change the file on a
+branch and start the workflow there with `notes_for`: it builds nothing and only replaces the notes. They are between two
+hidden lines, `<!-- release-notes:start -->` and `<!-- release-notes:end -->`, and the rest of the text stays as it is.
+
+```sh
+# Do again, or for the first time, what publishing a release does
+gh workflow run extension_release.yml -R D-W-Software/Godot_Voxel_DW_TC --ref v1.2.3
+# Only the notes of v1.2.3, from RELEASE_NOTES.md of dev
+gh workflow run extension_release.yml -R D-W-Software/Godot_Voxel_DW_TC --ref dev -f notes_for=v1.2.3
+```
+
+| What happened | What to do |
+|---|---|
+| No run started | Start it by hand on the tag. It uses the workflow of the tagged commit, so this needs a tag made after the workflow was added. |
+| A build, check or test failed, or the upload broke off | "Re-run failed jobs" on the page of the run. Files that are half there are replaced. |
+| "points to ..., but the addon was built from ..." | The tag was moved. Start a new run on the tag. |
+| "has no part" | The notes are missing in the tagged commit. The files can't be attached by the workflow: attach them by hand from the artifact `GodotVoxelExtension` of the run, under the names above and with a new checksum (it contains the name), and add the notes with `notes_for`. |
+| "the markers of the notes are broken" | Edit the text of the release: remove both hidden lines, or restore the missing one. Then "Re-run failed jobs". |
+| The run says "complete already" | Nothing was replaced, on purpose: two builds are not the same byte for byte, and people may use the file. To replace it, start by hand on the tag with `-f replace_files=true`. |
+| A run was cancelled while it waited | Runs for the same release wait for each other, but GitHub keeps only one waiting. Start it again if the release is not complete. |
+
+A run on a tag does not change notes that are on the page already, so it can't undo a correction.
+
+The repository must not use immutable releases (a setting of GitHub): files can't be added to those after publishing. With
+them, the release would have to be a draft first, get its files, and be published last.
+
+Only the jobs `publish` and `notes` can write (`contents: write`). The scripts are in `.github/scripts/`:
+`release_plan.sh` decides what a run does, `release_notes.sh` makes the text, `release_files.sh` has the rules for files
+that are there already, and `release_page.sh` is the only one that changes a release. `test_release.sh` tests them with a
+fake GitHub, in `extension_ci.yml` and at the start of each run. To see the text for a version:
+`bash .github/scripts/release_notes.sh show v1.2.3 RELEASE_NOTES.md`.
 
 `linux.yml` and `windows.yml` build a whole Godot with the voxel module, against the newest stable Godot.
 
@@ -922,6 +964,7 @@ One line per patch: what, why, and whether it should go upstream.
 - `edition/raycast.cpp`, `tests/voxel/test_raycast.*`: blocky raycasts return the nearest collision box of a model instead of the first one in its list, and raycasts on scaled terrains return the distance in world units and a normal of length 1, perpendicular to the surface. With `VoxelMesherCubes`, the normal points away from the surface instead of into the voxel. Bug fix: send upstream.
 - `terrain/voxel_a_star_grid_3d.*`, `doc/classes/VoxelAStarGrid3D.xml`, `tests/voxel/test_voxel_a_star_grid_3d.*`: `VoxelAStarGrid3D` reads each chunk of voxels at most once per search. Chunks with only one kind of voxel, such as air, were read again at each query. Paths are the same. The class reference says what counts where nothing is loaded. Bug fix: send upstream.
 - `.github/workflows/extension_release.yml`, `.github/workflows/extension_builds.yml` (inputs `use_cache`, `concurrency_group`), `.github/scripts/*addon*`, `.github/licenses/`, `voxel.gdextension-release`, `doc/source/getting_the_module.md`: the addon is packaged from a list of files, with licenses and version, checked and tested in an empty project (see "Addon package"). `voxel.gdextension-release` has no entries for macOS and iOS, and asks for Godot 4.6, below which godot-cpp refuses to load. Fork only.
+- `.github/workflows/extension_release.yml` (`plan`, `publish`, `notes`), `.github/workflows/extension_ci.yml` (`release_scripts`), `.github/scripts/release_*.sh`, `.github/scripts/test_release.sh`, `RELEASE_NOTES.md`: publishing a release attaches the finished addon and adds what projects must change to its text (see "Releases"). Upstream: no (fork-specific).
 - `storage/voxel_data.*` (`get_voxels_in_box`), `terrain/fixed_lod/voxel_box_mover.*`, `doc/classes/VoxelBoxMover.xml`, `tests/voxel/test_box_mover.*`, `tests/voxel/old_box_mover.*`, `project/tests/box_mover_bench.gd`: `VoxelBoxMover` reads the voxels of a move with `VoxelData::get_voxels_in_box`, at once and under one lock for up to 4 x 4 x 4 blocks, instead of taking two or three locks for each voxel. It clips the search to the bounds, reads the library under its lock, and reuses its buffers instead of allocating. Reading this way does not change results; climbing steps, below, does. Generators are never called under a lock. The class reference says that cubes meshers work too, and that voxels that are not loaded count as air. Upstream: maybe.
 - `terrain/fixed_lod/voxel_box_mover.*`, `doc/classes/VoxelBoxMover.xml`, `doc/source/blocky_terrain.md`, `tests/voxel/test_box_mover.*`, `project/tests/box_mover_example.gd`: whether a box of `VoxelBoxMover` climbs a step no longer depends on its speed or the number of calls per second, low steps under overhangs are climbed if the box fits, and a motion always ends at least 0.001 voxels away from what is in its way, so rounding can't put the box into it. `set_falling_step_climbing_enabled` (off by default) lets falling boxes step onto an edge they would just miss. Far from the origin (from 16384), the margin grows with the distance between two positions. The example of the manual works in Godot 4, and a test runs it (see "Box mover example test"). What changes for existing projects:
   - With step climbing, slow boxes climb too, also steps under overhangs.
