@@ -89,9 +89,9 @@ public:
 	Ref<VoxelConnectionResult> find_connected_voxels(
 			const Vector3i start,
 			Ref<VoxelConnectionRules> rules,
-			const int max_voxel_count,
+			const int64_t max_voxel_count,
 			const Vector3i max_size,
-			const int max_distance,
+			const int64_t max_distance,
 			const Callable callback
 	) const;
 

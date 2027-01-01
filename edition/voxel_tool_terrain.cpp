@@ -13,6 +13,7 @@
 #include "../util/godot/core/packed_arrays.h"
 #include "../util/math/box3i_areas.h"
 #include "../util/math/conv.h"
+#include "../util/math/funcs.h"
 #include "raycast.h"
 #include <limits>
 #include <utility>
@@ -470,12 +471,12 @@ private:
 Ref<VoxelConnectionResult> VoxelToolTerrain::find_connected_voxels(
 		const Vector3i start,
 		Ref<VoxelConnectionRules> rules,
-		const int max_voxel_count,
+		const int64_t max_voxel_count,
 		const Vector3i max_size,
-		const int max_distance,
+		const int64_t max_distance,
 		const Callable callback
 ) const {
-	static constexpr int MAX_VOXEL_COUNT = 16 * 1024 * 1024;
+	static constexpr int64_t MAX_VOXEL_COUNT = 16 * 1024 * 1024;
 
 	ERR_FAIL_COND_V(_terrain == nullptr, Ref<VoxelConnectionResult>());
 	ERR_FAIL_COND_V_MSG(rules.is_null(), Ref<VoxelConnectionResult>(), "There are no rules");
@@ -504,9 +505,10 @@ Ref<VoxelConnectionResult> VoxelToolTerrain::find_connected_voxels(
 	const std::shared_ptr<const VoxelConnectionTable> table = rules->get_shared_table();
 
 	ConnectedVoxelsLimits limits;
-	limits.max_voxel_count = max_voxel_count;
+	limits.max_voxel_count = static_cast<int32_t>(max_voxel_count);
 	limits.max_size = max_size;
-	limits.max_distance = max_distance;
+	// Distances are smaller than the number of voxels
+	limits.max_distance = static_cast<int32_t>(math::clamp<int64_t>(max_distance, -1, MAX_VOXEL_COUNT));
 
 	ConnectedVoxelsCallback filter(callback);
 	ConnectedVoxels voxels;

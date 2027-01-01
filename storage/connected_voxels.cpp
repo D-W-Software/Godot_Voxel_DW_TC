@@ -3,10 +3,13 @@
 #include "../util/containers/std_unordered_map.h"
 #include "../util/errors.h"
 #include "../util/math/funcs.h"
+#include "../util/memory/memory.h"
 #include "../util/profiling.h"
 #include "voxel_area_reader.h"
 #include "voxel_data.h"
+#include <cstring>
 #include <limits>
+#include <utility>
 
 // The search goes through the found voxels in the order in which they were found, and adds their neighbors at the end.
 // So distances never decrease, and the first distance of a voxel is the smallest one. Voxels are known by their block
@@ -27,10 +30,12 @@ constexpr unsigned int get_axis_shift(const unsigned int axis) {
 	return axis == Vector3i::AXIS_X ? BLOCK_SIZE_PO2 : (axis == Vector3i::AXIS_Y ? 0 : 2 * BLOCK_SIZE_PO2);
 }
 
+using BlockIds = FixedArray<uint16_t, BLOCK_VOLUME>;
+
 struct Block {
 	Vector3i position;
-	// Where its IDs begin. Not set if it has no open voxels.
-	size_t ids_begin = 0;
+	// Not set if it has no open voxels
+	UniquePtr<BlockIds> ids;
 	bool is_loaded = true;
 	// Indices of the blocks beside it, in the order of sides
 	FixedArray<uint32_t, SIDE_COUNT> neighbors;
@@ -67,7 +72,7 @@ public:
 	}
 
 	inline uint32_t get_id(const Block &block, const unsigned int voxel_index) const {
-		return _ids[block.ids_begin + voxel_index];
+		return (*block.ids)[voxel_index];
 	}
 
 	VoxelAddress get_address(const Vector3i position) {
@@ -141,12 +146,13 @@ private:
 		fill(block.closed_voxels, uint64_t(0));
 
 		// Before the lock, to hold it for a shorter time. What is not used is there for the next block.
-		if (_ids.size() < _used_id_count + BLOCK_VOLUME) {
-			_ids.resize(_used_id_count + BLOCK_VOLUME);
+		if (_next_ids == nullptr) {
+			_next_ids = make_unique_instance<BlockIds>();
 		}
-		Span<uint16_t> ids = to_span(_ids).sub(_used_id_count, BLOCK_VOLUME);
+		Span<uint16_t> ids = to_span(*_next_ids);
 
-		read_loaded_block(_data, block_position, _channel, [this, &block, &ids](const VoxelBlockView &view) {
+		bool is_mixed = false;
+		read_loaded_block(_data, block_position, _channel, [this, &block, &ids, &is_mixed](const VoxelBlockView &view) {
 			switch (view.state) {
 				case VoxelBlockView::STATE_NOT_LOADED:
 					block.is_loaded = false;
@@ -161,11 +167,18 @@ private:
 					break;
 				case VoxelBlockView::STATE_MIXED:
 					copy_ids(view, ids, block);
+					is_mixed = true;
 					break;
 			}
-			block.ids_begin = _used_id_count;
-			_used_id_count += BLOCK_VOLUME;
+			block.ids = std::move(_next_ids);
 		});
+
+		if (is_mixed && !has_voxel_that_belongs(to_span_const(*block.ids))) {
+			// Common beside thin shapes. The next block can use the memory, which is faster than more memory.
+			_next_ids = std::move(block.ids);
+			block.close_all();
+			return;
+		}
 
 		if (available_box != block_box) {
 			unsigned int i = 0;
@@ -176,6 +189,27 @@ private:
 				++i;
 			});
 		}
+	}
+
+	bool has_voxel_that_belongs(Span<const uint16_t> ids) const {
+		// Most voxels are the same as those before, so this compares 4 at once
+		static constexpr unsigned int GROUP_SIZE = 4;
+		static_assert(BLOCK_VOLUME % GROUP_SIZE == 0);
+		uint64_t previous_group = 0;
+		for (size_t i = 0; i < ids.size(); i += GROUP_SIZE) {
+			uint64_t group;
+			memcpy(&group, ids.data() + i, sizeof(group));
+			if (group == previous_group && i != 0) {
+				continue;
+			}
+			previous_group = group;
+			for (size_t j = i; j < i + GROUP_SIZE; ++j) {
+				if (_table.get_voxel(ids[j]).belongs) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	static void copy_ids(const VoxelBlockView &view, Span<uint16_t> ids, Block &block) {
@@ -222,9 +256,8 @@ private:
 
 	StdVector<Block> _blocks;
 	StdUnorderedMap<Vector3i, uint32_t> _block_indices;
-	// Block after block
-	StdVector<uint16_t> _ids;
-	size_t _used_id_count = 0;
+	// For the next block. Each has its own memory, because one large vector would be copied when it grows.
+	UniquePtr<BlockIds> _next_ids;
 };
 
 inline bool is_within_limit(const int32_t value, const int32_t limit) {
@@ -257,6 +290,12 @@ void find_connected_voxels(
 	ZN_ASSERT_RETURN(channel < VoxelBuffer::MAX_CHANNELS);
 	ZN_ASSERT_RETURN(data.get_block_size() == static_cast<unsigned int>(BLOCK_SIZE));
 	result.channel = static_cast<uint8_t>(channel);
+
+	// Checked first, because the box of a block at the end of the range of integers would overflow
+	if (!data.get_bounds().contains(start)) {
+		result.status = ConnectedVoxels::STATUS_START_DOES_NOT_BELONG;
+		return;
+	}
 
 	BlockCache blocks(data, channel, table);
 	// Of each found voxel

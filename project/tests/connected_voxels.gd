@@ -14,6 +14,19 @@ const LEAVES := 300
 const OTHER_LEAVES := 44
 const GROUND := 2
 
+
+class CallbackOwner extends Object:
+	# A lambda, because an object can't be freed while one of its methods runs
+	func get_callback() -> Callable:
+		var this := self
+		return func(_from: Vector3i, _from_id: int, _to: Vector3i, _to_id: int) -> bool:
+			_unused = true
+			this.free()
+			return true
+
+	var _unused := false
+
+
 var _failed := false
 var _terrain: VoxelTerrain
 var _tool: VoxelToolTerrain
@@ -145,6 +158,9 @@ func _check_results() -> void:
 			near_tree[position] = tree[position]
 	_check_same(_tool.find_connected_voxels(start, rules, 1000, NO_SIZE, 6), near_tree, "near part of the tree")
 
+	for distance: int in [1 << 31, 1 << 32, 9223372036854775807, -(1 << 32)]:
+		_check_same(_tool.find_connected_voxels(start, rules, 1000, NO_SIZE, distance), tree, "distance %d" % distance)
+
 	result = _tool.find_connected_voxels(start, rules, 100)
 	_check(result.get_status() == VoxelConnectionResult.STATUS_LIMIT_VOXEL_COUNT and not result.is_finished()
 		and result.get_voxel_count() == 100, "wrong result with too many voxels")
@@ -236,6 +252,15 @@ func _check_failed_callbacks() -> void:
 		var result := _tool.find_connected_voxels(Vector3i(), rules, 1000, NO_SIZE, -1, failing[i])
 		_check(result.get_status() == VoxelConnectionResult.STATUS_CALLBACK_FAILED and result.get_voxel_count() == 1,
 			"callback %d did not fail" % i)
+
+
+## The object of the callback is gone at the second call
+func _check_freed_callback() -> void:
+	var owner := CallbackOwner.new()
+	var result := _tool.find_connected_voxels(Vector3i(), _make_tree_rules(), 1000, NO_SIZE, -1, owner.get_callback())
+	_check(not is_instance_valid(owner), "the callback did not free its object")
+	_check(result.get_status() == VoxelConnectionResult.STATUS_CALLBACK_FAILED and result.get_voxel_count() == 2,
+		"wrong result with a callback whose object is freed")
 
 
 func _check_freed_terrain() -> void:
@@ -349,6 +374,7 @@ func _check_wrong_calls() -> void:
 	_check(_tool.find_connected_voxels(start, rules, 0) == null, "no voxels")
 	_check(_tool.find_connected_voxels(start, rules, -1) == null, "negative number of voxels")
 	_check(_tool.find_connected_voxels(start, rules, 16777217) == null, "too many voxels")
+	_check(_tool.find_connected_voxels(start, rules, (1 << 32) + 10) == null, "more voxels than 32 bits can tell")
 	for axis in 3:
 		var size := NO_SIZE
 		size[axis] = 0
@@ -384,6 +410,7 @@ func _run() -> void:
 		await _check_freed_terrain()
 		_check_rules()
 		_check_failed_callbacks()
+		_check_freed_callback()
 		_check_wrong_calls()
 
 	if _failed:

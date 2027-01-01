@@ -221,6 +221,33 @@ Another more minor detail is how matching faces are detected. During baking of t
 
 `VoxelBlockyModel` has a property named `random_tickable`. This is for use with a very specific function of `VoxelToolTerrain`: [run_blocky_random_tick](api/VoxelToolTerrain.md)
 
+### Connected voxels
+
+[VoxelToolTerrain.find_connected_voxels](api/VoxelToolTerrain.md) finds all voxels that hang together with a start voxel, such as a tree, a structure, or the leaves that are still close enough to a trunk. It changes nothing. What connects is described once by [VoxelConnectionRules](api/VoxelConnectionRules.md): the IDs that belong, through which of their sides they connect, and groups that connect with each other or not.
+
+```gdscript
+const TRUNK = 1
+const LEAVES = 2
+
+var _tree_rules := VoxelConnectionRules.new()
+
+func _ready() -> void:
+	_tree_rules.set_voxels([TRUNK, LEAVES])
+
+func print_tree_size(terrain: VoxelTerrain, trunk_position: Vector3i) -> void:
+	var vt: VoxelToolTerrain = terrain.get_voxel_tool()
+	vt.channel = VoxelBuffer.CHANNEL_TYPE
+	# At most 2000 voxels in a box of 32 x 48 x 32
+	var result := vt.find_connected_voxels(trunk_position, _tree_rules, 2000, Vector3i(32, 48, 32))
+	if result.is_finished():
+		print("The tree has ", result.get_voxel_count(), " voxels")
+	else:
+		# Too large, or partly not loaded. The result only has the nearest voxels.
+		print("The tree was not searched completely")
+```
+
+[VoxelConnectionResult](api/VoxelConnectionResult.md) has the position, ID and distance of each voxel, sorted by distance, and the box around them. A script can also decide for each pair of voxels with a callback, but this takes much longer than rules.
+
 
 `VoxelMesherBlocky` with types
 --------------------------------
