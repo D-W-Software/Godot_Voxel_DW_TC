@@ -1,6 +1,6 @@
 #include "voxel_modifier_mesh.h"
-#include "../edition/funcs.h"
 #include "../constants/voxel_constants.h"
+#include "../edition/funcs.h"
 #include "../engine/voxel_engine.h"
 #include "../util/godot/core/packed_arrays.h"
 #include "../util/math/conv.h"
