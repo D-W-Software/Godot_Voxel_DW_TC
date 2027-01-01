@@ -34,8 +34,8 @@ public:
 	// The storage can't have blocks that are smaller than chunks. Meshes of chunks of another size are removed.
 	void set_chunk_size(const int size, const BlockContents &blocks);
 
-	// While disabled, nothing is built and there are no meshes. Otherwise it behaves the same: changed chunks are not up
-	// to date until the next call of `start_batch`.
+	// While disabled, nothing is built and there are no meshes. Otherwise it behaves the same: changed chunks are not
+	// up to date until the next call of `start_batch`.
 	void set_enabled(const bool enabled, const BlockContents &blocks);
 	bool is_enabled() const {
 		return _enabled;
