@@ -40,7 +40,7 @@ enum **Status**:
 - <span id="i_STATUS_LIMIT_SIZE"></span>**STATUS_LIMIT_SIZE** = **2** --- The box around the voxels would be larger than allowed.
 - <span id="i_STATUS_NOT_LOADED"></span>**STATUS_NOT_LOADED** = **3** --- A found voxel connects towards a place that is not loaded, or the start is not loaded. Nobody knows if there is more.
 - <span id="i_STATUS_START_DOES_NOT_BELONG"></span>**STATUS_START_DOES_NOT_BELONG** = **4** --- The rules don't have the ID of the start, or the start is outside of the bounds of the terrain. There are no voxels.
-- <span id="i_STATUS_CALLBACK_FAILED"></span>**STATUS_CALLBACK_FAILED** = **5** --- The callback did not return a [bool], or its object was freed. If a function that is declared with `-> bool` has a script error or the wrong number of arguments, Godot returns `false` for it, which can not be told from a refused connection.
+- <span id="i_STATUS_CALLBACK_FAILED"></span>**STATUS_CALLBACK_FAILED** = **5** --- The callback did not return a `bool`, or its object was freed. If a function that is declared with `-> bool` has a script error or the wrong number of arguments, Godot returns `false` for it, which can't be told from a refused connection.
 
 
 ## Method Descriptions

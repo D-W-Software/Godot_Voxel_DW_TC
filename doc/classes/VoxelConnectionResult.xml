@@ -105,7 +105,7 @@
 			The rules don't have the ID of the start, or the start is outside of the bounds of the terrain. There are no voxels.
 		</constant>
 		<constant name="STATUS_CALLBACK_FAILED" value="5" enum="Status">
-			The callback did not return a [bool], or its object was freed. If a function that is declared with [code]-&gt; bool[/code] has a script error or the wrong number of arguments, Godot returns [code]false[/code] for it, which can not be told from a refused connection.
+			The callback did not return a [code]bool[/code], or its object was freed. If a function that is declared with [code]-&gt; bool[/code] has a script error or the wrong number of arguments, Godot returns [code]false[/code] for it, which can't be told from a refused connection.
 		</constant>
 	</constants>
 </class>
