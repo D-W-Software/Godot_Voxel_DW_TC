@@ -52,8 +52,8 @@ inline T read(uint8_t *&src) {
 	return d;
 }
 
-// Fork: appends to `dst`, so the size is always that of what was written. Returns false if the metadata can't be encoded.
-// It is then written as empty, because what follows could not be read if its data was missing.
+// Fork: appends to `dst`, so the size is always that of what was written. Returns false if the metadata can't be
+// encoded. It is then written as empty, because what follows could not be read if its data was missing.
 bool serialize_metadata(const VoxelMetadata &meta, StdVector<uint8_t> &dst) {
 	MemoryWriter mw(dst, ENDIANNESS_LITTLE_ENDIAN);
 	const uint8_t type = meta.get_type();
@@ -142,9 +142,9 @@ void serialize_metadata(const VoxelBuffer &buffer, StdVector<uint8_t> &dst) {
 		mw.store_16(pos.z);
 
 		if (!serialize_metadata(it->value, dst)) {
-			ZN_PRINT_ERROR(
-					format("The metadata of the voxel at {} in its block is not saved, because it can't be encoded.", pos)
-			);
+			ZN_PRINT_ERROR(format(
+					"The metadata of the voxel at {} in its block is not saved, because it can't be encoded.", pos
+			));
 		}
 	}
 }
@@ -210,7 +210,9 @@ bool deserialize_metadata(VoxelMetadata &meta, MetadataReader &mr) {
 
 #if defined(ZN_GODOT) || defined(ZN_GODOT_EXTENSION)
 				if (type == godot::METADATA_TYPE_VARIANT) {
-					ZN_ASSERT_RETURN_V(mr.read_variant(static_cast<godot::VoxelMetadataVariant *>(custom)->data), false);
+					ZN_ASSERT_RETURN_V(
+							mr.read_variant(static_cast<godot::VoxelMetadataVariant *>(custom)->data), false
+					);
 					meta = std::move(temp);
 					return true;
 				}
@@ -495,9 +497,7 @@ bool migrate_v3_to_v4(Span<const uint8_t> p_data, StdVector<uint8_t> &dst) {
 			static bool convert_metadata_item(MetadataReader &mr, StdVector<uint8_t> &dst) {
 				// Read Variant
 				Variant src_meta;
-				ZN_ASSERT_RETURN_V_MSG(
-						mr.read_variant(src_meta), false, "Failed to deserialize v3 Variant metadata"
-				);
+				ZN_ASSERT_RETURN_V_MSG(mr.read_variant(src_meta), false, "Failed to deserialize v3 Variant metadata");
 
 				// Write v4 equivalent. Null becomes empty metadata.
 				VoxelMetadata dst_meta;
