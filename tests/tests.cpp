@@ -620,6 +620,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_raycast_bounds);
 	VOXEL_TEST(test_raycast_blocky_solid_outside_bounds);
 	VOXEL_TEST(test_raycast_volume_random);
+	VOXEL_TEST(test_raycast_nodes_random);
+	VOXEL_TEST(test_raycast_nodes_one_by_one);
+	VOXEL_TEST(test_raycast_nodes_ties);
+	VOXEL_TEST(test_raycast_nodes_same_as_terrain);
+	VOXEL_TEST(test_raycast_volume_gaps);
+	VOXEL_TEST(test_raycast_nodes_extremes);
 	VOXEL_TEST(test_voxel_tool_do_box_huge);
 	VOXEL_TEST(test_top_voxels_random);
 	VOXEL_TEST(test_top_voxels_block_borders);

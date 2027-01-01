@@ -345,13 +345,7 @@ Ref<VoxelRaycastResult> VoxelToolVolume::raycast(
 	const Transform3D to_world = volume->is_inside_tree() ? volume->get_global_transform() : volume->get_transform();
 	if (!can_hit || !ray.set(pos, dir, max_distance) || !local_ray.set(ray, to_world) ||
 		!raycast_boxes_volume(
-				volume->get_storage(),
-				volume->get_used_box(),
-				shapes,
-				local_ray,
-				ray.max_distance,
-				collision_mask,
-				hit
+				volume->get_storage(), volume->get_used_box(), shapes, local_ray, ray.max_distance, collision_mask, hit
 		)) {
 		return Ref<VoxelRaycastResult>();
 	}

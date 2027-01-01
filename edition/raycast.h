@@ -73,8 +73,8 @@ struct VoxelBoxRay {
 	Vector3d direction;
 	double max_distance;
 
-	// Follows the rules of `raycast_generic_world`: `p_max_distance` counts in lengths of `p_direction`, and the ray goes
-	// backwards if it is negative. Returns false if the ray has no length.
+	// Follows the rules of `raycast_generic_world`: `p_max_distance` counts in lengths of `p_direction`, and the ray
+	// goes backwards if it is negative. Returns false if the ray has no length.
 	bool set(const Vector3 p_origin, const Vector3 p_direction, const float p_max_distance);
 };
 

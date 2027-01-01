@@ -610,9 +610,9 @@ Vector3d get_box_max(const Box3i &box) {
 	return get_box_min(box) + Vector3d(box.size.x, box.size.y, box.size.z);
 }
 
-// Goes through voxels from one distance along the ray to another. Like `voxel_raycast`, it starts with the second voxel,
-// and crosses Z before Y before X if they are equally far. Distances don't add up, so they are also right after many
-// voxels.
+// Goes through voxels from one distance along the ray to another. Like `voxel_raycast`, it starts with the second
+// voxel, and crosses Z before Y before X if they are equally far. Distances don't add up, so they are also right after
+// many voxels.
 template <typename FPredicate> // f(position, previous_position) -> bool
 bool raycast_boxes_voxels(
 		const VoxelBoxLocalRay &ray,
@@ -809,8 +809,7 @@ bool raycast_boxes_terrain(
 	bool can_hit_outside = false;
 	if (shapes.library.is_valid()) {
 		const blocky::BakedLibrary &baked_data = shapes.library->get_baked_data();
-		can_hit_outside = baked_data.has_model(0) &&
-				(baked_data.models[0].box_collision_mask & collision_mask) != 0 &&
+		can_hit_outside = baked_data.has_model(0) && (baked_data.models[0].box_collision_mask & collision_mask) != 0 &&
 				baked_data.models[0].box_collision_aabbs.size() > 0;
 	}
 	VoxelRaycastBoxExit box_exit;
@@ -849,8 +848,8 @@ bool raycast_boxes_volume(
 ) {
 	ZN_PROFILE_SCOPE();
 	double begin_distance;
-	// Starts in the air around the voxels, or at the origin of the ray if that is closer. So the first voxel is never one
-	// that could be hit, and the previous voxel is right also outside of the box.
+	// Starts in the air around the voxels, or at the origin of the ray if that is closer. So the first voxel is never
+	// one that could be hit, and the previous voxel is right also outside of the box.
 	if (used_box.is_empty() || !ray.enters_box(used_box.padded(1), max_distance, begin_distance)) {
 		return false;
 	}

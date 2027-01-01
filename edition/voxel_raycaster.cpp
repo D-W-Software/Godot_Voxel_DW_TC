@@ -39,8 +39,7 @@ struct NearestHit {
 	void add(const VoxelBoxRayHit &other_hit, const RaycastCandidate &candidate) {
 		const float distance = hit.distance;
 		const float other_distance = other_hit.distance;
-		if (node == nullptr || other_distance < distance ||
-			(other_distance == distance && candidate.index < index)) {
+		if (node == nullptr || other_distance < distance || (other_distance == distance && candidate.index < index)) {
 			hit = other_hit;
 			node = candidate.node;
 			index = candidate.index;

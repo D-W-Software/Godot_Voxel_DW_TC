@@ -40,11 +40,7 @@ void VoxelRaycastResult::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "normal"), "", "get_normal");
 	ADD_PROPERTY(
 			PropertyInfo(
-					Variant::OBJECT,
-					"node",
-					PROPERTY_HINT_NODE_TYPE,
-					VoxelNode::get_class_static(),
-					PROPERTY_USAGE_NONE
+					Variant::OBJECT, "node", PROPERTY_HINT_NODE_TYPE, VoxelNode::get_class_static(), PROPERTY_USAGE_NONE
 			),
 			"",
 			"get_node"

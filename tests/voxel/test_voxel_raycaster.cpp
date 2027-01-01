@@ -1,5 +1,7 @@
 #include "test_voxel_raycaster.h"
+#include "../../edition/raycast.h"
 #include "../../edition/voxel_raycast_result.h"
+#include "../../edition/voxel_raycaster.h"
 #include "../../edition/voxel_tool.h"
 #include "../../meshers/blocky/voxel_blocky_library.h"
 #include "../../meshers/blocky/voxel_blocky_model_cube.h"
@@ -7,6 +9,8 @@
 #include "../../meshers/blocky/voxel_mesher_blocky.h"
 #include "../../meshers/cubes/voxel_mesher_cubes.h"
 #include "../../storage/voxel_buffer.h"
+#include "../../storage/voxel_data.h"
+#include "../../terrain/fixed_lod/voxel_terrain.h"
 #include "../../terrain/volume/voxel_volume.h"
 #include "../../util/containers/fixed_array.h"
 #include "../../util/containers/std_vector.h"
@@ -400,6 +404,467 @@ void test_raycast_volume_random() {
 		// Checks the test itself
 		ZN_TEST_ASSERT(stats.hits > 40 && stats.misses > 20 && stats.unclear < 40);
 	}
+}
+
+namespace {
+
+// A terrain or a volume that is never in a scene tree, and what is in it
+struct SceneNode {
+	VoxelNode *node;
+	TestNode reference;
+};
+
+// Terrain in which only the blocks that touch a box around the origin are loaded
+VoxelTerrain *make_terrain(const int loaded_extent) {
+	VoxelTerrain *terrain = memnew(VoxelTerrain);
+	VoxelData &data = terrain->get_storage();
+	// Otherwise, very long rays that hit nothing take seconds
+	data.set_bounds(Box3i::from_center_extents(Vector3i(), Vector3iUtil::create(1024)));
+	const Box3i blocks = Box3i::from_center_extents(Vector3i(), Vector3iUtil::create(loaded_extent))
+								 .downscaled(data.get_block_size());
+	blocks.for_each_cell([&data](const Vector3i block_position) {
+		std::shared_ptr<VoxelBuffer> voxels = make_shared_instance<VoxelBuffer>(VoxelBuffer::ALLOCATOR_DEFAULT);
+		voxels->create(Vector3iUtil::create(data.get_block_size()));
+		ZN_TEST_ASSERT(data.try_set_block(block_position, VoxelDataBlock(voxels, 0)));
+	});
+	return terrain;
+}
+
+Ref<VoxelTool> make_tool(VoxelNode &node) {
+	Ref<VoxelTool> tool = node.get_voxel_tool();
+	tool->set_channel(VoxelBuffer::CHANNEL_TYPE);
+	tool->set_value(1);
+	return tool;
+}
+
+SceneNode make_node(
+		RandomPCG &rng,
+		const bool is_terrain,
+		const Ref<VoxelMesher> &mesher,
+		const unsigned int model_count,
+		const unsigned int voxel_count,
+		const int extent,
+		const Transform3D &to_world
+) {
+	SceneNode scene_node;
+	if (is_terrain) {
+		scene_node.node = make_terrain(extent);
+	} else {
+		scene_node.node = memnew(VoxelVolume);
+	}
+	scene_node.node->set_mesher(mesher);
+	scene_node.node->set_transform(to_world);
+	Ref<VoxelTool> tool = make_tool(*scene_node.node);
+	fill_randomly(**tool, rng, voxel_count, extent, model_count, scene_node.reference.voxels);
+	scene_node.reference.to_world = to_world;
+	return scene_node;
+}
+
+bool is_same_hit(const Ref<VoxelRaycastResult> &a, const Ref<VoxelRaycastResult> &b) {
+	if (a.is_null() || b.is_null()) {
+		return a.is_null() && b.is_null();
+	}
+	return a->node.get() == b->node.get() && a->position == b->position &&
+			a->previous_position == b->previous_position && a->distance_along_ray == b->distance_along_ray &&
+			a->normal == b->normal;
+}
+
+Array make_node_list(const StdVector<SceneNode> &nodes) {
+	Array list;
+	for (const SceneNode &scene_node : nodes) {
+		list.push_back(scene_node.node);
+	}
+	return list;
+}
+
+void shuffle(Array list, RandomPCG &rng) {
+	for (int i = list.size() - 1; i > 0; --i) {
+		const int j = rng.rand(i + 1);
+		const Variant v = list[i];
+		list[i] = list[j];
+		list[j] = v;
+	}
+}
+
+// Volumes around the origin, of which the boxes often overlap, and sometimes terrains
+StdVector<SceneNode> make_scene(
+		RandomPCG &rng,
+		const Ref<VoxelMesher> &mesher,
+		const unsigned int model_count,
+		const unsigned int terrain_count
+) {
+	StdVector<SceneNode> nodes;
+	for (unsigned int i = 0; i < 8; ++i) {
+		Transform3D to_world = rand_transform(rng, rng.rand(TRANSFORM_KIND_COUNT - 1));
+		to_world.origin *= 0.4;
+		const bool is_terrain = i < terrain_count;
+		nodes.push_back(
+				make_node(rng, is_terrain, mesher, model_count, is_terrain ? 400 : 60, is_terrain ? 16 : 5, to_world)
+		);
+	}
+	return nodes;
+}
+
+void free_scene(StdVector<SceneNode> &nodes) {
+	for (SceneNode &scene_node : nodes) {
+		memdelete(scene_node.node);
+	}
+	nodes.clear();
+}
+
+} // namespace
+
+// The nearest hit of several nodes is the one that a search through all of their boxes finds, in any order of the list
+void test_raycast_nodes_random() {
+	const StdVector<TestModel> models = make_models();
+	Ref<VoxelMesherBlocky> mesher = make_blocky_mesher(to_span_const(models));
+
+	RandomPCG rng;
+	rng.seed(4242);
+
+	unsigned int terrain_hits = 0;
+	unsigned int volume_hits = 0;
+
+	for (unsigned int round = 0; round < 60; ++round) {
+		StdVector<SceneNode> nodes = make_scene(rng, mesher, models.size(), round % 3);
+		StdVector<TestNode> reference_nodes;
+		for (const SceneNode &scene_node : nodes) {
+			reference_nodes.push_back(scene_node.reference);
+		}
+		const Array list = make_node_list(nodes);
+		Array shuffled = list.duplicate();
+		shuffle(shuffled, rng);
+
+		RayStats stats;
+		for (unsigned int ray_index = 0; ray_index < 100; ++ray_index) {
+			const Vector3 origin = rand_vector3(rng, (ray_index % 4) == 0 ? 10.0 : 60.0);
+			const Vector3 target = rand_vector3(rng, 25.0);
+			const Vector3 direction = (target - origin).normalized();
+			const float max_distance = origin.distance_to(target) * rand_double(rng, 0.5, 2.0);
+			const uint32_t mask = (ray_index % 3) == 0 ? MASK_SOLID : MASK_ALL;
+			const ReferenceHit expected = raycast_reference(
+					to_span_const(reference_nodes), to_span_const(models), origin, direction, max_distance, mask
+			);
+			Ref<VoxelRaycastResult> hit = VoxelRaycaster::cast_ray(origin, direction, list, max_distance, mask);
+			const char *difference = find_difference(expected, hit, stats);
+			if (difference == nullptr && expected.hit && !expected.unclear) {
+				if (hit->node.get() != nodes[expected.node_index].node) {
+					difference = "node";
+				}
+				if (expected.node_index < round % 3) {
+					++terrain_hits;
+				} else {
+					++volume_hits;
+				}
+			}
+			if (difference == nullptr &&
+				!is_same_hit(hit, VoxelRaycaster::cast_ray(origin, direction, shuffled, max_distance, mask))) {
+				difference = "result in another order";
+			}
+			if (difference != nullptr) {
+				ZN_PRINT_ERROR(format("Wrong {} in round {} with ray {}", difference, round, ray_index));
+				ZN_TEST_ASSERT(false);
+			}
+		}
+		ZN_TEST_ASSERT(stats.unclear < 20);
+		free_scene(nodes);
+	}
+	ZN_TEST_ASSERT(terrain_hits > 300 && volume_hits > 300);
+}
+
+// The result with many nodes is the nearest of the results with each one of them, also with collision boxes that stick
+// out of their voxel, which the reference doesn't know
+void test_raycast_nodes_one_by_one() {
+	StdVector<TestModel> models = make_models();
+	models.resize(4);
+	models[1].boxes[0] = AABB(Vector3(0, 0, 0), Vector3(1, 1.5, 1));
+	models[2].boxes[0] = AABB(Vector3(-0.5, 0.25, -0.5), Vector3(2, 0.5, 2));
+	Ref<VoxelMesherBlocky> mesher = make_blocky_mesher(to_span_const(models));
+
+	RandomPCG rng;
+	rng.seed(777);
+	unsigned int hit_count = 0;
+
+	for (unsigned int round = 0; round < 60; ++round) {
+		StdVector<SceneNode> nodes = make_scene(rng, mesher, models.size(), round % 4);
+		const Array list = make_node_list(nodes);
+		for (unsigned int ray_index = 0; ray_index < 200; ++ray_index) {
+			const Vector3 origin = rand_vector3(rng, 40.0);
+			const Vector3 direction = (rand_vector3(rng, 20.0) - origin).normalized();
+			const float max_distance = 60.f;
+
+			Ref<VoxelRaycastResult> nearest;
+			for (const SceneNode &scene_node : nodes) {
+				Array single;
+				single.push_back(scene_node.node);
+				Ref<VoxelRaycastResult> hit =
+						VoxelRaycaster::cast_ray(origin, direction, single, max_distance, MASK_ALL);
+				if (hit.is_valid() && (nearest.is_null() || hit->distance_along_ray < nearest->distance_along_ray)) {
+					nearest = hit;
+				}
+			}
+			hit_count += nearest.is_valid() ? 1 : 0;
+			ZN_TEST_ASSERT(
+					is_same_hit(nearest, VoxelRaycaster::cast_ray(origin, direction, list, max_distance, MASK_ALL))
+			);
+		}
+		free_scene(nodes);
+	}
+	ZN_TEST_ASSERT(hit_count > 3000);
+}
+
+// If hits are equally far, the first node of the list wins, also between a terrain and volumes
+void test_raycast_nodes_ties() {
+	StdVector<TestModel> models = make_models();
+	models.resize(2);
+	Ref<VoxelMesherBlocky> mesher = make_blocky_mesher(to_span_const(models));
+
+	RandomPCG rng;
+	rng.seed(99);
+	unsigned int hit_count = 0;
+
+	for (unsigned int round = 0; round < 50; ++round) {
+		const Transform3D to_world = rand_transform(rng, round % TRANSFORM_KIND_COUNT);
+		// The same voxels. One of the volumes has more behind and beside them, so it is entered earlier.
+		StdVector<SceneNode> nodes;
+		for (unsigned int i = 0; i < 4; ++i) {
+			nodes.push_back(make_node(rng, i == 1, mesher, 2, 0, 16, to_world));
+			make_tool(*nodes.back().node)->do_box(Vector3i(-3, -3, -3), Vector3i(3, 3, 3));
+		}
+		make_tool(*nodes[3].node)->set_voxel(Vector3i(-12, -12, -12), 1);
+		make_tool(*nodes[3].node)->set_voxel(Vector3i(12, 12, 12), 1);
+
+		Array list = make_node_list(nodes);
+		for (unsigned int ray_index = 0; ray_index < 40; ++ray_index) {
+			shuffle(list, rng);
+			const Vector3 origin = to_world.xform(rand_direction(rng) * 11.0);
+			const Vector3 direction = (to_world.xform(rand_vector3(rng, 3.0)) - origin).normalized();
+			Ref<VoxelRaycastResult> hit = VoxelRaycaster::cast_ray(origin, direction, list, 1000.f, MASK_ALL);
+			ZN_TEST_ASSERT(hit.is_valid());
+			if (Math::abs(hit->position.x) > 3) {
+				// One of the two other voxels
+				continue;
+			}
+			++hit_count;
+			ZN_TEST_ASSERT(hit->node.get() == Object::cast_to<VoxelNode>(list[0].get_validated_object()));
+		}
+		free_scene(nodes);
+	}
+	ZN_TEST_ASSERT(hit_count > 1500);
+}
+
+// Terrains, also where nothing is loaded, and volumes give the same results as the raycast of terrains, also if the ray
+// starts in a voxel
+void test_raycast_nodes_same_as_terrain() {
+	StdVector<TestModel> models = make_models();
+	Ref<VoxelMesherBlocky> mesher = make_blocky_mesher(to_span_const(models));
+
+	RandomPCG rng;
+	rng.seed(2027);
+	unsigned int hit_count = 0;
+	unsigned int start_count = 0;
+
+	for (unsigned int round = 0; round < 30; ++round) {
+		// Not far away, where the raycast of terrains is less precise
+		const Transform3D to_world = rand_transform(rng, round % (TRANSFORM_KIND_COUNT - 1));
+		const uint64_t voxels_seed = rng.rand();
+		StdVector<SceneNode> nodes;
+		for (unsigned int i = 0; i < 2; ++i) {
+			RandomPCG voxels_rng;
+			voxels_rng.seed(voxels_seed);
+			nodes.push_back(make_node(voxels_rng, i == 0, mesher, models.size(), 1200, 8, to_world));
+		}
+		VoxelData &data = nodes[0].node->get_storage();
+		Ref<VoxelTool> volume_tool = make_tool(*nodes[1].node);
+
+		for (unsigned int ray_index = 0; ray_index < 200; ++ray_index) {
+			// Half of them start where voxels are
+			const Vector3 origin_local = rand_vector3(rng, (ray_index % 2) == 0 ? 8.0 : 60.0);
+			const Vector3 origin = to_world.xform(origin_local);
+			const Vector3 direction = (to_world.xform(rand_vector3(rng, 8.0)) - origin).normalized();
+			const float max_distance = 300.f;
+			const ReferenceHit expected = raycast_reference(
+					Span<const TestNode>(&nodes[0].reference, 1),
+					to_span_const(models),
+					origin,
+					direction,
+					max_distance,
+					MASK_ALL
+			);
+			if (expected.unclear) {
+				continue;
+			}
+			Ref<VoxelRaycastResult> old_hit =
+					raycast_generic_world(data, mesher, to_world, origin, direction, max_distance, MASK_ALL, 0, true);
+			hit_count += old_hit.is_valid() ? 1 : 0;
+			start_count += volume_tool->get_voxel(math::floor_to_int(origin_local)) != 0 ? 1 : 0;
+
+			for (unsigned int i = 0; i < 3; ++i) {
+				Ref<VoxelRaycastResult> hit;
+				if (i == 2) {
+					hit = volume_tool->raycast(origin, direction, max_distance, MASK_ALL);
+				} else {
+					Array list;
+					list.push_back(nodes[i].node);
+					hit = VoxelRaycaster::cast_ray(origin, direction, list, max_distance, MASK_ALL);
+				}
+				ZN_TEST_ASSERT(hit.is_valid() == old_hit.is_valid());
+				if (hit.is_valid()) {
+					ZN_TEST_ASSERT(hit->position == old_hit->position);
+					ZN_TEST_ASSERT(hit->previous_position == old_hit->previous_position);
+					ZN_TEST_ASSERT(Math::abs(hit->distance_along_ray - old_hit->distance_along_ray) < 0.001f);
+					ZN_TEST_ASSERT(hit->normal.distance_to(old_hit->normal) < 0.001f);
+				}
+			}
+		}
+		free_scene(nodes);
+	}
+	ZN_TEST_ASSERT(hit_count > 1500 && start_count > 250);
+}
+
+// Rays beside, over and through a gap of a volume, and the voxels before those that are hit
+void test_raycast_volume_gaps() {
+	StdVector<TestModel> models = make_models();
+	Ref<VoxelMesherBlocky> mesher = make_blocky_mesher(to_span_const(models));
+	RandomPCG rng;
+	rng.seed(5);
+
+	for (unsigned int round = 0; round < 5 * TRANSFORM_KIND_COUNT; ++round) {
+		const Transform3D to_world = rand_transform(rng, round % TRANSFORM_KIND_COUNT);
+		VoxelVolume *volume = memnew(VoxelVolume);
+		volume->set_mesher(mesher);
+		volume->set_transform(to_world);
+		Ref<VoxelTool> tool = make_tool(*volume);
+		// A wall with a hole, and a slab on top of it
+		tool->do_box(Vector3i(-4, 0, 0), Vector3i(4, 7, 0));
+		tool->set_voxel(Vector3i(1, 3, 0), 0);
+		tool->set_voxel(Vector3i(2, 8, 0), 2);
+		Array list;
+		list.push_back(volume);
+
+		const auto cast = [&](const Vector3 from_local, const Vector3 to_local) {
+			const Vector3 from = to_world.xform(from_local);
+			const Vector3 motion = to_world.xform(to_local) - from;
+			Ref<VoxelRaycastResult> hit = VoxelRaycaster::cast_ray(from, motion, list, 1.f, MASK_ALL);
+			// Both functions have the same rules
+			Ref<VoxelRaycastResult> tool_hit = tool->raycast(from, motion, 1.f, MASK_ALL);
+			ZN_TEST_ASSERT(hit.is_valid() == tool_hit.is_valid());
+			if (hit.is_valid()) {
+				ZN_TEST_ASSERT(hit->position == tool_hit->position);
+				ZN_TEST_ASSERT(hit->distance_along_ray == tool_hit->distance_along_ray);
+				ZN_TEST_ASSERT(hit->node.get() == volume && tool_hit->node.get() == nullptr);
+			}
+			return hit;
+		};
+
+		// Through the hole, also at an angle
+		ZN_TEST_ASSERT(cast(Vector3(1.5, 3.5, -9), Vector3(1.5, 3.5, 9)).is_null());
+		ZN_TEST_ASSERT(cast(Vector3(-0.5, 3.5, -2), Vector3(3.5, 3.5, 3)).is_null());
+		// Beside, over, and over the lower half of the slab inside of the used box
+		ZN_TEST_ASSERT(cast(Vector3(5.1, 3.5, -9), Vector3(5.1, 3.5, 9)).is_null());
+		ZN_TEST_ASSERT(cast(Vector3(-4.1, 3.5, -9), Vector3(-4.1, 3.5, 9)).is_null());
+		ZN_TEST_ASSERT(cast(Vector3(2.5, 9.1, -9), Vector3(2.5, 9.1, 9)).is_null());
+		ZN_TEST_ASSERT(cast(Vector3(2.5, 8.6, -9), Vector3(2.5, 8.6, 9)).is_null());
+		ZN_TEST_ASSERT(cast(Vector3(0.5, 8.1, -9), Vector3(0.5, 8.1, 9)).is_null());
+		// Away from it, and not far enough
+		ZN_TEST_ASSERT(cast(Vector3(0.5, 3.5, -1), Vector3(0.5, 3.5, -9)).is_null());
+		ZN_TEST_ASSERT(cast(Vector3(0.5, 3.5, -5), Vector3(0.5, 3.5, -0.1)).is_null());
+
+		// The voxel before it is outside of the used box
+		FixedArray<Vector3i, 5> sides;
+		sides[0] = Vector3i(0, 0, -1);
+		sides[1] = Vector3i(0, 0, 1);
+		sides[2] = Vector3i(0, -1, 0);
+		sides[3] = Vector3i(-1, 0, 0);
+		sides[4] = Vector3i(1, 0, 0);
+		FixedArray<Vector3i, 5> targets;
+		targets[0] = Vector3i(-2, 4, 0);
+		targets[1] = Vector3i(-2, 4, 0);
+		targets[2] = Vector3i(-2, 0, 0);
+		targets[3] = Vector3i(-4, 2, 0);
+		targets[4] = Vector3i(4, 2, 0);
+		for (unsigned int i = 0; i < sides.size(); ++i) {
+			const Vector3 center = Vector3(targets[i]) + Vector3(0.5, 0.5, 0.5);
+			Ref<VoxelRaycastResult> hit = cast(center + Vector3(sides[i]) * 6.0, center);
+			ZN_TEST_ASSERT(hit.is_valid());
+			ZN_TEST_ASSERT(hit->position == targets[i]);
+			ZN_TEST_ASSERT(hit->previous_position == targets[i] + sides[i]);
+			ZN_TEST_ASSERT(!volume->get_used_box().contains(hit->previous_position));
+		}
+		// In the hole, before its side
+		Ref<VoxelRaycastResult> hit = cast(Vector3(1.5, 3.5, 0.5), Vector3(3.5, 3.5, 0.5));
+		ZN_TEST_ASSERT(hit.is_valid());
+		ZN_TEST_ASSERT(hit->position == Vector3i(2, 3, 0) && hit->previous_position == Vector3i(1, 3, 0));
+		// Starting in a voxel: that one is not hit, but the next one
+		hit = cast(Vector3(-1.5, 3.5, 0.5), Vector3(-3.5, 3.5, 0.5));
+		ZN_TEST_ASSERT(hit.is_valid());
+		ZN_TEST_ASSERT(hit->position == Vector3i(-3, 3, 0) && hit->previous_position == Vector3i(-2, 3, 0));
+		memdelete(volume);
+	}
+}
+
+// Nodes without a thickness, tiny and huge ones, and rays that are very long or have no length
+void test_raycast_nodes_extremes() {
+	StdVector<TestModel> models = make_models();
+	Ref<VoxelMesherBlocky> mesher = make_blocky_mesher(to_span_const(models));
+	RandomPCG rng;
+	rng.seed(31);
+
+	StdVector<SceneNode> nodes;
+	nodes.push_back(make_node(rng, false, mesher, 2, 0, 16, Transform3D()));
+	nodes.push_back(make_node(rng, true, mesher, 2, 0, 16, Transform3D()));
+	const float infinity = std::numeric_limits<float>::infinity();
+
+	for (SceneNode &scene_node : nodes) {
+		VoxelNode &node = *scene_node.node;
+		make_tool(node)->do_box(Vector3i(-3, -3, -3), Vector3i(3, 3, 3));
+		Array list;
+		list.push_back(&node);
+
+		for (unsigned int i = 0; i < 300; ++i) {
+			// At least one axis is zero, on a node that is turned under none to two parents
+			Vector3 scale(1, 1, 1);
+			const unsigned int axes = 1 + rng.rand(7);
+			for (unsigned int axis = 0; axis < 3; ++axis) {
+				if ((axes & (1 << axis)) != 0) {
+					scale[axis] = 0;
+				}
+			}
+			Basis basis = Basis::from_scale(scale);
+			if ((i % 3) > 0) {
+				basis = basis * rand_rotation(rng);
+			}
+			if ((i % 3) > 1) {
+				basis = rand_rotation(rng) * basis;
+			}
+			node.set_transform(Transform3D(basis, Vector3(1, 2, 3)));
+			const Vector3 origin = rand_vector3(rng, 10.0);
+			const Vector3 direction = (Vector3(1, 2, 3) - origin).normalized();
+			ZN_TEST_ASSERT(VoxelRaycaster::cast_ray(origin, direction, list, infinity, MASK_ALL).is_null());
+		}
+
+		for (const double scale : { 1e-6, 1e-3, 1.0, 1e3, 1e6 }) {
+			const Transform3D to_world(
+					rand_rotation(rng) * Basis::from_scale(Vector3(scale, scale, scale)), Vector3(1, 2, 3)
+			);
+			node.set_transform(to_world);
+			const Vector3 origin = to_world.xform(Vector3(0.5, 10, 0.5));
+			const Vector3 motion = to_world.xform(Vector3(0.5, 0.5, 0.5)) - origin;
+			for (const float max_distance : { 1.f, 1e10f, infinity }) {
+				Ref<VoxelRaycastResult> hit = VoxelRaycaster::cast_ray(origin, motion, list, max_distance, MASK_ALL);
+				ZN_TEST_ASSERT(hit.is_valid());
+				ZN_TEST_ASSERT(hit->position == Vector3i(0, 3, 0) && hit->previous_position == Vector3i(0, 4, 0));
+				ZN_TEST_ASSERT(Math::abs(hit->distance_along_ray / scale - 6.0) < 0.1);
+				// Backwards
+				hit = VoxelRaycaster::cast_ray(origin, -motion, list, -max_distance, MASK_ALL);
+				ZN_TEST_ASSERT(hit.is_valid() && hit->position == Vector3i(0, 3, 0));
+				ZN_TEST_ASSERT(VoxelRaycaster::cast_ray(origin, -motion, list, max_distance, MASK_ALL).is_null());
+			}
+			ZN_TEST_ASSERT(VoxelRaycaster::cast_ray(origin, motion, list, 0.f, MASK_ALL).is_null());
+			ZN_TEST_ASSERT(VoxelRaycaster::cast_ray(origin, Vector3(), list, infinity, MASK_ALL).is_null());
+		}
+	}
+	free_scene(nodes);
 }
 
 } // namespace zylann::voxel::tests
