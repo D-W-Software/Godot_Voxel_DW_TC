@@ -382,8 +382,9 @@ work, which print errors on purpose. CI runs it. To run it:
 
 `project/tests/lift_voxels.gd` lifts structures out of a terrain, places them elsewhere and back, and compares voxels,
 metadata, light and meshes with a terrain that was edited voxel by voxel, with and without light. It counts how often each
-mesh block is built. It also tests places that are only partly loaded, saving and loading, turned types, and everything
-that is refused, which prints errors on purpose. CI runs it. To run it:
+mesh block is built, and for voxels that are far apart also which blocks are saved and how many meshes are built. It also
+tests places that are only partly loaded, saving and loading, turned types, the examples of the documentation, and
+everything that is refused, which prints errors on purpose. CI runs it. To run it:
 
 ```sh
 "<godot.exe>" --headless --path project -s res://tests/lift_voxels.gd   # prints "Lift voxels test passed", exit code 0
@@ -908,6 +909,37 @@ costs about 0.3 microseconds per call. Positions, distances and IDs as arrays ta
 voxel 0.22 ms. The largest search that is possible, 16,777,216 voxels, took 1.35 s and up to 885 MB of memory, of which
 the result keeps 308 MB.
 
+### Lift voxels benchmark
+
+`project/tests/lift_voxels_bench.gd` measures how long the main thread needs to find, lift, check and place 10,000
+voxels, the longest frame after that, and how long it takes until light and meshes are up to date. The shapes are a solid
+box, a line through many blocks, and thin stairs in a box that is almost as large as a buffer can be. It checks the
+voxels, but no times. Run it with a release build, as described in "Blocky meshing benchmark":
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/lift_voxels_bench.gd   # -- --samples=N, --light, --shape=box|line|stairs
+```
+
+Measured with Godot 4.7.2 and a Windows release build, without light, in two runs: medians of 11 samples each, 5 for the
+stairs. "Before" was without the two improvements below, which were made because of these numbers:
+
+| 10,000 voxels | Solid box | Line | Stairs |
+|---|---|---|---|
+| Blocks with voxels / blocks in the box | 8 / 8 | 609 / 2,016 | 379 / 15,625 |
+| `find_connected_voxels` | 0.70 to 0.80 ms | 3.8 to 4.1 ms | 2.0 to 2.2 ms |
+| `lift_connected_voxels` | 0.24 to 0.34 ms (before: 0.18 ms) | 4.2 to 4.3 ms | 28 ms (before: 34 ms) |
+| Longest frame after it | 0.1 ms | 3.8 to 3.9 ms | 2.1 ms (before: 25 to 26 ms) |
+| `place_voxels` | 0.33 to 0.49 ms (before: 0.18 ms) | 2.2 to 2.3 ms (before: 14 ms) | 6.0 to 6.1 ms (before: 135 to 140 ms) |
+| Longest frame after it | 0.2 ms | 4.3 to 4.5 ms | 3.1 to 3.4 ms (before: 25 to 26 ms) |
+
+- Only blocks with changed voxels are marked as modified, and only meshes that show them are built again. Before, this was
+  done for all blocks in the box.
+- Empty parts of a buffer are skipped quickly when it is placed. Small, solid shapes take a bit longer than before.
+- Lifting the stairs takes long because the buffer has memory for the whole box, 62 million voxels or 125 MB.
+- With light, the calls take as long as without it, and the longest frame with the line is 6 ms. But light is computed in
+  the whole box, on other threads: for the line, it takes 0.86 to 0.88 s until all is up to date, before and after the
+  improvements. Meshes don't wait that long, so they are built a second time when the light is there.
+
 ### Save benchmark
 
 `project/tests/save_bench.gd` edits one voxel in each of 2048 blocks, calls `save_modified_blocks()` and measures the
@@ -1173,7 +1205,7 @@ One line per patch: what, why, and whether it should go upstream.
 - Path search demo (`project/examples/path_search/`, `doc/source/navigation.md`, `project/README.md`, `project/tests/path_search_demo.gd`, CI test job): a scene with 50 agents of three sizes that find their ways through a small world while it is edited, and a section of the manual about `VoxelPathfinder`: an example, kinds of voxels, limits, paths after edits and servers. Upstream: maybe, with the path search.
 - `storage/voxel_area_reader.*`, `edition/voxel_tool_terrain.*`, `common.py`, `doc/classes/VoxelToolTerrain.xml`, `tests/voxel/test_voxel_area_reader.*`, `project/tests/top_voxels.gd`, `project/tests/area_reads_bench.gd`: `VoxelToolTerrain.get_top_voxels` gives the highest voxel of each column of an area that has one of the given values, with its height, for maps, weather and finding places on the ground. It says which columns are not loaded instead of calling the generator. `read_loaded_block` in `voxel_area_reader.h` locks one block at a time for reading and gives its voxels without copying them, or its only value if it is uniform. It does not depend on terrain nodes, so other searches can use it. See "Area reads benchmark" for how much faster it is than scripts. Upstream: maybe.
 - `storage/connected_voxels.*`, `edition/voxel_connection_rules.*`, `edition/voxel_connection_result.*`, `edition/voxel_tool_terrain.*`, `common.py`, `register_types.cpp`, `config.py`, `misc/fuzzer_config.txt`, `doc/classes/`, `doc/source/blocky_terrain.md`, `tests/voxel/test_connected_voxels.*`, `project/tests/connected_voxels.gd`, `project/tests/connected_voxels_bench.gd`, CI test job: `VoxelToolTerrain.find_connected_voxels` finds all voxels that hang together with a start voxel over their six sides, such as a structure or a tree, in the order of distance, and changes nothing. `VoxelConnectionRules` is a resource that tells which IDs belong, through which sides they connect, and which groups connect with each other; an optional callback can refuse pairs of voxels. The number of voxels, the size of the box around them and the distance can be limited. `VoxelConnectionResult` says if everything was found, or which limit or area that is not loaded stopped the search, and has the position, distance and ID of each voxel. The search in `connected_voxels.h` only depends on `VoxelData`, and copies each block once, when it is first needed, under a short lock. See "Connected voxels benchmark". Upstream: maybe.
-- `storage/voxel_transfer.*`, `edition/voxel_transfer_result.*`, `edition/voxel_tool_terrain.*`, `storage/voxel_data.*` (`try_get_writable_block_voxels`), `meshers/blocky/types/voxel_blocky_type.*` (`try_get_turned_key`), `meshers/blocky/types/voxel_blocky_type_library.*`, `register_types.cpp`, `config.py`, `doc/classes/`, `doc/source/blocky_terrain.md`, `tests/voxel/test_voxel_transfer.*`, `tests/voxel/test_blocky_type_rotation.*`, `project/tests/lift_voxels.gd`, `project/tests/lift_voxels_bench.gd`, CI test job: `VoxelToolTerrain.lift_connected_voxels` moves voxels that were found with `find_connected_voxels` into a `VoxelBuffer`, with all channels and metadata. `place_voxels` puts the voxels of a buffer that are not air into the terrain, and `check_place_voxels` tells before if that works. Each is one edit that is done completely or not at all: the blocks around the voxels are locked once, all checks are made under that lock, and light and meshes update once. `VoxelTransferResult` says why nothing was done, and which voxels have changed or are in the way. `VoxelBlockyTypeLibrary.rotate_buffer_90` turns a buffer around the vertical axis with its metadata, replaces IDs with those of the turned variants of their types, and returns the IDs for which there is none. Upstream: maybe, with the search for connected voxels.
+- `storage/voxel_transfer.*`, `edition/voxel_transfer_result.*`, `edition/voxel_tool_terrain.*`, `storage/voxel_data.*` (`try_get_writable_block_voxels`, `mark_blocks_modified`), `terrain/fixed_lod/voxel_terrain.*` (`post_edit_blocks`), `meshers/blocky/types/voxel_blocky_type.*` (`try_get_turned_key`), `meshers/blocky/types/voxel_blocky_type_library.*`, `register_types.cpp`, `config.py`, `doc/classes/`, `doc/source/blocky_terrain.md`, `tests/voxel/test_voxel_transfer.*`, `tests/voxel/test_blocky_type_rotation.*`, `project/tests/lift_voxels.gd`, `project/tests/lift_voxels_bench.gd`, CI test job: `VoxelToolTerrain.lift_connected_voxels` moves voxels that were found with `find_connected_voxels` into a `VoxelBuffer`, with all channels and metadata. `place_voxels` puts the voxels of a buffer that are not air into the terrain, and `check_place_voxels` tells before if that works. Each is one edit that is done completely or not at all: the blocks around the voxels are locked once, all checks are made under that lock, and light and meshes update once. Only blocks with changed voxels are marked as modified, and only meshes that show these voxels or the ones beside them are built again, also if the box around the voxels has many more blocks. Light updates in the whole box. See "Lift voxels benchmark". `VoxelTransferResult` says why nothing was done, and which voxels have changed or are in the way. `VoxelBlockyTypeLibrary.rotate_buffer_90` turns a buffer around the vertical axis with its metadata, replaces IDs with those of the turned variants of their types, and returns the IDs for which there is none. Upstream: maybe, with the search for connected voxels.
 - `meshers/blocky/blocky_baked_library.h`, `tests/voxel/test_blocky_baked_library.*`: baking a `VoxelBlockyLibrary` again gives the same models as baking a new one. Before, a model could keep what the one with the same ID had: a removed model still got random ticks and stopped `VoxelBoxMover`, a model that replaced a fluid was still a fluid, one that replaced a cube still had full sides, which hid what is behind it with occlusion culling, and cut sides could have the shape of older neighbors. Lists of vertices and boxes keep their memory. Bug fix: send upstream.
 - `meshers/blocky/types/voxel_blocky_type.cpp`, `tests/voxel/test_blocky_type_rotation.*`: models that `VoxelBlockyType` makes for the other values of a rotation attribute are turned like these values say, whatever the default value is. Before, the two rotations were combined in the wrong order, which was only right if they are turns around the same axis. For example, with an axis attribute whose default is X, the models for Y and Z both lay along Z. Bug fix: send upstream.
   - **These variants look different after the update:** those of types with `automatic_rotations` whose default value is turned, and to which the other order applied. Examples are up and down with a default direction of +X, -X or +Z, and +X, -X and +Z with up or down as the default. Types with the usual defaults (direction -Z, axis Z, no rotation) and models that were set for a variant look the same. IDs don't change. If a project compensated for the wrong models, for example with other attribute values, it has to undo that.
