@@ -91,8 +91,7 @@ VolumeContents get_volume_contents(
 	}
 
 	voxels.for_each_voxel_metadata_in_area(
-			Box3i(Vector3i(), size),
-			[&voxels, &contents, mask](const Vector3i pos, const VoxelMetadata &) {
+			Box3i(Vector3i(), size), [&voxels, &contents, mask](const Vector3i pos, const VoxelMetadata &) {
 				if (mask == nullptr || voxels.get_voxel(pos, mask->channel) != mask->value) {
 					contents.box = merge_volume_boxes(contents.box, Box3i(pos, Vector3i(1, 1, 1)));
 				}

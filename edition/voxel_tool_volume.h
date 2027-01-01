@@ -23,8 +23,12 @@ public:
 	void do_box(Vector3i begin, Vector3i end) override;
 	void do_path(Span<const Vector3> positions, Span<const float> radii) override;
 
-	void copy(const Vector3i pos, VoxelBuffer &dst, const uint8_t p_channels_mask, const bool with_metadata)
-			const override;
+	void copy(
+			const Vector3i pos,
+			VoxelBuffer &dst,
+			const uint8_t p_channels_mask,
+			const bool with_metadata
+	) const override;
 	void paste(Vector3i pos, const VoxelBuffer &src, uint8_t channels_mask) override;
 	void paste_masked(
 			Vector3i pos,

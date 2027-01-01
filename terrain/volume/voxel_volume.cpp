@@ -248,9 +248,13 @@ void VoxelVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_empty"), &VoxelVolume::is_empty);
 	ClassDB::bind_method(D_METHOD("clear"), &VoxelVolume::clear);
 
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_size", PROPERTY_HINT_RANGE, "1,1024,1"), "set_max_size", "get_max_size");
 	ADD_PROPERTY(
-			PropertyInfo(Variant::INT, "chunk_size", PROPERTY_HINT_ENUM, "8:8,16:16"), "set_chunk_size", "get_chunk_size"
+			PropertyInfo(Variant::INT, "max_size", PROPERTY_HINT_RANGE, "1,1024,1"), "set_max_size", "get_max_size"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::INT, "chunk_size", PROPERTY_HINT_ENUM, "8:8,16:16"),
+			"set_chunk_size",
+			"get_chunk_size"
 	);
 
 	ADD_SIGNAL(MethodInfo("changed", PropertyInfo(Variant::AABB, "box")));

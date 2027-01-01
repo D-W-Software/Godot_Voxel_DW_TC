@@ -44,7 +44,8 @@ public:
 	void clear();
 
 	// Edits are written directly to the storage. Before, if they can turn voxels of a box into something else than air,
-	// or give them metadata, `can_add_box` has to be true. After, `post_edit` must be called with all of the edited box.
+	// or give them metadata, `can_add_box` has to be true. After, `post_edit` must be called with all of the edited
+	// box.
 	bool can_add_box(const Box3i box) const;
 	void post_edit(const Box3i box);
 
