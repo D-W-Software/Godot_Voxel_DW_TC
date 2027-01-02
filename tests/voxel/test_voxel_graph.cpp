@@ -10,6 +10,7 @@
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/fast_noise_lite.h"
 #include "../../util/godot/classes/image.h"
+#include "../../util/godot/core/array.h"
 #include "../../util/godot/core/random_pcg.h"
 #include "../../util/io/std_string_text_writer.h"
 #include "../../util/math/conv.h"

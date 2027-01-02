@@ -7,6 +7,7 @@
 #include "../../meshers/blocky/voxel_blocky_model_mesh.h"
 #include "../../storage/voxel_data.h"
 #include "../../util/godot/classes/image.h"
+#include "../../util/godot/core/array.h"
 #include "../../util/testing/test_macros.h"
 #include "test_util.h"
 

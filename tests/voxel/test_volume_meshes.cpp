@@ -11,9 +11,12 @@
 #include "../../util/containers/std_unordered_map.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/array_mesh.h"
+#include "../../util/godot/classes/physics_server_3d.h"
 #include "../../util/godot/classes/standard_material_3d.h"
 #include "../../util/godot/core/packed_byte_array.h"
 #include "../../util/godot/core/random_pcg.h"
+#include "../../util/io/log.h"
+#include "../../util/string/format.h"
 #include "../../util/tasks/threaded_task.h"
 #include "../../util/testing/test_macros.h"
 #include "../../util/thread/semaphore.h"
@@ -778,6 +781,251 @@ void test_volume_meshes_disabled() {
 	ZN_TEST_ASSERT(tester.get_chunk_count() == 0);
 	tester.finish_meshing();
 	ZN_TEST_ASSERT(tester.get_chunk_count() == 2);
+}
+
+namespace {
+
+using ShapeBoxes = StdUnorderedMap<Vector3i, StdVector<AABB>>;
+
+// By chunk. Also checks that the physics server has the same.
+ShapeBoxes get_shape_boxes(const VoxelVolume &volume) {
+	ShapeBoxes shapes;
+	const VolumeBody *body = volume.get_meshes().get_body();
+	if (body == nullptr) {
+		return shapes;
+	}
+	PhysicsServer3D &ps = *PhysicsServer3D::get_singleton();
+	const unsigned int shape_count = body->get_shape_count();
+	ZN_TEST_ASSERT(ps.body_get_shape_count(body->get_rid()) == static_cast<int>(shape_count));
+	StdVector<bool> used_shapes;
+	used_shapes.resize(shape_count, false);
+	unsigned int box_count = 0;
+	const VolumeBody::Chunks &chunks = body->get_chunks();
+	for (auto it = chunks.begin(); it != chunks.end(); ++it) {
+		for (const VolumeBody::ChunkBox &chunk_box : it->second) {
+			ZN_TEST_ASSERT(chunk_box.shape_index < shape_count);
+			ZN_TEST_ASSERT(!used_shapes[chunk_box.shape_index]);
+			used_shapes[chunk_box.shape_index] = true;
+			const RID shape_rid = ps.body_get_shape(body->get_rid(), chunk_box.shape_index);
+			const Vector3 half_size = ps.shape_get_data(shape_rid);
+			ZN_TEST_ASSERT(half_size == chunk_box.box.size * 0.5);
+			const Transform3D transform = ps.body_get_shape_transform(body->get_rid(), chunk_box.shape_index);
+			ZN_TEST_ASSERT(transform == Transform3D(Basis(), chunk_box.box.get_center()));
+			shapes[it->first].push_back(chunk_box.box);
+			++box_count;
+		}
+	}
+	ZN_TEST_ASSERT(box_count == shape_count);
+	return shapes;
+}
+
+} // namespace
+
+void test_volume_shapes_request_counts() {
+	struct Checker {
+		static void check(VolumeTester &t, const int expected_shapes, const int expected_meshes) {
+			const uint64_t prev_count = t.volume->get_meshes().get_shapes_request_count();
+			t.finish_meshing();
+			const int shapes = static_cast<int>(t.volume->get_meshes().get_shapes_request_count() - prev_count);
+			const int meshes = t.take_request_count();
+			if (shapes != expected_shapes || meshes != expected_meshes) {
+				ZN_PRINT_ERROR(
+						format("Got {} shapes and {} meshes, expected {} and {}",
+							   shapes,
+							   meshes,
+							   expected_shapes,
+							   expected_meshes)
+				);
+			}
+			ZN_TEST_ASSERT(shapes == expected_shapes && meshes == expected_meshes);
+		}
+	};
+	for (const bool with_meshes : { true, false }) {
+		const int m = with_meshes ? 1 : 0;
+		VolumeTester tester(make_cube_mesher(), 16);
+		VoxelVolume &volume = *tester.volume;
+		volume.set_build_meshes_when_headless(with_meshes);
+
+		// There is no body unless it is wanted
+		tester.tool->do_box(Vector3i(0, 0, 0), Vector3i(31, 31, 31));
+		Checker::check(tester, 0, 8 * m);
+		ZN_TEST_ASSERT(volume.get_meshes().get_body() == nullptr);
+		ZN_TEST_ASSERT(!volume.get_body_rid().is_valid());
+
+		volume.set_body_enabled(true);
+		ZN_TEST_ASSERT(!volume.is_meshed());
+		Checker::check(tester, 8, 0);
+		ZN_TEST_ASSERT(volume.get_meshes().get_body()->get_shape_count() == 8);
+		volume.set_body_enabled(true);
+		ZN_TEST_ASSERT(volume.is_meshed());
+
+		// At a corner where 8 chunks meet, which all show it. Only one has the shape.
+		tester.set_voxel(15, 15, 15, 0);
+		Checker::check(tester, 1, 8 * m);
+		ZN_TEST_ASSERT(get_shape_boxes(volume)[Vector3i(0, 0, 0)].size() == 3);
+		tester.set_voxel(5, 5, 5, 0);
+		Checker::check(tester, 1, m);
+		// A new chunk without voxels around it
+		tester.set_voxel(70, 5, 5, 1);
+		Checker::check(tester, 1, m);
+		// It gets empty again, so there is nothing to build
+		tester.set_voxel(70, 5, 5, 0);
+		Checker::check(tester, 0, 0);
+		ZN_TEST_ASSERT(get_shape_boxes(volume).size() == 8);
+
+		// Meshes don't depend on it
+		volume.set_collision_voxel_mask(2);
+		Checker::check(tester, 8, 0);
+		ZN_TEST_ASSERT(get_shape_boxes(volume).empty());
+		volume.set_collision_voxel_mask(1);
+		Checker::check(tester, 8, 0);
+		ZN_TEST_ASSERT(get_shape_boxes(volume).size() == 8);
+
+		volume.set_body_enabled(false);
+		ZN_TEST_ASSERT(volume.is_meshed());
+		ZN_TEST_ASSERT(volume.get_meshes().get_body() == nullptr);
+		tester.set_voxel(5, 5, 5, 1);
+		Checker::check(tester, 0, m);
+	}
+}
+
+// Everything that can happen to a volume with a body, at each stage of its tasks
+void test_volume_shapes_changes_during_tasks() {
+	enum Stage { //
+		STAGE_WAITING,
+		STAGE_WAITING_WITHOUT_MESHES,
+		STAGE_RUNNING,
+		STAGE_FINISHED,
+		STAGE_COUNT
+	};
+	enum Change {
+		CHANGE_FREE,
+		CHANGE_EDIT,
+		CHANGE_NO_BODY,
+		CHANGE_OTHER_BODY,
+		CHANGE_MASK,
+		CHANGE_MASK_AND_NO_BODY,
+		CHANGE_NO_MESHER,
+		CHANGE_OTHER_MESHER,
+		CHANGE_CHUNK_SIZE,
+		CHANGE_CLEAR,
+		CHANGE_NO_MESHES,
+		CHANGE_COUNT
+	};
+	for (int stage = 0; stage < STAGE_COUNT; ++stage) {
+		for (int change = 0; change < CHANGE_COUNT; ++change) {
+			Ref<GatedMesher> mesher;
+			mesher.instantiate();
+			mesher->set_library(make_cube_mesher()->get_library());
+			UniquePtr<VolumeTester> tester = make_unique_instance<VolumeTester>(mesher, 16);
+			VoxelVolume &volume = *tester->volume;
+			volume.set_build_meshes_when_headless(stage != STAGE_WAITING_WITHOUT_MESHES);
+			volume.set_body_enabled(true);
+			// Has shapes to replace
+			tester->tool->do_box(Vector3i(-6, -6, -6), Vector3i(20, 5, 5));
+			tester->finish_meshing();
+			ZN_TEST_ASSERT(get_shape_boxes(volume).size() == 12);
+			tester->set_voxel(-1, -1, -1, 0);
+			tester->set_voxel(0, 0, 0, 0);
+			tester->set_voxel(20, 5, 5, 0);
+			mesher->started_count = 0;
+			mesher->finished_count = 0;
+			tester->take_request_count();
+
+			ThreadBlocker blocker;
+			const bool is_waiting = stage == STAGE_WAITING || stage == STAGE_WAITING_WITHOUT_MESHES;
+			if (is_waiting) {
+				blocker.block(VoxelEngine::get_singleton().get_thread_count());
+			}
+			mesher->is_closed = stage == STAGE_RUNNING;
+			tester->start_frame();
+			if (stage == STAGE_RUNNING) {
+				wait_for_count(mesher->started_count, 1);
+			} else if (stage == STAGE_FINISHED) {
+				// Nothing is applied until the engine processes
+				wait_for_count(mesher->finished_count, tester->take_request_count());
+			}
+			ZN_TEST_ASSERT(volume.get_meshes().is_building());
+
+			switch (change) {
+				case CHANGE_FREE:
+					tester = nullptr;
+					break;
+				case CHANGE_EDIT:
+					tester->set_voxel(1, 1, 1, 0);
+					break;
+				case CHANGE_NO_BODY:
+					volume.set_body_enabled(false);
+					break;
+				case CHANGE_OTHER_BODY:
+					volume.set_body_enabled(false);
+					volume.set_body_enabled(true);
+					break;
+				case CHANGE_MASK:
+					volume.set_collision_voxel_mask(2);
+					break;
+				case CHANGE_MASK_AND_NO_BODY:
+					// Meshes of the batch can't appear when it finishes, and nothing is left to build after it
+					volume.set_collision_voxel_mask(2);
+					if (is_waiting) {
+						blocker.unblock();
+					}
+					mesher->is_closed = false;
+					tester->wait_for_batch();
+					ZN_TEST_ASSERT(!volume.is_meshed());
+					volume.set_body_enabled(false);
+					break;
+				case CHANGE_NO_MESHER:
+					volume.set_mesher(Ref<VoxelMesher>());
+					break;
+				case CHANGE_OTHER_MESHER:
+					volume.set_mesher(make_cube_mesher());
+					break;
+				case CHANGE_CHUNK_SIZE:
+					volume.set_chunk_size(8);
+					// Things on the volume would fall through without shapes
+					ZN_TEST_ASSERT(volume.get_meshes().get_body()->get_shape_count() == 12);
+					break;
+				case CHANGE_CLEAR:
+					volume.clear();
+					break;
+				case CHANGE_NO_MESHES:
+					volume.set_build_meshes_when_headless(false);
+					break;
+			}
+
+			if (is_waiting) {
+				blocker.unblock();
+			}
+			mesher->is_closed = false;
+
+			if (tester != nullptr) {
+				tester->finish_meshing();
+				const ShapeBoxes shapes = get_shape_boxes(volume);
+				const bool is_empty_expected = change == CHANGE_NO_BODY || change == CHANGE_MASK ||
+						change == CHANGE_MASK_AND_NO_BODY || change == CHANGE_NO_MESHER || change == CHANGE_CLEAR;
+				ZN_TEST_ASSERT(shapes.empty() == is_empty_expected);
+
+				// A volume that never was anything else
+				VolumeTester expected(volume.get_mesher(), volume.get_chunk_size());
+				expected.volume->set_build_meshes_when_headless(volume.get_build_meshes_when_headless());
+				expected.volume->set_collision_voxel_mask(volume.get_collision_voxel_mask());
+				expected.volume->set_body_enabled(volume.is_body_enabled());
+				ZN_TEST_ASSERT(expected.volume->load_from_bytes(volume.save_to_bytes()) == OK);
+				expected.finish_meshing();
+				ZN_TEST_ASSERT(get_shown_meshes(volume) == get_shown_meshes(*expected.volume));
+				ZN_TEST_ASSERT(shapes == get_shape_boxes(*expected.volume));
+			}
+			tester = nullptr;
+
+			// No task remains that uses the mesher
+			for (unsigned int i = 0; mesher->get_reference_count() > 1; ++i) {
+				ZN_TEST_ASSERT_MSG(i < 20000, "A task is left");
+				VoxelEngine::get_singleton().process();
+				Thread::sleep_usec(500);
+			}
+		}
+	}
 }
 
 } // namespace zylann::voxel::tests

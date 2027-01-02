@@ -696,6 +696,8 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_volume_meshes_threaded_resources);
 	VOXEL_TEST(test_volume_meshes_changes_during_tasks);
 	VOXEL_TEST(test_volume_meshes_disabled);
+	VOXEL_TEST(test_volume_shapes_request_counts);
+	VOXEL_TEST(test_volume_shapes_changes_during_tasks);
 	VOXEL_TEST(test_collision_box_merger_cubes);
 	VOXEL_TEST(test_collision_box_merger_models);
 	VOXEL_TEST(test_collision_box_merger_random_cubes);
