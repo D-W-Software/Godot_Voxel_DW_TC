@@ -11,6 +11,7 @@ void test_turned_box_mover_walks_on_slopes();
 void test_turned_box_mover_way();
 void test_turned_box_mover_lets_out();
 void test_turned_box_mover_stuck();
+void test_turned_box_mover_buried();
 void test_turned_box_mover_unloaded();
 void test_turned_box_mover_scales();
 

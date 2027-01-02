@@ -235,6 +235,12 @@ private:
 		return normal.y >= settings.min_ground_normal_y;
 	}
 
+	// Distance to keep from an obstacle. A box of which nothing is free can go where it does not get deeper into
+	// anything. What it is not in stops it as usual, so it can't go through something thin.
+	double get_kept_distance(const unsigned int obstacle_index) const {
+		return buried_distances.size() == 0 ? margin : math::min(margin, buried_distances[obstacle_index]);
+	}
+
 	Hit sweep(const Vector3d position, const Vector3d motion) const;
 	Floor find_floor(const Vector3d position) const;
 	Vector3d move_vertically(const Vector3d position, const double motion, bool &out_slid) const;
@@ -272,20 +278,23 @@ private:
 	const Span<const TurnedBoxFrame> frames;
 	const Span<const TurnedBoxObstacle> obstacles;
 	const TurnedBoxMoveSettings &settings;
-	// Distance to keep. Negative if nothing of the box is free: then it can go where it does not get deeper.
-	double margin;
-	// Ways are only blocked by what they get closer to than this. It is less than the distance to keep, so a box can't
-	// be caught by the seams between voxels when it goes along them.
-	double inner_margin = 0;
+	const double margin;
 	double max_ground_slope;
+	// How far the box is from each obstacle at the start, if nothing of it is free. Otherwise empty.
+	StdVector<double> buried_distances;
 };
 
 Hit Mover::sweep(const Vector3d position, const Vector3d motion) const {
 	Hit best;
-	for (const TurnedBoxObstacle &obstacle : obstacles) {
+	for (unsigned int i = 0; i < obstacles.size(); ++i) {
+		const TurnedBoxObstacle &obstacle = obstacles[i];
+		const double kept_distance = get_kept_distance(i);
+		// Ways are only blocked by what they get closer to than this. It is less than the distance to keep, so a box
+		// can't be caught by the seams between voxels when it goes along them.
+		const double inner_distance = kept_distance - margin;
 		const SeparatingAxes &axes = get_axes(obstacle);
 		LineOverlap overlap;
-		if (!get_line_overlap(axes, obstacle.shape, position, motion, inner_margin, overlap) || overlap.end <= 0) {
+		if (!get_line_overlap(axes, obstacle.shape, position, motion, inner_distance, overlap) || overlap.end <= 0) {
 			continue;
 		}
 		double t = 0;
@@ -297,13 +306,13 @@ Hit Mover::sweep(const Vector3d position, const Vector3d motion) const {
 				continue;
 			}
 		} else {
-			t = math::max(overlap.begin + (margin - inner_margin) / math::dot(normal, motion), 0.0);
+			t = math::max(overlap.begin + margin / math::dot(normal, motion), 0.0);
 			if (t > best.t) {
 				continue;
 			}
 			// Near an edge, the box can go on until it is at the margin of the other side too
 			LineOverlap margin_overlap;
-			if (get_line_overlap(axes, obstacle.shape, position, motion, margin, margin_overlap)) {
+			if (get_line_overlap(axes, obstacle.shape, position, motion, kept_distance, margin_overlap)) {
 				t = math::max(t, margin_overlap.begin);
 			}
 		}
@@ -319,7 +328,7 @@ Hit Mover::sweep(const Vector3d position, const Vector3d motion) const {
 // Finds what carries the box: up to two margins below it
 Floor Mover::find_floor(const Vector3d position) const {
 	Floor floor;
-	const double reach = (1 + ROUNDING_TOLERANCE) * settings.margin;
+	const double reach = (1 + ROUNDING_TOLERANCE) * margin;
 	const double max_reach = reach / math::max(settings.min_ground_normal_y, 0.001);
 	const Hit hit = sweep(position, get_vertical(-max_reach));
 	if (hit.found && is_walkable(hit.normal) && hit.t * max_reach <= reach / hit.normal.y) {
@@ -509,8 +518,7 @@ void Mover::snap_to_floor(Vector3d &position, const Floor &start_floor, const do
 	for (const TurnedBoxFrame &frame : frames) {
 		max_step_height = math::max(max_step_height, frame.max_step_height);
 	}
-	const double distance =
-			math::min(horizontal_distance * max_ground_slope * 1.01, max_step_height) + 2 * settings.margin;
+	const double distance = math::min(horizontal_distance * max_ground_slope * 1.01, max_step_height) + 2 * margin;
 	const Hit hit = sweep(position, get_vertical(-distance));
 	if (hit.found && is_walkable(hit.normal) && (start_floor.is_turned() || hit.normal.y != 1) &&
 		hit.t * distance > settings.tolerance) {
@@ -738,9 +746,8 @@ bool Mover::climb(
 
 bool Mover::find_ground(const Vector3d position, TurnedBoxMoveResult &result) const {
 	const Vector3d middle = position - get_vertical(settings.box_size.y * 0.5);
-	const double min_distance = margin - (1 + ROUNDING_TOLERANCE) * settings.margin;
-	const double max_distance = margin + (1 + ROUNDING_TOLERANCE) * settings.margin;
-	const double distance_tolerance = ROUNDING_TOLERANCE * settings.margin;
+	const double reach = (1 + ROUNDING_TOLERANCE) * margin;
+	const double distance_tolerance = ROUNDING_TOLERANCE * margin;
 
 	double best_distance = MAX_DOUBLE;
 
@@ -784,14 +791,14 @@ bool Mover::find_ground(const Vector3d position, TurnedBoxMoveResult &result) co
 			continue;
 		}
 		const Separation separation = get_separation_from(obstacle, position);
-		if (separation.distance < min_distance || separation.distance > max_distance ||
-			!is_walkable(separation.normal)) {
+		const double kept_distance = get_kept_distance(i);
+		if (Math::abs(separation.distance - kept_distance) > reach || !is_walkable(separation.normal)) {
 			continue;
 		}
 		// The distance at an edge is also small for something that is beside the box, not below it
 		LineOverlap line_below;
 		if (!get_line_overlap(
-					get_axes(obstacle), obstacle.shape, position, Vector3d(0, -1, 0), inner_margin, line_below
+					get_axes(obstacle), obstacle.shape, position, Vector3d(0, -1, 0), kept_distance - margin, line_below
 			)) {
 			continue;
 		}
@@ -992,13 +999,11 @@ TurnedBoxMoveResult Mover::move() {
 			return result;
 		}
 		result.stuck = true;
-		// Only what would be deeper than now is in the way
-		double depth = 0;
+		// This is rare, so it does not need a reused buffer
+		buried_distances.reserve(obstacles.size());
 		for (const TurnedBoxObstacle &obstacle : obstacles) {
-			depth = math::max(depth, -get_separation_from(obstacle, start).distance);
+			buried_distances.push_back(get_separation_from(obstacle, start).distance);
 		}
-		margin = -depth;
-		inner_margin = -depth - settings.margin;
 	}
 	add_to_path(Vector3d());
 	add_to_path(exit_corner);
@@ -1068,7 +1073,7 @@ TurnedBoxMoveResult Mover::move() {
 	result.blocked_sides = static_cast<uint8_t>(sides);
 
 	// A box that goes up on its own is not carried by what is below
-	const bool went_up = rising && (moved.y >= motion.y || moved.y > settings.margin * ROUNDING_TOLERANCE);
+	const bool went_up = rising && (moved.y >= motion.y || moved.y > margin * ROUNDING_TOLERANCE);
 	if (!went_up) {
 		find_ground(pos, result);
 	}

@@ -1273,6 +1273,86 @@ void test_turned_box_mover_stuck() {
 	}
 }
 
+// A box of which nothing is free can move where it does not get deeper, but not through what it is not in
+void test_turned_box_mover_buried() {
+	const Ref<VoxelMesherBlocky> mesher = make_mesher();
+	const AABB aabb = make_centered_aabb(Vector3(0.6, 1.8, 0.6));
+	RandomPCG rng;
+	rng.seed(368);
+	Ref<VoxelBoxMover> mover_ref;
+	mover_ref.instantiate();
+	VoxelBoxMover &mover = **mover_ref;
+
+	unsigned int stopped_count = 0;
+	unsigned int completed_count = 0;
+
+	for (const double yaw : { 0.0, 30.0 }) {
+		for (const double room_yaw : { 0.0, 20.0 }) {
+			const Vector3 center(5, 6, 7);
+			// One large voxel, with a room in it that is closed on all sides
+			const Basis block_basis = Basis(Vector3(0, 1, 0), math::deg_to_rad(yaw)).scaled(Vector3(14, 14, 14));
+			const TestNode block = make_node(
+					Box3i(Vector3i(), Vector3i(1, 1, 1)),
+					Transform3D(block_basis, center - block_basis.xform(Vector3(0.5, 0.5, 0.5))),
+					[](Vector3i) { return uint32_t(MODEL_CUBE); }
+			);
+			const TestNode room = make_node(
+					Box3i(Vector3i(-4, -4, -4), Vector3i(8, 8, 8)),
+					Transform3D(Basis(Vector3(0, 1, 0), math::deg_to_rad(room_yaw)), center),
+					[](const Vector3i pos) {
+						const Vector3i d = math::max(pos, -pos - Vector3i(1, 1, 1));
+						return math::max(d.x, math::max(d.y, d.z)) == 3 ? uint32_t(MODEL_CUBE) : 0u;
+					}
+			);
+			const BoxMoverNode nodes[] = { block.get_mover_node(**mesher), room.get_mover_node(**mesher) };
+			SlowWorld slow_block;
+			slow_block.add(block);
+			SlowWorld slow_room;
+			slow_room.add(room);
+
+			for (unsigned int start_index = 0; start_index < 5; ++start_index) {
+				Vector3 pos = center + get_random_vector(rng, 1);
+				for (unsigned int i = 0; i < 20; ++i) {
+					// Some are long enough to go through a wall and out of the block at once
+					const Vector3 motion = get_random_vector(rng, i % 2 == 0 ? 0.5 : 30.0);
+					const double depth = -slow_block.get_distance(pos, aabb);
+					const BoxMoveInfo info =
+							mover.move_box_against(pos, motion, aabb, Span<const BoxMoverNode>(nodes, 2));
+					pos += info.motion;
+					const double end_depth = -slow_block.get_distance(pos, aabb);
+					const double room_distance = slow_room.get_distance(pos, aabb);
+					const Vector3 local_pos = room.to_world.affine_inverse().xform(pos);
+					const bool is_in_room =
+							math::max(Math::abs(local_pos.x), Math::abs(local_pos.z)) < 3 && Math::abs(local_pos.y) < 3;
+					if (!info.stuck || !is_in_room || end_depth > depth + ROUNDING || room_distance < -ROUNDING) {
+						print_line(
+								format("yaw {} room {} start {} move {}: motion {} result {} stuck {} depth {} to {} "
+									   "room distance {} local pos {}",
+									   yaw,
+									   room_yaw,
+									   start_index,
+									   i,
+									   motion,
+									   info.motion,
+									   info.stuck,
+									   depth,
+									   end_depth,
+									   room_distance,
+									   local_pos)
+						);
+						ZN_TEST_ASSERT(false);
+					}
+					stopped_count += room_distance < MARGIN + ROUNDING;
+					completed_count += (info.motion - motion).length() < ROUNDING;
+				}
+			}
+		}
+	}
+	print_line(format("{} moves end at a wall, {} are complete", stopped_count, completed_count));
+	ZN_TEST_ASSERT(stopped_count > 100);
+	ZN_TEST_ASSERT(completed_count > 10);
+}
+
 // What is not loaded is a wall, but not ground
 void test_turned_box_mover_unloaded() {
 	const Ref<VoxelMesherBlocky> mesher = make_mesher();
