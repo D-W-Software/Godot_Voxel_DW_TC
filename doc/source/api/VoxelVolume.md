@@ -145,7 +145,7 @@ Returns `OK` if it worked. Otherwise it prints an error, and the volume stays as
 
 - `ERR_UNAUTHORIZED`: metadata has something that [save_to_bytes](VoxelVolume.md#i_save_to_bytes) would refuse. Objects are never created from the data, so it can't run code.
 
-The data can come from somebody else: sizes are checked before memory is reserved for them. Metadata is limited to 16 MiB, but can take about 20 times as much memory once it is loaded, and loading can take several seconds if one block has thousands of entries and some of them are very large. If that matters, limit the size of `bytes` and how often you load.
+The data can come from somebody else: sizes are checked before memory is reserved for them. Metadata is limited to 16 MiB, but can take about 20 times as much memory once it is loaded, and loading millions of empty arrays or dictionaries takes about a second. If that matters, limit the size of `bytes` and how often you load.
 
 ### [void](#)<span id="i_remesh_all_blocks"></span> **remesh_all_blocks**( ) 
 

@@ -106,6 +106,8 @@ It starts with a `type` header, followed by data depending on that type.
 - If `type` is `32`, it is followed by a Godot Engine `Variant`, encoded using the `encode_variant` function. This is only available when using Godot Engine.
 - If `type` is greater than `32`, the following data is application-defined. The application usually knows which data corresponds to that type and defines how to serialize and deserialize it.
 
+Items have no size, so an item without its data would make everything after it unreadable. If a `Variant` can't be encoded, for example because arrays are nested too deep, an empty item (`type` `0`) is written instead. Older versions wrote `type` `32` without any data. Such blocks can't be repaired: what follows is read as that value, and then reading usually stops.
+
 The meaning of metadata is application-defined. Two games using different metadata are not expected to be compatible.
 
 

@@ -75,7 +75,7 @@
 				- [code]ERR_INVALID_PARAMETER[/code]: [member VoxelNode.format] has other depths than the volume that was saved. Voxels are never converted, so set the same format before loading. The depth of [constant VoxelBuffer.CHANNEL_DATA5] doesn't matter.
 				- [code]ERR_PARAMETER_RANGE_ERROR[/code]: the saved volume is larger than [member max_size].
 				- [code]ERR_UNAUTHORIZED[/code]: metadata has something that [method save_to_bytes] would refuse. Objects are never created from the data, so it can't run code.
-				The data can come from somebody else: sizes are checked before memory is reserved for them. Metadata is limited to 16 MiB, but can take about 20 times as much memory once it is loaded, and loading can take several seconds if one block has thousands of entries and some of them are very large. If that matters, limit the size of [code]bytes[/code] and how often you load.
+				The data can come from somebody else: sizes are checked before memory is reserved for them. Metadata is limited to 16 MiB, but can take about 20 times as much memory once it is loaded, and loading millions of empty arrays or dictionaries takes about a second. If that matters, limit the size of [code]bytes[/code] and how often you load.
 			</description>
 		</method>
 		<method name="remesh_all_blocks">
