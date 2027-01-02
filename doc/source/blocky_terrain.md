@@ -459,7 +459,7 @@ Things to know:
 - `get_blocked_sides()` is about the axes of the world, not those of the terrain. `get_ground_voxel()` is in the space of the node that `get_ground_node()` returns.
 - A volume that turns or moves can end up inside of the character. The next call lets the character out: up if that takes no more than the step height, otherwise to the nearest free side. If there is none, `is_stuck()` tells it, and the character can only move where it does not get deeper. What it is not in still stops it.
 - Volumes need the same scale on all axes.
-- Only pass nodes that are near the character. Each one that is out of reach costs about 0.15 microseconds for each move: with 100 of them, 1,000 moves took about 14 milliseconds, instead of 2 to 3 without them.
+- Only pass nodes that are near the character. Each one that is out of reach costs about 0.13 microseconds for each move: with 100 of them, 1,000 moves took about 15 milliseconds, instead of 2 to 3 without them.
 
 
 ### Raycast
