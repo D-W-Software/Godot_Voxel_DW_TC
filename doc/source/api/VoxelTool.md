@@ -2,7 +2,7 @@
 
 Inherits: [RefCounted](https://docs.godotengine.org/en/stable/classes/class_refcounted.html)
 
-Inherited by: [VoxelToolBuffer](VoxelToolBuffer.md), [VoxelToolLodTerrain](VoxelToolLodTerrain.md), [VoxelToolMultipassGenerator](VoxelToolMultipassGenerator.md), [VoxelToolTerrain](VoxelToolTerrain.md)
+Inherited by: [VoxelToolBuffer](VoxelToolBuffer.md), [VoxelToolLodTerrain](VoxelToolLodTerrain.md), [VoxelToolMultipassGenerator](VoxelToolMultipassGenerator.md), [VoxelToolTerrain](VoxelToolTerrain.md), [VoxelToolVolume](VoxelToolVolume.md)
 
 Helper class to easily access and modify voxels
 
@@ -13,6 +13,8 @@ Abstract interface to access and edit voxels. It allows accessing individual vox
 It's not a class to instantiate alone, you may get it from the voxel objects you want to work with, because it has multiple derived implementations.
 
 By default, if an operation overlaps a non-editable area (if not loaded yet for example), the operation will be cancelled. This behavior may vary in derived classes.
+
+Tools of a [VoxelVolume](VoxelVolume.md) only edit blocky voxels. [VoxelToolVolume](VoxelToolVolume.md) lists what else works differently there.
 
 ## Properties: 
 
@@ -189,13 +191,13 @@ Gets the light at a voxel: sky light in `x` and block light in `y`, both from 0 
 
 With [VoxelTerrain](VoxelTerrain.md), this is the light computed when [VoxelTerrain.light_enabled](VoxelTerrain.md#i_light_enabled) is on, the same light the mesher bakes into the mesh. Unloaded voxels return `Vector2i(0, 0)`. Light is computed on voxel threads after blocks load and after edits: until [VoxelTerrain.block_light_changed](VoxelTerrain.md#signals) is emitted for a block, its light may be missing or out of date, and while blocks around it are still loading, later lighting passes can refine it (each emits the signal again).
 
-Implemented by [VoxelToolTerrain](VoxelToolTerrain.md) and [VoxelToolBuffer](VoxelToolBuffer.md).
+Implemented by [VoxelToolTerrain](VoxelToolTerrain.md), [VoxelToolVolume](VoxelToolVolume.md) and [VoxelToolBuffer](VoxelToolBuffer.md).
 
 ### [Color](https://docs.godotengine.org/en/stable/classes/class_color.html)<span id="i_get_voxel_light_color"></span> **get_voxel_light_color**( [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) pos ) 
 
 Gets the color of the block light at a voxel, from 0 (dark) to 1 (level 15) in each channel. Sky light is not included. Without [VoxelTerrain.colored_light_enabled](VoxelTerrain.md#i_colored_light_enabled), light has no color and the three channels are equal. Unloaded voxels return black. Light is computed after blocks load and after edits, see [get_voxel_light](VoxelTool.md#i_get_voxel_light).
 
-Implemented by [VoxelToolTerrain](VoxelToolTerrain.md) and [VoxelToolBuffer](VoxelToolBuffer.md).
+Implemented by [VoxelToolTerrain](VoxelToolTerrain.md), [VoxelToolVolume](VoxelToolVolume.md) and [VoxelToolBuffer](VoxelToolBuffer.md).
 
 ### [Variant](https://docs.godotengine.org/en/stable/classes/class_variant.html)<span id="i_get_voxel_metadata"></span> **get_voxel_metadata**( [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html) pos ) 
 

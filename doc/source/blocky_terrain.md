@@ -249,6 +249,48 @@ func print_tree_size(terrain: VoxelTerrain, trunk_position: Vector3i) -> void:
 [VoxelConnectionResult](api/VoxelConnectionResult.md) has the position, ID and distance of each voxel, sorted by distance, and the box around them. A script can also decide for each pair of voxels with a callback, but this takes much longer than rules.
 
 
+### Moving structures
+
+Voxels that were found can be taken out of the terrain with [VoxelToolTerrain.lift_connected_voxels](api/VoxelToolTerrain.md). They go into a `VoxelBuffer` with all their channels and metadata, which [place_voxels](api/VoxelToolTerrain.md) can put back, there or somewhere else. Each of the two is one edit, which is done completely or not at all. Light and meshes update once for each.
+
+```gdscript
+const GRASS = 3
+
+var _library: VoxelBlockyTypeLibrary
+
+# Turns a structure by 90 degrees. It stays as it was if it does not fit.
+func turn_structure(vt: VoxelToolTerrain, start: Vector3i, rules: VoxelConnectionRules) -> bool:
+	var found := vt.find_connected_voxels(start, rules, 10000)
+	# This fails if the search was stopped, for example because there are more voxels
+	var lifted := vt.lift_connected_voxels(found)
+	if not lifted.is_ok():
+		return false
+	var origin := lifted.get_box_position()
+	var buffer := lifted.get_buffer()
+	# Types with a rotation attribute get the IDs of their turned variants.
+	# With a VoxelBlockyLibrary, use buffer.rotate_90(Vector3i.AXIS_Y, 1) instead.
+	var unmapped_ids := _library.rotate_buffer_90(buffer, 1)
+	if unmapped_ids.size() > 0:
+		print("These voxels keep their rotation: ", unmapped_ids)
+	# Only air and grass may be replaced
+	var placed := vt.place_voxels(origin, buffer, [GRASS])
+	if placed.is_ok():
+		return true
+	print(placed.get_conflict_count(), " voxels are in the way")
+	_library.rotate_buffer_90(buffer, -1)
+	vt.place_voxels(origin, buffer)
+	return false
+```
+
+What to keep in mind:
+
+- Air is the value 0. Air in the buffer never replaces anything, and metadata on air in a buffer is not placed.
+- If a search has a `max_distance`, voxels beyond it are left out, but the search still counts as finished and can be lifted. The rest of the structure then stays in the terrain. To lift only whole structures, limit the number of voxels or the size instead.
+- If a voxel has changed since the search, or is not loaded anymore, nothing is lifted. [VoxelTransferResult](api/VoxelTransferResult.md) tells why, and which voxels have changed or are in the way.
+- `rotate_buffer_90` returns the IDs it could not map, which keep their ID. Directions up and down are among them, because they have no turned variants. Types without a rotation attribute also keep their ID, but are not returned.
+- What metadata contains is not turned. If it has directions or positions, a script has to change them.
+
+
 `VoxelMesherBlocky` with types
 --------------------------------
 
@@ -421,19 +463,72 @@ func _physics_process(delta: float) -> void:
 
 To move many characters in each frame, `move_boxes()` takes the positions and motions of all of them in packed arrays, and fills a `VoxelBoxMoveBatch` with the same results. See the [class reference](api/VoxelBoxMoveBatch.md) for an example.
 
-The example expects a terrain without rotation, scale or offset.
+The example expects a terrain without rotation, scale or offset. If something is turned or tilted, see [Walking on volumes](#walking-on-volumes).
 
 Things to know about climbing steps:
 
 - Always include gravity in the motion, also on the floor. Characters only climb when they walk: either the motion has no vertical part, or it goes down and there is floor right below. Without gravity, they would also climb in the air.
 - Don't calculate the vertical velocity from the result. Climbing a step moves the character up at once, which would become a jump. `has_stepped_up()` tells if the last call climbed, and `get_climbed_height()` of the result tells how far, for example to move the camera up smoothly.
 - There is one climb per call. If the character moves further than the depth of a step in one call, it stops at the next step. Split such motions into several calls.
-- The maximum height is in voxels, so it scales with the terrain.
+- The maximum height is in voxels, so it scales with the terrain. With `move_box_against()`, it is in voxels of the node that is stepped on: a height of 0.5 climbs 1 unit of a volume with a scale of 2, but only 0.25 units of one with a scale of 0.5.
 - `set_falling_step_climbing_enabled(true)` lets falling characters step onto an edge they would just miss. They never get higher than where they were before the call.
 
 This technique mainly works if you use `VoxelMesherBlocky`, because it gets information about which block is collidable from the `VoxelBlockyLibrary` used with it. It might have some limited support in other meshers though.
 
 If you use `VoxelMesherBlocky`, it will use the list of AABBs specified in `VoxelBlockyModel` resources. If the list is empty, the voxel won't have collisions. You can also filter out some collisions by assigning the `collision mask` property of `VoxelBoxMover`. This will be matched against the `collision mask` property found on `VoxelBlockyModel` resources.
+
+#### Walking on volumes
+
+`move_box()` takes one terrain. If it is turned, the character gets a larger box that encloses it, and stops before it touches a wall. `move_box_against()` takes any number of terrains and `VoxelVolume` nodes, and uses their exact shapes at any angle. Characters can walk from a terrain onto a tilted volume, climb its steps and go through its doorways.
+
+```gdscript
+extends Node3D
+
+const SPEED := 5.0
+const GRAVITY := 20.0
+const CHARACTER_BOX := AABB(Vector3(-0.4, -0.9, -0.4), Vector3(0.8, 1.8, 0.8))
+
+@export var terrain: VoxelTerrain
+# Volumes that could be near the character
+@export var volumes: Array[VoxelVolume]
+
+var velocity := Vector3.ZERO
+# The volume the character stands on, or null
+var carrier: VoxelVolume
+var box_mover := VoxelBoxMover.new()
+var move_result := VoxelBoxMoveResult.new()
+
+
+func _ready() -> void:
+	box_mover.set_step_climbing_enabled(true)
+	# Steeper ground than this is a wall
+	box_mover.set_max_ground_angle(deg_to_rad(40.0))
+
+
+func _physics_process(delta: float) -> void:
+	var input := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+	velocity.x = input.x * SPEED
+	velocity.z = input.y * SPEED
+	velocity.y -= GRAVITY * delta
+
+	var nodes: Array = [terrain]
+	nodes.append_array(volumes)
+	# Voxels that are not loaded are like a wall here, so the motion can always be applied
+	global_position += box_mover.move_box_against(
+		global_position, velocity * delta, CHARACTER_BOX, nodes, move_result)
+
+	if move_result.is_on_ground() or move_result.is_on_ceiling() or not move_result.is_area_loaded():
+		velocity.y = 0.0
+	carrier = move_result.get_ground_node() as VoxelVolume
+```
+
+Things to know:
+
+- The character stays upright, and does not slide on tilted ground. It walks up and down at the same horizontal speed.
+- `get_blocked_sides()` is about the axes of the world, not those of the terrain. `get_ground_voxel()` is in the space of the node that `get_ground_node()` returns.
+- A volume that turns or moves can end up inside of the character. The next call lets the character out: up if that takes no more than the step height, otherwise to the nearest free side. If there is none, `is_stuck()` tells it, and the character can only move where it does not get deeper. What it is not in still stops it.
+- Volumes need the same scale on all axes.
+- Only pass nodes that are near the character. Each one that is out of reach costs about 0.13 microseconds for each move: with 100 of them, 1,000 moves took about 15 milliseconds, instead of 2 to 3 without them.
 
 
 ### Raycast
@@ -452,6 +547,30 @@ if hit != null:
 ```
 
 If you use `VoxelMesherBlocky`, it is possible to filter out some voxel types by specifying the `collision mask` argument. This will be matched against the `collision mask` property found on `VoxelBlockyModel` resources.
+
+If there are several nodes with voxels, for example a terrain and some [VoxelVolume](api/VoxelVolume.md) nodes that move, [VoxelRaycaster](api/VoxelRaycaster.md) (an addition of this fork) finds the nearest hit in all of them. Nodes can be turned and scaled. The result tells which node was hit, and its positions are voxels of that node, so blocks can be placed and removed in the same way everywhere. In these examples, all terrains and volumes are in a group:
+
+```gdscript
+func place_voxel(camera: Camera3D) -> void:
+    var nodes := get_tree().get_nodes_in_group("voxel_nodes")
+    var hit := VoxelRaycaster.cast_ray(camera.global_position, -camera.global_basis.z, nodes, 10.0)
+    if hit != null:
+        var tool: VoxelTool = hit.node.get_voxel_tool()
+        tool.channel = VoxelBuffer.CHANNEL_TYPE
+        # The voxel before the one that was hit. It can be outside of what the volume has so far.
+        tool.set_voxel(hit.previous_position, 1)
+
+
+func remove_voxel(camera: Camera3D) -> void:
+    var nodes := get_tree().get_nodes_in_group("voxel_nodes")
+    var hit := VoxelRaycaster.cast_ray(camera.global_position, -camera.global_basis.z, nodes, 10.0)
+    if hit != null:
+        var tool: VoxelTool = hit.node.get_voxel_tool()
+        tool.channel = VoxelBuffer.CHANNEL_TYPE
+        tool.set_voxel(hit.position, 0)
+```
+
+The voxel in which a ray starts is never hit, and where a terrain is not loaded, rays go on as if there was air.
 
 
 Custom meshing

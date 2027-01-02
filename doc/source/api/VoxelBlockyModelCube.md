@@ -37,7 +37,7 @@ If you are not using an atlas and every side uses the same full texture, use (1,
 
 ### [float](https://docs.godotengine.org/en/stable/classes/class_float.html)<span id="i_height"></span> **height** = 1.0
 
-*(This property has no documentation)*
+Height of the cube, from 0.01 to 1. The first box in [VoxelBlockyModel.collision_aabbs](VoxelBlockyModel.md#i_collision_aabbs) gets the same height, unless it is a custom box.
 
 ### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_mesh_ortho_rotation_index"></span> **mesh_ortho_rotation_index** = 0
 
@@ -53,4 +53,4 @@ If you are not using an atlas and every side uses the same full texture, use (1,
 
 *(This method has no documentation)*
 
-_Generated on Aug 20, 2026_
+_Generated on Jan 02, 2027_

@@ -82,6 +82,11 @@ public:
 
 	void generate_keys(StdVector<VariantKey> &out_keys, bool include_rotations) const;
 
+	// Fork addition: gets the variant to use when a voxel is turned around the Y axis, in steps of 90 degrees as in
+	// `OrthoBasis::from_axis_turns`. Types without rotation attribute have only one, so they remain the same. Returns
+	// false if there is no variant that looks like the turned one.
+	bool try_get_turned_key(const VariantKey &key, const int turns, VariantKey &out_key) const;
+
 private:
 	// Filters null entries, removes duplicates and sorts attributes before they can be used in processing
 	static void gather_and_sort_attributes(

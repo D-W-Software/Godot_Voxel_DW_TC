@@ -6,6 +6,7 @@
 	<description>
 		Builds meshes representing cubic voxels, based on color values stored in the [constant VoxelBuffer.CHANNEL_COLOR] channel. 
 		Colors will usually be stored in the [code]COLOR[/code] vertex attribute and may require a material with vertex colors enabled, or a custom shader.
+		Each face is in the mesh of the chunk that contains its voxel. Voxels in the padding only hide faces, so [method VoxelMesher.build_mesh] does not draw them. In [VoxelLodTerrain], chunks also have the faces of voxels just outside of them, because the next chunk can have another level of detail.
 	</description>
 	<tutorials>
 	</tutorials>

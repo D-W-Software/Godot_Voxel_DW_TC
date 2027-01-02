@@ -383,6 +383,12 @@ jobs:
           # Fork addition: VoxelBoxMover.move_boxes gives the results of move_box (see FORK.md). It causes some errors on purpose.
           bash .github/scripts/run_scene_test.sh box_move_batch 300 "Box move batch test passed"
 
+      - name: Walk over turned and tilted volumes
+        shell: bash
+        run: |
+          # Fork addition: VoxelBoxMover.move_box_against walks over volumes at any angle (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh box_move_volumes 300 "Box move volumes test passed"
+
       - name: Test erasing with each shape from a script
         shell: bash
         run: |
@@ -400,6 +406,54 @@ jobs:
         run: |
           # Fork addition: VoxelToolTerrain.find_connected_voxels works from scripts (see FORK.md). It causes some errors on purpose.
           bash .github/scripts/run_scene_test.sh connected_voxels 300 "Connected voxels test passed"
+
+      - name: Test lifting and placing voxels from a script
+        shell: bash
+        run: |
+          # Fork addition: structures are lifted and placed as one edit, with right light and meshes (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh lift_voxels 300 "Lift voxels test passed"
+
+      - name: Test volumes of voxels from a script
+        shell: bash
+        run: |
+          # Fork addition: settings, signals, freeing and other uses of VoxelVolume (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh voxel_volume 300 "Voxel volume test passed"
+
+      - name: Test the meshes of volumes from a script
+        shell: bash
+        run: |
+          # Fork addition: VoxelVolume has the same meshes as a terrain, tells when they are ready and follows physics interpolation (see FORK.md)
+          bash .github/scripts/run_scene_test.sh --no-errors volume_meshes 300 "Volume meshes test passed"
+
+      - name: Test changing and freeing volumes at any time from a script
+        shell: bash
+        run: |
+          # Fork addition: random changes of many VoxelVolume while tasks run, and quitting meanwhile (see FORK.md)
+          bash .github/scripts/run_scene_test.sh --no-errors --no-leaks volume_safety 300 "Volume safety test passed"
+
+      - name: Test rays at terrains and volumes from a script
+        shell: bash
+        run: |
+          # Fork addition: VoxelRaycaster with terrains and volumes (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh voxel_raycaster 300 "Voxel raycaster test passed"
+
+      - name: Test bodies of volumes of voxels from a script
+        shell: bash
+        run: |
+          # Fork addition: shapes of VoxelVolume, and rigid bodies on volumes that move, jump and change (see FORK.md)
+          bash .github/scripts/run_scene_test.sh --no-errors --no-leaks --physics-engine GodotPhysics3D volume_body 300 "Volume body test passed" --engine=GodotPhysics3D
+
+      - name: Test bodies of volumes of voxels with Jolt Physics
+        shell: bash
+        run: |
+          # Fork addition: the same with the physics engine of new projects
+          bash .github/scripts/run_scene_test.sh --no-errors --no-leaks --physics-engine "Jolt Physics" volume_body 300 "Volume body test passed" "--engine=Jolt Physics"
+
+      - name: Test turning volumes of voxels into bytes from a script
+        shell: bash
+        run: |
+          # Fork addition: signals, errors and memory use when a VoxelVolume is loaded from bytes (see FORK.md). It causes some errors on purpose.
+          bash .github/scripts/run_scene_test.sh volume_bytes 300 "Volume bytes test passed"
 
       - name: Test the table for path searches from a script
         shell: bash

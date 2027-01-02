@@ -1,9 +1,15 @@
 #ifndef VOXEL_BOX_MOVER_H
 #define VOXEL_BOX_MOVER_H
 
+#include "../../util/containers/span.h"
+#include "../../util/containers/std_vector.h"
 #include "../../util/godot/classes/ref_counted.h"
+#include "../../util/godot/core/array.h"
 #include "../../util/godot/core/packed_arrays.h"
 #include "../../util/godot/macros.h"
+#include "../../util/math/box3i.h"
+#include "../../util/math/funcs.h"
+#include "../../util/math/vector3d.h"
 #include "voxel_box_move_batch.h"
 #include "voxel_box_move_result.h"
 #include <cstddef>
@@ -15,6 +21,16 @@ namespace zylann::voxel {
 class VoxelData;
 class VoxelMesher;
 struct BoxMoverTerrain;
+
+// A terrain or a volume that `VoxelBoxMover::move_box_against` has to consider
+struct BoxMoverNode {
+	const VoxelData *voxels = nullptr;
+	const VoxelMesher *mesher = nullptr;
+	Transform3D to_world;
+	// Voxels outside of this box are not searched. Only used if `has_used_box` is true.
+	Box3i used_box;
+	bool has_used_box = false;
+};
 
 // Helper to get simple AABB physics
 class VoxelBoxMover : public RefCounted {
@@ -37,6 +53,15 @@ public:
 			const VoxelData &terrain_data,
 			const Transform3D &terrain_transform,
 			const VoxelMesher &mesher
+	);
+
+	// Moves a box against any number of nodes at once, with their exact collision boxes at any angle. The scale of
+	// each node must be the same on all axes.
+	BoxMoveInfo move_box_against(
+			const Vector3 pos_world,
+			const Vector3 motion_world,
+			const AABB aabb_world,
+			Span<const BoxMoverNode> nodes
 	);
 
 	// Same as `move_box` for each box, in one call. `boxes` holds the position and the size of each box in turn, or
@@ -76,7 +101,22 @@ public:
 
 	bool has_stepped_up() const;
 
+	// In radians. Only used by `move_box_against`.
+	void set_max_ground_angle(float angle);
+	float get_max_ground_angle() const;
+
 #ifdef VOXEL_TESTS
+	// If true, `move_box_against` also uses the exact method where `move_box` gives the same results
+	void testing_set_always_exact(const bool enabled) {
+		_testing_always_exact = enabled;
+	}
+
+	// Corners of the way the box took in the last `move_box_against`, relative to the start. Empty if the exact method
+	// was not used.
+	const StdVector<Vector3d> &testing_get_path() const {
+		return _testing_path;
+	}
+
 	// Gets how many elements fit in the buffers the current thread reuses for each call
 	static size_t testing_get_buffers_capacity();
 #endif
@@ -112,6 +152,14 @@ private:
 	);
 #endif
 
+	Vector3 _b_move_box_against(
+			Vector3 p_pos,
+			Vector3 p_motion,
+			AABB p_aabb,
+			Array p_nodes,
+			Ref<VoxelBoxMoveResult> p_result
+	);
+
 	void _b_move_boxes(
 			PackedVector3Array p_positions,
 			PackedVector3Array p_motions,
@@ -129,6 +177,11 @@ private:
 	bool _step_climbing_enabled = false;
 	bool _falling_step_climbing_enabled = false;
 	real_t _max_step_height = 0.5;
+	real_t _max_ground_angle = math::PI<real_t> * 0.25;
+#ifdef VOXEL_TESTS
+	bool _testing_always_exact = false;
+	StdVector<Vector3d> _testing_path;
+#endif
 
 	// States
 	bool _has_stepped_up = false;

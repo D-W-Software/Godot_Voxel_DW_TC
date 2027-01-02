@@ -139,7 +139,7 @@ If enabled together with [light_enabled](VoxelTerrain.md#i_light_enabled), block
 
 The light channel then has 16 bits per voxel instead of 8: from the high to the low bits, 4 bits each for sky light, red, green and blue, all from 0 to 15. This takes twice the memory, and lighting takes longer. Read it with [VoxelTool.get_voxel_light](VoxelTool.md#i_get_voxel_light) and [VoxelTool.get_voxel_light_color](VoxelTool.md#i_get_voxel_light_color), which handle both formats.
 
-This can be changed at any time: every loaded block is then lit again, and keeps its previous light, in the previous format, until its turn comes. After colored light was computed once, the light channel stays out of saves, multiplayer messages and pastes for the life of the terrain, even if [light_enabled](VoxelTerrain.md#i_light_enabled) is turned off. [VoxelMesherBlocky](VoxelMesherBlocky.md) writes the strongest of the three colors as block light.
+This can be changed at any time: every loaded block is then lit again, and keeps its previous light, in the previous format, until its turn comes. After colored light was computed once, the light channel stays out of saves, multiplayer messages and pastes for the life of the terrain, even if [light_enabled](VoxelTerrain.md#i_light_enabled) is turned off. [VoxelMesherBlocky](VoxelMesherBlocky.md) writes the colors into meshes if [VoxelMesherBlocky.colored_light_enabled](VoxelMesherBlocky.md#i_colored_light_enabled) is on too, otherwise the strongest of the three as block light. The terrain prints a warning once if only one of the two options is on.
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_debug_draw_enabled"></span> **debug_draw_enabled** = false
 
@@ -347,4 +347,4 @@ Returns `false` and does nothing if the block is not in the range of any viewer.
 
 *(This method has no documentation)*
 
-_Generated on Dec 31, 2026_
+_Generated on Jan 02, 2027_

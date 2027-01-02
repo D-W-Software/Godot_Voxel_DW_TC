@@ -260,7 +260,8 @@ beside constant edits are lit within a fixed number of lighting tasks, that the 
 first, also after the viewer moved and in tall terrains, that edits
 which change no visible light (and voxel metadata) mesh nothing else, that light
 is not sent to multiplayer clients (two peers on localhost, on a free UDP port), that colored light mixes across
-block borders and can be switched while blocks load, that blocks with colored light are saved to region files, and that
+block borders and can be switched while blocks load, that blocks with colored light are saved to region files, that
+meshes get its colors, that a terrain and a mesher that do not agree about colored light are reported once, and that
 mesh blocks hidden by occlusion culling keep casting shadows.
 `-- --only=library,edit,loading,unchanged,colored,multiplayer,shadows` picks parts, which can run at the same time in
 separate processes, as can several runs of the whole test. `--threads=1` runs it with one voxel thread. It does not
@@ -338,6 +339,31 @@ no objects. CI runs it. To run it:
 "<godot.exe>" --headless --path project -s res://tests/box_move_result.gd   # prints "Box move result test passed", exit code 0
 ```
 
+### Box move volumes test
+
+`project/tests/box_move_volumes.gd` uses `VoxelBoxMover.move_box_against` from a script: a box walks from a terrain up half
+blocks onto a volume, through a doorway 0.1 wider than the box, and down to the terrain again, with the volume at 0, 30,
+45 and 90 degrees around Y, level or tilted by 8 degrees, at 30, 60 and 144 steps a second. It also checks results, nodes
+that can't be used, which print errors on purpose, and runs the example of "Walking on volumes" in
+`doc/source/blocky_terrain.md`. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/box_move_volumes.gd   # prints "Box move volumes test passed", exit code 0
+```
+
+`project/tests/box_move_volumes_bench.gd` measures 1,000 moves on a volume of 500 voxels, alone and with 100 other volumes
+in the list that the box can't reach. It checks no times, and CI does not run it. Use a release build without tests (see
+"Blocky meshing benchmark"). Median of 40 runs on a Windows PC, from GDScript:
+
+| Volume | Stands | Walks | Along a wall | With 100 others |
+|---|---|---|---|---|
+| Not turned | 2.7 ms | 2.6 ms | 2.6 ms | 14.3 to 14.5 ms |
+| 30 degrees around Y | 2.1 ms | 2.5 ms | 2.6 ms | 14.0 to 14.4 ms |
+| Also tilted by 8 degrees | 2.7 ms | 3.2 ms | 3.3 ms | 14.3 to 15.4 ms |
+
+So each volume out of reach costs about 0.12 microseconds for each move. Nearly all of it is getting the node and its
+transform from the engine. The test whether it is in reach takes about 0.01.
+
 ### Box move batch test
 
 `project/tests/box_move_batch.gd` uses `VoxelBoxMover.move_boxes` from a script: all results and flags are those of
@@ -376,6 +402,108 @@ work, which print errors on purpose. CI runs it. To run it:
 
 ```sh
 "<godot.exe>" --headless --path project -s res://tests/connected_voxels.gd   # prints "Connected voxels test passed", exit code 0
+```
+
+### Lift voxels test
+
+`project/tests/lift_voxels.gd` lifts structures out of a terrain, places them elsewhere and back, and compares voxels,
+metadata, light and meshes with a terrain that was edited voxel by voxel, with and without light. It counts how often each
+mesh block is built, and for voxels that are far apart also which blocks are saved and how many meshes are built. It also
+tests places that are only partly loaded, saving and loading, turned types, the examples of the documentation, and
+everything that is refused, which prints errors on purpose. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/lift_voxels.gd   # prints "Lift voxels test passed", exit code 0
+```
+
+### Voxel volume test
+
+`project/tests/voxel_volume.gd` uses `VoxelVolume` and `VoxelToolVolume` from a script: settings, signals in and outside of
+the scene tree, edits in signal handlers, freeing volumes at any time, raycasts, box movement, and functions that volumes
+don't support, which print errors on purpose. CI runs it. The edits themselves are compared with a plain array by the unit
+tests `test_voxel_volume_*`. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/voxel_volume.gd   # prints "Voxel volume test passed", exit code 0
+```
+
+### Volume meshes test
+
+`project/tests/volume_meshes.gd` compares the meshes of `VoxelVolume` with those of a `VoxelTerrain` with the same voxels,
+triangle by triangle with all vertex attributes, for both chunk sizes, several kinds of models, both meshers, and random edits
+during meshing. It also tests the signals, changes of the mesher and its library, freeing volumes at any time and physics
+interpolation. CI runs it. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/volume_meshes.gd   # prints "Volume meshes test passed", exit code 0
+```
+
+`--only=` and a list of the names in `TESTS` runs a part of it. The unit tests `test_volume_meshes_*` count how many meshes
+are requested, and compare everything that is visible at any time during random edits with the states between the edits.
+
+Without a renderer, nothing tells what reaches it. `project/tests/volume_render.gd` looks at rendered images for that:
+materials, layers, visibility, shadows, shadow occluders, GI mode, world and transform. It needs a screen and the Forward+
+renderer, so CI doesn't run it:
+
+```sh
+"<godot.exe>" --path project -s res://tests/volume_render.gd   # prints "Volume render test passed", exit code 0
+```
+
+### Volume safety test
+
+`project/tests/volume_safety.gd` creates, edits, loads, moves, changes and frees many `VoxelVolume` at random for 20 seconds
+while their meshes are built, also in handlers of their signals. In between and at the end, it compares their meshes with those
+of new volumes with the same voxels. Afterwards there must be no task left, and as many objects and as much voxel memory as
+before. It also tests leaving the scene tree at each moment of meshing, that no meshes are built without a screen, and ends
+while volumes are meshed. CI runs it. To run it, also without `--headless`:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/volume_safety.gd   # prints "Volume safety test passed", exit code 0
+```
+
+`--seed=N` chooses other random actions, and `--seconds=N` how long they take. The order also depends on when threads finish, so
+the same seed doesn't repeat a run exactly. `--only=` and a list of the names in `TESTS` runs a part of it. The option
+`--no-leaks` of `.github/scripts/run_scene_test.sh` makes it fail if Godot tells at exit that something was leaked. The unit
+test `test_volume_meshes_changes_during_tasks` makes each change while tasks wait, run, and are finished but not applied.
+
+### Voxel raycaster test
+
+`project/tests/voxel_raycaster.gd` casts rays at volumes and terrains from a script: nodes under other nodes, terrains of
+which only a part is loaded (compared with `VoxelTool.raycast`), lists with nodes that can't be used, nodes that are freed
+after the ray, and the example of the manual. It causes errors on purpose. CI runs it. The unit tests `test_raycast_volume_*`
+and `test_raycast_nodes_*` compare random rays at random volumes and terrains, which are moved, turned, scaled, mirrored,
+skewed and far away, with a slow search through the sides of all collision boxes in world space. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/voxel_raycaster.gd
+```
+
+### Volume body test
+
+`project/tests/volume_body.gd` tests `VoxelVolume.body_enabled` without a screen: an edited voxel changes the shapes of one
+chunk, an item rests on a volume, is carried along and falls through a hole, jumps give no velocity, turned, scaled and
+mirrored volumes, changes in signal handlers and at random while tasks run, and what areas see. CI runs it with both physics
+engines. `--physics-engine` of `.github/scripts/run_scene_test.sh` chooses one by writing `project/override.cfg` while the test
+runs, so don't run other tests of the same project at that time:
+
+```sh
+bash .github/scripts/run_scene_test.sh --physics-engine "Jolt Physics" volume_body 300 "Volume body test passed" "--engine=Jolt Physics"
+bash .github/scripts/run_scene_test.sh --physics-engine GodotPhysics3D volume_body 300 "Volume body test passed" --engine=GodotPhysics3D
+```
+
+`--only=` and a list of the names in `TESTS` runs a part of it. The unit tests `test_collision_box_merger_*` compare merged boxes
+with a slow reference. `project/tests/volume_body_bench.gd` measures shapes, edits and moves, and checks no times.
+
+### Volume bytes test
+
+`project/tests/volume_bytes.gd` turns a `VoxelVolume` into bytes and back from a script: signals after loading in and outside
+of the scene tree, error codes, the origin in scenes, and how much memory invalid data can make it reserve. It causes errors
+on purpose, without printing them. CI runs it. The unit tests `test_volume_serializer_*` compare random volumes, change the
+order of edits, cut and damage data (also with a checksum that is valid again), and have the bytes of a volume of version 1.
+To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/volume_bytes.gd   # prints "Volume bytes test passed", exit code 0
 ```
 
 ### Path table test
@@ -478,6 +606,127 @@ parentheses. Two other programs were running, one of which used one hardware thr
 | Loading with 50 requests per second | 1819-1839 (1807-1871) |
 | Freeing the last terrain, empty queue | 2.9-3.6 (2.6-30.8) |
 | Freeing the last terrain, 1000 requests in the queue | 5.4-6.2 (5.0-6.6) |
+
+### Voxel volume benchmark
+
+`project/tests/voxel_volume_bench.gd` measures how long setting one voxel of a `VoxelVolume` takes on the main thread, with
+500 and 5000 voxels, in one piece and with each voxel in its own block, which is the worst case for finding the used box
+again. It also measures each edit together with the signal `changed`. It checks no times. Run it with a release build, as
+described in "Blocky meshing benchmark". `--edits=N` sets how many edits are measured of each kind.
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/voxel_volume_bench.gd
+```
+
+Measured with a release build on Windows, 5 runs with 2000 edits of each kind, nothing else running. Microseconds for one
+voxel, including the call from the script. Means are the lowest and highest of the 5 runs:
+
+| Volume | Mean, edits that keep or enlarge the used box | Mean, edits that make the used box smaller | Slowest 1% start at | Slowest |
+|---|---|---|---|---|
+| 500 voxels in one piece | 3.2 - 4.6 | 3.2 - 3.4 | 9 | 64 |
+| 500 voxels, each in its own block | 3.0 - 6.4 | 7.8 - 8.5 | 13 | 55 |
+| 5000 voxels in one piece | 3.6 - 5.4 | 3.3 - 3.9 | 10 | 75 |
+| 5000 voxels, each in its own block | 3.1 - 5.1 | 54 - 63 | 155 | 294 |
+
+The signal adds about 1 microsecond. With it, the slowest edit of the volumes of 500 voxels took 137 microseconds, and
+99% of each kind took at most 16.
+
+### Volume meshes benchmark
+
+`project/tests/volume_meshes_bench.gd` measures how much time of the main thread the meshes of `VoxelVolume` take: a hundred
+volumes that stand or move, next to the same meshes in `MeshInstance3D` nodes, and edits. Each edit is also made while
+the one before it is meshed, which is when voxels are copied on the main thread. It checks no times, but fails if standing
+volumes have anything to do in a frame. Run it with a release build, as described in "Blocky meshing benchmark".
+`--volumes=N`, `--frames=N` and `--edits=N` set how much is measured.
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/volume_meshes_bench.gd
+```
+
+Measured with a release build on Windows, 5 runs, without a renderer. Microseconds on the main thread, lowest and highest
+median of the 5 runs. First a hundred nodes, including the loop of the script that moves them (17 to 23 with empty
+`Node3D`):
+
+| | 100 volumes with 8 chunks each | 100 `Node3D` with 8 `MeshInstance3D` each |
+|---|---|---|
+| Standing, added to a frame | 0 | not measured |
+| Moved in a process frame | 82 - 83 | 113 - 117 |
+| Moved in a physics frame, with physics interpolation | 33 - 42 | 102 - 125 |
+| Each process frame then, for the interpolation | 88 - 92 | by the engine, not measured |
+
+Edits of a volume of 128x64x128, with chunks of 16 / of 8. "Copied" is the start of meshing after an edit that came while
+its chunks were meshed. "End" is the time in all frames together until the meshes are visible. It includes creating the mesh
+resources, which happens in threads with most renderers:
+
+| Edit | The edit itself | Start of meshing | Start, copied | End |
+|---|---|---|---|---|
+| One voxel, 1 chunk | 6 - 10 / 6 - 9 | 5 - 8 / 5 - 8 | 12 - 18 / 8 - 11 | 31 - 41 / 15 - 22 |
+| One voxel in the corner of 8 chunks | 8 - 10 / 7 - 10 | 20 - 24 / 20 - 25 | 63 - 71 / 33 - 41 | 190 - 208 / 67 - 82 |
+| Sphere with a radius of 5, 8 chunks | 36 - 39 / 35 - 40 | 20 - 24 / 20 - 26 | 63 - 72 / 33 - 40 | 190 - 207 / 71 - 86 |
+| Box of 64x64x64 | 207 - 232 / 231 - 258 | 57 - 68 / 175 - 190 | 966 - 1432 / 1490 - 1630 | 4611 - 5569 / 4738 - 5498 |
+
+### Voxel raycaster benchmark
+
+`project/tests/voxel_raycaster_bench.gd` measures `VoxelRaycaster.cast_ray` with one ray at 100 turned volumes of 500 voxels,
+of which it passes 3, and at fewer volumes and a terrain. It checks no times. Run it with a release build, as described in
+"Blocky meshing benchmark". `--rays=N` sets how many rays each of the 9 rounds has. On one PC, a ray at the 100 volumes took
+about 20 microseconds. About 17 of them are for finding out which volumes the ray can hit, so the time depends mostly on how
+many nodes are in the list. The slowest round, with other programs running at the same time, took 36.
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/voxel_raycaster_bench.gd
+```
+
+### Volume bytes benchmark
+
+`project/tests/volume_bytes_bench.gd` measures `VoxelVolume.save_to_bytes` and `load_from_bytes` with 10,000 voxels, in one
+piece of 25x20x20 and scattered in a cube of 256 voxels, with and without metadata on each voxel (a dictionary with a number
+and a text). It checks no times. Run it with a release build, as described in "Blocky meshing benchmark". `--runs=N` sets how
+often each is measured.
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/volume_bytes_bench.gd
+```
+
+Measured with a release build on Windows, 5 runs with 50 repetitions each, while two other Godot processes were running.
+Milliseconds, lowest and highest median of the 5 runs:
+
+| Volume | Size | Save | Load |
+|---|---|---|---|
+| In one piece (a repeating pattern of 50 types) | 717 bytes | 0.02 | 0.06 |
+| In one piece, each voxel with metadata | 97 KB | 18.5 - 18.9 | 18.5 - 19.1 |
+| Scattered, 2 or 3 voxels in each of about 3,700 blocks | 224 KB | 27.7 - 28.0 | 30.4 - 31.2 |
+| Scattered, each voxel with metadata | 395 KB | 49.7 - 50.5 | 54.4 - 55.5 |
+
+The slowest single save took 84 ms and the slowest load 85 ms, both scattered with metadata. The
+load time of the second row was measured again after the change described in "Metadata benchmark"; it was 32.5 to 33.0. The
+other rows did not change. The slowest loads
+of volumes with 16 MiB of metadata, the most that is allowed, took 1.1 s (2 million empty dictionaries). With 4096 entries,
+one of them 15 MiB large, it took 18 ms.
+
+### Metadata benchmark
+
+`project/tests/metadata_bench.gd` measures how long `VoxelBlockSerializer` takes to save and load one block of 16x16x16 voxels,
+without compression, depending on its metadata: small dictionaries with a number and a text, and one value of 15 MiB. It
+checks no times. Run it with a release build, as described in "Blocky meshing benchmark". `--runs=N` sets how often each is
+measured.
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/metadata_bench.gd
+```
+
+Measured with a release build of the GDExtension on Windows, before and after all values of a block were decoded from one
+copy of its metadata. 5 runs each, alternating, with 40 repetitions (1 run with 3 for the last row), while one other Godot
+process was running. Lowest and highest median of the runs:
+
+| Entries | Save before | Save after | Load before | Load after |
+|---|---|---|---|---|
+| 0 | 0.3 µs | 0.3 µs | 0.1 µs | 0.1 µs |
+| 1 | 1.4 - 2.3 µs | 1.4 µs | 1.3 - 2.1 µs | 1.3 µs |
+| 10 | 9.8 - 10.0 µs | 9.7 - 9.9 µs | 10.6 - 10.9 µs | 9.7 - 9.9 µs |
+| 100 | 92 - 94 µs | 93 - 96 µs | 123 - 128 µs | 97 - 118 µs |
+| 4096 | 3.9 - 4.3 ms | 3.8 - 4.4 ms | 19.7 - 21.6 ms | 4.3 - 5.5 ms |
+| 4096, one of them 15 MiB large | 16 ms | 15 ms | 12.9 s | 21 ms |
 
 ### LOD reset after an edit test
 
@@ -609,8 +858,9 @@ The view 96-192 runs used to freeze in their second frame (also at d9542e57): th
 ### Blocky meshing benchmark
 
 `tests/voxel/test_blocky_meshing_bench.cpp` meshes 16 blocks of 16^3 voxels (an area of 64x64) many times and prints
-the median time per block and the vertices of all 16 blocks, with ambient occlusion and light on and off. It checks
-nothing. `test_blocky_meshing_bench_ungrouped` meshes cubes without a `connect_group`: hills made of three cubes with a
+the median time per block and the vertices of all 16 blocks, with ambient occlusion on and off, and without light, with
+light and with colored light. It checks nothing. `test_blocky_meshing_bench_ungrouped` meshes cubes without a
+`connect_group`: hills made of three cubes with a
 few holes ("terrain"), flat ground, and separate clusters of 2x2x2 cubes. `test_blocky_meshing_bench_grouped` meshes the
 flat ground and the clusters with and without a group. On the flat ground only the sides along the border of the grouped
 area split in four (244 of 4096); in the clusters every side does, which is the worst case.
@@ -630,6 +880,24 @@ GODOT_CPP_PATH=thirdparty/godot-cpp scons platform=windows target=template_relea
 To compare with a version without the benchmark, copy `test_blocky_meshing_bench.*` into it and add the file to
 `common.py` and the two tests to `tests/tests.cpp`. The file sets the properties of connected textures by name, so it
 also compiles without them. Alternate the runs of the two builds.
+
+**Colored light (2026-12-23).** Before (758c90af) and after `colored_light_enabled` was added, `target=editor` instead of
+the release library, Windows, MSVC, Godot 4.7.2. Lowest of 14 alternating runs, with their median in parentheses, in us
+per block. Other programs used the processor at the same time, so the spread is large and only the lowest values are
+worth comparing:
+
+| | occlusion | light, before | light, after | colored light |
+|---|---|---|---|---|
+| terrain | off | 184.4 (198.9) | 181.4 (208.8) | 215.9 (240.6) |
+| terrain | on | 236.3 (255.1) | 233.6 (248.9) | 244.1 (260.7) |
+| flat ground | off | 88.6 (94.7) | 84.2 (90.1) | 91.5 (101.5) |
+| flat ground | on | 98.9 (168.1) | 92.3 (112.8) | 171.6 (191.3) |
+| clusters | off | 831.2 (943.6) | 811.6 (1059.9) | 999.4 (1131.8) |
+| clusters | on | 1434.0 (1594.4) | 1431.4 (1678.7) | 1600.8 (1780.8) |
+
+Light without color is not slower than before. Colored light takes 3 to 23% longer; flat ground with occlusion was too
+disturbed to tell (138.2 against 134.1 in `test_blocky_meshing_bench_grouped`). A vertex of a cube takes 32 bytes without
+light, 40 with light and 36 with colored light (`RenderingServer.mesh_get_surface`).
 
 **Connected textures (2026-12-22).** Measured before block data for shaders (#176) and the order of transparent faces
 (#190) were merged; not repeated since. Windows, MSVC, Ryzen 7 5800X, Godot 4.7.2. Median of the runs' medians, with the
@@ -907,6 +1175,37 @@ costs about 0.3 microseconds per call. Positions, distances and IDs as arrays ta
 voxel 0.22 ms. The largest search that is possible, 16,777,216 voxels, took 1.35 s and up to 885 MB of memory, of which
 the result keeps 308 MB.
 
+### Lift voxels benchmark
+
+`project/tests/lift_voxels_bench.gd` measures how long the main thread needs to find, lift, check and place 10,000
+voxels, the longest frame after that, and how long it takes until light and meshes are up to date. The shapes are a solid
+box, a line through many blocks, and thin stairs in a box that is almost as large as a buffer can be. It checks the
+voxels, but no times. Run it with a release build, as described in "Blocky meshing benchmark":
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/lift_voxels_bench.gd   # -- --samples=N, --light, --shape=box|line|stairs
+```
+
+Measured with Godot 4.7.2 and a Windows release build, without light, in two runs: medians of 11 samples each, 5 for the
+stairs. "Before" was without the two improvements below, which were made because of these numbers:
+
+| 10,000 voxels | Solid box | Line | Stairs |
+|---|---|---|---|
+| Blocks with voxels / blocks in the box | 8 / 8 | 609 / 2,016 | 379 / 15,625 |
+| `find_connected_voxels` | 0.70 to 0.80 ms | 3.8 to 4.1 ms | 2.0 to 2.2 ms |
+| `lift_connected_voxels` | 0.24 to 0.34 ms (before: 0.18 ms) | 4.2 to 4.3 ms | 28 ms (before: 34 ms) |
+| Longest frame after it | 0.1 ms | 3.8 to 3.9 ms | 2.1 ms (before: 25 to 26 ms) |
+| `place_voxels` | 0.33 to 0.49 ms (before: 0.18 ms) | 2.2 to 2.3 ms (before: 14 ms) | 6.0 to 6.1 ms (before: 135 to 140 ms) |
+| Longest frame after it | 0.2 ms | 4.3 to 4.5 ms | 3.1 to 3.4 ms (before: 25 to 26 ms) |
+
+- Only blocks with changed voxels are marked as modified, and only meshes that show them are built again. Before, this was
+  done for all blocks in the box.
+- Empty parts of a buffer are skipped quickly when it is placed. Small, solid shapes take a bit longer than before.
+- Lifting the stairs takes long because the buffer has memory for the whole box, 62 million voxels or 125 MB.
+- With light, the calls take as long as without it, and the longest frame with the line is 6 ms. But light is computed in
+  the whole box, on other threads: for the line, it takes 0.86 to 0.88 s until all is up to date, before and after the
+  improvements. Meshes don't wait that long, so they are built a second time when the light is there.
+
 ### Save benchmark
 
 `project/tests/save_bench.gd` edits one voxel in each of 2048 blocks, calls `save_modified_blocks()` and measures the
@@ -1131,12 +1430,12 @@ One line per patch: what, why, and whether it should go upstream.
 - `engine/voxel_engine_gd.cpp`: the `voxel/threads/*` project settings are read with `get_setting_with_override`, so feature-tag overrides such as `.mobile` apply. Bug fix: send upstream.
 - `engine/voxel_engine_gd.cpp`, `doc/classes/VoxelEngine.xml`: `VoxelEngine.get_main_thread_time_budget_usec` / `set_main_thread_time_budget_usec` are bound and documented, so scripts can change the main-thread time budget at runtime. Send upstream.
 - Mesh block connectivity (cave culling data): the blocky mesher flood fills each block's open voxels (anything but a full opaque cube) and stores which of its six faces see each other as a 15-bit mask, `VoxelMesher::Output::connectivity_mask`, kept on `VoxelMeshBlockVT` by `VoxelTerrain` at each remesh (`meshers/blocky/blocky_connectivity.*`, `voxel_mesher_blocky.cpp`, `voxel_mesher.h`, per-model opacity baked in `blocky_baked_library.h` / `voxel_blocky_library_base.cpp`, `voxel_terrain.cpp`, `voxel_mesh_block_vt.h`, `tests/voxel/test_blocky_connectivity.*`). Buffers taller than 32 voxels without padding (`build_mesh` accepts them) get the "all faces connected" mask, without an error. Why: hiding blocks the camera cannot see through open space. Upstream: maybe, together with the hiding step (it is only useful with it).
-- Block light and sky light (`storage/voxel_light.*`, `terrain/fixed_lod/voxel_terrain.*`, `meshers/blocky/voxel_blocky_model*`, `meshers/blocky/blocky_baked_library.h`, `doc/classes/VoxelTerrain.xml`, `doc/classes/VoxelBlockyModel.xml`, `tests/voxel/test_voxel_light.*`): `VoxelBlockyModel.light_emission` / `light_opacity` (0-15; `VoxelBlockyModelEmpty` defaults to opacity 0) and `VoxelTerrain.light_enabled` (off by default; nothing runs when off). Light lives in `CHANNEL_DATA5` (sky light high 4 bits, block light low 4 bits) and is computed with breadth-first removal/addition queues on voxel threads, after a block loads (its meshing waits for it) and after edits (`post_edit_area`, so `VoxelTool` edits), relighting only what can change and remeshing the blocks whose light changed. Unloaded space above loaded blocks counts as open sky, unless the generator gives surface heights (`VoxelGenerator::get_surface_heights`) and the voxel is below them: scripts with `_get_surface_heights`, and `VoxelGeneratorFlat` and the generators based on `VoxelGeneratorHeightmap` when they generate `CHANNEL_TYPE` (`generators/voxel_generator*`, `generators/simple/*`, `tests/voxel/test_surface_heights.*`). Its `step` gives heights at lower levels of detail, one per voxel column, never lower than the voxels generated there; scripts are then asked for one column at a time, so they need no change. `VoxelTerrain.light_surface_heights_enabled` (on by default, scene test `project/tests/light_surface_heights.gd`) turns the use of surface heights in lighting off, for terrains lower than what the generator makes; a lighting task asks for the heights of each block column once. Lighting runs in parallel tasks (up to half the voxel threads) over regions of 8x8 block columns whose footprints (2 blocks of padding) never overlap, so two tasks never write the same light; nearest blocks and edits first, at most 64 blocks a task, top down (a block waits for the block above while that one is loading or unlit; blocks not lit yet count as missing, not as dark). A task works on copies of the blocks it touches, taking each block's lock only to copy it and to write back a changed block, so voxel reads, meshing and viewer box changes never wait for light to spread. `block_light_changed` is emitted time-sliced (only if connected); `get_statistics()` has `light_*` keys and `meshed_blocks`. Why: with one task holding a write lock over its whole area, view 320 meshed 69 blocks in 2 s instead of 6000 and viewer box changes stalled up to 226 ms (see Terrain benchmark). **Light is recomputed, not saved:** `VoxelTerrain` saves blocks without the light channel and lights loaded blocks like generated ones, so saves stay small and light rules can change without migrating worlds. **Colored light** (`VoxelTerrain.colored_light_enabled`, off by default; `VoxelBlockyModel.light_color`): the channel then has 16 bits per voxel (4 each for sky, red, green, blue); the depth of the channel tells the format, and blocks of both formats can be side by side after switching, so read light with `light::get_levels` or `light::unpack`, and copy the channel with `light::copy_light_from`. The three colors spread in one pass (measured on 448 generated blocks of 16x16x16 with colored lamps: 0.66 ms a block, three passes 1.02 ms, light without color 0.39 ms); uncolored light keeps its own 8-bit code path. Saved and sent blocks always get the default 8-bit light channel, because region files refuse blocks of another format. Blocks reloaded before their save is written are copied without light (`may_light_be_written`), as a lighting task may still change its values and depth. Pasting skips the light channel on a terrain that computes light, and between buffers of different light formats (`has_different_light_formats`). Meshes only get the strongest color for now. Why: caves lit by the world itself instead of a box around the player (`docs/voxel_engine_audit.md`). Upstream: maybe, as an optional feature; `VoxelLodTerrain` is not covered.
+- Block light and sky light (`storage/voxel_light.*`, `terrain/fixed_lod/voxel_terrain.*`, `meshers/blocky/voxel_blocky_model*`, `meshers/blocky/blocky_baked_library.h`, `doc/classes/VoxelTerrain.xml`, `doc/classes/VoxelBlockyModel.xml`, `tests/voxel/test_voxel_light.*`): `VoxelBlockyModel.light_emission` / `light_opacity` (0-15; `VoxelBlockyModelEmpty` defaults to opacity 0) and `VoxelTerrain.light_enabled` (off by default; nothing runs when off). Light lives in `CHANNEL_DATA5` (sky light high 4 bits, block light low 4 bits) and is computed with breadth-first removal/addition queues on voxel threads, after a block loads (its meshing waits for it) and after edits (`post_edit_area`, so `VoxelTool` edits), relighting only what can change and remeshing the blocks whose light changed. Unloaded space above loaded blocks counts as open sky, unless the generator gives surface heights (`VoxelGenerator::get_surface_heights`) and the voxel is below them: scripts with `_get_surface_heights`, and `VoxelGeneratorFlat` and the generators based on `VoxelGeneratorHeightmap` when they generate `CHANNEL_TYPE` (`generators/voxel_generator*`, `generators/simple/*`, `tests/voxel/test_surface_heights.*`). Its `step` gives heights at lower levels of detail, one per voxel column, never lower than the voxels generated there; scripts are then asked for one column at a time, so they need no change. `VoxelTerrain.light_surface_heights_enabled` (on by default, scene test `project/tests/light_surface_heights.gd`) turns the use of surface heights in lighting off, for terrains lower than what the generator makes; a lighting task asks for the heights of each block column once. Lighting runs in parallel tasks (up to half the voxel threads) over regions of 8x8 block columns whose footprints (2 blocks of padding) never overlap, so two tasks never write the same light; nearest blocks and edits first, at most 64 blocks a task, top down (a block waits for the block above while that one is loading or unlit; blocks not lit yet count as missing, not as dark). A task works on copies of the blocks it touches, taking each block's lock only to copy it and to write back a changed block, so voxel reads, meshing and viewer box changes never wait for light to spread. `block_light_changed` is emitted time-sliced (only if connected); `get_statistics()` has `light_*` keys and `meshed_blocks`. Why: with one task holding a write lock over its whole area, view 320 meshed 69 blocks in 2 s instead of 6000 and viewer box changes stalled up to 226 ms (see Terrain benchmark). **Light is recomputed, not saved:** `VoxelTerrain` saves blocks without the light channel and lights loaded blocks like generated ones, so saves stay small and light rules can change without migrating worlds. **Colored light** (`VoxelTerrain.colored_light_enabled`, off by default; `VoxelBlockyModel.light_color`): the channel then has 16 bits per voxel (4 each for sky, red, green, blue); the depth of the channel tells the format, and blocks of both formats can be side by side after switching, so read light with `light::get_levels` or `light::unpack`, and copy the channel with `light::copy_light_from`. The three colors spread in one pass (measured on 448 generated blocks of 16x16x16 with colored lamps: 0.66 ms a block, three passes 1.02 ms, light without color 0.39 ms); uncolored light keeps its own 8-bit code path. Saved and sent blocks always get the default 8-bit light channel, because region files refuse blocks of another format. Blocks reloaded before their save is written are copied without light (`may_light_be_written`), as a lighting task may still change its values and depth. Pasting skips the light channel on a terrain that computes light, and between buffers of different light formats (`has_different_light_formats`). Meshes get the colors if `VoxelMesherBlocky.colored_light_enabled` is on too, otherwise the strongest one; the terrain warns once if only one of the two is on. Why: caves lit by the world itself instead of a box around the player (`docs/voxel_engine_audit.md`). Upstream: maybe, as an optional feature; `VoxelLodTerrain` is not covered.
 - Light fixes (2026-12-21; `terrain/fixed_lod/voxel_terrain*`, `terrain/fixed_lod/voxel_mesh_block_vt.h`, `storage/voxel_light.*`, `meshers/blocky/blocky_baked_library.h`, `meshers/blocky/voxel_blocky_library_base.cpp`, `doc/classes/VoxelTerrain.xml`, `project/tests/light_updates.gd`): baking the library or replacing the mesher lights everything again if emission or opacity changed (`BakedLibrary::bake_id`); with `light_enabled`, an edit is meshed when its light is done, or after 100 ms (it used to be meshed at once too, showing dark faces for a moment); `VoxelTerrainMultiplayerSynchronizer` neither sends nor overwrites light, and copies blocks under a lock (lighting tasks may be writing them); cancelled lighting tasks keep their area reserved until they end; the oldest edits are lit first, and those that wait for running tasks keep their area free, so less important regions around them do not start before them; blocks next in line that edits passed 4 times go before edits once, so blocks beside an area edited all the time are lit too; each region without edits belongs to the viewer closest to its center, and for each viewer, the nearest of its regions that has blocks ready to be lit also keeps its area free while it waits for running tasks without edits, so it does not wait until the regions around it are all lit; distances to viewers are horizontal, as regions are whole columns of blocks; blocks whose light was removed and came back the same are neither written, reported nor meshed again (`LightGrid::write_back` compares), voxel metadata edits (`post_edit_area` with `update_mesh` false) start no lighting, and if the mesher does not read the light channel only meshes that were waiting for light are updated after it; `VoxelTerrain.occlusion_culling_keep_shadows` (on by default) keeps hidden blocks as shadow casters, so sunlight does not leak (benchmark at view 192, culling on, without -> with: surface 516 -> 664 draw calls, cave 585 -> 841). Upstream: with the light channel and occlusion culling.
 - Order of transparent faces (`meshers/blocky/blocky_face_sorter.*`, `tests/voxel/test_blocky_face_sorter.*`): `FaceSorter` orders the faces of a transparent surface from far to near for a camera position, and reports the axis-aligned planes at which the order can change (nothing to sort if all faces are in one plane). It orders by the Manhattan distance between voxels, then compares the bounds of faces inside the same voxel, which is right where distances to the centers of faces are not; its header explains why, and the limits. Nothing uses it yet: `VoxelTerrain` does not sort faces. Upstream: could be sent once terrains use it.
 - `terrain/fixed_lod/voxel_terrain_multiplayer_synchronizer.*`, `terrain/fixed_lod/voxel_terrain.cpp`, `project/tests/multiplayer_blocks.gd`, CI test job: `VoxelTerrainMultiplayerSynchronizer` queues the positions of the blocks to send and serializes them when it sends them, skipping blocks the peer no longer needs. They were serialized when queued, while edits are sent at once: an edit in between reached the client before the block, was ignored, and the client kept the old voxels. `VoxelTerrain::get_viewers_in_area` skips viewers removed since the terrain last processed: `send_area` and `get_viewer_network_peer_ids_in_area` looked them up and crashed. The latter also returns an empty array without an error when no viewer is in the area. Bug fixes: send upstream.
 - `engine/voxel_engine.*`: the GPU task runner (and its local `RenderingDevice`) starts when the first GPU task is pushed, no longer when the first terrain is processed. Why: creating that device on its thread while the main thread rendered deadlocked both (Windows, Vulkan: the terrain benchmark froze in its second frame at view 96-192, every run); projects without GPU features never create it now. GPU users can still hit it on their first GPU task (not seen in the windowed `test_normalmap_render_gpu`). Upstream: yes, as a bug report (root cause may be in Godot's local device creation).
-- Smooth light in the blocky mesher (`meshers/blocky/voxel_mesher_blocky.*`, `doc/classes/VoxelMesherBlocky.xml`, `tests/voxel/test_voxel_light.*`): `VoxelMesherBlocky.light_enabled` (off by default; nothing changes when off) reads the light channel and writes it per vertex to `CUSTOM0` (RG float: R = sky light, G = block light, 0-1), smoothed like ambient occlusion (each face corner averages the 4 voxels in front of it, skipping voxels of light opacity 15); `COLOR` stays model colour times AO. Needs `VoxelTerrain.light_enabled` for the light to be computed. Why: block shaders can read light from the mesh, without a separate light texture. Upstream: maybe, with the light channel.
+- Smooth light in the blocky mesher (`meshers/blocky/voxel_mesher_blocky.*`, `doc/classes/VoxelMesherBlocky.xml`, `tests/voxel/test_voxel_light.*`): `VoxelMesherBlocky.light_enabled` (off by default; nothing changes when off) reads the light channel and writes it per vertex to `CUSTOM0` (RG float: R = sky light, G = block light, 0-1), smoothed like ambient occlusion (each face corner averages the 4 voxels in front of it, skipping voxels of light opacity 15); `COLOR` stays model colour times AO. Needs `VoxelTerrain.light_enabled` for the light to be computed. With `colored_light_enabled` (off by default; `meshers/blocky/blocky_light.h`, `tests/voxel/test_blocky_light.*`, "colored" in `project/tests/light_updates.gd`), `CUSTOM0` is RGBA8_UNORM instead (R = sky light, GBA = red, green and blue block light), 4 bytes per vertex instead of 8, with each color smoothed separately. The option decides the layout, not the depth of the light channel, because shaders must know it and buffers of both depths occur while a terrain switches. Before Godot 4.8 the Compatibility renderer passes on only the first component of 8-bit custom attributes, so only sky light arrives there. Why: block shaders can read light from the mesh, without a separate light texture. Upstream: maybe, with the light channel.
 - Block data for shaders in the blocky mesher (`meshers/blocky/blocky_shader_data.h`, `voxel_mesher_blocky.*`, `blocky_lod_skirts.h`, `blocky_connected_textures.cpp`, `voxel_blocky_model*`, `blocky_baked_library.h`, `doc/classes/VoxelMesherBlocky.xml`, `doc/classes/VoxelBlockyModel.xml`, `tests/voxel/test_blocky_shader_data.*`): `VoxelMesherBlocky.shader_data_enabled` (off by default; nothing changes when off) writes `VoxelBlockyModel.shader_data` (0-65535, chosen by the project), ambient occlusion and light emission to `CUSTOM1` (RGBA8 unorm), and the offset to the center of the voxel to `CUSTOM2` (RGBA8 snorm, steps of 1/64 voxel). `VoxelMesherBlocky.occlusion_in_color` (on by default) can keep occlusion out of the vertex colors. Any code adding vertices for a voxel must call `append_shader_data` after it. Why: block shaders can tell blocks apart without a material per block, and animate them around their center. Upstream: maybe.
 - Example shaders for blocks (`project/demos/block_shaders/`, `doc/source/blocky_shaders.md`, `doc/mkdocs.yml`, `project/tests/block_shaders_demo.gd`): a demo with one material for all blocks (voxel light as ambient light, wind, glowing and shiny blocks) and water, and a manual page with its code. The page must have the same code as the demo: change both. Why: projects can start from shaders that work. Upstream: maybe, with the block data for shaders.
 - Connected textures (`meshers/blocky/blocky_side_connections.*`, `blocky_connected_textures.*`, `voxel_mesher_blocky.cpp`, `voxel_blocky_model.*`, `blocky_baked_library.h`, `doc/classes/VoxelBlockyModel.xml`, `tests/voxel/test_blocky_side_connections.*`, `tests/voxel/test_blocky_connected_textures.*`, scene test `project/tests/connected_textures_edits.gd`): `VoxelBlockyModel.connect_group` (0 = none, the default) and `connect_uv_offsets` (4 UV offsets to the joined tiles). Baking stores them in `BakedModel` with a mask of the sides that can connect (a single quad covering the whole face, UVs aligned to its axes) and the directions their U and V follow, after rotation. If several surfaces have geometry on a side, such as a base and an overlay, each one must be such a quad, with the same UV directions; they all get the same offsets and the same split. The blocky mesher picks a tile for each quarter of these sides from the neighbors of the same group in the plane of the face: it moves the UVs of the quad if all quarters agree, otherwise it replaces the quad by four with the same shading (collision, cutout sides and LOD skirts do not change). Why: blocks such as glass can be drawn without borders between them, with the analysis of models done once when baking. Models without a group are meshed as before, at the same speed when measured; `tests/voxel/test_blocky_meshing_bench.*` measures both (see "Blocky meshing benchmark"). Upstream: maybe.
@@ -1165,6 +1464,7 @@ One line per patch: what, why, and whether it should go upstream.
   - Upstream: maybe.
 - `terrain/fixed_lod/voxel_box_move_result.*`, `terrain/fixed_lod/voxel_box_mover.*`, `register_types.cpp`, `config.py`, `doc/classes/VoxelBoxMoveResult.xml`, `doc/classes/VoxelBoxMover.xml`, `doc/source/blocky_terrain.md`, `tests/voxel/test_box_mover.*`, `project/tests/box_move_result.gd`: `VoxelBoxMover.move_box` returns the same motion as `get_motion` and fills a `VoxelBoxMoveResult`, which scripts create once: whether the box is on ground, on which voxel and where, which sides were blocked, how far it climbed, and whether all voxels searched were loaded. `get_motion` gives the same results as before. The example of the manual uses it. Upstream: maybe.
 - `terrain/fixed_lod/voxel_box_move_batch.*`, `doc/tools/bbcode.py`, `terrain/fixed_lod/voxel_box_mover.*`, `register_types.cpp`, `config.py`, `doc/classes/VoxelBoxMoveBatch.xml`, `doc/classes/VoxelBoxMover.xml`, `doc/source/blocky_terrain.md`, `tests/voxel/test_box_mover.*`, `project/tests/box_move_batch.gd`, `project/tests/box_mover_bench.gd`: `VoxelBoxMover.move_boxes` moves many boxes in one call, in the thread that calls it, with the same results as `move_box`. It fills packed arrays of a `VoxelBoxMoveBatch`, which scripts create once. They are not allocated again as long as the number of boxes stays the same and no script holds them. Terrain, mesher and transforms are looked up once for all boxes, but each box takes its own lock. `doc/tools/bbcode.py` no longer takes brackets in code blocks for tags. Upstream: maybe.
+- `terrain/fixed_lod/turned_box_geometry.*`, `terrain/fixed_lod/turned_box_move.*`, `terrain/fixed_lod/voxel_box_mover.*`, `terrain/fixed_lod/voxel_box_move_result.*`, `common.py`, `doc/classes/VoxelBoxMover.xml`, `doc/classes/VoxelBoxMoveResult.xml`, `doc/source/blocky_terrain.md`, `tests/voxel/test_turned_box_mover.*`, `.github/scripts/run_voxel_tests.sh`, `project/tests/box_move_volumes.gd`, `project/tests/box_move_volumes_bench.gd`: `VoxelBoxMover.move_box_against` moves an upright box against any number of terrains and volumes at any angle, with the exact shapes of their collision boxes. `turned_box_geometry` has the separating axes of two boxes, and `turned_box_move` the rules of walking, sliding, climbing, standing on tilted ground (`set_max_ground_angle`) and letting out boxes that start inside of something. Both know nothing about nodes, and calculate with 64 bits relative to the box. With one node that is not turned, `move_box` is used, so results are the same. Voxels that are not loaded are a wall. `VoxelBoxMoveResult` also tells the node and the normal of the ground, and if the box is stuck. `move_box`, `move_boxes` and `get_motion` did not change: with a turned terrain they still use a larger box. Upstream: maybe.
 - `terrain/pathfinding/`, `common.py`, `register_types.cpp`, `config.py`, `misc/fuzzer_config.txt`, `doc/classes/VoxelPathTable.xml`, `tests/voxel/test_path_table.*`, `project/tests/path_table.gd`: `VoxelPathTable` is a resource that tells for each voxel ID what it means for agents that search a path: kind, cost, group and cost nearby. What is not set follows from the collision boxes and fluids of the models. `PathVoxelsCache` turns it and the baked library into a `PathVoxels`, which never changes, is shared between threads, and only has whole numbers. It is built again after the library was baked or the table changed. `VoxelPathfinder` uses it. Upstream: maybe.
 - `terrain/pathfinding/path_voxel_reader.*`, `terrain/pathfinding/path_steps.*`, `storage/voxel_data.*` (`get_voxels_in_box`), `common.py`, `tests/voxel/test_path_steps.*`: C++ code that tells where an agent of any size can stand, and which steps lead from there. `PathVoxelReader` copies the blocks of a terrain when they are first needed, with one short lock for each. For blocks that come from the generator, `get_voxels_in_box` has an optional buffer to generate them as a whole. `PathSteps` has the rules for standing, walking, climbing, swimming and costs, described at the top of `path_steps.cpp`. Agents only swim at the surface: they never touch a liquid voxel with more liquid right above, even if they are too low to touch that too. Closed voxels stop nobody, so a step is refused if the agent would fall into one before it climbs. A diagonal step is refused if a liquid at one of its corners is above the voxel of the lower feet, and if the agent falls beside a box that would carry it only for a single moment. A step down is refused if the agent would still touch the edge of what it has left by about 0.01 voxels at its end, because a moved box could lie on that forever. This only happens at some widths, for example 1.02. It only calculates with whole numbers, so results are the same everywhere. The tests compare it with a slow reference in random worlds, and move a box along each step with `VoxelBoxMover`. If the box mover changes, these tests tell if the steps can still be walked. `PathSearch` uses it. It is not exposed to scripts. Upstream: maybe.
 - `terrain/pathfinding/path_search.*`, `terrain/pathfinding/voxel_pathfinder.*`, `terrain/pathfinding/voxel_path_agent.*`, `terrain/pathfinding/voxel_path_result.*`, `terrain/pathfinding/path_cost_conversion.h`, `terrain/pathfinding/path_steps.*`, `common.py`, `register_types.cpp`, `config.py`, `misc/fuzzer_config.txt`, `doc/classes/`, `tests/voxel/test_path_search.*`, `project/tests/pathfinder.gd`: `VoxelPathfinder.find_path` gives the cheapest path between two points of a `VoxelTerrain` for a `VoxelPathAgent` of any size, or the path to the nearest place it can reach, as a `VoxelPathResult`. `PathSearch` is an A* search without nodes, described at the top of `path_search.cpp`. It only calculates with whole numbers, can run in parts, has limits for visited cells, distances and blocks, and keeps its buffers for the next search unless they are larger than 8 MB. Results tell which voxels they depend on. The tests compare it with a search that visits everything, in random worlds. Refusing group 0 also refuses voxels without settings, air included. Models with a mesh are open until they get collision boxes or a kind. Upstream: maybe.
@@ -1172,6 +1472,20 @@ One line per patch: what, why, and whether it should go upstream.
 - Path search demo (`project/examples/path_search/`, `doc/source/navigation.md`, `project/README.md`, `project/tests/path_search_demo.gd`, CI test job): a scene with 50 agents of three sizes that find their ways through a small world while it is edited, and a section of the manual about `VoxelPathfinder`: an example, kinds of voxels, limits, paths after edits and servers. Upstream: maybe, with the path search.
 - `storage/voxel_area_reader.*`, `edition/voxel_tool_terrain.*`, `common.py`, `doc/classes/VoxelToolTerrain.xml`, `tests/voxel/test_voxel_area_reader.*`, `project/tests/top_voxels.gd`, `project/tests/area_reads_bench.gd`: `VoxelToolTerrain.get_top_voxels` gives the highest voxel of each column of an area that has one of the given values, with its height, for maps, weather and finding places on the ground. It says which columns are not loaded instead of calling the generator. `read_loaded_block` in `voxel_area_reader.h` locks one block at a time for reading and gives its voxels without copying them, or its only value if it is uniform. It does not depend on terrain nodes, so other searches can use it. See "Area reads benchmark" for how much faster it is than scripts. Upstream: maybe.
 - `storage/connected_voxels.*`, `edition/voxel_connection_rules.*`, `edition/voxel_connection_result.*`, `edition/voxel_tool_terrain.*`, `common.py`, `register_types.cpp`, `config.py`, `misc/fuzzer_config.txt`, `doc/classes/`, `doc/source/blocky_terrain.md`, `tests/voxel/test_connected_voxels.*`, `project/tests/connected_voxels.gd`, `project/tests/connected_voxels_bench.gd`, CI test job: `VoxelToolTerrain.find_connected_voxels` finds all voxels that hang together with a start voxel over their six sides, such as a structure or a tree, in the order of distance, and changes nothing. `VoxelConnectionRules` is a resource that tells which IDs belong, through which sides they connect, and which groups connect with each other; an optional callback can refuse pairs of voxels. The number of voxels, the size of the box around them and the distance can be limited. `VoxelConnectionResult` says if everything was found, or which limit or area that is not loaded stopped the search, and has the position, distance and ID of each voxel. The search in `connected_voxels.h` only depends on `VoxelData`, and copies each block once, when it is first needed, under a short lock. See "Connected voxels benchmark". Upstream: maybe.
+- `storage/voxel_transfer.*`, `edition/voxel_transfer_result.*`, `edition/voxel_tool_terrain.*`, `storage/voxel_data.*` (`try_get_writable_block_voxels`, `mark_blocks_modified`), `terrain/fixed_lod/voxel_terrain.*` (`post_edit_blocks`), `meshers/blocky/types/voxel_blocky_type.*` (`try_get_turned_key`), `meshers/blocky/types/voxel_blocky_type_library.*`, `register_types.cpp`, `config.py`, `doc/classes/`, `doc/source/blocky_terrain.md`, `tests/voxel/test_voxel_transfer.*`, `tests/voxel/test_blocky_type_rotation.*`, `project/tests/lift_voxels.gd`, `project/tests/lift_voxels_bench.gd`, CI test job: `VoxelToolTerrain.lift_connected_voxels` moves voxels that were found with `find_connected_voxels` into a `VoxelBuffer`, with all channels and metadata. `place_voxels` puts the voxels of a buffer that are not air into the terrain, and `check_place_voxels` tells before if that works. Each is one edit that is done completely or not at all: the blocks around the voxels are locked once, all checks are made under that lock, and light and meshes update once. Only blocks with changed voxels are marked as modified, and only meshes that show these voxels or the ones beside them are built again, also if the box around the voxels has many more blocks. Light updates in the whole box. See "Lift voxels benchmark". `VoxelTransferResult` says why nothing was done, and which voxels have changed or are in the way. `VoxelBlockyTypeLibrary.rotate_buffer_90` turns a buffer around the vertical axis with its metadata, replaces IDs with those of the turned variants of their types, and returns the IDs for which there is none. Upstream: maybe, with the search for connected voxels.
 - `meshers/blocky/blocky_baked_library.h`, `tests/voxel/test_blocky_baked_library.*`: baking a `VoxelBlockyLibrary` again gives the same models as baking a new one. Before, a model could keep what the one with the same ID had: a removed model still got random ticks and stopped `VoxelBoxMover`, a model that replaced a fluid was still a fluid, one that replaced a cube still had full sides, which hid what is behind it with occlusion culling, and cut sides could have the shape of older neighbors. Lists of vertices and boxes keep their memory. Bug fix: send upstream.
+- `meshers/blocky/voxel_blocky_model_cube.cpp`, `doc/classes/VoxelBlockyModelCube.xml`, `tests/voxel/test_voxel_blocky_model_cube.*`: setting the height of a `VoxelBlockyModelCube` keeps custom collision boxes. Before, copies of such a model could lose them, for example the turned variants of a `VoxelBlockyType` in the engine module.
+- `meshers/blocky/types/voxel_blocky_type.cpp`, `tests/voxel/test_blocky_type_rotation.*`: models that `VoxelBlockyType` makes for the other values of a rotation attribute are turned like these values say, whatever the default value is. Before, the two rotations were combined in the wrong order, which was only right if they are turns around the same axis. For example, with an axis attribute whose default is X, the models for Y and Z both lay along Z. Bug fix: send upstream.
+  - **These variants look different after the update:** those of types with `automatic_rotations` whose default value is turned, and to which the other order applied. Examples are up and down with a default direction of +X, -X or +Z, and +X, -X and +Z with up or down as the default. Types with the usual defaults (direction -Z, axis Z, no rotation) and models that were set for a variant look the same. IDs don't change. If a project compensated for the wrong models, for example with other attribute values, it has to undo that.
 - Fluids of blocky libraries (`meshers/blocky/voxel_blocky_model_fluid.cpp`, `meshers/blocky/blocky_baked_library.h`, `meshers/blocky/voxel_blocky_model.h`, `doc/classes/VoxelBlockyLibraryBase.xml`, `tests/voxel/test_blocky_baked_library.*`, `project/tests/blocky_fluid_limit.gd`, CI test job): two fixes, for `VoxelBlockyLibrary` and `VoxelBlockyTypeLibrary`. Baking a library again forgets the highest level each fluid had before. It could only grow, so fluids were drawn too low once the model with the highest level was removed, changed, or belonged to another fluid. And a library can have 255 fluids, not 256: the index of the last one means "no fluid", so its models were not drawn and there was no error. Now they get the error, which says what happens to them, and are empty. Bug fix: send upstream.
 - `terrain/fixed_lod/voxel_terrain.cpp`, `terrain/variable_lod/voxel_lod_terrain.cpp`, `terrain/instancing/voxel_instancer.cpp`, `util/godot/direct_mesh_instance.*`, `util/godot/direct_multimesh_instance.*`, `project/tests/hide_terrains.gd`, CI test job: `VoxelTerrain` and `VoxelLodTerrain` are hidden with their parents, like other `Node3D`. Only their own `visible` counted. Blocks that get their mesh while a parent is hidden stay hidden too, and so do new instances of `VoxelInstancer`. The visibility is also updated when a terrain enters the tree, because Godot does not notify nodes of changes outside of it. Collisions stay. Builds with `voxel_tests=yes` have functions that count what is shown, for the test. Bug fix: send upstream.
+- `terrain/volume/`, `edition/voxel_tool_volume.*`, `edition/voxel_tool.h`, `constants/voxel_string_names.*`, `common.py`, `register_types.cpp`, `config.py`, `misc/fuzzer_config.txt`, `doc/classes/VoxelVolume.xml`, `doc/classes/VoxelToolVolume.xml`, `doc/classes/VoxelTool.xml`, `doc/source/overview.md`, `tests/voxel/test_voxel_volume.*`, `project/tests/voxel_volume.gd`, `project/tests/voxel_volume_bench.gd`, CI test job: `VoxelVolume` is a node with a finite set of blocky voxels for objects that are not part of a terrain. It needs no viewer, stream or generator, and grows and shrinks with edits up to a maximum size. Its voxels are in a `VoxelData` that is fully loaded. An edit searches the blocks it touched, so the used box, the number of voxels and the signals `changed` and `emptied` need no search of everything. The maximum size is checked before anything is written. Three functions of `VoxelTool` for smooth voxels are virtual now, so that `VoxelToolVolume` can refuse them. Upstream: maybe.
+- `terrain/volume/`, `meshers/blocky/voxel_blocky_library_base.*`, `meshers/blocky/voxel_blocky_library.cpp`, `meshers/blocky/types/voxel_blocky_type_library.cpp`, `meshers/blocky/voxel_mesher_blocky.cpp`, `engine/voxel_engine.h`, `constants/voxel_string_names.*`, `common.py`, `doc/classes/VoxelVolume.xml`, `doc/classes/VoxelBlockyLibraryBase.xml`, `doc/source/overview.md`, `tests/voxel/test_volume_meshes.*`, `project/tests/volume_meshes.gd`, `project/tests/volume_meshes_bench.gd`, `project/tests/volume_render.gd`, CI test job: `VoxelVolume` shows its voxels with the blocky and cubes meshers, in chunks of 8 or 16. `MeshBlockTask` needs whole blocks of 16 and viewers, so volumes have a small task of their own. Meshes are built in one batch at a time and appear together. Results that an edit made outdated are dropped, and the next batch copies its voxels before it starts, so edits in each frame can't delay it forever. The signal `meshed` and `is_meshed` tell when everything is visible. Volumes interpolate their transform in physics interpolation themselves, because the engine only does it for its own nodes. Blocky libraries have a new signal `baked`, so that volumes can mesh again. Upstream: maybe.
+- `terrain/volume/volume_meshes.*`, `terrain/volume/voxel_volume.*`, `doc/classes/VoxelVolume.xml`, `doc/source/overview.md`, `tests/voxel/test_volume_meshes.*`, `project/tests/volume_meshes.gd`, `project/tests/volume_safety.gd`, `.github/scripts/run_scene_test.sh`, CI test job: without a screen, `VoxelVolume` builds no meshes unless its new property `build_meshes_when_headless` is enabled. Its signals are the same as with meshes, so scripts that wait for `meshed` also work on servers. New tests create, change, move and free volumes at any time while tasks run, and quit meanwhile. Upstream: with `VoxelVolume`.
+- `terrain/volume/volume_serializer.*`, `terrain/volume/voxel_volume.*`, `streams/voxel_block_serializer.*`, `common.py`, `doc/classes/VoxelVolume.xml`, `doc/source/specs/volume_format_v1.md`, `doc/mkdocs.yml`, `doc/source/streams.md`, `doc/source/overview.md`, `tests/voxel/test_volume_serializer.*`, `project/tests/volume_bytes.gd`, `project/tests/volume_bytes_bench.gd`, CI test job: `VoxelVolume.save_to_bytes` and `load_from_bytes` turn all voxels of a volume, their metadata and the new property `origin` into bytes and back. The same voxels always give the same bytes. The data can have anything in it: sizes and counts are checked before memory is reserved, objects are refused, and a volume stays as it was if loading fails. `CHANNEL_DATA5` (light) is not saved. `BlockSerializer::deserialize` has an optional argument that tells if all metadata was read, and stops if a block has more metadata than voxels, so damaged blocks of terrains take less memory too. Upstream: only the limit of metadata, the rest with `VoxelVolume`.
+- `meshers/collision_box_merger.*`, `terrain/volume/volume_body.*`, `terrain/volume/volume_body_waker.*`, `terrain/volume/volume_meshes.*`, `terrain/volume/voxel_volume.*`, `doc/classes/VoxelVolume.xml`, `tests/voxel/test_collision_box_merger.*`, `tests/voxel/test_volume_meshes.*`, `project/tests/volume_body.gd`, `.github/scripts/run_scene_test.sh`, CI test job: `VoxelVolume.body_enabled` (off by default) gives a volume a kinematic body for the physics server, with the collision boxes of its models merged into few shapes per chunk. They are built in threads in the same batches as meshes, so both appear together, and also without a screen. Rigid bodies rest on it and are carried along when it moves in physics frames; `teleport` moves it without velocity. Neither physics engine wakes a sleeping body when the shape below it changes, so the volume wakes bodies near it. Why: loose items can touch volumes that move. Upstream: maybe, with the volume.
+- `streams/voxel_block_serializer.cpp`, `util/godot/core/variant.*`, `doc/source/specs/block_format_v4.md`, `doc/classes/VoxelVolume.xml`, `tests/voxel/test_block_serializer.*`, `project/tests/metadata_bench.gd`: metadata that Godot can't encode, for example arrays nested more than 1024 deep, is saved as empty, with an error that tells its position. Before, all metadata after it in the block was lost when it was loaded, and saving printed no position. The metadata is encoded first and its size is taken from the result, so both always agree; custom metadata may write less than `get_serialized_size` announced. In the GDExtension, loading a block copies its metadata once (`VariantDecoder`) instead of copying everything that is left for each value. The format and all other bytes do not change. Blocks that were saved wrong before can't be repaired. Bug fix: send upstream.
+- `meshers/cubes/voxel_mesher_cubes.cpp`, `doc/classes/VoxelMesherCubes.xml`, `tests/voxel/test_cubes_chunk_borders.*`: each face of colored cubes is in the mesh of one chunk only, the one that has its voxel. Before, both chunks beside a border had the faces between them, in all modes, so they were drawn twice, and transparent ones were blended twice. Chunks with `VoxelInstancer` no longer get instances twice on such faces. In `VoxelTerrain`, a face at the edge of the view is missing if the chunk of its voxel is too far away to be meshed, like with `VoxelMesherBlocky`. Chunks of `VoxelLodTerrain` (`Input::lod_hint`) keep the faces of voxels next to them, because the next chunk can have another level of detail, where these faces can be missing. Bug fix: send upstream.
+- `meshers/cubes/voxel_mesher_cubes.cpp`, `editor/vox/vox_import_funcs.cpp`, `tests/voxel/test_cubes_chunk_borders.*`: transparent colored cubes get the transparent material if faces are merged and colors are stored in a texture. Before, they were drawn with the opaque one. Imported `.vox` models with only transparent voxels get the transparent material too, in all modes. Bug fix: send upstream.
+- `util/testing/test_macros.h`: `ZN_TEST_ASSERT_MSG` prints its message with the values in it. Before, it printed the source text of the message. Upstream: yes.
+- `edition/voxel_raycaster.*`, `edition/raycast.*`, `edition/voxel_raycast_result.*`, `edition/voxel_tool_volume.cpp`, `register_types.cpp`, `config.py`, `common.py`, `doc/classes/VoxelRaycaster.xml`, `doc/classes/VoxelRaycastResult.xml`, `doc/classes/VoxelToolVolume.xml`, `doc/mkdocs.yml`, `doc/source/blocky_terrain.md`, `doc/source/overview.md`, `tests/voxel/test_voxel_raycaster.*`, `project/tests/voxel_raycaster.gd`, `project/tests/voxel_raycaster_bench.gd`, CI test job: `VoxelRaycaster.cast_ray` finds the nearest blocky voxel or cube that a ray hits in a list of terrains and volumes, which can be turned and scaled, and tells which node it is in (`VoxelRaycastResult.node`, an object ID, so it does not keep the node alive). Volumes are only searched if the ray touches their used box, from near to far. It computes with 64 bits and relative to the origin of each node, so voxels are also right far from the world origin. `VoxelToolVolume.raycast` uses the same code. Raycasts of terrains with `VoxelTool` are unchanged.

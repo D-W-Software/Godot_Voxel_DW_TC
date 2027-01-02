@@ -7,6 +7,7 @@
 #include "../storage/voxel_buffer_gd.h"
 #include "../storage/voxel_data.h"
 #include "../storage/voxel_light.h"
+#include "../storage/voxel_transfer.h"
 #include "../terrain/fixed_lod/voxel_terrain.h"
 #include "../util/godot/classes/ref_counted.h"
 #include "../util/godot/core/array.h"
@@ -522,6 +523,104 @@ Ref<VoxelConnectionResult> VoxelToolTerrain::find_connected_voxels(
 	return result;
 }
 
+Ref<VoxelTransferResult> VoxelToolTerrain::lift_connected_voxels(
+		Ref<VoxelConnectionResult> found_voxels,
+		const int64_t replacement_value
+) {
+	ERR_FAIL_COND_V(_terrain == nullptr, Ref<VoxelTransferResult>());
+	ERR_FAIL_COND_V_MSG(found_voxels.is_null(), Ref<VoxelTransferResult>(), "There are no voxels to lift");
+	VoxelData &data = _terrain->get_storage();
+	// The channel of the search can be another one than this tool has now
+	const unsigned int channel = found_voxels->get_voxels().channel;
+	const unsigned int bit_count = VoxelBuffer::get_depth_bit_count(data.get_format().depths[channel]);
+	ERR_FAIL_COND_V_MSG(
+			bit_count > 16, Ref<VoxelTransferResult>(), "Channels with more than 16 bits per voxel are not supported"
+	);
+	ERR_FAIL_COND_V_MSG(
+			replacement_value < 0 || replacement_value >= (int64_t(1) << bit_count),
+			Ref<VoxelTransferResult>(),
+			"The channel can't have the replacement value"
+	);
+	// The bit of the channel is always set, because searches are also possible in light
+	const unsigned int channels_mask =
+			_terrain->exclude_computed_light(VoxelBuffer::ALL_CHANNELS_MASK) | (1u << channel);
+
+	Ref<godot::VoxelBuffer> buffer;
+	buffer.instantiate();
+	VoxelTransfer transfer;
+	lift_voxels(data, found_voxels->get_voxels(), channels_mask, replacement_value, buffer->get_buffer(), transfer);
+
+	const bool is_ok = transfer.status == VoxelTransfer::STATUS_OK;
+	if (is_ok) {
+		post_edit_transfer(transfer);
+	}
+	Ref<VoxelTransferResult> result;
+	result.instantiate();
+	result->set_result(std::move(transfer), is_ok ? buffer : Ref<godot::VoxelBuffer>());
+	return result;
+}
+
+Ref<VoxelTransferResult> VoxelToolTerrain::place_voxels(
+		const Vector3i position,
+		Ref<godot::VoxelBuffer> buffer,
+		const PackedInt32Array replaceable_ids
+) {
+	return place_or_check_voxels(position, buffer, replaceable_ids, false);
+}
+
+Ref<VoxelTransferResult> VoxelToolTerrain::check_place_voxels(
+		const Vector3i position,
+		Ref<godot::VoxelBuffer> buffer,
+		const PackedInt32Array replaceable_ids
+) const {
+	return place_or_check_voxels(position, buffer, replaceable_ids, true);
+}
+
+void VoxelToolTerrain::post_edit_transfer(VoxelTransfer &transfer) const {
+	_terrain->post_edit_blocks(transfer.box, to_span(transfer.changed_blocks), std::move(transfer.blocks_to_mesh));
+	// The result given to scripts does not need them
+	transfer.changed_blocks = StdVector<Vector3i>();
+}
+
+Ref<VoxelTransferResult> VoxelToolTerrain::place_or_check_voxels(
+		const Vector3i position,
+		Ref<godot::VoxelBuffer> buffer,
+		const PackedInt32Array &replaceable_ids,
+		const bool check_only
+) const {
+	ERR_FAIL_COND_V(_terrain == nullptr, Ref<VoxelTransferResult>());
+	ERR_FAIL_COND_V_MSG(buffer.is_null(), Ref<VoxelTransferResult>(), "There is no buffer to place");
+	VoxelData &data = _terrain->get_storage();
+	ERR_FAIL_COND_V_MSG(
+			VoxelBuffer::get_depth_bit_count(data.get_format().depths[_channel]) > 16,
+			Ref<VoxelTransferResult>(),
+			"Channels with more than 16 bits per voxel are not supported"
+	);
+	ERR_FAIL_COND_V_MSG(
+			replaceable_ids.size() > static_cast<int64_t>(VoxelIdSet::ID_COUNT),
+			Ref<VoxelTransferResult>(),
+			"There are more than 65536 IDs"
+	);
+	VoxelIdSet id_set;
+	ERR_FAIL_COND_V_MSG(
+			!id_set.add(to_span(replaceable_ids)), Ref<VoxelTransferResult>(), "IDs must be from 0 to 65535"
+	);
+	const unsigned int channels_mask =
+			_terrain->exclude_computed_light(VoxelBuffer::ALL_CHANNELS_MASK) | (1u << _channel);
+
+	VoxelTransfer transfer;
+	zylann::voxel::place_voxels(
+			data, position, buffer->get_buffer(), _channel, channels_mask, id_set, check_only, transfer
+	);
+	if (transfer.status == VoxelTransfer::STATUS_OK && !check_only) {
+		post_edit_transfer(transfer);
+	}
+	Ref<VoxelTransferResult> result;
+	result.instantiate();
+	result->set_result(std::move(transfer), Ref<godot::VoxelBuffer>());
+	return result;
+}
+
 VoxelFormat VoxelToolTerrain::get_format() const {
 	ZN_ASSERT(_terrain != nullptr);
 	return _terrain->get_storage().get_format();
@@ -552,6 +651,21 @@ void VoxelToolTerrain::_bind_methods() {
 			DEFVAL(Vector3i(-1, -1, -1)),
 			DEFVAL(-1),
 			DEFVAL(Callable())
+	);
+	ClassDB::bind_method(
+			D_METHOD("lift_connected_voxels", "found_voxels", "replacement_value"),
+			&VoxelToolTerrain::lift_connected_voxels,
+			DEFVAL(0)
+	);
+	ClassDB::bind_method(
+			D_METHOD("place_voxels", "position", "buffer", "replaceable_ids"),
+			&VoxelToolTerrain::place_voxels,
+			DEFVAL(PackedInt32Array())
+	);
+	ClassDB::bind_method(
+			D_METHOD("check_place_voxels", "position", "buffer", "replaceable_ids"),
+			&VoxelToolTerrain::check_place_voxels,
+			DEFVAL(PackedInt32Array())
 	);
 
 	BIND_CONSTANT(TOP_VOXEL_NOT_LOADED);

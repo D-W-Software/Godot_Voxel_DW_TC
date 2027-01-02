@@ -6,6 +6,7 @@
 #include "voxel_connection_result.h"
 #include "voxel_connection_rules.h"
 #include "voxel_tool.h"
+#include "voxel_transfer_result.h"
 
 namespace zylann::voxel {
 
@@ -95,6 +96,28 @@ public:
 			const Callable callback
 	) const;
 
+	// Fork addition: moves voxels that were found into a buffer as one edit, and leaves `replacement_value` behind.
+	// Does all or nothing. Returns null if arguments are not valid.
+	Ref<VoxelTransferResult> lift_connected_voxels(
+			Ref<VoxelConnectionResult> found_voxels,
+			const int64_t replacement_value
+	);
+
+	// Fork addition: writes all voxels of a buffer that are not air as one edit, if they only replace air or values in
+	// `replaceable_ids`. Does all or nothing. Returns null if arguments are not valid.
+	Ref<VoxelTransferResult> place_voxels(
+			const Vector3i position,
+			Ref<godot::VoxelBuffer> buffer,
+			const PackedInt32Array replaceable_ids
+	);
+
+	// Fork addition: returns what `place_voxels` would return, and changes nothing
+	Ref<VoxelTransferResult> check_place_voxels(
+			const Vector3i position,
+			Ref<godot::VoxelBuffer> buffer,
+			const PackedInt32Array replaceable_ids
+	) const;
+
 	VoxelFormat get_format() const override;
 
 protected:
@@ -106,6 +129,14 @@ protected:
 
 private:
 	static void _bind_methods();
+
+	Ref<VoxelTransferResult> place_or_check_voxels(
+			const Vector3i position,
+			Ref<godot::VoxelBuffer> buffer,
+			const PackedInt32Array &replaceable_ids,
+			const bool check_only
+	) const;
+	void post_edit_transfer(VoxelTransfer &transfer) const;
 
 	VoxelTerrain *_terrain = nullptr;
 	RandomPCG _random;

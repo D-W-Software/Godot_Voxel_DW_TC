@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VoxelTransferResult" inherits="RefCounted" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Tells if voxels were lifted or placed, and why not.
+	</brief_description>
+	<description>
+		Returned by [method VoxelToolTerrain.lift_connected_voxels], [method VoxelToolTerrain.place_voxels] and [method VoxelToolTerrain.check_place_voxels]. If [method is_ok] returns [code]false[/code], nothing was changed.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_box_position" qualifiers="const">
+			<return type="Vector3i" />
+			<description>
+				Gets the lowest corner of the box around the voxels in the terrain. After lifting, this is where [method get_buffer] has to be placed to get the same terrain again. After placing, it can be higher than the given position, because air at the sides of the buffer doesn't count.
+			</description>
+		</method>
+		<method name="get_box_size" qualifiers="const">
+			<return type="Vector3i" />
+			<description>
+				Gets the size of the box around the voxels. It is 0 on each axis if that is not known, for example if there was nothing to place.
+			</description>
+		</method>
+		<method name="get_buffer" qualifiers="const">
+			<return type="VoxelBuffer" />
+			<description>
+				Gets the voxels that were lifted. This is always the same object. It is [code]null[/code] if nothing was lifted, and after placing.
+			</description>
+		</method>
+		<method name="get_conflict_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Gets how many voxels have changed ([constant STATUS_VOXELS_CHANGED]) or are in the way ([constant STATUS_OVERLAP]). It is 0 with any other status.
+			</description>
+		</method>
+		<method name="get_conflict_position" qualifiers="const">
+			<return type="Vector3i" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Gets the position of one of the voxels that have changed or are in the way, in voxels of the terrain. It is exact everywhere.
+			</description>
+		</method>
+		<method name="get_conflict_positions" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				Gets the positions of all voxels that have changed or are in the way, for example to highlight them. This makes a new array at each call.
+				Coordinates above 16,777,216 are rounded, unless Godot was built with double precision. Use [method get_conflict_position] there.
+			</description>
+		</method>
+		<method name="get_status" qualifiers="const">
+			<return type="int" enum="VoxelTransferResult.Status" />
+			<description>
+				Gets if everything was done, and why not.
+			</description>
+		</method>
+		<method name="is_ok" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Tells if everything was done, or could be done in case of [method VoxelToolTerrain.check_place_voxels]. This is the same as comparing [method get_status] with [constant STATUS_OK].
+			</description>
+		</method>
+	</methods>
+	<constants>
+		<constant name="STATUS_OK" value="0" enum="Status">
+			Everything was done. With any other status, nothing was changed.
+		</constant>
+		<constant name="STATUS_SEARCH_NOT_FINISHED" value="1" enum="Status">
+			The search was stopped, for example by a limit, so there may be more voxels that hang together. See [method VoxelConnectionResult.is_finished]. Voxels that were left out because of [code]max_distance[/code] don't count: such a search is finished.
+		</constant>
+		<constant name="STATUS_VOXELS_CHANGED" value="2" enum="Status">
+			Some voxels don't have the ID anymore that the search has found. Search again.
+		</constant>
+		<constant name="STATUS_OVERLAP" value="3" enum="Status">
+			Some voxels would replace others that are not air, and not in the list of IDs that may be replaced.
+		</constant>
+		<constant name="STATUS_NOT_LOADED" value="4" enum="Status">
+			Some voxels are in a place that is not loaded, or not anymore.
+		</constant>
+		<constant name="STATUS_OUT_OF_BOUNDS" value="5" enum="Status">
+			Some voxels are outside of [member VoxelTerrain.bounds].
+		</constant>
+		<constant name="STATUS_TOO_LARGE" value="6" enum="Status">
+			The box around the voxels, or the buffer, has more than 67,108,864 voxels, or is too long on an axis for a [VoxelBuffer].
+		</constant>
+		<constant name="STATUS_EMPTY" value="7" enum="Status">
+			There are no voxels to lift, or the buffer only has air.
+		</constant>
+		<constant name="STATUS_CONTAINS_AIR" value="8" enum="Status">
+			The search has found air, because its rules contain 0. Air can't be lifted.
+		</constant>
+		<constant name="STATUS_FORMAT_DIFFERS" value="9" enum="Status">
+			A channel has another depth than in the terrain, so values could get lost. See [VoxelFormat].
+		</constant>
+	</constants>
+</class>

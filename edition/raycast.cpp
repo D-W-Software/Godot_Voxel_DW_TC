@@ -10,6 +10,7 @@
 #include "../util/voxel_raycast_box.h"
 #include "funcs.h"
 #include "voxel_raycast_result.h"
+#include <limits>
 
 namespace zylann::voxel {
 
@@ -516,6 +517,349 @@ Ref<VoxelRaycastResult> raycast_generic_world(
 	}
 
 	return res;
+}
+
+bool VoxelBoxRay::set(const Vector3 p_origin, const Vector3 p_direction, const float p_max_distance) {
+	// Same limit as in `raycast_generic_world`
+	const double limit = VOXEL_RAYCAST_DISTANCE_LIMIT;
+	const double distance = math::clamp(static_cast<double>(p_max_distance), -limit, limit);
+	origin = Vector3d(p_origin.x, p_origin.y, p_origin.z);
+	const Vector3d motion = Vector3d(p_direction.x, p_direction.y, p_direction.z) * distance;
+	max_distance = math::length(motion);
+	if (!(max_distance > 0.0)) {
+		return false;
+	}
+	direction = motion / max_distance;
+	return true;
+}
+
+bool VoxelBoxLocalRay::set(const VoxelBoxRay &ray, const Transform3D &to_world) {
+	FixedArray<Vector3d, 3> axes;
+	double lengths_product = 1.0;
+	for (unsigned int axis = 0; axis < axes.size(); ++axis) {
+		const Vector3 column = to_world.basis.get_column(axis);
+		axes[axis] = Vector3d(column.x, column.y, column.z);
+		lengths_product *= math::length(axes[axis]);
+	}
+	world_normals[0] = math::cross(axes[1], axes[2]);
+	world_normals[1] = math::cross(axes[2], axes[0]);
+	world_normals[2] = math::cross(axes[0], axes[1]);
+	const double determinant = math::dot(axes[0], world_normals[0]);
+	// A flat node that was turned after being scaled is not exactly flat anymore, due to rounding.
+	// Written so it also fails with NaN.
+	if (!(Math::abs(determinant) > 0.000001 * lengths_product) || !to_world.is_finite()) {
+		return false;
+	}
+	const Vector3d position = ray.origin - Vector3d(to_world.origin.x, to_world.origin.y, to_world.origin.z);
+	for (unsigned int axis = 0; axis < axes.size(); ++axis) {
+		world_normals[axis] /= determinant;
+		origin[axis] = math::dot(world_normals[axis], position);
+		direction[axis] = math::dot(world_normals[axis], ray.direction);
+		if (Math::abs(direction[axis]) < 1e-100) {
+			// Would become infinite when dividing by it
+			direction[axis] = 0.0;
+		}
+	}
+	return true;
+}
+
+namespace {
+
+struct BoxRayCrossing {
+	double enter = -std::numeric_limits<double>::infinity();
+	double exit = std::numeric_limits<double>::infinity();
+	// Axis of the side through which the ray enters
+	unsigned int axis = 0;
+};
+
+// Returns false if the line of the ray doesn't touch the box. Distances may be negative.
+bool get_box_ray_crossing(
+		const VoxelBoxLocalRay &ray,
+		const Vector3d box_min,
+		const Vector3d box_max,
+		BoxRayCrossing &out_crossing
+) {
+	for (unsigned int axis = 0; axis < 3; ++axis) {
+		const double position = ray.origin[axis];
+		const double direction = ray.direction[axis];
+		if (direction == 0.0) {
+			if (position < box_min[axis] || position > box_max[axis]) {
+				return false;
+			}
+			continue;
+		}
+		const double near_side = direction > 0.0 ? box_min[axis] : box_max[axis];
+		const double far_side = direction > 0.0 ? box_max[axis] : box_min[axis];
+		// The same formula as for crossing voxels, so rays can't slip between two cubes
+		const double enter = (near_side - position) / direction;
+		const double exit = (far_side - position) / direction;
+		if (enter > out_crossing.enter) {
+			out_crossing.enter = enter;
+			out_crossing.axis = axis;
+		}
+		out_crossing.exit = math::min(out_crossing.exit, exit);
+	}
+	return out_crossing.enter <= out_crossing.exit;
+}
+
+Vector3d get_box_min(const Box3i &box) {
+	return Vector3d(box.position.x, box.position.y, box.position.z);
+}
+
+Vector3d get_box_max(const Box3i &box) {
+	return get_box_min(box) + Vector3d(box.size.x, box.size.y, box.size.z);
+}
+
+// Goes through voxels from one distance along the ray to another. Like `voxel_raycast`, it starts with the second
+// voxel, and crosses Z before Y before X if they are equally far. Distances don't add up, so they are also right after
+// many voxels.
+template <typename FPredicate> // f(position, previous_position) -> bool
+bool raycast_boxes_voxels(
+		const VoxelBoxLocalRay &ray,
+		const double begin_distance,
+		const double end_distance,
+		const VoxelRaycastBoxExit &box_exit,
+		FPredicate predicate
+) {
+	Vector3i position;
+	Vector3i step;
+	// Coordinate of the next side on each axis, and the distance along the ray where it is crossed
+	Vector3d sides;
+	Vector3d distances(std::numeric_limits<double>::infinity());
+
+	for (unsigned int axis = 0; axis < 3; ++axis) {
+		const double begin = ray.origin[axis] + ray.direction[axis] * begin_distance;
+		if (ray.direction[axis] < 0.0) {
+			// On a side, the ray is in the voxel it goes to
+			sides[axis] = Math::ceil(begin) - 1.0;
+			position[axis] = static_cast<int>(sides[axis]);
+			step[axis] = -1;
+		} else {
+			sides[axis] = Math::floor(begin) + 1.0;
+			position[axis] = static_cast<int>(sides[axis]) - 1;
+			step[axis] = ray.direction[axis] > 0.0 ? 1 : 0;
+		}
+		if (step[axis] != 0) {
+			distances[axis] = (sides[axis] - ray.origin[axis]) / ray.direction[axis];
+		}
+	}
+
+	while (true) {
+		unsigned int axis;
+		if (distances.x < distances.y) {
+			axis = distances.x < distances.z ? 0 : 2;
+		} else {
+			axis = distances.y < distances.z ? 1 : 2;
+		}
+		if (distances[axis] > end_distance) {
+			return false;
+		}
+		const Vector3i previous_position = position;
+		position[axis] += step[axis];
+		sides[axis] += step[axis];
+		distances[axis] = (sides[axis] - ray.origin[axis]) / ray.direction[axis];
+		if (box_exit.has_exited(position)) {
+			return false;
+		}
+		if (predicate(position, previous_position)) {
+			return true;
+		}
+	}
+}
+
+// Finds the nearest collision box of one voxel
+bool raycast_boxes_model(
+		const VoxelBoxLocalRay &ray,
+		Span<const AABB> boxes,
+		const Vector3i position,
+		const double max_distance,
+		VoxelBoxRayHit &out_hit
+) {
+	const Vector3d voxel_min(position.x, position.y, position.z);
+	BoxRayCrossing nearest;
+	bool hit = false;
+	for (const AABB &box : boxes) {
+		const Vector3d box_min = voxel_min + Vector3d(box.position.x, box.position.y, box.position.z);
+		const Vector3d box_max = box_min + Vector3d(box.size.x, box.size.y, box.size.z);
+		BoxRayCrossing crossing;
+		if (get_box_ray_crossing(ray, box_min, box_max, crossing) && crossing.exit >= 0.0 &&
+			crossing.enter <= max_distance && (!hit || crossing.enter < nearest.enter)) {
+			nearest = crossing;
+			hit = true;
+		}
+	}
+	if (!hit) {
+		return false;
+	}
+	if (nearest.enter < 0.0) {
+		out_hit.distance = 0.0;
+		out_hit.normal = Vector3();
+	} else {
+		out_hit.distance = nearest.enter;
+		// Against the ray
+		const Vector3d normal = ray.world_normals[nearest.axis];
+		const double length = math::length(normal) * (ray.direction[nearest.axis] > 0.0 ? -1.0 : 1.0);
+		out_hit.normal = Vector3(normal.x / length, normal.y / length, normal.z / length);
+	}
+	return true;
+}
+
+struct BoxesPredicate {
+	const VoxelData &voxel_data;
+	const VoxelBoxShapes &shapes;
+	const VoxelBoxLocalRay &ray;
+	const double max_distance;
+	const uint32_t collision_mask;
+	const bool zero_is_air;
+	VoxelBoxRayHit &hit;
+
+	bool operator()(const Vector3i position, const Vector3i previous_position) const {
+		VoxelSingleValue defval;
+		defval.i = 0;
+		const uint64_t value = voxel_data.get_voxel(position, shapes.channel, defval).i;
+		if (value == 0 && zero_is_air) {
+			return false;
+		}
+		const AABB cube(Vector3(), Vector3(1, 1, 1));
+		Span<const AABB> boxes(&cube, 1);
+		if (shapes.library.is_valid()) {
+			const blocky::BakedLibrary &baked_data = shapes.library->get_baked_data();
+			if (!baked_data.has_model(value)) {
+				return false;
+			}
+			const blocky::BakedModel &model = baked_data.models[value];
+			if ((model.box_collision_mask & collision_mask) == 0) {
+				return false;
+			}
+			boxes = to_span_const(model.box_collision_aabbs);
+		}
+		if (!raycast_boxes_model(ray, boxes, position, max_distance, hit)) {
+			return false;
+		}
+		hit.position = position;
+		hit.previous_position = previous_position;
+		return true;
+	}
+};
+
+} // namespace
+
+bool VoxelBoxLocalRay::enters_box(const Box3i &box, const double max_distance, double &out_distance) const {
+	BoxRayCrossing crossing;
+	if (!get_box_ray_crossing(*this, get_box_min(box), get_box_max(box), crossing) || crossing.exit < 0.0 ||
+		crossing.enter > max_distance) {
+		return false;
+	}
+	out_distance = math::max(crossing.enter, 0.0);
+	return true;
+}
+
+bool VoxelBoxShapes::set(const Ref<VoxelMesher> &mesher, bool &out_can_hit) {
+	using namespace zylann::godot;
+	Ref<VoxelMesherBlocky> mesher_blocky;
+	Ref<VoxelMesherCubes> mesher_cubes;
+	if (try_get_as(mesher, mesher_blocky)) {
+		library = mesher_blocky->get_library();
+		channel = VoxelBuffer::CHANNEL_TYPE;
+		out_can_hit = library.is_valid();
+		return true;
+	}
+	if (try_get_as(mesher, mesher_cubes)) {
+		library.unref();
+		channel = VoxelBuffer::CHANNEL_COLOR;
+		out_can_hit = true;
+		return true;
+	}
+	return false;
+}
+
+Ref<VoxelRaycastResult> make_raycast_result(const VoxelBoxRayHit &hit) {
+	Ref<VoxelRaycastResult> result;
+	result.instantiate();
+	result->position = hit.position;
+	result->previous_position = hit.previous_position;
+	result->distance_along_ray = hit.distance;
+	result->normal = hit.normal;
+	return result;
+}
+
+bool raycast_boxes_terrain(
+		const VoxelData &voxel_data,
+		const VoxelBoxShapes &shapes,
+		const VoxelBoxLocalRay &ray,
+		const double max_distance,
+		const double cut_distance,
+		const uint32_t collision_mask,
+		VoxelBoxRayHit &out_hit
+) {
+	ZN_PROFILE_SCOPE();
+	const double voxels_per_distance = math::length(ray.direction);
+	double begin_distance = 0.0;
+	double end_distance = math::min(
+			max_distance,
+			math::min(
+					// Collision boxes that are larger than their voxel can be hit before the ray is in the voxel
+					cut_distance + 2.0 / voxels_per_distance,
+					// Larger terrains would take too long. Same limit as in `voxel_raycast`.
+					VOXEL_RAYCAST_DISTANCE_LIMIT / voxels_per_distance
+			)
+	);
+
+	// Same as in `raycast_blocky`
+	bool can_hit_outside = false;
+	if (shapes.library.is_valid()) {
+		const blocky::BakedLibrary &baked_data = shapes.library->get_baked_data();
+		can_hit_outside = baked_data.has_model(0) && (baked_data.models[0].box_collision_mask & collision_mask) != 0 &&
+				baked_data.models[0].box_collision_aabbs.size() > 0;
+	}
+	VoxelRaycastBoxExit box_exit;
+	if (can_hit_outside) {
+		// Positions are integers, and must remain far from their limits
+		const double max_coordinate = 1 << 30;
+		for (unsigned int axis = 0; axis < 3; ++axis) {
+			if (Math::abs(ray.origin[axis]) > max_coordinate) {
+				return false;
+			}
+		}
+	} else {
+		const Box3i bounds = voxel_data.get_bounds();
+		if (!ray.enters_box(bounds.padded(1), end_distance, begin_distance)) {
+			return false;
+		}
+		box_exit = VoxelRaycastBoxExit(bounds, ray.direction);
+	}
+	return raycast_boxes_voxels(
+			ray,
+			begin_distance,
+			end_distance,
+			box_exit,
+			BoxesPredicate{ voxel_data, shapes, ray, max_distance, collision_mask, false, out_hit }
+	);
+}
+
+bool raycast_boxes_volume(
+		const VoxelData &voxel_data,
+		const Box3i &used_box,
+		const VoxelBoxShapes &shapes,
+		const VoxelBoxLocalRay &ray,
+		const double max_distance,
+		const uint32_t collision_mask,
+		VoxelBoxRayHit &out_hit
+) {
+	ZN_PROFILE_SCOPE();
+	double begin_distance;
+	// Starts in the air around the voxels, or at the origin of the ray if that is closer. So the first voxel is never
+	// one that could be hit, and the previous voxel is right also outside of the box.
+	if (used_box.is_empty() || !ray.enters_box(used_box.padded(1), max_distance, begin_distance)) {
+		return false;
+	}
+	return raycast_boxes_voxels(
+			ray,
+			begin_distance,
+			max_distance,
+			VoxelRaycastBoxExit(used_box, ray.direction),
+			BoxesPredicate{ voxel_data, shapes, ray, max_distance, collision_mask, true, out_hit }
+	);
 }
 
 } // namespace zylann::voxel

@@ -19,12 +19,16 @@
 #include "voxel/test_blocky_connected_textures.h"
 #include "voxel/test_blocky_connectivity.h"
 #include "voxel/test_blocky_face_sorter.h"
+#include "voxel/test_blocky_light.h"
 #include "voxel/test_blocky_meshing_bench.h"
 #include "voxel/test_blocky_shader_data.h"
 #include "voxel/test_blocky_side_connections.h"
 #include "voxel/test_blocky_tangents.h"
+#include "voxel/test_blocky_type_rotation.h"
 #include "voxel/test_box_mover.h"
+#include "voxel/test_collision_box_merger.h"
 #include "voxel/test_connected_voxels.h"
+#include "voxel/test_cubes_chunk_borders.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_dropped_mesh_tasks.h"
 #include "voxel/test_edition_funcs.h"
@@ -39,6 +43,8 @@
 #include "voxel/test_region_file.h"
 #include "voxel/test_storage_funcs.h"
 #include "voxel/test_unreadable_blocks.h"
+#include "voxel/test_volume_meshes.h"
+#include "voxel/test_volume_serializer.h"
 #include "voxel/test_voxel_a_star_grid_3d.h"
 #include "voxel/test_voxel_area_reader.h"
 #include "voxel/test_voxel_blocky_model_cube.h"
@@ -51,9 +57,12 @@
 #include "voxel/test_voxel_lod_terrain_loading.h"
 #include "voxel/test_voxel_lod_terrain_mesh_requests.h"
 #include "voxel/test_voxel_mesher_cubes.h"
+#include "voxel/test_voxel_raycaster.h"
 #include "voxel/test_voxel_terrain_mesh_requests.h"
 #include "voxel/test_voxel_terrain_saving.h"
 #include "voxel/test_voxel_terrain_visibility_range.h"
+#include "voxel/test_voxel_transfer.h"
+#include "voxel/test_voxel_volume.h"
 
 #ifdef VOXEL_ENABLE_BASIC_GENERATORS
 #include "voxel/test_surface_heights.h"
@@ -61,6 +70,7 @@
 
 #ifdef VOXEL_ENABLE_SMOOTH_MESHING
 #include "voxel/test_transvoxel.h"
+#include "voxel/test_turned_box_mover.h"
 #ifdef VOXEL_ENABLE_GPU
 #include "voxel/test_detail_rendering_gpu.h"
 #endif
@@ -142,6 +152,11 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_mesher_blocky_light);
 	VOXEL_TEST(test_voxel_mesher_blocky_light_disabled);
 	VOXEL_TEST(test_voxel_mesher_blocky_colored_light);
+	VOXEL_TEST(test_blocky_light_colored_geometry);
+	VOXEL_TEST(test_blocky_light_colored_values);
+	VOXEL_TEST(test_blocky_light_colored_white);
+	VOXEL_TEST(test_blocky_light_colored_lod_skirts);
+	VOXEL_TEST(test_blocky_light_colored_options);
 	VOXEL_TEST(test_voxel_light_colored_white);
 	VOXEL_TEST(test_voxel_light_colored_mix);
 	VOXEL_TEST(test_voxel_light_colored_random_edits);
@@ -416,11 +431,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_block_serializer_metadata_variants);
 	VOXEL_TEST(test_block_serializer_saved_metadata);
 	VOXEL_TEST(test_block_serializer_invalid_metadata);
+	VOXEL_TEST(test_block_serializer_metadata_not_encodable);
+	VOXEL_TEST(test_block_serializer_metadata_written_size);
 	VOXEL_TEST(test_block_serializer_old_versions);
 	VOXEL_TEST(test_block_serializer_old_versions_invalid);
 	VOXEL_TEST(test_block_serializer_invalid_voxel_data);
 	VOXEL_TEST(test_block_serializer_reused_buffer);
 	VOXEL_TEST(test_decode_variant_invalid);
+	VOXEL_TEST(test_variant_decoder);
 	VOXEL_TEST(test_region_file);
 	VOXEL_TEST(test_voxel_stream_region_files);
 	VOXEL_TEST(test_voxel_stream_region_files_lods);
@@ -453,6 +471,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_flat_map);
 	VOXEL_TEST(test_expression_parser);
 	VOXEL_TEST(test_voxel_mesher_cubes);
+	VOXEL_TEST(test_cubes_chunk_borders);
+	VOXEL_TEST(test_cubes_chunk_borders_lod);
+	VOXEL_TEST(test_cubes_chunk_borders_air_padding);
+	VOXEL_TEST(test_cubes_surface_materials);
+	VOXEL_TEST(test_cubes_chunk_borders_terrain_bounds);
+	VOXEL_TEST(test_cubes_chunk_borders_terrain_view);
 	VOXEL_TEST(test_blocky_library_bake_again);
 	VOXEL_TEST(test_blocky_library_bake_fluids_again);
 	VOXEL_TEST(test_blocky_library_too_many_fluids);
@@ -603,6 +627,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_buffer_rotate_90);
 	VOXEL_TEST(test_voxel_buffer_mirror);
 	VOXEL_TEST(test_voxel_blocky_model_cube_invalid_side);
+	VOXEL_TEST(test_voxel_blocky_model_cube_custom_collision_box);
 	VOXEL_TEST(test_raycast_sdf);
 	VOXEL_TEST(test_raycast_blocky);
 	VOXEL_TEST(test_raycast_blocky_no_cache_graph);
@@ -616,6 +641,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_raycast_until_exit);
 	VOXEL_TEST(test_raycast_bounds);
 	VOXEL_TEST(test_raycast_blocky_solid_outside_bounds);
+	VOXEL_TEST(test_raycast_volume_random);
+	VOXEL_TEST(test_raycast_nodes_random);
+	VOXEL_TEST(test_raycast_nodes_one_by_one);
+	VOXEL_TEST(test_raycast_nodes_ties);
+	VOXEL_TEST(test_raycast_nodes_same_as_terrain);
+	VOXEL_TEST(test_raycast_volume_gaps);
+	VOXEL_TEST(test_raycast_nodes_borders);
+	VOXEL_TEST(test_raycast_nodes_extremes);
 	VOXEL_TEST(test_voxel_tool_do_box_huge);
 	VOXEL_TEST(test_connected_voxels_random_worlds);
 	VOXEL_TEST(test_connected_voxels_random_shapes_moved);
@@ -628,6 +661,19 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_connected_voxels_filter_answers);
 	VOXEL_TEST(test_connected_voxels_filter_changes_voxels);
 	VOXEL_TEST(test_connected_voxels_during_edits);
+	VOXEL_TEST(test_blocky_type_rotation_baked_models_default_not_turned);
+	VOXEL_TEST(test_blocky_type_rotation_baked_models);
+	VOXEL_TEST(test_blocky_type_rotation_models);
+	VOXEL_TEST(test_blocky_type_rotation_own_models);
+	VOXEL_TEST(test_blocky_type_rotation_random_buffers);
+	VOXEL_TEST(test_blocky_type_rotation_unmapped_ids);
+	VOXEL_TEST(test_voxel_transfer_random_worlds);
+	VOXEL_TEST(test_voxel_transfer_lift_refusals);
+	VOXEL_TEST(test_voxel_transfer_place_refusals);
+	VOXEL_TEST(test_voxel_transfer_formats);
+	VOXEL_TEST(test_voxel_transfer_buffer_in_use);
+	VOXEL_TEST(test_voxel_transfer_without_streaming);
+	VOXEL_TEST(test_voxel_transfer_during_edits);
 	VOXEL_TEST(test_top_voxels_random);
 	VOXEL_TEST(test_top_voxels_block_borders);
 	VOXEL_TEST(test_top_voxels_read_count);
@@ -636,6 +682,37 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_top_voxels_deep_channels);
 	VOXEL_TEST(test_top_voxels_during_edits);
 	VOXEL_TEST(test_top_voxels_during_loading);
+	VOXEL_TEST(test_voxel_volume_random_edits);
+	VOXEL_TEST(test_voxel_volume_erase_with_shapes);
+	VOXEL_TEST(test_voxel_volume_limit);
+	VOXEL_TEST(test_voxel_volume_huge_coordinates);
+	VOXEL_TEST(test_voxel_volume_deep_channels);
+	VOXEL_TEST(test_voxel_volume_format_change);
+	VOXEL_TEST(test_voxel_volume_reads_during_edits);
+	VOXEL_TEST(test_voxel_volume_freed_before_tool);
+	VOXEL_TEST(test_volume_meshes_request_counts);
+	VOXEL_TEST(test_volume_meshes_edit_during_meshing);
+	VOXEL_TEST(test_volume_meshes_show_single_moments);
+	VOXEL_TEST(test_volume_meshes_threaded_resources);
+	VOXEL_TEST(test_volume_meshes_changes_during_tasks);
+	VOXEL_TEST(test_volume_meshes_disabled);
+	VOXEL_TEST(test_volume_shapes_request_counts);
+	VOXEL_TEST(test_volume_shapes_changes_during_tasks);
+	VOXEL_TEST(test_collision_box_merger_cubes);
+	VOXEL_TEST(test_collision_box_merger_models);
+	VOXEL_TEST(test_collision_box_merger_random_cubes);
+	VOXEL_TEST(test_collision_box_merger_random_models);
+	VOXEL_TEST(test_collision_box_merger_box_counts);
+	VOXEL_TEST(test_volume_serializer_random_volumes);
+	VOXEL_TEST(test_volume_serializer_order_of_edits);
+	VOXEL_TEST(test_volume_serializer_light);
+	VOXEL_TEST(test_volume_serializer_version_1);
+	VOXEL_TEST(test_volume_serializer_cut_data);
+	VOXEL_TEST(test_volume_serializer_random_damage);
+	VOXEL_TEST(test_volume_serializer_invalid_header);
+	VOXEL_TEST(test_volume_serializer_invalid_blocks);
+	VOXEL_TEST(test_volume_serializer_invalid_metadata);
+	VOXEL_TEST(test_volume_serializer_limits);
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box);
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box_consistency);
 	VOXEL_TEST(test_voxel_data_get_voxels_in_box_unloading);
@@ -662,6 +739,20 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_box_mover_batch_keeps_arrays);
 	VOXEL_TEST(test_box_mover_batch_nested_in_generator);
 	VOXEL_TEST(test_box_mover_bench);
+	VOXEL_TEST(test_turned_box_mover_random_volumes);
+	VOXEL_TEST(test_turned_box_mover_closed_rooms);
+	VOXEL_TEST(test_turned_box_mover_same_as_move_box);
+	VOXEL_TEST(test_turned_box_mover_rests_on_slopes);
+	VOXEL_TEST(test_turned_box_mover_walks_on_slopes);
+	VOXEL_TEST(test_turned_box_mover_way);
+	VOXEL_TEST(test_turned_box_mover_lets_out);
+	VOXEL_TEST(test_turned_box_mover_climbs_leaning_steps);
+	VOXEL_TEST(test_turned_box_mover_climbs_when_falling);
+	VOXEL_TEST(test_turned_box_mover_slides);
+	VOXEL_TEST(test_turned_box_mover_stuck);
+	VOXEL_TEST(test_turned_box_mover_buried);
+	VOXEL_TEST(test_turned_box_mover_unloaded);
+	VOXEL_TEST(test_turned_box_mover_scales);
 	VOXEL_TEST(test_path_voxel_reader);
 	VOXEL_TEST(test_path_voxel_reader_generator_edits);
 	VOXEL_TEST(test_path_voxel_reader_keeps_buffers);

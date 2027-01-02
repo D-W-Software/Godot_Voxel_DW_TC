@@ -1121,7 +1121,7 @@ void test_voxel_light_model_color() {
 	ZN_TEST_ASSERT(get_levels(15, Color(0, 0, 0)) == 0);
 }
 
-// Until meshes hold colors, colored light gives them the light its strongest color would give without color.
+// A mesher without `colored_light_enabled` gives meshes the light the strongest color would give without color.
 void test_voxel_mesher_blocky_colored_light() {
 	for (const bool uniform : { false, true }) {
 		BlockyLightMeshTest uncolored;

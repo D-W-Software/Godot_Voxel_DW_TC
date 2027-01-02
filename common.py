@@ -82,6 +82,7 @@ def get_sources(env, is_editor_build):
         "terrain/fixed_lod/*.cpp",
         "terrain/pathfinding/*.cpp",
         "terrain/variable_lod/*.cpp",
+        "terrain/volume/*.cpp",
 
         "engine/*.cpp",
 
@@ -91,10 +92,13 @@ def get_sources(env, is_editor_build):
         "edition/voxel_connection_result.cpp",
         "edition/voxel_connection_rules.cpp",
         "edition/voxel_raycast_result.cpp",
+        "edition/voxel_raycaster.cpp",
         "edition/voxel_tool_buffer.cpp",
         "edition/voxel_tool_lod_terrain.cpp",
         "edition/voxel_tool_terrain.cpp",
+        "edition/voxel_tool_volume.cpp",
         "edition/voxel_tool.cpp",
+        "edition/voxel_transfer_result.cpp",
 
         "shaders/*.cpp",
 
@@ -198,11 +202,15 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_blocky_connected_textures.cpp",
             "tests/voxel/test_blocky_connectivity.cpp",
             "tests/voxel/test_blocky_face_sorter.cpp",
+            "tests/voxel/test_blocky_light.cpp",
             "tests/voxel/test_blocky_meshing_bench.cpp",
             "tests/voxel/test_blocky_shader_data.cpp",
             "tests/voxel/test_blocky_side_connections.cpp",
             "tests/voxel/test_blocky_tangents.cpp",
+            "tests/voxel/test_blocky_type_rotation.cpp",
             "tests/voxel/test_box_mover.cpp",
+            "tests/voxel/test_collision_box_merger.cpp",
+            "tests/voxel/test_cubes_chunk_borders.cpp",
             "tests/voxel/test_curve_range.cpp",
             "tests/voxel/test_dropped_mesh_tasks.cpp",
             "tests/voxel/test_edition_funcs.cpp",
@@ -216,8 +224,10 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_raycast.cpp",
             "tests/voxel/test_region_file.cpp",
             "tests/voxel/test_storage_funcs.cpp",
+            "tests/voxel/test_turned_box_mover.cpp",
             "tests/voxel/test_unreadable_blocks.cpp",
             "tests/voxel/test_util.cpp",
+            "tests/voxel/test_volume_meshes.cpp",
             "tests/voxel/test_voxel_a_star_grid_3d.cpp",
             "tests/voxel/test_voxel_blocky_model_cube.cpp",
             "tests/voxel/test_connected_voxels.cpp",
@@ -231,9 +241,13 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_voxel_lod_terrain_loading.cpp",
             "tests/voxel/test_voxel_lod_terrain_mesh_requests.cpp",
             "tests/voxel/test_voxel_mesher_cubes.cpp",
+            "tests/voxel/test_voxel_raycaster.cpp",
             "tests/voxel/test_voxel_terrain_mesh_requests.cpp",
             "tests/voxel/test_voxel_terrain_saving.cpp",
             "tests/voxel/test_voxel_terrain_visibility_range.cpp",
+            "tests/voxel/test_volume_serializer.cpp",
+            "tests/voxel/test_voxel_transfer.cpp",
+            "tests/voxel/test_voxel_volume.cpp",
         ]
 
     if smoosh_meshing_enabled:

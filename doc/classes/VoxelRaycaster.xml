@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VoxelRaycaster" inherits="RefCounted" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Finds the first voxel that a ray hits in several terrains and volumes.
+	</brief_description>
+	<description>
+		With [method VoxelTool.raycast], a ray only looks at one node. This class takes a list of nodes and returns the nearest hit of all of them, for example to find the block the player looks at in a terrain with moving [VoxelVolume]s. Nodes can be moved, turned, and scaled, also differently on each axis.
+		It works with blocky voxels ([VoxelMesherBlocky]) and cubes ([VoxelMesherCubes]). It uses voxels directly, so no colliders are needed.
+		[codeblock]
+		var hit := VoxelRaycaster.cast_ray(camera.global_position, -camera.global_basis.z, [terrain, volume], 10.0)
+		if hit != null:
+		    print("Hit voxel ", hit.position, " of ", hit.node.name)
+		[/codeblock]
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="cast_ray" qualifiers="static">
+			<return type="VoxelRaycastResult" />
+			<param index="0" name="origin" type="Vector3" />
+			<param index="1" name="direction" type="Vector3" />
+			<param index="2" name="nodes" type="Array" />
+			<param index="3" name="max_distance" type="float" default="10.0" />
+			<param index="4" name="collision_mask" type="int" default="4294967295" />
+			<description>
+				Returns the nearest hit of a ray in world space, or [code]null[/code] if it hits nothing. [member VoxelRaycastResult.node] tells which node was hit. Positions in the result are voxels of that node, and the distance and the normal are in world space. Must be called from the main thread.
+				[code]nodes[/code] can have any number of [VoxelTerrain], [VoxelLodTerrain] and [VoxelVolume] nodes, in any order. If hits are equally far, the first node of the list wins. Nodes that were freed, are not voxel nodes, or have another mesher (also if they have none) are left out, and one error is printed for the call.
+				[code]max_distance[/code] is in world units if the length of [code]direction[/code] is 1. Otherwise, it is multiplied by that length. The ray stops after about 10 million units, and in terrains also after about 10 million voxels.
+				[code]collision_mask[/code] is used with blocky voxels. Only those that have a bit of it in [member VoxelBlockyModel.collision_mask] are hit.
+				The same rules as for [method VoxelTool.raycast] with blocky voxels apply:
+				- The voxel in which the ray starts is never hit, not even if its collision boxes are in front of the origin. The next voxel can be hit.
+				- Where a terrain is not loaded, there is nothing to hit, and the ray goes on behind it. A terrain that loads everything at once counts as loaded in all of its bounds.
+				- Collision boxes that are larger than their voxel are only found if the ray goes through the voxel itself. If they stick out of it by more than one voxel, they may be missed, or a hit that is farther away may be returned instead.
+				In volumes, voxels with the value 0 are air and are never hit. Volumes of which the ray doesn't touch the used box ([method VoxelVolume.get_used_box]) cost very little, and so do parts of the ray outside of it. In terrains, every voxel along the ray is checked, until the nearest hit of a volume.
+				Nodes with a scale of 0 on an axis are never hit. For nodes outside of the scene tree, their own transform is used, without that of their parents.
+			</description>
+		</method>
+	</methods>
+</class>

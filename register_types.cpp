@@ -4,10 +4,12 @@
 #endif
 
 #include "constants/voxel_string_names.h"
+#include "edition/voxel_raycaster.h"
 #include "edition/voxel_tool.h"
 #include "edition/voxel_tool_buffer.h"
 #include "edition/voxel_tool_lod_terrain.h"
 #include "edition/voxel_tool_terrain.h"
+#include "edition/voxel_tool_volume.h"
 #include "engine/voxel_engine_gd.h"
 #include "generators/graph/node_type_db.h"
 #include "generators/graph/voxel_generator_graph.h"
@@ -44,6 +46,8 @@
 #include "terrain/pathfinding/voxel_path_table.h"
 #include "terrain/pathfinding/voxel_pathfinder.h"
 #include "terrain/variable_lod/voxel_lod_terrain.h"
+#include "terrain/volume/volume_body_waker.h"
+#include "terrain/volume/voxel_volume.h"
 #include "terrain/voxel_a_star_grid_3d.h"
 #include "terrain/voxel_mesh_block.h"
 #include "terrain/voxel_viewer.h"
@@ -293,6 +297,8 @@ void initialize_voxel_module(ModuleInitializationLevel p_level) {
 		ClassDB::register_abstract_class<VoxelNode>();
 		ClassDB::register_class<VoxelTerrain>();
 		ClassDB::register_class<VoxelLodTerrain>();
+		ClassDB::register_class<VoxelVolume>();
+		ClassDB::register_internal_class<VoxelVolumeBodyWaker>();
 		ClassDB::register_class<VoxelViewer>();
 
 		// Streams
@@ -311,12 +317,15 @@ void initialize_voxel_module(ModuleInitializationLevel p_level) {
 		ClassDB::register_class<VoxelBoxMoveBatch>();
 		ClassDB::register_class<VoxelBoxMoveResult>();
 		ClassDB::register_class<VoxelBoxMover>();
+		ClassDB::register_abstract_class<VoxelRaycaster>();
 		ClassDB::register_class<VoxelRaycastResult>();
 		ClassDB::register_class<VoxelConnectionRules>();
 		ClassDB::register_class<VoxelConnectionResult>();
+		ClassDB::register_class<VoxelTransferResult>();
 		ClassDB::register_abstract_class<VoxelTool>();
 		ClassDB::register_abstract_class<VoxelToolTerrain>();
 		ClassDB::register_abstract_class<VoxelToolLodTerrain>();
+		ClassDB::register_abstract_class<VoxelToolVolume>();
 		// I had to bind this one despite it being useless as-is because otherwise Godot lazily initializes its class.
 		// And this can happen in a thread, causing crashes due to the concurrent access
 		ClassDB::register_abstract_class<VoxelToolBuffer>();
