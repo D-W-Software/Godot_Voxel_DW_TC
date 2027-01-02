@@ -464,13 +464,9 @@ void test_raycast_volume_random() {
 		memdelete(volume);
 		// Checks the test itself
 		if (stats.hits < 10 || stats.misses < 50 || stats.unclear > 10) {
-			ZN_PRINT_ERROR(
-					format("Round {} has {} hits, {} misses, {} unclear",
-						   round,
-						   stats.hits,
-						   stats.misses,
-						   stats.unclear)
-			);
+			ZN_PRINT_ERROR(format(
+					"Round {} has {} hits, {} misses, {} unclear", round, stats.hits, stats.misses, stats.unclear
+			));
 			ZN_TEST_ASSERT(false);
 		}
 		hit_count += stats.hits;
