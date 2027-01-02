@@ -515,11 +515,11 @@ void build_voxel_mesh_as_greedy_cubes_atlased(
 					} else if (ai0 > ai1) {
 						color = color0;
 						mv.side = FACE_SIDE_BACK;
-						mv.material_index = color.a < 0.999f;
+						mv.material_index = color.a < 255;
 					} else {
 						color = color1;
 						mv.side = FACE_SIDE_FRONT;
-						mv.material_index = color.a < 0.999f;
+						mv.material_index = color.a < 255;
 					}
 
 					const unsigned int mask_index =

@@ -18,6 +18,11 @@
 #include "../../util/thread/thread.h"
 #include <algorithm>
 
+#if defined(TOOLS_ENABLED) && defined(VOXEL_ENABLE_VOX)
+#include "../../editor/vox/vox_import_funcs.h"
+#include "../../util/godot/classes/mesh.h"
+#endif
+
 // Fork patch: each face of colored cubes is in the mesh of one chunk only, the one that has the voxel it belongs to
 
 namespace zylann::voxel::tests {
@@ -290,13 +295,7 @@ Color8 get_mesh_color(const Mode &mode, const unsigned int color_index) {
 	return g_colors[color_index];
 }
 
-void sort_faces(StdVector<Face> &faces, const Mode &mode) {
-	if (mode.atlas) {
-		// Transparent faces are in the opaque surface in this mode
-		for (Face &face : faces) {
-			face.material = 0;
-		}
-	}
+void sort_faces(StdVector<Face> &faces) {
 	std::sort(faces.begin(), faces.end());
 }
 
@@ -326,12 +325,12 @@ void test_cubes_chunk_borders() {
 		add_expected_faces(
 				world_box, [&](const Vector3i pos) { return get_mesh_color(mode, world.at(pos)); }, expected_faces
 		);
-		sort_faces(expected_faces, mode);
+		sort_faces(expected_faces);
 		ZN_TEST_ASSERT(expected_faces.size() > 0);
 
 		StdVector<Face> faces;
 		add_chunk_faces(**mesher, mode, world, world_box, 0, false, faces, triangle_count);
-		sort_faces(faces, mode);
+		sort_faces(faces);
 		ZN_TEST_ASSERT(faces == expected_faces);
 
 		for (const Vector3i chunk_size : g_chunk_sizes) {
@@ -340,7 +339,7 @@ void test_cubes_chunk_borders() {
 				const Box3i chunk(chunk_pos * chunk_size, chunk_size);
 				add_chunk_faces(**mesher, mode, world, chunk, 0, false, faces, triangle_count);
 			});
-			sort_faces(faces, mode);
+			sort_faces(faces);
 			ZN_TEST_ASSERT(faces == expected_faces);
 		}
 	});
@@ -376,11 +375,11 @@ void test_cubes_chunk_borders_lod() {
 					}
 				});
 			}
-			sort_faces(expected_faces, mode);
+			sort_faces(expected_faces);
 
 			StdVector<Face> faces;
 			add_chunk_faces(**mesher, mode, world, chunk, lod_index, true, faces, triangle_count);
-			sort_faces(faces, mode);
+			sort_faces(faces);
 			ZN_TEST_ASSERT(faces == expected_faces);
 		}
 	});
@@ -407,6 +406,59 @@ void test_cubes_chunk_borders_air_padding() {
 		ZN_TEST_ASSERT(faces == faces_with_neighbors);
 		ZN_TEST_ASSERT(triangle_count == triangle_count_with_neighbors);
 	});
+}
+
+// There is one surface for each material that has faces, and each face is in the right one
+void test_cubes_surface_materials() {
+	const uint8_t opaque = 1;
+	const uint8_t transparent = 3;
+	const Box3i chunk(Vector3i(), Vector3i(4, 4, 4));
+
+	for (const Mode &mode : g_modes) {
+		Ref<VoxelMesherCubes> mesher = make_mesher(mode);
+
+		for (unsigned int materials_mask = 1; materials_mask < 4; ++materials_mask) {
+			World world;
+			StdVector<unsigned int> expected_materials;
+			if ((materials_mask & 1) != 0) {
+				world.at(Vector3i(0, 1, 2)) = opaque;
+				expected_materials.push_back(VoxelMesherCubes::MATERIAL_OPAQUE);
+			}
+			if ((materials_mask & 2) != 0) {
+				world.at(Vector3i(1, 1, 2)) = transparent;
+				expected_materials.push_back(VoxelMesherCubes::MATERIAL_TRANSPARENT);
+			}
+
+			StdVector<Face> expected_faces;
+			add_expected_faces(
+					chunk, [&](const Vector3i pos) { return get_mesh_color(mode, world.at(pos)); }, expected_faces
+			);
+			sort_faces(expected_faces);
+
+			StdVector<Face> faces;
+			unsigned int triangle_count = 0;
+			add_chunk_faces(**mesher, mode, world, chunk, 0, false, faces, triangle_count);
+			sort_faces(faces);
+			ZN_TEST_ASSERT(faces == expected_faces);
+
+#if defined(TOOLS_ENABLED) && defined(VOXEL_ENABLE_VOX)
+			// Importers of `.vox` files choose materials with this list
+			VoxelBuffer voxels(VoxelBuffer::ALLOCATOR_DEFAULT);
+			voxels.create(chunk.size + Vector3i(2, 2, 2));
+			voxels.set_channel_depth(CHANNEL, mode.depth);
+			chunk.for_each_cell([&](const Vector3i pos) {
+				voxels.set_voxel(get_raw_value(mode, world.at(pos)), pos + Vector3i(1, 1, 1), CHANNEL);
+			});
+			StdVector<unsigned int> surface_materials;
+			Ref<Image> atlas;
+			const Ref<Mesh> mesh = magica::build_mesh(voxels, **mesher, surface_materials, atlas, 1.f, Vector3());
+			ZN_TEST_ASSERT(mesh.is_valid());
+			ZN_TEST_ASSERT(mesh->get_surface_count() == static_cast<int>(expected_materials.size()));
+			ZN_TEST_ASSERT(surface_materials == expected_materials);
+			ZN_TEST_ASSERT(atlas.is_valid() == mode.atlas);
+#endif
+		}
+	}
 }
 
 namespace {

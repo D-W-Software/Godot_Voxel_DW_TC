@@ -456,6 +456,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_cubes_chunk_borders);
 	VOXEL_TEST(test_cubes_chunk_borders_lod);
 	VOXEL_TEST(test_cubes_chunk_borders_air_padding);
+	VOXEL_TEST(test_cubes_surface_materials);
 	VOXEL_TEST(test_cubes_chunk_borders_terrain_bounds);
 	VOXEL_TEST(test_cubes_chunk_borders_terrain_view);
 	VOXEL_TEST(test_blocky_library_bake_again);

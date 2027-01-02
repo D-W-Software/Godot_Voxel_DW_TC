@@ -6,6 +6,7 @@ namespace zylann::voxel::tests {
 void test_cubes_chunk_borders();
 void test_cubes_chunk_borders_lod();
 void test_cubes_chunk_borders_air_padding();
+void test_cubes_surface_materials();
 void test_cubes_chunk_borders_terrain_bounds();
 void test_cubes_chunk_borders_terrain_view();
 
