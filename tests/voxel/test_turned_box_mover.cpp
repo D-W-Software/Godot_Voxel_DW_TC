@@ -1395,8 +1395,8 @@ void test_turned_box_mover_stuck() {
 
 		// Into the corner of two walls, which takes two directions
 		const TestNode corner =
-				make_node(Box3i(Vector3i(-4, -3, -4), Vector3i(12, 7, 12)), to_world, [](const Vector3i pos) {
-					return pos.y < 0 || pos.x >= 4 || pos.z >= 4 ? uint32_t(MODEL_CUBE) : 0u;
+				make_node(Box3i(Vector3i(-4, -3, -4), Vector3i(12, 7, 12)), to_world, [](const Vector3i voxel_pos) {
+					return voxel_pos.y < 0 || voxel_pos.x >= 4 || voxel_pos.z >= 4 ? uint32_t(MODEL_CUBE) : 0u;
 				});
 		const BoxMoverNode corner_node = corner.get_mover_node(**mesher);
 		pos = to_world.xform(Vector3(4 - half_width + 0.3, 1.5, 4 - half_width + 0.2));
@@ -1411,8 +1411,8 @@ void test_turned_box_mover_stuck() {
 
 		// Between a floor and a ceiling that are too near, without an end to the sides
 		const TestNode gap =
-				make_node(Box3i(Vector3i(-8, -5, -8), Vector3i(16, 11, 16)), to_world, [](const Vector3i pos) {
-					return pos.y != 0 ? uint32_t(MODEL_CUBE) : 0u;
+				make_node(Box3i(Vector3i(-8, -5, -8), Vector3i(16, 11, 16)), to_world, [](const Vector3i voxel_pos) {
+					return voxel_pos.y != 0 ? uint32_t(MODEL_CUBE) : 0u;
 				});
 		const BoxMoverNode gap_node = gap.get_mover_node(**mesher);
 		const Span<const BoxMoverNode> gap_nodes(&gap_node, 1);

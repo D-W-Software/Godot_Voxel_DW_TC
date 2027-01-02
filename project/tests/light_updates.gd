@@ -955,20 +955,20 @@ func _test_colored_mesh() -> void:
 	root.add_child(terrain)
 	terrain.add_child(_make_viewer())
 	var vt := _get_tool(terrain)
-	await _settle(terrain)
+	await _settle(terrain, "colored meshes: loaded")
 	vt.set_voxel(Vector3i(-5, 0, 4), RED_LAMP)
 	vt.set_voxel(Vector3i(5, 0, 4), BLUE_LAMP)
-	await _settle(terrain)
+	await _settle(terrain, "colored meshes: lamps placed")
 	_check_ground_light(terrain, "colored meshes")
 	_check(counter.count == 0, "no warning if the options agree: %d" % counter.count)
 
 	# Either way around, for as long as it lasts: one warning per terrain
 	terrain.colored_light_enabled = false
-	await _settle(terrain)
+	await _settle(terrain, "colored meshes: only the mesher has colored light")
 	_check(counter.count == 1, "one warning if only the mesher has colored light: %d" % counter.count)
 	terrain.colored_light_enabled = true
 	terrain.mesher.colored_light_enabled = false
-	await _settle(terrain)
+	await _settle(terrain, "colored meshes: only the terrain has colored light")
 	_check(counter.count == 1, "the warning is not repeated: %d" % counter.count)
 	terrain.queue_free()
 	await process_frame
@@ -977,7 +977,7 @@ func _test_colored_mesh() -> void:
 	terrain.colored_light_enabled = true
 	root.add_child(terrain)
 	terrain.add_child(_make_viewer())
-	await _settle(terrain)
+	await _settle(terrain, "colored meshes: terrain with colored light, mesher without")
 	_check(counter.count == 2, "one warning if only the terrain has colored light: %d" % counter.count)
 	terrain.queue_free()
 	await process_frame
