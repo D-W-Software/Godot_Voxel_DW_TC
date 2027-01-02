@@ -3,6 +3,8 @@
 
 #include "../util/godot/core/packed_arrays.h"
 #include "../util/godot/core/random_pcg.h"
+#include "voxel_connection_result.h"
+#include "voxel_connection_rules.h"
 #include "voxel_tool.h"
 
 namespace zylann::voxel {
@@ -81,6 +83,17 @@ public:
 	// Fork addition: finds the highest voxel of each column of a box that has one of the given IDs.
 	// Returns height and ID of each column.
 	PackedInt32Array get_top_voxels(const Vector3i position, const Vector3i size, const PackedInt32Array ids) const;
+
+	// Fork addition: finds the voxels that hang together with the one at `start`. Negative limits are no limits.
+	// Returns null if arguments are not valid.
+	Ref<VoxelConnectionResult> find_connected_voxels(
+			const Vector3i start,
+			Ref<VoxelConnectionRules> rules,
+			const int64_t max_voxel_count,
+			const Vector3i max_size,
+			const int64_t max_distance,
+			const Callable callback
+	) const;
 
 	VoxelFormat get_format() const override;
 

@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VoxelConnectionResult" inherits="RefCounted" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Voxels found by [method VoxelToolTerrain.find_connected_voxels].
+	</brief_description>
+	<description>
+		Tells if everything that hangs together was found, and has the position, distance and ID of each voxel. It does not change if the terrain changes later, and does not remember which terrain was searched. So before changing the voxels of an older result, check that they still have their IDs.
+		Always look at [method is_finished] or [method get_status] first. If the search was stopped, for example by a limit, the result only has the voxels that were found before, which are the nearest ones.
+		Voxels are sorted by distance. The first one is the start. Among voxels with the same distance, the order is always the same for the same voxels, but has no meaning.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_box_position" qualifiers="const">
+			<return type="Vector3i" />
+			<description>
+				Gets the lowest corner of the smallest box around all found voxels.
+			</description>
+		</method>
+		<method name="get_box_size" qualifiers="const">
+			<return type="Vector3i" />
+			<description>
+				Gets the size of the smallest box around all found voxels. It is 0 on each axis if there are none.
+			</description>
+		</method>
+		<method name="get_channel" qualifiers="const">
+			<return type="int" />
+			<description>
+				Gets the channel that was searched, which is one of [enum VoxelBuffer.ChannelId].
+			</description>
+		</method>
+		<method name="get_distance" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Gets the distance of one voxel. See [method get_distances].
+			</description>
+		</method>
+		<method name="get_distances" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<description>
+				Gets the distance of each voxel from the start: the smallest number of steps from voxel to voxel, going only through connected voxels. It is 0 for the start.
+			</description>
+		</method>
+		<method name="get_id" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Gets the ID of one voxel. See [method get_ids].
+			</description>
+		</method>
+		<method name="get_ids" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<description>
+				Gets the ID that each voxel had when it was found.
+			</description>
+		</method>
+		<method name="get_position" qualifiers="const">
+			<return type="Vector3i" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Gets the position of one voxel. It is exact everywhere.
+			</description>
+		</method>
+		<method name="get_positions" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				Gets the position of each voxel, in voxels of the terrain. These are the lowest corners of the voxels, so they are whole numbers. This makes a new array at each call.
+				Coordinates above 16,777,216 are rounded, unless Godot was built with double precision. Use [method get_position] there.
+			</description>
+		</method>
+		<method name="get_status" qualifiers="const">
+			<return type="int" enum="VoxelConnectionResult.Status" />
+			<description>
+				Gets if the search was finished, and why not. If there is more than one reason, it is the one that was met first.
+			</description>
+		</method>
+		<method name="get_voxel_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Gets how many voxels were found, including the start.
+			</description>
+		</method>
+		<method name="is_finished" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Tells if everything that hangs together was found. This is the same as comparing [method get_status] with [constant STATUS_FINISHED].
+			</description>
+		</method>
+	</methods>
+	<constants>
+		<constant name="STATUS_FINISHED" value="0" enum="Status">
+			Everything that hangs together with the start was found. If the search had a largest distance, voxels that are farther were left out.
+		</constant>
+		<constant name="STATUS_LIMIT_VOXEL_COUNT" value="1" enum="Status">
+			There are more voxels than allowed. The result has as many as allowed.
+		</constant>
+		<constant name="STATUS_LIMIT_SIZE" value="2" enum="Status">
+			The box around the voxels would be larger than allowed.
+		</constant>
+		<constant name="STATUS_NOT_LOADED" value="3" enum="Status">
+			A found voxel connects towards a place that is not loaded, or the start is not loaded. Nobody knows if there is more.
+		</constant>
+		<constant name="STATUS_START_DOES_NOT_BELONG" value="4" enum="Status">
+			The rules don't have the ID of the start, or the start is outside of the bounds of the terrain. There are no voxels.
+		</constant>
+		<constant name="STATUS_CALLBACK_FAILED" value="5" enum="Status">
+			The callback did not return a [code]bool[/code], or its object was freed. If a function that is declared with [code]-&gt; bool[/code] has a script error or the wrong number of arguments, Godot returns [code]false[/code] for it, which can't be told from a refused connection.
+		</constant>
+	</constants>
+</class>

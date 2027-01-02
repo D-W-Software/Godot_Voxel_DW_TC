@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VoxelConnectionRules" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Tells which voxels connect with each other.
+	</brief_description>
+	<description>
+		Has settings for voxel IDs, for searches with [method VoxelToolTerrain.find_connected_voxels]. It only holds these settings, can be used for any number of searches, and can be saved as a resource.
+		Two voxels that touch connect if all of this is true:
+		- Both IDs belong, which means that they were added with [method set_voxel] or [method set_voxels]. At first no ID belongs.
+		- Both connect on the side where they touch. For example, a torch on a floor only connects downwards, so it is found together with the floor, but nothing beside the torch is.
+		- Their groups connect. At first each group only connects with itself, and all voxels are in group 0.
+		[codeblock]
+		# Two kinds of trees, whose leaves can touch without connecting
+		func make_tree_rules(trunk: int, leaves: int, other_leaves: int) -&gt; VoxelConnectionRules:
+			var rules := VoxelConnectionRules.new()
+			rules.set_voxel(trunk, VoxelConnectionRules.SIDE_ALL, 0)
+			rules.set_voxel(leaves, VoxelConnectionRules.SIDE_ALL, 1)
+			rules.set_voxel(other_leaves, VoxelConnectionRules.SIDE_ALL, 2)
+			# Both have the same kind of trunk
+			rules.set_groups_connected(0, 1, true)
+			rules.set_groups_connected(0, 2, true)
+			return rules
+		[/codeblock]
+		Sides are those of the terrain. If a voxel can be turned, each turned version has its own ID, and needs its own sides.
+		Setters print an error and change nothing if a value is not in its range. [signal Resource.changed] is emitted when something really changed.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="are_groups_connected" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="group_a" type="int" />
+			<param index="1" name="group_b" type="int" />
+			<description>
+				Tells if voxels of these groups connect.
+			</description>
+		</method>
+		<method name="clear">
+			<return type="void" />
+			<description>
+				Removes all voxel IDs, and lets each group only connect with itself again.
+			</description>
+		</method>
+		<method name="get_voxel_group" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Gets the group of a voxel ID. It is 0 if the ID does not belong.
+			</description>
+		</method>
+		<method name="get_voxel_sides" qualifiers="const">
+			<return type="int" enum="VoxelConnectionRules.Side" is_bitfield="true" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Gets the sides through which a voxel ID connects. It is 0 if the ID does not belong.
+			</description>
+		</method>
+		<method name="has_voxel" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Tells if a voxel ID belongs.
+			</description>
+		</method>
+		<method name="remove_voxel">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Makes a voxel ID not belong anymore.
+			</description>
+		</method>
+		<method name="set_groups_connected">
+			<return type="void" />
+			<param index="0" name="group_a" type="int" />
+			<param index="1" name="group_b" type="int" />
+			<param index="2" name="connected" type="bool" />
+			<description>
+				Sets if voxels of these groups connect, in both directions. Groups go from 0 to 31. Both can be the same: if it does not connect with itself, its voxels only connect with those of other groups.
+			</description>
+		</method>
+		<method name="set_voxel">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<param index="1" name="sides" type="int" enum="VoxelConnectionRules.Side" is_bitfield="true" default="63" />
+			<param index="2" name="group" type="int" default="0" />
+			<description>
+				Makes a voxel ID belong, and sets through which sides it connects and its group. IDs go from 0 to 65535, and groups from 0 to 31. If the ID belongs already, its sides and group are replaced.
+				Without sides, a voxel is only found if the search starts there.
+			</description>
+		</method>
+		<method name="set_voxels">
+			<return type="void" />
+			<param index="0" name="ids" type="PackedInt32Array" />
+			<param index="1" name="sides" type="int" enum="VoxelConnectionRules.Side" is_bitfield="true" default="63" />
+			<param index="2" name="group" type="int" default="0" />
+			<description>
+				Same as [method set_voxel] for several IDs at once. If one of them is not valid, none is set.
+			</description>
+		</method>
+	</methods>
+	<constants>
+		<constant name="SIDE_NEGATIVE_X" value="1" enum="Side" is_bitfield="true">
+			The side towards negative X.
+		</constant>
+		<constant name="SIDE_POSITIVE_X" value="2" enum="Side" is_bitfield="true">
+			The side towards positive X.
+		</constant>
+		<constant name="SIDE_NEGATIVE_Y" value="4" enum="Side" is_bitfield="true">
+			The lower side.
+		</constant>
+		<constant name="SIDE_POSITIVE_Y" value="8" enum="Side" is_bitfield="true">
+			The upper side.
+		</constant>
+		<constant name="SIDE_NEGATIVE_Z" value="16" enum="Side" is_bitfield="true">
+			The side towards negative Z.
+		</constant>
+		<constant name="SIDE_POSITIVE_Z" value="32" enum="Side" is_bitfield="true">
+			The side towards positive Z.
+		</constant>
+		<constant name="SIDE_ALL" value="63" enum="Side" is_bitfield="true">
+			All six sides.
+		</constant>
+	</constants>
+</class>
