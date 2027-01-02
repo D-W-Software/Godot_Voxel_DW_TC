@@ -96,7 +96,7 @@ If the terrain is invalid or has no mesher, this prints an error, returns zero a
 
 ### [Vector3](https://docs.godotengine.org/en/stable/classes/class_vector3.html)<span id="i_move_box_against"></span> **move_box_against**( [Vector3](https://docs.godotengine.org/en/stable/classes/class_vector3.html) pos, [Vector3](https://docs.godotengine.org/en/stable/classes/class_vector3.html) motion, [AABB](https://docs.godotengine.org/en/stable/classes/class_aabb.html) aabb, [Array](https://docs.godotengine.org/en/stable/classes/class_array.html) nodes, [VoxelBoxMoveResult](VoxelBoxMoveResult.md) result ) 
 
-Moves a box against several nodes at once, at any angle and with the exact shapes of their collision boxes. `nodes` can have terrains and [VoxelVolume](VoxelVolume.md)s in any order. Returns by how much to move the box, and overwrites the result, which also tells on which node the box stands. Volumes that the box can't reach cost very little.
+Moves a box against several nodes at once, at any angle and with the exact shapes of their collision boxes. `nodes` can have terrains and [VoxelVolume](VoxelVolume.md)s in any order. Returns by how much to move the box, and overwrites the result, which also tells on which node the box stands. Volumes that the box can't reach cost little, but it is faster to only pass those that are near.
 
 The rules are those of [move_box](VoxelBoxMover.md#i_move_box): with one terrain that is not turned, and whose voxels are loaded, the results are the same. These things are different or new:
 
@@ -104,7 +104,7 @@ The rules are those of [move_box](VoxelBoxMover.md#i_move_box): with one terrain
 
 - Voxels that are not loaded are a wall, but not ground. [VoxelBoxMoveResult.is_area_loaded](VoxelBoxMoveResult.md#i_is_area_loaded) tells if there were any. A box that starts in an area that is not loaded does not move.
 
-- A box that starts inside of something is let out: up if that takes no more than the maximum step height, otherwise to the nearest free side. If there is none nearby, [VoxelBoxMoveResult.is_stuck](VoxelBoxMoveResult.md#i_is_stuck) is `true`. The part of such a box that is free can still move, so the box never gets deeper into anything.
+- A box that starts inside of something is let out: up if that takes no more than the maximum step height, otherwise to the nearest free side. If there is none nearby, [VoxelBoxMoveResult.is_stuck](VoxelBoxMoveResult.md#i_is_stuck) is `true`. The part of such a box that is free can still move, so the box never gets deeper into anything. If nothing of it is free, it can move where it does not get deeper into any of the voxels it is in, and all others stop it.
 
 - Sides of the result are those of the axes of the world.
 
@@ -160,4 +160,4 @@ To stand on the edge of a step, the result can be up to 0.0015 voxels longer tha
 
 There is only one climb per call. If the motion is longer than the depth of a step, the box stops at the next step. Split such motions into several calls.
 
-_Generated on Jan 01, 2027_
+_Generated on Jan 02, 2027_

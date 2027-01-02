@@ -98,7 +98,7 @@ Gets the point on the ground nearest to the middle of the bottom of the box, in 
 
 Gets the position of the voxel that carries the box, in the space of the terrain or volume (see [get_ground_node](VoxelBoxMoveResult.md#i_get_ground_node)). It can be used with [VoxelTool](VoxelTool.md). Without ground, it is zero: check [is_on_ground](VoxelBoxMoveResult.md#i_is_on_ground) first.
 
-If several voxels carry the box, this is the one with the collision box horizontally nearest to the middle of the bottom of the box. If they are at the same distance, it is the one with the smallest Z, then X, then Y.
+If several voxels carry the box, this is the one with the collision box horizontally nearest to the middle of the bottom of the box. On a slope, that is the one straight below the middle, even if the box only touches others. If they are at the same distance, it is the one with the smallest Z, then X, then Y.
 
 ### [Vector3](https://docs.godotengine.org/en/stable/classes/class_vector3.html)<span id="i_get_motion"></span> **get_motion**( ) 
 
@@ -130,4 +130,4 @@ Tells if the box was inside of something before the move, and there was no free 
 
 The box can still move as far as the part of it that is free. It is not stuck anymore as soon as it reaches a free place, or if the voxels around it are removed.
 
-_Generated on Jan 01, 2027_
+_Generated on Jan 02, 2027_

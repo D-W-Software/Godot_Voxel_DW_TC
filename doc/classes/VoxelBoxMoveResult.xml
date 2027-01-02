@@ -71,7 +71,7 @@
 			<return type="Vector3i" />
 			<description>
 				Gets the position of the voxel that carries the box, in the space of the terrain or volume (see [method get_ground_node]). It can be used with [VoxelTool]. Without ground, it is zero: check [method is_on_ground] first.
-				If several voxels carry the box, this is the one with the collision box horizontally nearest to the middle of the bottom of the box. If they are at the same distance, it is the one with the smallest Z, then X, then Y.
+				If several voxels carry the box, this is the one with the collision box horizontally nearest to the middle of the bottom of the box. On a slope, that is the one straight below the middle, even if the box only touches others. If they are at the same distance, it is the one with the smallest Z, then X, then Y.
 			</description>
 		</method>
 		<method name="get_motion" qualifiers="const">
