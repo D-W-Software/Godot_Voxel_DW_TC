@@ -620,14 +620,14 @@ void VoxelTerrain::set_light_enabled(bool enable) {
 		for (const auto &it : _light_unlit_blocks) {
 			unlit_blocks.push_back(it.first);
 		}
-		StdVector<Box3i> edited_boxes;
-		for (const auto &it : _light_edits_to_mesh) {
-			edited_boxes.push_back(it.second.box);
+		StdVector<LightEditToMesh> edits;
+		for (auto &it : _light_edits_to_mesh) {
+			edits.push_back(std::move(it.second));
 		}
 		cancel_light();
 		// Meshing was waiting for them
-		for (const Box3i &box : edited_boxes) {
-			try_schedule_mesh_update_from_data(box);
+		for (const LightEditToMesh &edit : edits) {
+			schedule_mesh_updates_of_edit(edit.box, to_span(edit.blocks_to_mesh));
 		}
 		const int bs = get_data_block_size();
 		for (const Vector3i bpos : unlit_blocks) {
@@ -995,15 +995,16 @@ void VoxelTerrain::unqueue_light_block(Vector3i bpos) {
 }
 
 // Relights an edited box, then updates its meshes.
-void VoxelTerrain::queue_light_box(Box3i box_in_voxels) {
+void VoxelTerrain::queue_light_box(Box3i box_in_voxels, StdVector<Vector3i> blocks_to_mesh) {
 	const Vector3i bpos = box_in_voxels.position >> get_data_block_size_pow2();
 	LightRegionQueue &queue = _light_queues[get_light_region_key(bpos)];
 	queue.boxes.push_back(box_in_voxels);
 	++_light_queued_count;
 	const uint32_t id = _light_next_edit_id++;
 	queue.edits_to_mesh.push_back(id);
-	_light_edits_to_mesh[id] =
-			LightEditToMesh{ box_in_voxels, Time::get_singleton()->get_ticks_usec() + LIGHT_EDIT_MESH_DELAY_USEC };
+	_light_edits_to_mesh[id] = LightEditToMesh{ box_in_voxels,
+												std::move(blocks_to_mesh),
+												Time::get_singleton()->get_ticks_usec() + LIGHT_EDIT_MESH_DELAY_USEC };
 }
 
 // Lights everything again if the light properties of the models changed (library baked or replaced).
@@ -1037,7 +1038,7 @@ void VoxelTerrain::mesh_late_light_edits() {
 	const uint64_t now = Time::get_singleton()->get_ticks_usec();
 	for (auto it = _light_edits_to_mesh.begin(); it != _light_edits_to_mesh.end();) {
 		if (now >= it->second.deadline_usec) {
-			try_schedule_mesh_update_from_data(it->second.box);
+			schedule_mesh_updates_of_edit(it->second.box, to_span(it->second.blocks_to_mesh));
 			it = _light_edits_to_mesh.erase(it);
 		} else {
 			++it;
@@ -1094,7 +1095,7 @@ void VoxelTerrain::process_light_results() {
 	ZN_PROFILE_SCOPE();
 	StdVector<Vector3i> lit_blocks;
 	StdVector<Vector3i> changed_blocks;
-	StdVector<Box3i> edited_boxes;
+	StdVector<LightEditToMesh> edits;
 	for (size_t i = 0; i < _light_tasks.size();) {
 		const std::shared_ptr<VoxelTerrainLightTaskOutput> &output = _light_tasks[i].output;
 		if (!output->finished) {
@@ -1111,7 +1112,7 @@ void VoxelTerrain::process_light_results() {
 			for (const uint32_t id : _light_tasks[i].edits_to_mesh) {
 				auto it = _light_edits_to_mesh.find(id);
 				if (it != _light_edits_to_mesh.end()) {
-					edited_boxes.push_back(it->second.box);
+					edits.push_back(std::move(it->second));
 					_light_edits_to_mesh.erase(it);
 				}
 			}
@@ -1122,8 +1123,8 @@ void VoxelTerrain::process_light_results() {
 	for (const Vector3i bpos : lit_blocks) {
 		unqueue_light_block(bpos);
 	}
-	for (const Box3i &box : edited_boxes) {
-		try_schedule_mesh_update_from_data(box);
+	for (const LightEditToMesh &edit : edits) {
+		schedule_mesh_updates_of_edit(edit.box, to_span(edit.blocks_to_mesh));
 	}
 	if (lit_blocks.empty() && changed_blocks.empty()) {
 		return;
@@ -2190,13 +2191,46 @@ void VoxelTerrain::try_schedule_mesh_update_from_data(const Box3i &box_in_voxels
 	});
 }
 
+// Fork patch: updates the meshes of an edit. `blocks_to_mesh` can be empty, then all in the box and beside it update.
+void VoxelTerrain::schedule_mesh_updates_of_edit(const Box3i &box_in_voxels, Span<const Vector3i> blocks_to_mesh) {
+	if (blocks_to_mesh.size() == 0) {
+		try_schedule_mesh_update_from_data(box_in_voxels);
+		return;
+	}
+	ZN_PROFILE_SCOPE();
+	if (_mesher.is_null()) {
+		return;
+	}
+	const int shift = get_mesh_block_size_pow2() - get_data_block_size_pow2();
+	for (const Vector3i &data_block_position : blocks_to_mesh) {
+		VoxelMeshBlockVT *block = _mesh_map.get_block(data_block_position >> shift);
+		if (block != nullptr) {
+			// Does nothing if the block is already in the list
+			try_schedule_mesh_update(*block);
+		}
+	}
+}
+
 void VoxelTerrain::post_edit_area(Box3i box_in_voxels, bool update_mesh) {
 	_data->mark_area_modified(box_in_voxels, nullptr, false);
+	on_area_modified(box_in_voxels, update_mesh, StdVector<Vector3i>());
+}
 
+void VoxelTerrain::post_edit_blocks(
+		const Box3i box_in_voxels,
+		Span<const Vector3i> changed_blocks,
+		StdVector<Vector3i> blocks_to_mesh
+) {
+	_data->mark_blocks_modified(box_in_voxels.downscaled(get_data_block_size()), changed_blocks);
+	on_area_modified(box_in_voxels, true, std::move(blocks_to_mesh));
+}
+
+// Fork patch: what follows an edit, after its blocks were marked as modified
+void VoxelTerrain::on_area_modified(Box3i box_in_voxels, bool update_mesh, StdVector<Vector3i> blocks_to_mesh) {
 	box_in_voxels.clip(_data->get_bounds());
 
 	if (_light_enabled && update_mesh && !box_in_voxels.is_empty()) {
-		queue_light_box(box_in_voxels);
+		queue_light_box(box_in_voxels, blocks_to_mesh);
 	}
 
 	// TODO Maybe remove this in preference for multiplayer synchronizer virtual functions?
@@ -2214,7 +2248,7 @@ void VoxelTerrain::post_edit_area(Box3i box_in_voxels, bool update_mesh) {
 	if (update_mesh) {
 		// Fork patch: with light, the edit is meshed once its light is computed (see `queue_light_box`)
 		if (!_light_enabled) {
-			try_schedule_mesh_update_from_data(box_in_voxels);
+			schedule_mesh_updates_of_edit(box_in_voxels, to_span(blocks_to_mesh));
 		}
 
 #ifdef VOXEL_ENABLE_INSTANCER

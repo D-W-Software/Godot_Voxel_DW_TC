@@ -314,6 +314,7 @@ void initialize_voxel_module(ModuleInitializationLevel p_level) {
 		ClassDB::register_class<VoxelRaycastResult>();
 		ClassDB::register_class<VoxelConnectionRules>();
 		ClassDB::register_class<VoxelConnectionResult>();
+		ClassDB::register_class<VoxelTransferResult>();
 		ClassDB::register_abstract_class<VoxelTool>();
 		ClassDB::register_abstract_class<VoxelToolTerrain>();
 		ClassDB::register_abstract_class<VoxelToolLodTerrain>();

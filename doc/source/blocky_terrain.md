@@ -249,6 +249,48 @@ func print_tree_size(terrain: VoxelTerrain, trunk_position: Vector3i) -> void:
 [VoxelConnectionResult](api/VoxelConnectionResult.md) has the position, ID and distance of each voxel, sorted by distance, and the box around them. A script can also decide for each pair of voxels with a callback, but this takes much longer than rules.
 
 
+### Moving structures
+
+Voxels that were found can be taken out of the terrain with [VoxelToolTerrain.lift_connected_voxels](api/VoxelToolTerrain.md). They go into a `VoxelBuffer` with all their channels and metadata, which [place_voxels](api/VoxelToolTerrain.md) can put back, there or somewhere else. Each of the two is one edit, which is done completely or not at all. Light and meshes update once for each.
+
+```gdscript
+const GRASS = 3
+
+var _library: VoxelBlockyTypeLibrary
+
+# Turns a structure by 90 degrees. It stays as it was if it does not fit.
+func turn_structure(vt: VoxelToolTerrain, start: Vector3i, rules: VoxelConnectionRules) -> bool:
+	var found := vt.find_connected_voxels(start, rules, 10000)
+	# This fails if the search was stopped, for example because there are more voxels
+	var lifted := vt.lift_connected_voxels(found)
+	if not lifted.is_ok():
+		return false
+	var origin := lifted.get_box_position()
+	var buffer := lifted.get_buffer()
+	# Types with a rotation attribute get the IDs of their turned variants.
+	# With a VoxelBlockyLibrary, use buffer.rotate_90(Vector3i.AXIS_Y, 1) instead.
+	var unmapped_ids := _library.rotate_buffer_90(buffer, 1)
+	if unmapped_ids.size() > 0:
+		print("These voxels keep their rotation: ", unmapped_ids)
+	# Only air and grass may be replaced
+	var placed := vt.place_voxels(origin, buffer, [GRASS])
+	if placed.is_ok():
+		return true
+	print(placed.get_conflict_count(), " voxels are in the way")
+	_library.rotate_buffer_90(buffer, -1)
+	vt.place_voxels(origin, buffer)
+	return false
+```
+
+What to keep in mind:
+
+- Air is the value 0. Air in the buffer never replaces anything, and metadata on air in a buffer is not placed.
+- If a search has a `max_distance`, voxels beyond it are left out, but the search still counts as finished and can be lifted. The rest of the structure then stays in the terrain. To lift only whole structures, limit the number of voxels or the size instead.
+- If a voxel has changed since the search, or is not loaded anymore, nothing is lifted. [VoxelTransferResult](api/VoxelTransferResult.md) tells why, and which voxels have changed or are in the way.
+- `rotate_buffer_90` returns the IDs it could not map, which keep their ID. Directions up and down are among them, because they have no turned variants. Types without a rotation attribute also keep their ID, but are not returned.
+- What metadata contains is not turned. If it has directions or positions, a script has to change them.
+
+
 `VoxelMesherBlocky` with types
 --------------------------------
 

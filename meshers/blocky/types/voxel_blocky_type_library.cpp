@@ -5,8 +5,10 @@
 #include "../../../util/godot/classes/object.h"
 #include "../../../util/godot/classes/time.h"
 #include "../../../util/godot/core/array.h"
+#include "../../../util/godot/core/packed_arrays.h"
 #include "../../../util/godot/core/string.h"
 #include "../../../util/godot/core/typed_array.h"
+#include "../../../util/math/ortho_basis.h"
 #include "../../../util/profiling.h"
 #include "../../../util/string/format.h"
 #include "../blocky_material_indexer.h"
@@ -180,7 +182,7 @@ void VoxelBlockyTypeLibrary::get_configuration_warnings(PackedStringArray &out_w
 		}
 	}
 	if (null_indices.size() > 0) {
-		const String null_indices_str = godot::join_comma_separated<unsigned int>(to_span(null_indices));
+		const String null_indices_str = zylann::godot::join_comma_separated<unsigned int>(to_span(null_indices));
 		out_warnings.push_back(
 				String("{0} contains null items at indices {1}").format(varray(get_class(), null_indices_str))
 		);
@@ -407,6 +409,99 @@ int VoxelBlockyTypeLibrary::get_model_index(const VoxelID queried_id) const {
 		}
 	}
 	return -1;
+}
+
+int VoxelBlockyTypeLibrary::get_turned_model_index(const unsigned int model_index, const int turns) const {
+	if (model_index >= _id_map.size()) {
+		return -1;
+	}
+	VoxelID id = _id_map[model_index];
+	const Ref<VoxelBlockyType> type = get_type_from_name(id.type_name);
+	if (type.is_null()) {
+		return -1;
+	}
+	VoxelBlockyType::VariantKey turned_key;
+	if (!type->try_get_turned_key(id.variant_key, turns, turned_key)) {
+		return -1;
+	}
+	if (turned_key == id.variant_key) {
+		return model_index;
+	}
+	id.variant_key = turned_key;
+	return get_model_index(id);
+}
+
+PackedInt32Array VoxelBlockyTypeLibrary::rotate_buffer_90(
+		Ref<godot::VoxelBuffer> buffer,
+		const int turns,
+		const godot::VoxelBuffer::ChannelId channel
+) const {
+	ZN_PROFILE_SCOPE();
+	PackedInt32Array unmapped_ids;
+	ERR_FAIL_COND_V_MSG(buffer.is_null(), unmapped_ids, "There is no buffer to turn");
+	ERR_FAIL_INDEX_V(channel, godot::VoxelBuffer::MAX_CHANNELS, unmapped_ids);
+	VoxelBuffer &voxels = buffer->get_buffer();
+	const VoxelBuffer::Depth depth = voxels.get_channel_depth(channel);
+	ERR_FAIL_COND_V_MSG(
+			depth != VoxelBuffer::DEPTH_8_BIT && depth != VoxelBuffer::DEPTH_16_BIT,
+			unmapped_ids,
+			"Channels with more than 16 bits per voxel are not supported"
+	);
+
+	const int positive_turns = ((turns % 4) + 4) % 4;
+	if (positive_turns == 0) {
+		return unmapped_ids;
+	}
+	voxels.transform(math::OrthoBasis::from_axis_turns(Vector3i::AXIS_Y, positive_turns));
+
+	const unsigned int id_count = 1u << VoxelBuffer::get_depth_bit_count(depth);
+	// Finding an ID is slow, so it is done once for each
+	static constexpr int32_t NOT_SEARCHED = -1;
+	StdVector<int32_t> turned_ids;
+	turned_ids.resize(id_count, NOT_SEARCHED);
+	StdVector<uint8_t> is_unmapped;
+	is_unmapped.resize(id_count, 0);
+	turned_ids[blocky::AIR_ID] = blocky::AIR_ID;
+
+	const auto get_turned_id = [&](const unsigned int id) {
+		int32_t &turned_id = turned_ids[id];
+		if (turned_id == NOT_SEARCHED) {
+			turned_id = get_turned_model_index(id, positive_turns);
+			// The other turns must be possible too. Otherwise four turns could give other IDs than before.
+			for (int other_turns = 1; other_turns < 4; ++other_turns) {
+				const int other_id = get_turned_model_index(id, other_turns);
+				if (other_id < 0 || other_id >= static_cast<int>(id_count)) {
+					turned_id = id;
+					is_unmapped[id] = 1;
+					break;
+				}
+			}
+		}
+		return static_cast<unsigned int>(turned_id);
+	};
+
+	if (voxels.get_channel_compression(channel) == VoxelBuffer::COMPRESSION_UNIFORM) {
+		voxels.fill(get_turned_id(voxels.get_voxel(Vector3i(), channel)), channel);
+	} else if (depth == VoxelBuffer::DEPTH_8_BIT) {
+		Span<uint8_t> ids;
+		ZN_ASSERT_RETURN_V(voxels.get_channel_as_bytes(channel, ids), unmapped_ids);
+		for (uint8_t &id : ids) {
+			id = get_turned_id(id);
+		}
+	} else {
+		Span<uint16_t> ids;
+		ZN_ASSERT_RETURN_V(voxels.get_channel_data(channel, ids), unmapped_ids);
+		for (uint16_t &id : ids) {
+			id = get_turned_id(id);
+		}
+	}
+
+	for (unsigned int id = 0; id < id_count; ++id) {
+		if (is_unmapped[id] != 0) {
+			unmapped_ids.push_back(id);
+		}
+	}
+	return unmapped_ids;
 }
 
 Ref<VoxelBlockyType> VoxelBlockyTypeLibrary::get_type_from_name(StringName p_name) const {
@@ -794,7 +889,7 @@ String VoxelBlockyTypeLibrary::serialize_id_map_to_json() const {
 }
 
 TypedArray<VoxelBlockyType> VoxelBlockyTypeLibrary::_b_get_types() const {
-	return godot::to_typed_array(to_span(_types));
+	return zylann::godot::to_typed_array(to_span(_types));
 }
 
 void VoxelBlockyTypeLibrary::_b_set_types(TypedArray<VoxelBlockyType> types) {
@@ -805,7 +900,7 @@ void VoxelBlockyTypeLibrary::_b_set_types(TypedArray<VoxelBlockyType> types) {
 		));
 		count = MAX_TYPES;
 	}
-	godot::copy_range_to(_types, types, 0, count);
+	zylann::godot::copy_range_to(_types, types, 0, count);
 	_needs_baking = true;
 }
 
@@ -841,6 +936,11 @@ void VoxelBlockyTypeLibrary::_bind_methods() {
 	ClassDB::bind_method(
 			D_METHOD("get_type_name_and_attributes_from_model_index", "model_index"),
 			&Self::get_type_name_and_attributes_from_model_index
+	);
+	ClassDB::bind_method(
+			D_METHOD("rotate_buffer_90", "buffer", "turns", "channel"),
+			&Self::rotate_buffer_90,
+			DEFVAL(godot::VoxelBuffer::CHANNEL_TYPE)
 	);
 	ClassDB::bind_method(D_METHOD("load_id_map_from_json", "json"), &Self::load_id_map_from_json);
 	ClassDB::bind_method(D_METHOD("serialize_id_map_to_json"), &Self::serialize_id_map_to_json);

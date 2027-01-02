@@ -203,6 +203,10 @@ public:
 	// Optionally, returns a list of affected block positions which did not require LOD updates before.
 	void mark_area_modified(Box3i p_voxel_box, StdVector<Vector3i> *lod0_new_blocks_to_lod, bool require_lod_updates);
 
+	// Fork addition: flags blocks as modified at LOD0, if only some of an area are. Does not require LOD updates.
+	// All positions must be in `blocks_box`, which is locked.
+	void mark_blocks_modified(const Box3i &blocks_box, Span<const Vector3i> block_positions);
+
 	////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	// Block-aware API
 
@@ -353,6 +357,11 @@ public:
 	// WARNING: you must hold the spatial lock before calling this, and until you're done working on such blocks.
 	// Can return null.
 	std::shared_ptr<VoxelBuffer> try_get_block_voxels(Vector3i bpos);
+
+	// Fork addition: same as `try_get_block_voxels`, for an edit. If it is known that the block is not stored because
+	// it has no edits, it is generated first. Returns null if the block is not loaded. WARNING: the spatial lock must
+	// be held for writing.
+	std::shared_ptr<VoxelBuffer> try_get_writable_block_voxels(const Vector3i bpos);
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	// Reference-counted API (LOD0 only)
