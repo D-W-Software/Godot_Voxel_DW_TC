@@ -4,6 +4,7 @@
 #endif
 
 #include "constants/voxel_string_names.h"
+#include "edition/voxel_raycaster.h"
 #include "edition/voxel_tool.h"
 #include "edition/voxel_tool_buffer.h"
 #include "edition/voxel_tool_lod_terrain.h"
@@ -314,6 +315,7 @@ void initialize_voxel_module(ModuleInitializationLevel p_level) {
 		ClassDB::register_class<VoxelBoxMoveBatch>();
 		ClassDB::register_class<VoxelBoxMoveResult>();
 		ClassDB::register_class<VoxelBoxMover>();
+		ClassDB::register_abstract_class<VoxelRaycaster>();
 		ClassDB::register_class<VoxelRaycastResult>();
 		ClassDB::register_class<VoxelConnectionRules>();
 		ClassDB::register_class<VoxelConnectionResult>();

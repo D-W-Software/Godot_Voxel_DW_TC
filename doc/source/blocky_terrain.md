@@ -495,6 +495,30 @@ if hit != null:
 
 If you use `VoxelMesherBlocky`, it is possible to filter out some voxel types by specifying the `collision mask` argument. This will be matched against the `collision mask` property found on `VoxelBlockyModel` resources.
 
+If there are several nodes with voxels, for example a terrain and some [VoxelVolume](api/VoxelVolume.md) nodes that move, [VoxelRaycaster](api/VoxelRaycaster.md) (an addition of this fork) finds the nearest hit in all of them. Nodes can be turned and scaled. The result tells which node was hit, and its positions are voxels of that node, so blocks can be placed and removed in the same way everywhere. In these examples, all terrains and volumes are in a group:
+
+```gdscript
+func place_voxel(camera: Camera3D) -> void:
+    var nodes := get_tree().get_nodes_in_group("voxel_nodes")
+    var hit := VoxelRaycaster.cast_ray(camera.global_position, -camera.global_basis.z, nodes, 10.0)
+    if hit != null:
+        var tool: VoxelTool = hit.node.get_voxel_tool()
+        tool.channel = VoxelBuffer.CHANNEL_TYPE
+        # The voxel before the one that was hit. It can be outside of what the volume has so far.
+        tool.set_voxel(hit.previous_position, 1)
+
+
+func remove_voxel(camera: Camera3D) -> void:
+    var nodes := get_tree().get_nodes_in_group("voxel_nodes")
+    var hit := VoxelRaycaster.cast_ray(camera.global_position, -camera.global_basis.z, nodes, 10.0)
+    if hit != null:
+        var tool: VoxelTool = hit.node.get_voxel_tool()
+        tool.channel = VoxelBuffer.CHANNEL_TYPE
+        tool.set_voxel(hit.position, 0)
+```
+
+The voxel in which a ray starts is never hit, and where a terrain is not loaded, rays go on as if there was air.
+
 
 Custom meshing
 ----------------

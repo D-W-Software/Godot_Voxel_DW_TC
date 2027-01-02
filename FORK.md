@@ -440,6 +440,18 @@ the same seed doesn't repeat a run exactly. `--only=` and a list of the names in
 `--no-leaks` of `.github/scripts/run_scene_test.sh` makes it fail if Godot tells at exit that something was leaked. The unit
 test `test_volume_meshes_changes_during_tasks` makes each change while tasks wait, run, and are finished but not applied.
 
+### Voxel raycaster test
+
+`project/tests/voxel_raycaster.gd` casts rays at volumes and terrains from a script: nodes under other nodes, terrains of
+which only a part is loaded (compared with `VoxelTool.raycast`), lists with nodes that can't be used, nodes that are freed
+after the ray, and the example of the manual. It causes errors on purpose. CI runs it. The unit tests `test_raycast_volume_*`
+and `test_raycast_nodes_*` compare random rays at random volumes and terrains, which are moved, turned, scaled, mirrored,
+skewed and far away, with a slow search through the sides of all collision boxes in world space. To run it:
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/voxel_raycaster.gd
+```
+
 ### Volume bytes test
 
 `project/tests/volume_bytes.gd` turns a `VoxelVolume` into bytes and back from a script: signals after loading in and outside
@@ -610,6 +622,18 @@ resources, which happens in threads with most renderers:
 | One voxel in the corner of 8 chunks | 8 - 10 / 7 - 10 | 20 - 24 / 20 - 25 | 63 - 71 / 33 - 41 | 190 - 208 / 67 - 82 |
 | Sphere with a radius of 5, 8 chunks | 36 - 39 / 35 - 40 | 20 - 24 / 20 - 26 | 63 - 72 / 33 - 40 | 190 - 207 / 71 - 86 |
 | Box of 64x64x64 | 207 - 232 / 231 - 258 | 57 - 68 / 175 - 190 | 966 - 1432 / 1490 - 1630 | 4611 - 5569 / 4738 - 5498 |
+
+### Voxel raycaster benchmark
+
+`project/tests/voxel_raycaster_bench.gd` measures `VoxelRaycaster.cast_ray` with one ray at 100 turned volumes of 500 voxels,
+of which it passes 3, and at fewer volumes and a terrain. It checks no times. Run it with a release build, as described in
+"Blocky meshing benchmark". `--rays=N` sets how many rays each of the 9 rounds has. On one PC, a ray at the 100 volumes took
+about 20 microseconds. About 17 of them are for finding out which volumes the ray can hit, so the time depends mostly on how
+many nodes are in the list. The slowest round, with other programs running at the same time, took 36.
+
+```sh
+"<godot.exe>" --headless --path project -s res://tests/voxel_raycaster_bench.gd
+```
 
 ### Volume bytes benchmark
 
@@ -1401,3 +1425,4 @@ One line per patch: what, why, and whether it should go upstream.
 - `meshers/cubes/voxel_mesher_cubes.cpp`, `doc/classes/VoxelMesherCubes.xml`, `tests/voxel/test_cubes_chunk_borders.*`: each face of colored cubes is in the mesh of one chunk only, the one that has its voxel. Before, both chunks beside a border had the faces between them, in all modes, so they were drawn twice, and transparent ones were blended twice. Chunks with `VoxelInstancer` no longer get instances twice on such faces. In `VoxelTerrain`, a face at the edge of the view is missing if the chunk of its voxel is too far away to be meshed, like with `VoxelMesherBlocky`. Chunks of `VoxelLodTerrain` (`Input::lod_hint`) keep the faces of voxels next to them, because the next chunk can have another level of detail, where these faces can be missing. Bug fix: send upstream.
 - `meshers/cubes/voxel_mesher_cubes.cpp`, `editor/vox/vox_import_funcs.cpp`, `tests/voxel/test_cubes_chunk_borders.*`: transparent colored cubes get the transparent material if faces are merged and colors are stored in a texture. Before, they were drawn with the opaque one. Imported `.vox` models with only transparent voxels get the transparent material too, in all modes. Bug fix: send upstream.
 - `util/testing/test_macros.h`: `ZN_TEST_ASSERT_MSG` prints its message with the values in it. Before, it printed the source text of the message. Upstream: yes.
+- `edition/voxel_raycaster.*`, `edition/raycast.*`, `edition/voxel_raycast_result.*`, `edition/voxel_tool_volume.cpp`, `register_types.cpp`, `config.py`, `common.py`, `doc/classes/VoxelRaycaster.xml`, `doc/classes/VoxelRaycastResult.xml`, `doc/classes/VoxelToolVolume.xml`, `doc/mkdocs.yml`, `doc/source/blocky_terrain.md`, `doc/source/overview.md`, `tests/voxel/test_voxel_raycaster.*`, `project/tests/voxel_raycaster.gd`, `project/tests/voxel_raycaster_bench.gd`, CI test job: `VoxelRaycaster.cast_ray` finds the nearest blocky voxel or cube that a ray hits in a list of terrains and volumes, which can be turned and scaled, and tells which node it is in (`VoxelRaycastResult.node`, an object ID, so it does not keep the node alive). Volumes are only searched if the ray touches their used box, from near to far. It computes with 64 bits and relative to the origin of each node, so voxels are also right far from the world origin. `VoxelToolVolume.raycast` uses the same code. Raycasts of terrains with `VoxelTool` are unchanged.

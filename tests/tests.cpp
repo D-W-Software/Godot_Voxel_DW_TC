@@ -55,6 +55,7 @@
 #include "voxel/test_voxel_lod_terrain_loading.h"
 #include "voxel/test_voxel_lod_terrain_mesh_requests.h"
 #include "voxel/test_voxel_mesher_cubes.h"
+#include "voxel/test_voxel_raycaster.h"
 #include "voxel/test_voxel_terrain_mesh_requests.h"
 #include "voxel/test_voxel_terrain_saving.h"
 #include "voxel/test_voxel_terrain_visibility_range.h"
@@ -632,6 +633,14 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_raycast_until_exit);
 	VOXEL_TEST(test_raycast_bounds);
 	VOXEL_TEST(test_raycast_blocky_solid_outside_bounds);
+	VOXEL_TEST(test_raycast_volume_random);
+	VOXEL_TEST(test_raycast_nodes_random);
+	VOXEL_TEST(test_raycast_nodes_one_by_one);
+	VOXEL_TEST(test_raycast_nodes_ties);
+	VOXEL_TEST(test_raycast_nodes_same_as_terrain);
+	VOXEL_TEST(test_raycast_volume_gaps);
+	VOXEL_TEST(test_raycast_nodes_borders);
+	VOXEL_TEST(test_raycast_nodes_extremes);
 	VOXEL_TEST(test_voxel_tool_do_box_huge);
 	VOXEL_TEST(test_connected_voxels_random_worlds);
 	VOXEL_TEST(test_connected_voxels_random_shapes_moved);

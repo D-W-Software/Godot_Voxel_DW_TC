@@ -32,7 +32,7 @@ If a buffer is pasted with several channels, [VoxelBuffer.CHANNEL_SDF](VoxelBuff
 
 These work differently:
 
-- [VoxelTool.raycast](VoxelTool.md#i_raycast) needs the mesher of the volume to be a [VoxelMesherBlocky](VoxelMesherBlocky.md) or a [VoxelMesherCubes](VoxelMesherCubes.md). Without one, it prints an error and returns `null`. Outside of the scene tree, it uses the transform of the volume without that of its parents.
+- [VoxelTool.raycast](VoxelTool.md#i_raycast) needs the mesher of the volume to be a [VoxelMesherBlocky](VoxelMesherBlocky.md) or a [VoxelMesherCubes](VoxelMesherCubes.md). Without one, it prints an error and returns `null`. Outside of the scene tree, it uses the transform of the volume without that of its parents. Like in a terrain, the voxel in which the ray starts is never hit. Voxels with the value 0 are air and are never hit, and parts of the ray outside of the used box cost nothing. To find the nearest hit in several volumes and terrains, use [VoxelRaycaster.cast_ray](VoxelRaycaster.md#i_cast_ray).
 
 - [VoxelTool.do_sphere](VoxelTool.md#i_do_sphere) and [VoxelTool.do_path](VoxelTool.md#i_do_path) print an error and change nothing if a position or a radius is infinite or NaN.
 
