@@ -1209,10 +1209,13 @@ void VoxelLodTerrain::_notification(int p_what) {
 
 		case NOTIFICATION_ENTER_WORLD: {
 			World3D *world = *get_world_3d();
+			// Fork: there is no notification if visibility changed outside of the tree, or because of a new parent
+			const bool visible = is_visible_in_tree();
 			VoxelLodTerrainUpdateData::State &state = _update_data->state;
 			for (unsigned int lod_index = 0; lod_index < state.lods.size(); ++lod_index) {
 				VoxelMeshMap<VoxelMeshBlockVLT> &mesh_map = _mesh_maps_per_lod[lod_index];
-				mesh_map.for_each_block([world](VoxelMeshBlockVLT &block) { //
+				mesh_map.for_each_block([world, visible](VoxelMeshBlockVLT &block) { //
+					block.set_parent_visible(visible);
 					block.set_world(world);
 				});
 			}
@@ -1239,7 +1242,7 @@ void VoxelLodTerrain::_notification(int p_what) {
 		} break;
 
 		case NOTIFICATION_VISIBILITY_CHANGED: {
-			const bool visible = is_visible();
+			const bool visible = is_visible_in_tree();
 			VoxelLodTerrainUpdateData::State &state = _update_data->state;
 
 			for (unsigned int lod_index = 0; lod_index < state.lods.size(); ++lod_index) {
@@ -2194,7 +2197,7 @@ void VoxelLodTerrain::apply_mesh_update(VoxelEngine::BlockMeshOutput &ob) {
 
 			// print_line(String("Adding block {0} at lod {1}").format(varray(eo.block_position.to_vec3(), eo.lod)));
 			// set_mesh_block_active(*block, false);
-			block->set_parent_visible(is_visible());
+			block->set_parent_visible(is_visible_in_tree());
 
 			if (_shader_material_pool.get_template().is_valid() && block->get_shader_material().is_null()) {
 				ZN_PROFILE_SCOPE_NAMED("Add ShaderMaterial");
@@ -2873,6 +2876,21 @@ Dictionary VoxelLodTerrain::_b_get_statistics() const {
 
 	return d;
 }
+
+#ifdef VOXEL_TESTS
+
+Vector2i VoxelLodTerrain::_b_debug_get_shown_mesh_counts() const {
+	Vector2i counts;
+	for (unsigned int lod_index = 0; lod_index < _mesh_maps_per_lod.size(); ++lod_index) {
+		_mesh_maps_per_lod[lod_index].for_each_block([&counts](const VoxelMeshBlockVLT &block) {
+			counts.x += block.debug_is_mesh_shown() ? 1 : 0;
+			counts.y += block.debug_is_shadow_occluder_shown() ? 1 : 0;
+		});
+	}
+	return counts;
+}
+
+#endif
 
 void VoxelLodTerrain::restart_stream() {
 	_on_stream_params_changed();
@@ -4160,6 +4178,9 @@ void VoxelLodTerrain::_bind_methods() {
 	// Debug
 
 	ClassDB::bind_method(D_METHOD("get_statistics"), &Self::_b_get_statistics);
+#ifdef VOXEL_TESTS
+	ClassDB::bind_method(D_METHOD("_debug_get_shown_mesh_counts"), &Self::_b_debug_get_shown_mesh_counts);
+#endif
 
 	ClassDB::bind_method(D_METHOD("debug_raycast_mesh_block", "origin", "dir"), &Self::debug_raycast_mesh_block);
 	ClassDB::bind_method(D_METHOD("debug_get_data_block_info", "block_pos", "lod"), &Self::debug_get_data_block_info);

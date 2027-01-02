@@ -41,9 +41,20 @@ public:
 
 	void operator=(DirectMeshInstance &&src);
 
+#ifdef VOXEL_TESTS
+	// If the instance is valid, in a world and not hidden
+	bool debug_is_shown() const {
+		return _mesh_instance.is_valid() && _debug_in_world;
+	}
+#endif
+
 private:
 	RID _mesh_instance;
 	Ref<Mesh> _mesh;
+#ifdef VOXEL_TESTS
+	// What the rendering server was told last, because it can't be asked
+	bool _debug_in_world = false;
+#endif
 };
 
 } // namespace zylann::godot

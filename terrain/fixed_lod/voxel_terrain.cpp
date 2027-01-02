@@ -1989,6 +1989,19 @@ Dictionary VoxelTerrain::_b_get_statistics() const {
 	return d;
 }
 
+#ifdef VOXEL_TESTS
+
+Vector2i VoxelTerrain::_b_debug_get_shown_mesh_counts() const {
+	Vector2i counts;
+	_mesh_map.for_each_block([&counts](const VoxelMeshBlockVT &block) {
+		counts.x += block.debug_is_mesh_shown() ? 1 : 0;
+		counts.y += block.shadow_occluder.debug_is_shown() ? 1 : 0;
+	});
+	return counts;
+}
+
+#endif
+
 void VoxelTerrain::start_updater() {
 	Ref<VoxelMesherBlocky> blocky_mesher = _mesher;
 	if (blocky_mesher.is_valid()) {
@@ -2261,6 +2274,8 @@ void VoxelTerrain::_notification(int p_what) {
 
 		case NOTIFICATION_ENTER_WORLD: {
 			World3D *world = *get_world_3d();
+			// Fork: there is no notification if visibility changed outside of the tree, or because of a new parent
+			_mesh_map.for_each_block(SetParentVisibilityAction(is_visible_in_tree()));
 			_mesh_map.for_each_block(SetWorldAction(world));
 #ifdef TOOLS_ENABLED
 			if (debug_is_draw_enabled()) {
@@ -2277,7 +2292,7 @@ void VoxelTerrain::_notification(int p_what) {
 			break;
 
 		case NOTIFICATION_VISIBILITY_CHANGED:
-			_mesh_map.for_each_block(SetParentVisibilityAction(is_visible()));
+			_mesh_map.for_each_block(SetParentVisibilityAction(is_visible_in_tree()));
 #ifdef TOOLS_ENABLED
 			if (debug_is_draw_enabled()) {
 				_debug_renderer.set_world(is_visible_in_tree() ? *get_world_3d() : nullptr);
@@ -3702,7 +3717,7 @@ void VoxelTerrain::apply_mesh_update(const VoxelEngine::BlockMeshOutput &ob) {
 	if (ob.request_number >= block->collision_mesh_request) {
 		block->is_collision_outdated = false;
 	}
-	block->set_parent_visible(is_visible());
+	block->set_parent_visible(is_visible_in_tree());
 	block->set_parent_transform(get_global_transform());
 	// TODO We don't set MESH_UP_TO_DATE anywhere, but it seems to work?
 	// Can't set the state because there could be more than one update in progress. Perhaps it needs refactoring.
@@ -4113,6 +4128,9 @@ void VoxelTerrain::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_mesh_block_size", "size"), &Self::set_mesh_block_size);
 
 	ClassDB::bind_method(D_METHOD("get_statistics"), &Self::_b_get_statistics);
+#ifdef VOXEL_TESTS
+	ClassDB::bind_method(D_METHOD("_debug_get_shown_mesh_counts"), &Self::_b_debug_get_shown_mesh_counts);
+#endif
 
 	ClassDB::bind_method(D_METHOD("save_block", "position"), &Self::_b_save_block);
 

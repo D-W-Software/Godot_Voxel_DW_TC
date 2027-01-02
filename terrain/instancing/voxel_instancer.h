@@ -485,6 +485,8 @@ private:
 	// Gets how many render blocks wait to load again because of changed bounds, and how many areas are remembered that
 	// were edited while blocks were loading
 	Vector2i _b_debug_get_reload_counts() const;
+	// Gets how many render blocks have a multimesh the rendering server can draw
+	int _b_debug_get_shown_multimesh_count() const;
 #endif
 
 	static void _bind_methods();

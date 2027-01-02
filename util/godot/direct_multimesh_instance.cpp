@@ -10,6 +10,10 @@ DirectMultiMeshInstance::DirectMultiMeshInstance() {}
 DirectMultiMeshInstance::DirectMultiMeshInstance(DirectMultiMeshInstance &&src) {
 	_multimesh_instance = src._multimesh_instance;
 	_multimesh = src._multimesh;
+#ifdef VOXEL_TESTS
+	_debug_in_world = src._debug_in_world;
+	_debug_visible = src._debug_visible;
+#endif
 
 	src._multimesh_instance = RID();
 	src._multimesh = Ref<MultiMesh>();
@@ -27,6 +31,10 @@ void DirectMultiMeshInstance::create() {
 	ERR_FAIL_COND(_multimesh_instance.is_valid());
 	RenderingServer &vs = *RenderingServer::get_singleton();
 	_multimesh_instance = vs.instance_create();
+#ifdef VOXEL_TESTS
+	_debug_in_world = false;
+	_debug_visible = true;
+#endif
 	vs.instance_set_visible(_multimesh_instance, true); // TODO Is it needed?
 }
 
@@ -41,6 +49,9 @@ void DirectMultiMeshInstance::destroy() {
 
 void DirectMultiMeshInstance::set_world(World3D *world) {
 	ERR_FAIL_COND(!_multimesh_instance.is_valid());
+#ifdef VOXEL_TESTS
+	_debug_in_world = world != nullptr;
+#endif
 	RenderingServer &vs = *RenderingServer::get_singleton();
 	if (world != nullptr) {
 		vs.instance_set_scenario(_multimesh_instance, world->get_scenario());
@@ -75,6 +86,9 @@ void DirectMultiMeshInstance::set_transform(Transform3D world_transform) {
 
 void DirectMultiMeshInstance::set_visible(bool visible) {
 	ERR_FAIL_COND(!_multimesh_instance.is_valid());
+#ifdef VOXEL_TESTS
+	_debug_visible = visible;
+#endif
 	RenderingServer &vs = *RenderingServer::get_singleton();
 	vs.instance_set_visible(_multimesh_instance, visible);
 }
@@ -129,6 +143,10 @@ void DirectMultiMeshInstance::operator=(DirectMultiMeshInstance &&src) {
 
 	_multimesh_instance = src._multimesh_instance;
 	_multimesh = src._multimesh;
+#ifdef VOXEL_TESTS
+	_debug_in_world = src._debug_in_world;
+	_debug_visible = src._debug_visible;
+#endif
 
 	src._multimesh_instance = RID();
 	src._multimesh.unref();

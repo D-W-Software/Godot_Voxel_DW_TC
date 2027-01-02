@@ -13,6 +13,9 @@ DirectMeshInstance::DirectMeshInstance() {
 DirectMeshInstance::DirectMeshInstance(DirectMeshInstance &&src) {
 	_mesh_instance = src._mesh_instance;
 	_mesh = src._mesh;
+#ifdef VOXEL_TESTS
+	_debug_in_world = src._debug_in_world;
+#endif
 
 	src._mesh_instance = RID();
 	src._mesh = Ref<Mesh>();
@@ -30,6 +33,9 @@ void DirectMeshInstance::create() {
 	ERR_FAIL_COND(_mesh_instance.is_valid());
 	RenderingServer &vs = *RenderingServer::get_singleton();
 	_mesh_instance = vs.instance_create();
+#ifdef VOXEL_TESTS
+	_debug_in_world = false;
+#endif
 	vs.instance_set_visible(_mesh_instance, true); // TODO Is it needed?
 }
 
@@ -45,6 +51,9 @@ void DirectMeshInstance::destroy() {
 
 void DirectMeshInstance::set_world(World3D *world) {
 	ERR_FAIL_COND(!_mesh_instance.is_valid());
+#ifdef VOXEL_TESTS
+	_debug_in_world = world != nullptr;
+#endif
 	RenderingServer &vs = *RenderingServer::get_singleton();
 	if (world != nullptr) {
 		vs.instance_set_scenario(_mesh_instance, world->get_scenario());
@@ -145,6 +154,9 @@ void DirectMeshInstance::operator=(DirectMeshInstance &&src) {
 
 	_mesh_instance = src._mesh_instance;
 	_mesh = src._mesh;
+#ifdef VOXEL_TESTS
+	_debug_in_world = src._debug_in_world;
+#endif
 
 	src._mesh_instance = RID();
 	src._mesh.unref();

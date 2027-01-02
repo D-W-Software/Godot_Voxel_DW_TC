@@ -2333,7 +2333,7 @@ void VoxelInstancer::update_multimesh_block_from_transforms(
 			block.multimesh_instance.create();
 			block.multimesh_instance.set_interpolated(false);
 			block.multimesh_instance.set_visible(
-					is_visible() &&
+					is_visible_in_tree() &&
 					!(item.get_hide_beyond_max_lod() && block.current_mesh_lod == settings.mesh_lod_count)
 			);
 		}
@@ -4113,6 +4113,14 @@ Vector2i VoxelInstancer::_b_debug_get_reload_counts() const {
 	return counts;
 }
 
+int VoxelInstancer::_b_debug_get_shown_multimesh_count() const {
+	int count = 0;
+	for (const UniquePtr<Block> &block : _blocks) {
+		count += block->multimesh_instance.debug_is_shown() ? 1 : 0;
+	}
+	return count;
+}
+
 #endif
 
 Dictionary VoxelInstancer::_b_debug_get_instance_counts() const {
@@ -4434,6 +4442,9 @@ void VoxelInstancer::_bind_methods() {
 	);
 	ClassDB::bind_method(D_METHOD("_debug_release_loading_results"), &VoxelInstancer::_b_debug_release_loading_results);
 	ClassDB::bind_method(D_METHOD("_debug_get_reload_counts"), &VoxelInstancer::_b_debug_get_reload_counts);
+	ClassDB::bind_method(
+			D_METHOD("_debug_get_shown_multimesh_count"), &VoxelInstancer::_b_debug_get_shown_multimesh_count
+	);
 #endif
 	ClassDB::bind_method(D_METHOD("debug_dump_as_scene", "fpath"), &VoxelInstancer::debug_dump_as_scene);
 	ClassDB::bind_method(D_METHOD("debug_set_draw_enabled", "enabled"), &VoxelInstancer::debug_set_draw_enabled);

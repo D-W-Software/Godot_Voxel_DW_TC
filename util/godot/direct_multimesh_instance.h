@@ -39,6 +39,13 @@ public:
 
 	void operator=(DirectMultiMeshInstance &&src);
 
+#ifdef VOXEL_TESTS
+	// If the instance is valid, in a world and not hidden
+	bool debug_is_shown() const {
+		return _multimesh_instance.is_valid() && _debug_in_world && _debug_visible;
+	}
+#endif
+
 	static void make_transform_3d_bulk_array(Span<const Transform3D> transforms, PackedFloat32Array &bulk_array);
 	static void make_transform_3d_bulk_array(Span<const Transform3f> transforms, PackedFloat32Array &bulk_array);
 
@@ -65,6 +72,11 @@ public:
 private:
 	RID _multimesh_instance;
 	Ref<MultiMesh> _multimesh;
+#ifdef VOXEL_TESTS
+	// What the rendering server was told last, because it can't be asked
+	bool _debug_in_world = false;
+	bool _debug_visible = true;
+#endif
 };
 
 } // namespace zylann::godot

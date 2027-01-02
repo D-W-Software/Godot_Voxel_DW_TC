@@ -381,6 +381,10 @@ private:
 	bool _b_is_area_meshed(AABB aabb, int lod_index) const;
 
 	Dictionary _b_get_statistics() const;
+#ifdef VOXEL_TESTS
+	// Gets how many meshes (X) and shadow occluders (Y) of mesh blocks the rendering server can draw
+	Vector2i _b_debug_get_shown_mesh_counts() const;
+#endif
 
 	static void _bind_methods();
 
