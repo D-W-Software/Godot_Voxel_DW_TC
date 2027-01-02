@@ -112,7 +112,7 @@ Finally, for these terrains to load, it is required to place at least one [Voxel
 
 ### Objects made of voxels
 
-In this fork, [VoxelVolume](api/VoxelVolume.md) holds a finite set of blocky voxels that is not part of a terrain, for example something that is built from voxels and moves. It grows and shrinks with edits, all of its voxels stay in memory, and it needs no viewer, stream or generator. It is drawn with the same meshers as blocky terrains, [VoxelMesherBlocky](api/VoxelMesherBlocky.md) and [VoxelMesherCubes](api/VoxelMesherCubes.md), and can be moved like any other node. It has no colliders and no light of its own yet.
+In this fork, [VoxelVolume](api/VoxelVolume.md) holds a finite set of blocky voxels that is not part of a terrain, for example something that is built from voxels and moves. It grows and shrinks with edits, all of its voxels stay in memory, and it needs no viewer, stream or generator. It is drawn with the same meshers as blocky terrains, [VoxelMesherBlocky](api/VoxelMesherBlocky.md) and [VoxelMesherCubes](api/VoxelMesherCubes.md), and can be moved like any other node. It can have a body for the physics engine, and has no light of its own yet.
 
 ```gdscript
 var volume := VoxelVolume.new()
@@ -133,6 +133,7 @@ tool.do_box(Vector3i(-2, 0, -2), Vector3i(2, 0, 2))
 - **Servers:** without a screen (`--headless`, dedicated servers) no meshes are built, but all signals still come. Enable `build_meshes_when_headless` if you need the meshes there, for example for `convert_to_nodes`.
 - **Creating and freeing:** possible at any time, also while meshes are built.
 - **Moving:** nothing has to be meshed. Physics interpolation works as for other nodes.
+- **Physics:** with `body_enabled`, rigid bodies and physics queries notice the volume, and `collider` is the volume. Its collision boxes are merged into few shapes, and only built where voxels change. Move the volume in `_physics_process` to carry along what stands on it. Moves in `_process` and `teleport` are jumps, which carry nothing. To leave out some models, for example liquids, use `collision_voxel_mask`.
 - **Saving:** voxels are not saved with scenes. `save_to_bytes` returns all voxels and their metadata as a `PackedByteArray`, which you can store in your own files, and `load_from_bytes` replaces what is in a volume with them. `origin` is saved too: use it for a position you want to remember, for example where the object was built. Values in `CHANNEL_DATA5` are not saved, because that is where terrains store light. The bytes are described [here](specs/volume_format_v1.md).
 
 
