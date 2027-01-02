@@ -122,8 +122,6 @@ private:
 	void reset_shown_transform();
 	void on_transform_changed();
 	void on_interpolation_frame();
-	void on_physics_frame();
-	void schedule_waking();
 	void set_interpolating(const bool enabled);
 
 #ifdef VOXEL_TESTS
@@ -158,7 +156,6 @@ private:
 	bool _build_meshes_when_headless = false;
 	int _collision_layer = 1;
 	int _collision_mask = 1;
-	bool _waking_scheduled = false;
 
 	// Signals to emit in the next frame
 	Box3i _changed_box;

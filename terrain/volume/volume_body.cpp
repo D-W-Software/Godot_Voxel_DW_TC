@@ -1,10 +1,5 @@
 #include "volume_body.h"
-#include "../../util/godot/classes/engine.h"
-#include "../../util/godot/classes/physics_direct_space_state_3d.h"
 #include "../../util/godot/classes/physics_server_3d.h"
-#include "../../util/godot/classes/project_settings.h"
-#include "../../util/godot/classes/world_3d.h"
-#include "../../util/godot/core/dictionary.h"
 #include "../../util/profiling.h"
 #include "voxel_volume.h"
 #include <algorithm>
@@ -47,8 +42,7 @@ VolumeBody::VolumeBody(const VoxelVolume &volume) {
 	ps.body_set_ray_pickable(_body, false);
 	// Collision queries have the volume as `collider`
 	ps.body_attach_object_instance_id(_body, volume.get_instance_id());
-	_query_shape = ps.box_shape_create();
-	_has_separate_thread = ProjectSettings::get_singleton()->get_setting("physics/3d/run_on_separate_thread", false);
+	_waker.instantiate();
 	set_collision_layer(volume.get_collision_layer());
 	set_collision_mask(volume.get_collision_mask());
 	if (volume.is_inside_tree()) {
@@ -63,19 +57,17 @@ VolumeBody::~VolumeBody() {
 	for (const Shape &shape : _shapes) {
 		free_physics_server_rid(ps, shape.rid);
 	}
-	free_physics_server_rid(ps, _query_shape);
 }
 
 void VolumeBody::enter_world(const VoxelVolume &volume) {
-	_space = volume.get_world_3d()->get_space();
+	_world = volume.get_world_3d();
 	jump(volume.get_global_transform());
 }
 
 void VolumeBody::exit_world() {
 	wake_bodies();
-	_wake_areas.clear();
-	_space = RID();
-	set_space(_space);
+	_world.unref();
+	set_space(RID());
 }
 
 void VolumeBody::set_collision_layer(const uint32_t layer) {
@@ -136,7 +128,7 @@ bool VolumeBody::update_transform(const Transform3D &transform) {
 }
 
 void VolumeBody::move(const Transform3D &transform) {
-	if (!_space.is_valid() || transform == _volume_transform) {
+	if (_world.is_null() || transform == _volume_transform) {
 		return;
 	}
 	ZN_PROFILE_SCOPE();
@@ -152,7 +144,7 @@ void VolumeBody::move(const Transform3D &transform) {
 }
 
 void VolumeBody::jump(const Transform3D &transform) {
-	if (!_space.is_valid()) {
+	if (_world.is_null()) {
 		return;
 	}
 	ZN_PROFILE_SCOPE();
@@ -170,7 +162,7 @@ void VolumeBody::finish_jump() {
 		set_space(RID());
 		return;
 	}
-	set_space(_space);
+	set_space(_world->get_space());
 	flush_shapes();
 	// Kinematic bodies get a velocity from the distance to their last transform. Static ones are just there. The mode
 	// resets that, and setting the transform again keeps a later move from being taken as the first one, which would
@@ -310,8 +302,8 @@ void VolumeBody::apply_changes() {
 	}
 
 	update_bounds();
-	if (take_out && _space.is_valid() && _has_volume) {
-		set_space(_space);
+	if (take_out && _world.is_valid() && _has_volume) {
+		set_space(_world->get_space());
 		send_transform();
 	}
 	flush_shapes();
@@ -321,8 +313,7 @@ void VolumeBody::apply_changes() {
 // Godot Physics puts off changes of shapes until the next step or until something is freed. Queries would not see them.
 void VolumeBody::flush_shapes() {
 	PhysicsServer3D &ps = get_server();
-	free_physics_server_rid(ps, _query_shape);
-	_query_shape = ps.box_shape_create();
+	free_physics_server_rid(ps, ps.box_shape_create());
 }
 
 Transform3D VolumeBody::get_shape_transform(const AABB &box) const {
@@ -359,69 +350,16 @@ void VolumeBody::update_bounds() {
 }
 
 void VolumeBody::wake_bodies() {
-	if (!_space.is_valid() || !_has_volume || _shapes.empty()) {
+	if (_world.is_null() || !_has_volume || _shapes.empty()) {
 		return;
 	}
 	// A bit more than the distance from which physics engines see a contact
 	const real_t margin = 0.1;
-	_wake_areas.push_back(
-			WakeArea{ _transform * Transform3D(Basis(), _bounds.get_center()),
-					  _bounds.size * 0.5 + Vector3(margin, margin, margin) }
+	_waker->wake(
+			_world,
+			_transform * Transform3D(Basis(), _bounds.get_center()),
+			_bounds.size * 0.5 + Vector3(margin, margin, margin)
 	);
-	if (!_has_separate_thread || Engine::get_singleton()->is_in_physics_frame()) {
-		wake_pending_bodies();
-	}
-}
-
-void VolumeBody::wake_pending_bodies() {
-	ZN_PROFILE_SCOPE();
-	StdVector<WakeArea> areas = std::move(_wake_areas);
-	_wake_areas.clear();
-	if (areas.empty()) {
-		return;
-	}
-	PhysicsDirectSpaceState3D *space_state = get_server().space_get_direct_state(_space);
-	ZN_ASSERT_RETURN(space_state != nullptr);
-	for (const WakeArea &area : areas) {
-		wake_bodies_in_area(*space_state, area);
-	}
-}
-
-void VolumeBody::wake_bodies_in_area(PhysicsDirectSpaceState3D &space_state, const WakeArea &area) {
-	PhysicsServer3D &ps = get_server();
-	ps.shape_set_data(_query_shape, area.half_size);
-	Ref<PhysicsShapeQueryParameters3D> parameters;
-	parameters.instantiate();
-	parameters->set_shape_rid(_query_shape);
-	parameters->set_transform(area.transform);
-	parameters->set_collision_mask(0xffffffff);
-
-	Array results;
-	int max_results = 64;
-	while (true) {
-		results = intersect_shape(space_state, parameters, max_results);
-		if (results.size() < max_results || max_results >= 65536) {
-			break;
-		}
-		max_results *= 8;
-	}
-	// A body with several shapes is there several times
-	for (int i = 0; i < results.size(); ++i) {
-		const Dictionary result = results[i];
-		const RID rid = result["rid"];
-		const Object *collider = result["collider"];
-		if (rid == _body || (collider != nullptr && collider->is_class("SoftBody3D"))) {
-			continue;
-		}
-		const PhysicsServer3DEnums::BodyMode mode = ps.body_get_mode(rid);
-		if (mode != PhysicsServer3DEnums::BODY_MODE_RIGID && mode != PhysicsServer3DEnums::BODY_MODE_RIGID_LINEAR) {
-			continue;
-		}
-		const bool is_sleeping = ps.body_get_state(rid, PhysicsServer3DEnums::BODY_STATE_SLEEPING);
-		if (is_sleeping) {
-			ps.body_set_state(rid, PhysicsServer3DEnums::BODY_STATE_SLEEPING, false);
-		}
-	}
 }
 
 } // namespace zylann::voxel

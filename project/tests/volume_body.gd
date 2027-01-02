@@ -448,17 +448,17 @@ func _test_handlers() -> void:
 	for action_name: String in actions:
 		for signal_name: String in ["body_entered", "area_entered", "meshed", "changed"]:
 			var volume := await _make_volume(Vector3i(-2, 0, -2), Vector3i(2, 1, 2))
-			# For lambdas, which copy other variables
-			var state := {"done": false}
+			# For lambdas, which copy other variables. They still get signals after the volume was freed.
+			var state := {"done": false, "volume": volume}
 			var handler := func(_argument: Variant = null) -> void:
 				if state.done:
 					return
 				state.done = true
 				if action_name == "free" and signal_name in ["meshed", "changed"]:
 					# Godot does not allow to free an object while it emits a signal
-					volume.queue_free()
+					state.volume.queue_free()
 				else:
-					actions[action_name].call(volume)
+					actions[action_name].call(state.volume)
 			var item := _make_item(Vector3(0, 1.5, 0))
 			var area := Area3D.new()
 			area.add_child(item.get_child(0).duplicate())
@@ -471,7 +471,7 @@ func _test_handlers() -> void:
 					root.add_child(area)
 					area.body_shape_entered.connect(
 						func(_rid: RID, body: Node, _a: int, _b: int) -> void:
-							if body == volume:
+							if not state.done and body == state.volume:
 								handler.call()
 					)
 					area.position = Vector3(0, 0.5, 0)

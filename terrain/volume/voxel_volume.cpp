@@ -186,7 +186,6 @@ void VoxelVolume::_notification(int p_what) {
 			_meshes.update_world(*this);
 			if (_meshes.get_body() != nullptr) {
 				_meshes.get_body()->enter_world(*this);
-				schedule_waking();
 			}
 			break;
 		case NOTIFICATION_EXIT_WORLD:
@@ -210,7 +209,6 @@ void VoxelVolume::_notification(int p_what) {
 				reset_shown_transform();
 				if (_meshes.get_body() != nullptr) {
 					_meshes.get_body()->jump(get_global_transform());
-					schedule_waking();
 				}
 			}
 			break;
@@ -233,7 +231,6 @@ void VoxelVolume::on_transform_changed() {
 		} else {
 			body->jump(get_global_transform());
 		}
-		schedule_waking();
 	}
 	// Moves made in other frames are shown immediately, like without interpolation
 	if (!engine.is_in_physics_frame() || !is_physics_interpolated_and_enabled()) {
@@ -278,26 +275,6 @@ void VoxelVolume::teleport(const Transform3D global_transform) {
 	set_interpolating(false);
 	if (_meshes.get_body() != nullptr) {
 		_meshes.get_body()->jump(get_global_transform());
-		schedule_waking();
-	}
-}
-
-void VoxelVolume::schedule_waking() {
-	VolumeBody *body = _meshes.get_body();
-	if (_waking_scheduled || body == nullptr || !body->is_waking_pending()) {
-		return;
-	}
-	SceneTree *tree = get_scene_tree();
-	ZN_ASSERT_RETURN(tree != nullptr);
-	const VoxelStringNames &sn = VoxelStringNames::get_singleton();
-	tree->connect(sn.physics_frame, Callable(this, sn._on_physics_frame), Object::CONNECT_ONE_SHOT);
-	_waking_scheduled = true;
-}
-
-void VoxelVolume::on_physics_frame() {
-	_waking_scheduled = false;
-	if (_meshes.get_body() != nullptr) {
-		_meshes.get_body()->wake_pending_bodies();
 	}
 }
 
@@ -602,7 +579,6 @@ void VoxelVolume::schedule_meshing() {
 	if (_meshed_pending) {
 		schedule_process_frame();
 	}
-	schedule_waking();
 }
 
 void VoxelVolume::schedule_process_frame() {
@@ -647,8 +623,6 @@ void VoxelVolume::process_changes() {
 	if (!_meshes.is_building() && !_meshes.is_up_to_date()) {
 		VoxelEngineUpdater::ensure_existence(get_scene_tree());
 		_meshes.start_batch(*this, _data, _blocks);
-		// If there was nothing to build, changes are already there
-		schedule_waking();
 	}
 	// If a handler made edits, `changed` has to come first
 	if (_meshed_pending && _meshes.is_up_to_date() && _changed_box.is_empty()) {
@@ -660,7 +634,6 @@ void VoxelVolume::process_changes() {
 
 void VoxelVolume::on_mesh_batch_finished(const std::shared_ptr<VolumeMeshBatch> &batch) {
 	if (_meshes.finish_batch(batch, *this)) {
-		schedule_waking();
 		// Signals can't be emitted here, because handlers could do things that are not possible while `VoxelEngine`
 		// processes its tasks, such as freeing the last terrain. Also, if there is more to build, edits of the same
 		// frame have to be in the same batch.
@@ -724,7 +697,6 @@ void VoxelVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("_on_library_baked"), &VoxelVolume::on_library_baked);
 	ClassDB::bind_method(D_METHOD("_on_process_frame"), &VoxelVolume::on_process_frame);
 	ClassDB::bind_method(D_METHOD("_on_interpolation_frame"), &VoxelVolume::on_interpolation_frame);
-	ClassDB::bind_method(D_METHOD("_on_physics_frame"), &VoxelVolume::on_physics_frame);
 
 	ADD_PROPERTY(
 			PropertyInfo(Variant::INT, "max_size", PROPERTY_HINT_RANGE, "1,1024,1"), "set_max_size", "get_max_size"

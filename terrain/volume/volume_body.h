@@ -6,11 +6,9 @@
 #include "../../util/godot/core/aabb.h"
 #include "../../util/godot/core/rid.h"
 #include "../../util/godot/core/transform_3d.h"
-#include "../../util/godot/macros.h"
 #include "../../util/math/vector3i.h"
 #include "../../util/non_copyable.h"
-
-ZN_GODOT_FORWARD_DECLARE(class PhysicsDirectSpaceState3D);
+#include "volume_body_waker.h"
 
 namespace zylann::voxel {
 
@@ -68,13 +66,6 @@ public:
 	void replace_all_chunks_later();
 	void clear();
 
-	// True if bodies near the volume could not be woken, because the physics server was not accessible. In that case,
-	// `wake_pending_bodies` has to be called in the next physics frame.
-	bool is_waking_pending() const {
-		return !_wake_areas.empty();
-	}
-	void wake_pending_bodies();
-
 private:
 	struct Shape {
 		RID rid;
@@ -87,14 +78,7 @@ private:
 		StdVector<AABB> boxes;
 	};
 
-	// A box where bodies have to be woken
-	struct WakeArea {
-		Transform3D transform;
-		Vector3 half_size;
-	};
-
 	void wake_bodies();
-	void wake_bodies_in_area(PhysicsDirectSpaceState3D &space_state, const WakeArea &area);
 	void set_space(const RID space);
 	// Returns false if the body can't just move there, because its shapes changed
 	bool update_transform(const Transform3D &transform);
@@ -108,7 +92,7 @@ private:
 
 	RID _body;
 	// Null while the volume is not in the tree
-	RID _space;
+	Ref<World3D> _world;
 	// Where the volume is
 	Transform3D _volume_transform;
 	// Where the body is. The same without scale.
@@ -128,9 +112,7 @@ private:
 	// Contains all shapes, relative to the body
 	AABB _bounds;
 
-	RID _query_shape;
-	StdVector<WakeArea> _wake_areas;
-	bool _has_separate_thread = false;
+	Ref<VoxelVolumeBodyWaker> _waker;
 };
 
 } // namespace zylann::voxel

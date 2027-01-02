@@ -68,8 +68,6 @@ public:
 	StringName _on_library_baked;
 	StringName _on_process_frame;
 	StringName _on_interpolation_frame;
-	StringName _on_physics_frame;
-	StringName physics_frame;
 	StringName stream;
 	StringName generator;
 
