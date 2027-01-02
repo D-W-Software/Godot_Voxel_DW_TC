@@ -1,5 +1,6 @@
 #include "volume_body.h"
 #include "../../util/godot/classes/physics_server_3d.h"
+#include "../../util/godot/classes/project_settings.h"
 #include "../../util/profiling.h"
 #include "voxel_volume.h"
 #include <algorithm>
@@ -43,6 +44,9 @@ VolumeBody::VolumeBody(const VoxelVolume &volume) {
 	// Collision queries have the volume as `collider`
 	ps.body_attach_object_instance_id(_body, volume.get_instance_id());
 	_waker.instantiate();
+	const String physics_engine =
+			ProjectSettings::get_singleton()->get_setting_with_override("physics/3d/physics_engine");
+	_are_shape_changes_slow = physics_engine != "DEFAULT" && physics_engine != "GodotPhysics3D";
 	set_collision_layer(volume.get_collision_layer());
 	set_collision_mask(volume.get_collision_mask());
 	if (volume.is_inside_tree()) {
@@ -243,14 +247,13 @@ void VolumeBody::apply_changes() {
 	}
 	wake_bodies();
 
-	// Jolt looks at all shapes again after each change of a body that is in a space. Taking out the body costs about as
-	// much as one change, but areas notice that.
 	PhysicsServer3D &ps = get_server();
-	const uint64_t cost = static_cast<uint64_t>(added_count + _free_shapes.size()) * (_shapes.size() + added_count);
-	const bool take_out = cost > 4096;
-	if (take_out) {
-		set_space(RID());
-	}
+	const unsigned int free_count = _free_shapes.size();
+	const unsigned int resized_count = math::min(added_count, free_count);
+	const bool was_taken_out = take_out_if_slow(
+			2 * resized_count + (added_count - resized_count) + 3 * (free_count - resized_count),
+			_shapes.size() + added_count - resized_count
+	);
 
 	for (const Change &change : _changes) {
 		auto chunk_it = _chunks.find(change.chunk_position);
@@ -297,12 +300,12 @@ void VolumeBody::apply_changes() {
 			chunk_box.shape_index = index;
 		}
 		ps.body_remove_shape(_body, last_index);
-		free_physics_server_rid(ps, removed_rid);
+		_unused_rids.push_back(removed_rid);
 		_shapes.pop_back();
 	}
 
 	update_bounds();
-	if (take_out && _world.is_valid() && _has_volume) {
+	if (was_taken_out && _world.is_valid() && _has_volume) {
 		set_space(_world->get_space());
 		send_transform();
 	}
@@ -310,10 +313,27 @@ void VolumeBody::apply_changes() {
 	wake_bodies();
 }
 
+// Jolt looks at all shapes again after each change of a body that is in a space. Taking out the body costs about as
+// much as one change, but areas see that it leaves and enters. So this only happens if the changes would take longer
+// than about 3 ms.
+bool VolumeBody::take_out_if_slow(const uint64_t change_count, const uint64_t shape_count) {
+	if (!_are_shape_changes_slow || change_count * shape_count <= 16384) {
+		return false;
+	}
+	set_space(RID());
+	return true;
+}
+
 // Godot Physics puts off changes of shapes until the next step or until something is freed. Queries would not see them.
 void VolumeBody::flush_shapes() {
 	PhysicsServer3D &ps = get_server();
-	free_physics_server_rid(ps, ps.box_shape_create());
+	if (_unused_rids.empty()) {
+		_unused_rids.push_back(ps.box_shape_create());
+	}
+	for (const RID &rid : _unused_rids) {
+		free_physics_server_rid(ps, rid);
+	}
+	_unused_rids.clear();
 }
 
 Transform3D VolumeBody::get_shape_transform(const AABB &box) const {
@@ -322,13 +342,18 @@ Transform3D VolumeBody::get_shape_transform(const AABB &box) const {
 
 void VolumeBody::resize_shape(const unsigned int shape_index, const AABB &box) {
 	PhysicsServer3D &ps = get_server();
-	ps.shape_set_data(_shapes[shape_index].rid, scale_box(box, _scale).size * 0.5);
+	// Godot Physics looks at all shapes of the body if the data of one changes, but not if it gets another one
+	RID &rid = _shapes[shape_index].rid;
+	_unused_rids.push_back(rid);
+	rid = ps.box_shape_create();
+	ps.shape_set_data(rid, scale_box(box, _scale).size * 0.5);
+	ps.body_set_shape(_body, shape_index, rid);
 	ps.body_set_shape_transform(_body, shape_index, get_shape_transform(box));
 }
 
-// Takes the body out of its space
+// May take the body out of its space
 void VolumeBody::resize_all_shapes() {
-	set_space(RID());
+	take_out_if_slow(2 * _shapes.size(), _shapes.size());
 	for (auto it = _chunks.begin(); it != _chunks.end(); ++it) {
 		for (const ChunkBox &chunk_box : it->second) {
 			resize_shape(chunk_box.shape_index, chunk_box.box);

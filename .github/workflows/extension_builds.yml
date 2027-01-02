@@ -413,6 +413,18 @@ jobs:
           # Fork addition: random changes of many VoxelVolume while tasks run, and quitting meanwhile (see FORK.md)
           bash .github/scripts/run_scene_test.sh --no-errors --no-leaks volume_safety 300 "Volume safety test passed"
 
+      - name: Test bodies of volumes of voxels from a script
+        shell: bash
+        run: |
+          # Fork addition: shapes of VoxelVolume, and rigid bodies on volumes that move, jump and change (see FORK.md)
+          bash .github/scripts/run_scene_test.sh --no-errors --no-leaks --physics-engine GodotPhysics3D volume_body 300 "Volume body test passed" --engine=GodotPhysics3D
+
+      - name: Test bodies of volumes of voxels with Jolt Physics
+        shell: bash
+        run: |
+          # Fork addition: the same with the physics engine of new projects
+          bash .github/scripts/run_scene_test.sh --no-errors --no-leaks --physics-engine "Jolt Physics" volume_body 300 "Volume body test passed" "--engine=Jolt Physics"
+
       - name: Test turning volumes of voxels into bytes from a script
         shell: bash
         run: |

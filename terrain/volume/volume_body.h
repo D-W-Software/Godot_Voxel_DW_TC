@@ -80,6 +80,7 @@ private:
 
 	void wake_bodies();
 	void set_space(const RID space);
+	bool take_out_if_slow(const uint64_t change_count, const uint64_t shape_count);
 	// Returns false if the body can't just move there, because its shapes changed
 	bool update_transform(const Transform3D &transform);
 	Transform3D get_shape_transform(const AABB &box) const;
@@ -102,6 +103,7 @@ private:
 	// False if the volume has no thickness, then the body is taken out of its space
 	bool _has_volume = true;
 	bool _is_skewed = false;
+	bool _are_shape_changes_slow = false;
 
 	Chunks _chunks;
 	// In the order of the physics server
@@ -109,6 +111,8 @@ private:
 	StdVector<Change> _changes;
 	// Shapes that are not used by any chunk
 	StdVector<unsigned int> _free_shapes;
+	// To free once the changes are complete
+	StdVector<RID> _unused_rids;
 	// Contains all shapes, relative to the body
 	AABB _bounds;
 

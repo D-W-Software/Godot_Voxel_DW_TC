@@ -6,7 +6,7 @@ extends SceneTree
 ##       [--engine=<name the physics engine must have>]
 
 const TESTS: Array[String] = [
-	"shapes", "edits", "voxel_mask", "transforms", "carry", "hole", "jumps", "worlds", "handlers", "random"
+	"shapes", "edits", "voxel_mask", "transforms", "carry", "hole", "jumps", "areas", "worlds", "handlers", "random"
 ]
 const TIMEOUT_MSEC := 30000
 const TYPE := VoxelBuffer.CHANNEL_TYPE
@@ -402,6 +402,44 @@ func _test_jumps() -> void:
 	volume.teleport(Transform3D(Basis(), Vector3(100, 0, 0)))
 	await _wait_for(func() -> bool: return item.position.y < -2, "the item should fall after the volume is gone")
 	item.free()
+	volume.free()
+	_finished_tests += 1
+
+
+## Areas only see that a volume leaves or enters if it does
+func _test_areas() -> void:
+	var volume := await _make_volume(Vector3i(-16, 0, -16), Vector3i(16, 16, 16))
+	var area := Area3D.new()
+	var shape := CollisionShape3D.new()
+	shape.shape = BoxShape3D.new()
+	area.add_child(shape)
+	area.position = Vector3(5, 14, 5)
+	root.add_child(area)
+	# For lambdas, which copy other variables
+	var events: Array[String] = []
+	area.body_entered.connect(func(_body: Node) -> void: events.append("entered"))
+	area.body_exited.connect(func(_body: Node) -> void: events.append("exited"))
+	await _wait_for(func() -> bool: return not events.is_empty(), "the area should see the volume")
+	_check_equal(events, ["entered"] as Array[String], "events of the area at the start")
+	events.clear()
+	var actions: Dictionary[String, Callable] = {
+		"an edit": func() -> void: _fill(volume, Vector3i(-15, 1, -15), Vector3i(-14, 2, -14), SLAB),
+		"a teleport": func() -> void: volume.teleport(Transform3D(Basis(), Vector3(0.5, 0, 0))),
+		"a move": func() -> void: volume.position.x += 0.1,
+		"a new scale": func() -> void: volume.scale = Vector3(1.1, 1, 1),
+	}
+	for action_name: String in actions:
+		await physics_frame
+		actions[action_name].call()
+		await _wait_for(volume.is_meshed, "shapes after " + action_name)
+		await _steps(5)
+		_check_equal(events, [] as Array[String], "events of the area after " + action_name)
+		_check(area.overlaps_body(volume), "the area should contain the volume after " + action_name)
+		events.clear()
+	volume.teleport(Transform3D(Basis(), Vector3(100, 0, 0)))
+	await _wait_for(func() -> bool: return not events.is_empty(), "the area should see that the volume left")
+	_check_equal(events, ["exited"] as Array[String], "events of the area at the end")
+	area.free()
 	volume.free()
 	_finished_tests += 1
 
