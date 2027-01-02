@@ -78,12 +78,20 @@ inline uint8_t get_alpha_index(Color8 c) {
 	return (c.a == 0xff) + (c.a > 0);
 }
 
+// Fork patch: tells if the face between two voxels along an axis belongs to a voxel in the padding, which is in another
+// chunk. That chunk has the face too, so adding it here would draw it twice.
+// `d` is the position of the first voxel. `min_d` and `max_d` are the limits of the chunk, without padding.
+inline bool is_face_in_padding(bool is_face_of_first_voxel, unsigned int d, int min_d, int max_d) {
+	return is_face_of_first_voxel ? static_cast<int>(d) < min_d : static_cast<int>(d) + 1 >= max_d;
+}
+
 template <typename Voxel_T, typename Color_F>
 void build_voxel_mesh_as_simple_cubes(
 		FixedArray<VoxelMesherCubes::Arrays, VoxelMesherCubes::MATERIAL_COUNT> &out_arrays_per_material,
 		const Span<const Voxel_T> voxel_buffer,
 		const Vector3i block_size,
-		Color_F color_func
+		Color_F color_func,
+		const bool with_padding_faces
 ) {
 	//
 	ERR_FAIL_COND(
@@ -136,7 +144,8 @@ void build_voxel_mesh_as_simple_cubes(
 
 					Color8 color;
 					FaceSide side;
-					if (ai0 == ai1) {
+					if (ai0 == ai1 ||
+						(!with_padding_faces && is_face_in_padding(ai0 > ai1, d, min_pos[za], max_pos[za]))) {
 						continue;
 					} else if (ai0 > ai1) {
 						color = color0;
@@ -220,7 +229,8 @@ void build_voxel_mesh_as_greedy_cubes(
 		const Span<const Voxel_T> voxel_buffer,
 		const Vector3i block_size,
 		StdVector<uint8_t> &mask_memory_pool,
-		Color_F color_func
+		Color_F color_func,
+		const bool with_padding_faces
 ) {
 	//
 	ERR_FAIL_COND(
@@ -291,7 +301,8 @@ void build_voxel_mesh_as_greedy_cubes(
 					const uint8_t ai1 = get_alpha_index(color1);
 
 					MaskValue mv;
-					if (ai0 == ai1) {
+					if (ai0 == ai1 ||
+						(!with_padding_faces && is_face_in_padding(ai0 > ai1, d, min_pos[za], max_pos[za]))) {
 						mv.side = FACE_SIDE_NONE;
 					} else if (ai0 > ai1) {
 						mv.color = raw_color0;
@@ -419,7 +430,8 @@ void build_voxel_mesh_as_greedy_cubes_atlased(
 		const Span<Voxel_T> voxel_buffer,
 		const Vector3i block_size,
 		StdVector<uint8_t> &mask_memory_pool,
-		Color_F color_func
+		Color_F color_func,
+		const bool with_padding_faces
 ) {
 	//
 	ZN_PROFILE_SCOPE();
@@ -497,7 +509,8 @@ void build_voxel_mesh_as_greedy_cubes_atlased(
 
 					MaskValue mv;
 					Color8 color;
-					if (ai0 == ai1) {
+					if (ai0 == ai1 ||
+						(!with_padding_faces && is_face_in_padding(ai0 > ai1, d, min_pos[za], max_pos[za]))) {
 						mv.side = FACE_SIDE_NONE;
 					} else if (ai0 > ai1) {
 						color = color0;
@@ -799,6 +812,10 @@ void VoxelMesherCubes::build(VoxelMesher::Output &output, const VoxelMesher::Inp
 
 	Ref<Image> atlas_image;
 
+	// Fork patch: with variable LOD, the chunk next to this one can be shown with other voxels, which may not have the
+	// faces we see here. Omitting them would leave holes.
+	const bool with_padding_faces = input.lod_hint;
+
 	switch (params.color_mode) {
 		case COLOR_RAW:
 			switch (channel_depth) {
@@ -809,11 +826,12 @@ void VoxelMesherCubes::build(VoxelMesher::Output &output, const VoxelMesher::Inp
 								raw_channel,
 								block_size,
 								cache.mask_memory_pool,
-								Color8::from_u8
+								Color8::from_u8,
+								with_padding_faces
 						);
 					} else {
 						build_voxel_mesh_as_simple_cubes(
-								cache.arrays_per_material, raw_channel, block_size, Color8::from_u8
+								cache.arrays_per_material, raw_channel, block_size, Color8::from_u8, with_padding_faces
 						);
 					}
 					break;
@@ -825,14 +843,16 @@ void VoxelMesherCubes::build(VoxelMesher::Output &output, const VoxelMesher::Inp
 								raw_channel.reinterpret_cast_to<const uint16_t>(),
 								block_size,
 								cache.mask_memory_pool,
-								Color8::from_u16
+								Color8::from_u16,
+								with_padding_faces
 						);
 					} else {
 						build_voxel_mesh_as_simple_cubes(
 								cache.arrays_per_material,
 								raw_channel.reinterpret_cast_to<const uint16_t>(),
 								block_size,
-								Color8::from_u16
+								Color8::from_u16,
+								with_padding_faces
 						);
 					}
 					break;
@@ -844,14 +864,16 @@ void VoxelMesherCubes::build(VoxelMesher::Output &output, const VoxelMesher::Inp
 								raw_channel.reinterpret_cast_to<const uint32_t>(),
 								block_size,
 								cache.mask_memory_pool,
-								Color8::from_u32
+								Color8::from_u32,
+								with_padding_faces
 						);
 					} else {
 						build_voxel_mesh_as_simple_cubes(
 								cache.arrays_per_material,
 								raw_channel.reinterpret_cast_to<const uint32_t>(),
 								block_size,
-								Color8::from_u32
+								Color8::from_u32,
+								with_padding_faces
 						);
 					}
 					break;
@@ -886,22 +908,31 @@ void VoxelMesherCubes::build(VoxelMesher::Output &output, const VoxelMesher::Inp
 									raw_channel,
 									block_size,
 									cache.mask_memory_pool,
-									get_color_from_palette
+									get_color_from_palette,
+									with_padding_faces
 							);
-							atlas_image =
-									make_greedy_atlas(cache.greedy_atlas_data, to_span(cache.arrays_per_material));
+							// Fork patch: there can be no face, for example if only voxels in the padding have some
+							if (cache.greedy_atlas_data.images.size() > 0) {
+								atlas_image =
+										make_greedy_atlas(cache.greedy_atlas_data, to_span(cache.arrays_per_material));
+							}
 						} else {
 							build_voxel_mesh_as_greedy_cubes(
 									cache.arrays_per_material,
 									raw_channel,
 									block_size,
 									cache.mask_memory_pool,
-									get_color_from_palette
+									get_color_from_palette,
+									with_padding_faces
 							);
 						}
 					} else {
 						build_voxel_mesh_as_simple_cubes(
-								cache.arrays_per_material, raw_channel, block_size, get_color_from_palette
+								cache.arrays_per_material,
+								raw_channel,
+								block_size,
+								get_color_from_palette,
+								with_padding_faces
 						);
 					}
 					break;
@@ -913,14 +944,16 @@ void VoxelMesherCubes::build(VoxelMesher::Output &output, const VoxelMesher::Inp
 								raw_channel.reinterpret_cast_to<const uint16_t>(),
 								block_size,
 								cache.mask_memory_pool,
-								get_color_from_palette
+								get_color_from_palette,
+								with_padding_faces
 						);
 					} else {
 						build_voxel_mesh_as_simple_cubes(
 								cache.arrays_per_material,
 								raw_channel.reinterpret_cast_to<const uint16_t>(),
 								block_size,
-								get_color_from_palette
+								get_color_from_palette,
+								with_padding_faces
 						);
 					}
 					break;
@@ -951,11 +984,16 @@ void VoxelMesherCubes::build(VoxelMesher::Output &output, const VoxelMesher::Inp
 								raw_channel,
 								block_size,
 								cache.mask_memory_pool,
-								get_index_from_palette
+								get_index_from_palette,
+								with_padding_faces
 						);
 					} else {
 						build_voxel_mesh_as_simple_cubes(
-								cache.arrays_per_material, raw_channel, block_size, get_index_from_palette
+								cache.arrays_per_material,
+								raw_channel,
+								block_size,
+								get_index_from_palette,
+								with_padding_faces
 						);
 					}
 					break;
@@ -967,14 +1005,16 @@ void VoxelMesherCubes::build(VoxelMesher::Output &output, const VoxelMesher::Inp
 								raw_channel.reinterpret_cast_to<const uint16_t>(),
 								block_size,
 								cache.mask_memory_pool,
-								get_index_from_palette
+								get_index_from_palette,
+								with_padding_faces
 						);
 					} else {
 						build_voxel_mesh_as_simple_cubes(
 								cache.arrays_per_material,
 								raw_channel.reinterpret_cast_to<const uint16_t>(),
 								block_size,
-								get_index_from_palette
+								get_index_from_palette,
+								with_padding_faces
 						);
 					}
 					break;
