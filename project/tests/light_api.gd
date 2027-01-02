@@ -61,13 +61,16 @@ func _on_block_light_changed(bpos: Vector3i) -> void:
 
 
 ## Waits until the block holding `pos` was lit (block_light_changed), then until no block's light changed for
-## SETTLE_FRAMES frames (while blocks are still loading around it, later lighting passes refine its light).
+## SETTLE_FRAMES frames and no task is left, which can take longer on a busy computer (while blocks are still loading
+## around it, later lighting passes refine its light).
 ## Returns false on timeout.
 func _wait_lit(pos: Vector3i) -> bool:
 	var bpos := Vector3i((Vector3(pos) / _terrain.get_data_block_size()).floor())
 	for i in TIMEOUT_FRAMES:
 		if _notified.has(bpos) and _frames_since_notified >= SETTLE_FRAMES:
 			return true
+		if VoxelEngine.get_stats()["thread_pools"]["general"]["tasks"] > 0:
+			_frames_since_notified = 0
 		_frames_since_notified += 1
 		await process_frame
 	printerr("FAIL: timed out waiting for block_light_changed on ", bpos)
