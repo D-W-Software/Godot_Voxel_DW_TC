@@ -42,10 +42,10 @@ The same rules as for [VoxelTool.raycast](VoxelTool.md#i_raycast) with blocky vo
 
 - Where a terrain is not loaded, there is nothing to hit, and the ray goes on behind it. A terrain that loads everything at once counts as loaded in all of its bounds.
 
-- Collision boxes that are larger than their voxel are only found if the ray goes through the voxel itself.
+- Collision boxes that are larger than their voxel are only found if the ray goes through the voxel itself. If they stick out of it by more than one voxel, they may be missed, or a hit that is farther away may be returned instead.
 
 In volumes, voxels with the value 0 are air and are never hit. Volumes of which the ray doesn't touch the used box ([VoxelVolume.get_used_box](VoxelVolume.md#i_get_used_box)) cost very little, and so do parts of the ray outside of it. In terrains, every voxel along the ray is checked, until the nearest hit of a volume.
 
 Nodes with a scale of 0 on an axis are never hit. For nodes outside of the scene tree, their own transform is used, without that of their parents.
 
-_Generated on Jan 01, 2027_
+_Generated on Jan 02, 2027_

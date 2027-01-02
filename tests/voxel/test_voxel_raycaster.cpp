@@ -20,6 +20,7 @@
 #include "../../util/math/vector3d.h"
 #include "../../util/string/format.h"
 #include "../../util/testing/test_macros.h"
+#include <cstdio>
 #include <limits>
 
 namespace zylann::voxel::tests {
@@ -256,14 +257,20 @@ double rand_scale(RandomPCG &rng) {
 }
 
 Basis rand_rotation(RandomPCG &rng) {
-	return Basis(rand_direction(rng), rand_double(rng, 0.0, math::TAU<double>));
+	// One after the other, because compilers differ in which argument they evaluate first
+	const Vector3 axis = rand_direction(rng);
+	const double angle = rand_double(rng, 0.0, math::TAU<double>);
+	return Basis(axis, angle);
 }
 
 constexpr unsigned int TRANSFORM_KIND_COUNT = 7;
 
 Transform3D rand_transform(RandomPCG &rng, const unsigned int kind) {
 	const Vector3 origin = rand_vector3(rng, 50.0);
-	const Vector3 scale(rand_scale(rng), rand_scale(rng), rand_scale(rng));
+	Vector3 scale;
+	scale.x = rand_scale(rng);
+	scale.y = rand_scale(rng);
+	scale.z = rand_scale(rng);
 	switch (kind) {
 		case 0:
 			return Transform3D(Basis(), origin);
@@ -317,6 +324,52 @@ struct RayStats {
 	unsigned int unclear = 0;
 };
 
+StdString to_text(const double distance, const Vector3 normal) {
+	// Enough digits to tell numbers with 32 bits apart
+	char text[200];
+	snprintf(
+			text,
+			sizeof(text),
+			"distance %.9g, normal (%.9g, %.9g, %.9g)",
+			distance,
+			double(normal.x),
+			double(normal.y),
+			double(normal.z)
+	);
+	return text;
+}
+
+StdString to_text(const Ref<VoxelRaycastResult> &hit) {
+	if (hit.is_null()) {
+		return "no hit";
+	}
+	return format(
+			"voxel {}, previous voxel {}, {}",
+			hit->position,
+			hit->previous_position,
+			to_text(hit->distance_along_ray, hit->normal)
+	);
+}
+
+StdString to_text(const ReferenceHit &hit) {
+	if (!hit.hit) {
+		return "no hit";
+	}
+	return format(
+			"voxel {}, previous voxel {}, {}",
+			hit.position,
+			hit.previous_position,
+			to_text(hit.distance, Vector3(hit.normal.x, hit.normal.y, hit.normal.z))
+	);
+}
+
+// Like `ZN_TEST_ASSERT`, and prints what was hit if it fails
+#define TEST_HIT(m_condition, m_hit)                                                                                   \
+	if (!(m_condition)) {                                                                                              \
+		ZN_PRINT_ERROR(format("Unexpected result: {}", to_text(m_hit)));                                               \
+		ZN_TEST_ASSERT(m_condition);                                                                                   \
+	}
+
 // Tells what is different from the reference, or returns null
 const char *find_difference(const ReferenceHit &expected, const Ref<VoxelRaycastResult> &hit, RayStats &stats) {
 	if (expected.unclear) {
@@ -358,6 +411,7 @@ void test_raycast_volume_random() {
 
 	RandomPCG rng;
 	rng.seed(131183);
+	unsigned int hit_count = 0;
 
 	for (unsigned int round = 0; round < 12 * TRANSFORM_KIND_COUNT; ++round) {
 		const unsigned int kind = round % TRANSFORM_KIND_COUNT;
@@ -393,17 +447,35 @@ void test_raycast_volume_random() {
 			const ReferenceHit expected = raycast_reference(
 					Span<const TestNode>(&node, 1), used_models, origin, direction, max_distance, mask
 			);
-			const char *difference =
-					find_difference(expected, tool->raycast(origin, direction, max_distance, mask), stats);
+			Ref<VoxelRaycastResult> hit = tool->raycast(origin, direction, max_distance, mask);
+			const char *difference = find_difference(expected, hit, stats);
 			if (difference != nullptr) {
-				ZN_PRINT_ERROR(format("Wrong {} in round {} with ray {}", difference, round, ray_index));
+				ZN_PRINT_ERROR(
+						format("Wrong {} in round {} with ray {}: {}. Expected {}",
+							   difference,
+							   round,
+							   ray_index,
+							   to_text(hit),
+							   to_text(expected))
+				);
 				ZN_TEST_ASSERT(false);
 			}
 		}
 		memdelete(volume);
 		// Checks the test itself
-		ZN_TEST_ASSERT(stats.hits > 40 && stats.misses > 20 && stats.unclear < 40);
+		if (stats.hits < 10 || stats.misses < 50 || stats.unclear > 10) {
+			ZN_PRINT_ERROR(
+					format("Round {} has {} hits, {} misses, {} unclear",
+						   round,
+						   stats.hits,
+						   stats.misses,
+						   stats.unclear)
+			);
+			ZN_TEST_ASSERT(false);
+		}
+		hit_count += stats.hits;
 	}
+	ZN_TEST_ASSERT(hit_count > 3000);
 }
 
 namespace {
@@ -557,12 +629,21 @@ void test_raycast_nodes_random() {
 					++volume_hits;
 				}
 			}
-			if (difference == nullptr &&
-				!is_same_hit(hit, VoxelRaycaster::cast_ray(origin, direction, shuffled, max_distance, mask))) {
+			Ref<VoxelRaycastResult> shuffled_hit =
+					VoxelRaycaster::cast_ray(origin, direction, shuffled, max_distance, mask);
+			if (difference == nullptr && !is_same_hit(hit, shuffled_hit)) {
 				difference = "result in another order";
 			}
 			if (difference != nullptr) {
-				ZN_PRINT_ERROR(format("Wrong {} in round {} with ray {}", difference, round, ray_index));
+				ZN_PRINT_ERROR(
+						format("Wrong {} in round {} with ray {}: {}. In another order {}. Expected {}",
+							   difference,
+							   round,
+							   ray_index,
+							   to_text(hit),
+							   to_text(shuffled_hit),
+							   to_text(expected))
+				);
 				ZN_TEST_ASSERT(false);
 			}
 		}
@@ -604,9 +685,17 @@ void test_raycast_nodes_one_by_one() {
 				}
 			}
 			hit_count += nearest.is_valid() ? 1 : 0;
-			ZN_TEST_ASSERT(
-					is_same_hit(nearest, VoxelRaycaster::cast_ray(origin, direction, list, max_distance, MASK_ALL))
-			);
+			Ref<VoxelRaycastResult> hit = VoxelRaycaster::cast_ray(origin, direction, list, max_distance, MASK_ALL);
+			if (!is_same_hit(nearest, hit)) {
+				ZN_PRINT_ERROR(
+						format("Different in round {} with ray {}: {}. One by one: {}",
+							   round,
+							   ray_index,
+							   to_text(hit),
+							   to_text(nearest))
+				);
+				ZN_TEST_ASSERT(false);
+			}
 		}
 		free_scene(nodes);
 	}
@@ -646,7 +735,7 @@ void test_raycast_nodes_ties() {
 				continue;
 			}
 			++hit_count;
-			ZN_TEST_ASSERT(hit->node.get() == Object::cast_to<VoxelNode>(list[0].get_validated_object()));
+			TEST_HIT(hit->node.get() == Object::cast_to<VoxelNode>(list[0].get_validated_object()), hit);
 		}
 		free_scene(nodes);
 	}
@@ -708,12 +797,20 @@ void test_raycast_nodes_same_as_terrain() {
 					list.push_back(nodes[i].node);
 					hit = VoxelRaycaster::cast_ray(origin, direction, list, max_distance, MASK_ALL);
 				}
-				ZN_TEST_ASSERT(hit.is_valid() == old_hit.is_valid());
-				if (hit.is_valid()) {
-					ZN_TEST_ASSERT(hit->position == old_hit->position);
-					ZN_TEST_ASSERT(hit->previous_position == old_hit->previous_position);
-					ZN_TEST_ASSERT(Math::abs(hit->distance_along_ray - old_hit->distance_along_ray) < 0.001f);
-					ZN_TEST_ASSERT(hit->normal.distance_to(old_hit->normal) < 0.001f);
+				if (hit.is_valid() != old_hit.is_valid() ||
+					(hit.is_valid() &&
+					 (hit->position != old_hit->position || hit->previous_position != old_hit->previous_position ||
+					  !(Math::abs(hit->distance_along_ray - old_hit->distance_along_ray) < 0.001f) ||
+					  !(hit->normal.distance_to(old_hit->normal) < 0.001f)))) {
+					ZN_PRINT_ERROR(
+							format("Different in round {} with ray {}, way {}: {}. Raycast of terrains: {}",
+								   round,
+								   ray_index,
+								   i,
+								   to_text(hit),
+								   to_text(old_hit))
+					);
+					ZN_TEST_ASSERT(false);
 				}
 			}
 		}
@@ -750,8 +847,8 @@ void test_raycast_volume_gaps() {
 			Ref<VoxelRaycastResult> tool_hit = tool->raycast(from, motion, 1.f, MASK_ALL);
 			ZN_TEST_ASSERT(hit.is_valid() == tool_hit.is_valid());
 			if (hit.is_valid()) {
-				ZN_TEST_ASSERT(hit->position == tool_hit->position);
-				ZN_TEST_ASSERT(hit->distance_along_ray == tool_hit->distance_along_ray);
+				TEST_HIT(hit->position == tool_hit->position, tool_hit);
+				TEST_HIT(hit->distance_along_ray == tool_hit->distance_along_ray, tool_hit);
 				ZN_TEST_ASSERT(hit->node.get() == volume && tool_hit->node.get() == nullptr);
 			}
 			return hit;
@@ -787,18 +884,18 @@ void test_raycast_volume_gaps() {
 			const Vector3 center = Vector3(targets[i]) + Vector3(0.5, 0.5, 0.5);
 			Ref<VoxelRaycastResult> hit = cast(center + Vector3(sides[i]) * 6.0, center);
 			ZN_TEST_ASSERT(hit.is_valid());
-			ZN_TEST_ASSERT(hit->position == targets[i]);
-			ZN_TEST_ASSERT(hit->previous_position == targets[i] + sides[i]);
+			TEST_HIT(hit->position == targets[i], hit);
+			TEST_HIT(hit->previous_position == targets[i] + sides[i], hit);
 			ZN_TEST_ASSERT(!volume->get_used_box().contains(hit->previous_position));
 		}
 		// In the hole, before its side
 		Ref<VoxelRaycastResult> hit = cast(Vector3(1.5, 3.5, 0.5), Vector3(3.5, 3.5, 0.5));
 		ZN_TEST_ASSERT(hit.is_valid());
-		ZN_TEST_ASSERT(hit->position == Vector3i(2, 3, 0) && hit->previous_position == Vector3i(1, 3, 0));
+		TEST_HIT(hit->position == Vector3i(2, 3, 0) && hit->previous_position == Vector3i(1, 3, 0), hit);
 		// Starting in a voxel: that one is not hit, but the next one
 		hit = cast(Vector3(-1.5, 3.5, 0.5), Vector3(-3.5, 3.5, 0.5));
 		ZN_TEST_ASSERT(hit.is_valid());
-		ZN_TEST_ASSERT(hit->position == Vector3i(-3, 3, 0) && hit->previous_position == Vector3i(-2, 3, 0));
+		TEST_HIT(hit->position == Vector3i(-3, 3, 0) && hit->previous_position == Vector3i(-2, 3, 0), hit);
 		memdelete(volume);
 	}
 }
@@ -844,8 +941,10 @@ void test_raycast_nodes_extremes() {
 		}
 
 		for (const double scale : { 1e-6, 1e-3, 1.0, 1e3, 1e6 }) {
+			// Tiny ones are near the world origin, where steps of coordinates are much smaller than their voxels
 			const Transform3D to_world(
-					rand_rotation(rng) * Basis::from_scale(Vector3(scale, scale, scale)), Vector3(1, 2, 3)
+					rand_rotation(rng) * Basis::from_scale(Vector3(scale, scale, scale)),
+					Vector3(1, 2, 3) * math::min(scale, 1.0)
 			);
 			node.set_transform(to_world);
 			const Vector3 origin = to_world.xform(Vector3(0.5, 10, 0.5));
@@ -853,11 +952,11 @@ void test_raycast_nodes_extremes() {
 			for (const float max_distance : { 1.f, 1e10f, infinity }) {
 				Ref<VoxelRaycastResult> hit = VoxelRaycaster::cast_ray(origin, motion, list, max_distance, MASK_ALL);
 				ZN_TEST_ASSERT(hit.is_valid());
-				ZN_TEST_ASSERT(hit->position == Vector3i(0, 3, 0) && hit->previous_position == Vector3i(0, 4, 0));
-				ZN_TEST_ASSERT(Math::abs(hit->distance_along_ray / scale - 6.0) < 0.1);
+				TEST_HIT(hit->position == Vector3i(0, 3, 0) && hit->previous_position == Vector3i(0, 4, 0), hit);
+				TEST_HIT(Math::abs(hit->distance_along_ray / scale - 6.0) < 0.001, hit);
 				// Backwards
 				hit = VoxelRaycaster::cast_ray(origin, -motion, list, -max_distance, MASK_ALL);
-				ZN_TEST_ASSERT(hit.is_valid() && hit->position == Vector3i(0, 3, 0));
+				TEST_HIT(hit.is_valid() && hit->position == Vector3i(0, 3, 0), hit);
 				ZN_TEST_ASSERT(VoxelRaycaster::cast_ray(origin, -motion, list, max_distance, MASK_ALL).is_null());
 			}
 			ZN_TEST_ASSERT(VoxelRaycaster::cast_ray(origin, motion, list, 0.f, MASK_ALL).is_null());
