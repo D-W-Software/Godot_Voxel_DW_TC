@@ -24,6 +24,7 @@
 #include "voxel/test_blocky_side_connections.h"
 #include "voxel/test_blocky_tangents.h"
 #include "voxel/test_box_mover.h"
+#include "voxel/test_cubes_chunk_borders.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_dropped_mesh_tasks.h"
 #include "voxel/test_edition_funcs.h"
@@ -452,6 +453,12 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_flat_map);
 	VOXEL_TEST(test_expression_parser);
 	VOXEL_TEST(test_voxel_mesher_cubes);
+	VOXEL_TEST(test_cubes_chunk_borders);
+	VOXEL_TEST(test_cubes_chunk_borders_lod);
+	VOXEL_TEST(test_cubes_chunk_borders_air_padding);
+	VOXEL_TEST(test_cubes_surface_materials);
+	VOXEL_TEST(test_cubes_chunk_borders_terrain_bounds);
+	VOXEL_TEST(test_cubes_chunk_borders_terrain_view);
 	VOXEL_TEST(test_blocky_library_bake_again);
 	VOXEL_TEST(test_blocky_library_bake_fluids_again);
 	VOXEL_TEST(test_blocky_library_too_many_fluids);

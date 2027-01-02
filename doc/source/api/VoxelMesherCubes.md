@@ -10,6 +10,8 @@ Builds meshes representing cubic voxels, based on color values stored in the [Vo
 
 Colors will usually be stored in the `COLOR` vertex attribute and may require a material with vertex colors enabled, or a custom shader.
 
+Each face is in the mesh of the chunk that contains its voxel. Voxels in the padding only hide faces, so [VoxelMesher.build_mesh](VoxelMesher.md#i_build_mesh) does not draw them. In [VoxelLodTerrain](VoxelLodTerrain.md), chunks also have the faces of voxels just outside of them, because the next chunk can have another level of detail.
+
 ## Properties: 
 
 
@@ -78,4 +80,4 @@ Generates a 1-voxel thick greedy mesh from pixels of an image.
 
 Sets one of the materials that will be used when building meshes. This is equivalent to using either [opaque_material](VoxelMesherCubes.md#i_opaque_material) or [transparent_material](VoxelMesherCubes.md#i_transparent_material).
 
-_Generated on Aug 20, 2026_
+_Generated on Jan 01, 2027_
