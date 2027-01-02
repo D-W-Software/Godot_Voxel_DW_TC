@@ -164,7 +164,7 @@ private:
 			return;
 		}
 
-		// Begin with what leaves the most
+		// Begin with what leaves the most, so others can be skipped
 		FixedArray<bool, SIDE_COUNT> done;
 		fill(done, false);
 		for (unsigned int i = 0; i < SIDE_COUNT; ++i) {
@@ -396,7 +396,7 @@ Vector3d Mover::limit_direction(const Vector3d horizontal_motion, const Normals 
 	}
 	for (unsigned int i = 0; i < walls.count; ++i) {
 		if (dot_horizontal(motion, walls.items[i]) < -epsilon) {
-			// A corner
+			// A corner. Sweeps would also stop there, but only after trying several times.
 			return Vector3d();
 		}
 	}
@@ -421,7 +421,7 @@ Vector3d Mover::limit_direction(const Vector3d horizontal_motion, const Normals 
 		}
 		// The way along the floor goes into a wall that is not vertical. Follow the edge between both.
 		const Vector3d edge = math::cross(floor, walls.items[i]);
-		const double length_squared = math::length_squared(edge);
+		const double length_squared = math::length_squared(get_horizontal(edge));
 		if (length_squared < 1.0e-12) {
 			return Vector3d();
 		}

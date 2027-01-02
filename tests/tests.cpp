@@ -687,6 +687,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_turned_box_mover_lets_out);
 	VOXEL_TEST(test_turned_box_mover_climbs_leaning_steps);
 	VOXEL_TEST(test_turned_box_mover_climbs_when_falling);
+	VOXEL_TEST(test_turned_box_mover_slides);
 	VOXEL_TEST(test_turned_box_mover_stuck);
 	VOXEL_TEST(test_turned_box_mover_buried);
 	VOXEL_TEST(test_turned_box_mover_unloaded);

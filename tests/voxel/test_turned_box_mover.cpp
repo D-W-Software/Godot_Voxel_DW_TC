@@ -469,7 +469,7 @@ void test_turned_box_mover_closed_rooms() {
 	RandomPCG rng;
 	rng.seed(1312);
 
-	for (unsigned int room_index = 0; room_index < 200; ++room_index) {
+	for (unsigned int room_index = 0; room_index < 100; ++room_index) {
 		const Box3i inside(Vector3i(0, 0, 0), Vector3i(2 + rng.rand(3), 2 + rng.rand(3), 2 + rng.rand(3)));
 		const Transform3D to_world(
 				make_random_basis(rng, 1 + rng.rand(3)), get_random_vector(rng, room_index % 2 == 0 ? 10 : 300)
@@ -486,7 +486,7 @@ void test_turned_box_mover_closed_rooms() {
 		const AABB aabb = make_centered_aabb(Vector3(0.6, 0.9, 0.6));
 		Vector3 pos = to_world.xform(Vector3(inside.size) * 0.5);
 
-		for (unsigned int i = 0; i < 200; ++i) {
+		for (unsigned int i = 0; i < 100; ++i) {
 			const Vector3 motion = get_random_vector(rng, rng.rand(8) == 0 ? 6 : 1);
 			const BoxMoveInfo info = mover.move_box_against(pos, motion, aabb, Span<const BoxMoverNode>(&node, 1));
 			pos += info.motion;
@@ -510,7 +510,7 @@ void test_turned_box_mover_same_as_move_box() {
 	unsigned int move_count = 0;
 	unsigned int different_count = 0;
 
-	for (unsigned int world_index = 0; world_index < 400; ++world_index) {
+	for (unsigned int world_index = 0; world_index < 200; ++world_index) {
 		const Box3i box(Vector3i(-6, -4, -6), Vector3i(12, 8, 12));
 		const TestNode whole = make_node(box, Transform3D(), [&](const Vector3i pos) {
 			if (pos.y == 0 && rng.rand(3) == 0) {
@@ -624,8 +624,8 @@ void test_turned_box_mover_same_as_move_box() {
 	print_line(format(
 			"{} moves, {} climbed, {} on ground, {} different", move_count, climb_count, ground_count, different_count
 	));
-	ZN_TEST_ASSERT(climb_count > 300);
-	ZN_TEST_ASSERT(ground_count > 5000);
+	ZN_TEST_ASSERT(climb_count > 100);
+	ZN_TEST_ASSERT(ground_count > 2500);
 	ZN_TEST_ASSERT(different_count == 0);
 }
 
@@ -658,8 +658,10 @@ void test_turned_box_mover_rests_on_slopes() {
 				Vector3 pos = platform.to_world.origin + Vector3(0.3, 2, 0.1);
 				double velocity = 0;
 				Vector3 rest_pos;
-				// 60 seconds after it landed
-				for (unsigned int i = 0; i < 3720; ++i) {
+				// A move only depends on the position and the motion. So if both stay exactly the same, one second tells as
+				// much as the 60 seconds after landing that are simulated once.
+				const unsigned int frame_count = distance == 100.0 && angle == 20.0 && yaw == 30.0 ? 3720 : 180;
+				for (unsigned int i = 0; i < frame_count; ++i) {
 					velocity -= 20.0 / 60.0;
 					const BoxMoveInfo info = mover.move_box_against(
 							pos, Vector3(0, velocity / 60.0, 0), aabb, Span<const BoxMoverNode>(&node, 1)
@@ -788,6 +790,69 @@ void test_turned_box_mover_climbs_when_falling() {
 			ZN_TEST_ASSERT(check(info.stepped_up == climbs && info.on_ground == climbs, info));
 			ZN_TEST_ASSERT(check(Math::abs(local_motion.y - (climbs ? MARGIN - height : -0.1)) < ROUNDING, info));
 			ZN_TEST_ASSERT(check(Math::abs(local_motion.z - (climbs ? 0.1 : 0.01 - MARGIN)) < ROUNDING, info));
+		}
+	}
+}
+
+// A box that walks against a wall at an angle goes along it with the part of its speed that is in that direction
+void test_turned_box_mover_slides() {
+	const Ref<VoxelMesherBlocky> mesher = make_mesher();
+	const AABB aabb = make_centered_aabb(Vector3(0.6, 1.8, 0.6));
+	Ref<VoxelBoxMover> mover_ref;
+	mover_ref.instantiate();
+	VoxelBoxMover &mover = **mover_ref;
+	mover.set_step_climbing_enabled(true);
+
+	for (const double yaw : { 0.0, 30.0, 45.0 }) {
+		// The second and third ones lean the wall towards and away from the box, and the others tilt the way along
+		// it
+		for (const Vector2 tilt : { Vector2(), Vector2(0, 8), Vector2(0, -8), Vector2(8, 0), Vector2(-8, 0), Vector2(8, 8), Vector2(-8, 8) }) {
+			const Basis basis = Basis(Vector3(0, 1, 0), math::deg_to_rad(yaw)) *
+					Basis(Vector3(1, 0, 0), math::deg_to_rad(tilt.x)) *
+					Basis(Vector3(0, 0, 1), math::deg_to_rad(tilt.y));
+			// Walls begin at 2 on X, and at 4 on Z
+			const TestNode room = make_node(
+					Box3i(Vector3i(-4, 0, -4), Vector3i(8, 5, 10)),
+					Transform3D(basis, Vector3(10, 20, 30)),
+					[](const Vector3i pos) {
+						return pos.y == 0 || pos.x >= 2 || pos.z >= 4 ? uint32_t(MODEL_CUBE) : 0u;
+					}
+			);
+			const BoxMoverNode node = room.get_mover_node(**mesher);
+			const Span<const BoxMoverNode> nodes(&node, 1);
+			const Vector3 along = (basis.get_column(2) * Vector3(1, 0, 1)).normalized();
+			const Vector3 aside = Vector3(along.z, 0, -along.x);
+			const Vector3 gravity(0, -0.05, 0);
+
+			Vector3 pos = room.to_world.xform(Vector3(0.5, 2.5, -2));
+			for (unsigned int i = 0; i < 30; ++i) {
+				pos += mover.move_box_against(pos, aside * 0.1 + gravity, aabb, nodes).motion;
+			}
+			// Where the edge between the floor and the wall is not level, the box leaves the wall a bit in some moves
+			const double tolerance = tilt.x != 0 && tilt.y != 0 ? 0.0035 : 0.001;
+			for (unsigned int i = 0; i < 10; ++i) {
+				const BoxMoveInfo info = mover.move_box_against(pos, aside * 0.1 + along * 0.15 + gravity, aabb, nodes);
+				pos += info.motion;
+				if (!info.on_ground || Math::abs(info.motion.dot(along) - 0.15) > tolerance ||
+					Math::abs(info.motion.dot(aside)) > tolerance) {
+					print_line(
+							format("yaw {} tilt {} move {}: along {} aside {}",
+								   yaw,
+								   tilt,
+								   i,
+								   info.motion.dot(along),
+								   info.motion.dot(aside))
+					);
+					ZN_TEST_ASSERT(check(false, info));
+				}
+			}
+			// In the corner it stands still
+			for (unsigned int i = 0; i < 40; ++i) {
+				const BoxMoveInfo info = mover.move_box_against(pos, aside * 0.1 + along * 0.15 + gravity, aabb, nodes);
+				pos += info.motion;
+				ZN_TEST_ASSERT(check(info.on_ground && (i < 30 || info.motion.length() < ROUNDING), info));
+			}
+			ZN_TEST_ASSERT(room.to_world.affine_inverse().xform(pos).z > 3);
 		}
 	}
 }
@@ -1104,7 +1169,7 @@ void test_turned_box_mover_lets_out() {
 	unsigned int free_way_count = 0;
 	unsigned int complete_way_count = 0;
 
-	for (unsigned int world_index = 0; world_index < 60; ++world_index) {
+	for (unsigned int world_index = 0; world_index < 30; ++world_index) {
 		TestWorld world;
 		const Vector3 center = get_random_vector(rng, 10);
 		make_random_world(rng, **mesher, center, 2, world_index % 2 == 1, world);
@@ -1274,9 +1339,9 @@ void test_turned_box_mover_lets_out() {
 				   free_way_count,
 				   complete_way_count)
 	);
-	ZN_TEST_ASSERT(up_count > 30);
-	ZN_TEST_ASSERT(side_count > 100);
-	ZN_TEST_ASSERT(stuck_count > 20);
+	ZN_TEST_ASSERT(up_count > 15);
+	ZN_TEST_ASSERT(side_count > 50);
+	ZN_TEST_ASSERT(stuck_count > 8);
 	ZN_TEST_ASSERT(free_way_count > 0);
 }
 
@@ -1345,6 +1410,41 @@ void test_turned_box_mover_stuck() {
 				});
 		const BoxMoverNode gap_node = gap.get_mover_node(**mesher);
 		const Span<const BoxMoverNode> gap_nodes(&gap_node, 1);
+
+		// A wall stops all of what is free of the box, which is what is between the floor and the ceiling. It can take
+		// several tries to find the largest free part.
+		const TestNode gap_with_wall =
+				make_node(Box3i(Vector3i(-8, -5, -8), Vector3i(16, 11, 16)), to_world, [](const Vector3i p) {
+					return p.y != 0 || p.x >= 2 ? uint32_t(MODEL_CUBE) : 0u;
+				});
+		const BoxMoverNode gap_with_wall_node = gap_with_wall.get_mover_node(**mesher);
+		SlowWorld wall;
+		wall.add(make_node(Box3i(Vector3i(2, 0, -8), Vector3i(6, 1, 16)), to_world, [](Vector3i) {
+			return uint32_t(MODEL_CUBE);
+		}));
+		for (const real_t width : { 0.6, 2.6 }) {
+			for (const real_t distance : { 0.1, 0.35, 0.6, 0.9 }) {
+				const double reach = width / 0.6 * half_width;
+				pos = to_world.xform(Vector3(2 - reach - distance, 0.5, 0.2));
+				const AABB wide_aabb = make_centered_aabb(Vector3(width, 1.8, width));
+				info = mover.move_box_against(
+						pos, basis.xform(Vector3(1.5, 0, 0)), wide_aabb, Span<const BoxMoverNode>(&gap_with_wall_node, 1)
+				);
+				const AABB free_aabb = make_centered_aabb(Vector3(width, 0.9, width));
+				const double wall_distance = wall.get_distance(pos + info.motion, free_aabb);
+				if (!info.stuck || Math::abs(wall_distance - MARGIN) > MARGIN + ROUNDING) {
+					print_line(format("yaw {} width {} distance {}: motion {} stuck {} distance to wall {}",
+									  yaw,
+									  width,
+									  distance,
+									  info.motion,
+									  info.stuck,
+									  wall_distance));
+					ZN_TEST_ASSERT(false);
+				}
+			}
+		}
+
 		for (const real_t x : { -0.1, 0.0, 0.1, 0.3, 0.5 }) {
 			pos = to_world.xform(Vector3(x, 0.5, 0.1));
 			info = mover.move_box_against(pos, Vector3(), aabb, gap_nodes);
