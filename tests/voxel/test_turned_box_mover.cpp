@@ -658,8 +658,8 @@ void test_turned_box_mover_rests_on_slopes() {
 				Vector3 pos = platform.to_world.origin + Vector3(0.3, 2, 0.1);
 				double velocity = 0;
 				Vector3 rest_pos;
-				// A move only depends on the position and the motion. So if both stay exactly the same, one second tells as
-				// much as the 60 seconds after landing that are simulated once.
+				// A move only depends on the position and the motion. So if both stay exactly the same, one second
+				// tells as much as the 60 seconds after landing that are simulated once.
 				const unsigned int frame_count = distance == 100.0 && angle == 20.0 && yaw == 30.0 ? 3720 : 180;
 				for (unsigned int i = 0; i < frame_count; ++i) {
 					velocity -= 20.0 / 60.0;
@@ -806,7 +806,13 @@ void test_turned_box_mover_slides() {
 	for (const double yaw : { 0.0, 30.0, 45.0 }) {
 		// The second and third ones lean the wall towards and away from the box, and the others tilt the way along
 		// it
-		for (const Vector2 tilt : { Vector2(), Vector2(0, 8), Vector2(0, -8), Vector2(8, 0), Vector2(-8, 0), Vector2(8, 8), Vector2(-8, 8) }) {
+		for (const Vector2 tilt : { Vector2(),
+									Vector2(0, 8),
+									Vector2(0, -8),
+									Vector2(8, 0),
+									Vector2(-8, 0),
+									Vector2(8, 8),
+									Vector2(-8, 8) }) {
 			const Basis basis = Basis(Vector3(0, 1, 0), math::deg_to_rad(yaw)) *
 					Basis(Vector3(1, 0, 0), math::deg_to_rad(tilt.x)) *
 					Basis(Vector3(0, 0, 1), math::deg_to_rad(tilt.y));
@@ -1428,18 +1434,23 @@ void test_turned_box_mover_stuck() {
 				pos = to_world.xform(Vector3(2 - reach - distance, 0.5, 0.2));
 				const AABB wide_aabb = make_centered_aabb(Vector3(width, 1.8, width));
 				info = mover.move_box_against(
-						pos, basis.xform(Vector3(1.5, 0, 0)), wide_aabb, Span<const BoxMoverNode>(&gap_with_wall_node, 1)
+						pos,
+						basis.xform(Vector3(1.5, 0, 0)),
+						wide_aabb,
+						Span<const BoxMoverNode>(&gap_with_wall_node, 1)
 				);
 				const AABB free_aabb = make_centered_aabb(Vector3(width, 0.9, width));
 				const double wall_distance = wall.get_distance(pos + info.motion, free_aabb);
 				if (!info.stuck || Math::abs(wall_distance - MARGIN) > MARGIN + ROUNDING) {
-					print_line(format("yaw {} width {} distance {}: motion {} stuck {} distance to wall {}",
-									  yaw,
-									  width,
-									  distance,
-									  info.motion,
-									  info.stuck,
-									  wall_distance));
+					print_line(
+							format("yaw {} width {} distance {}: motion {} stuck {} distance to wall {}",
+								   yaw,
+								   width,
+								   distance,
+								   info.motion,
+								   info.stuck,
+								   wall_distance)
+					);
 					ZN_TEST_ASSERT(false);
 				}
 			}
