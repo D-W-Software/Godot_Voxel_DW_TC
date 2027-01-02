@@ -43,6 +43,7 @@ void VoxelBlockyTypeLibrary::load_default() {
 
 void VoxelBlockyTypeLibrary::bake() {
 	ZN_PROFILE_SCOPE();
+	const BakedSignalEmitter baked_signal_emitter{ *this }; // Fork addition
 
 	RWLockWrite lock(_baked_data_rw_lock);
 

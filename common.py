@@ -82,6 +82,7 @@ def get_sources(env, is_editor_build):
         "terrain/fixed_lod/*.cpp",
         "terrain/pathfinding/*.cpp",
         "terrain/variable_lod/*.cpp",
+        "terrain/volume/*.cpp",
 
         "engine/*.cpp",
 
@@ -94,6 +95,7 @@ def get_sources(env, is_editor_build):
         "edition/voxel_tool_buffer.cpp",
         "edition/voxel_tool_lod_terrain.cpp",
         "edition/voxel_tool_terrain.cpp",
+        "edition/voxel_tool_volume.cpp",
         "edition/voxel_tool.cpp",
         "edition/voxel_transfer_result.cpp",
 
@@ -220,6 +222,7 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_storage_funcs.cpp",
             "tests/voxel/test_unreadable_blocks.cpp",
             "tests/voxel/test_util.cpp",
+            "tests/voxel/test_volume_meshes.cpp",
             "tests/voxel/test_voxel_a_star_grid_3d.cpp",
             "tests/voxel/test_voxel_blocky_model_cube.cpp",
             "tests/voxel/test_connected_voxels.cpp",
@@ -236,7 +239,9 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_voxel_terrain_mesh_requests.cpp",
             "tests/voxel/test_voxel_terrain_saving.cpp",
             "tests/voxel/test_voxel_terrain_visibility_range.cpp",
+            "tests/voxel/test_volume_serializer.cpp",
             "tests/voxel/test_voxel_transfer.cpp",
+            "tests/voxel/test_voxel_volume.cpp",
         ]
 
     if smoosh_meshing_enabled:

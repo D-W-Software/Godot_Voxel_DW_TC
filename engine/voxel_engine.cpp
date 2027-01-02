@@ -208,6 +208,28 @@ void VoxelEngine::remove_volume(VolumeID volume_id) {
 	}
 }
 
+void VoxelEngine::add_task_user() {
+	++_task_user_count;
+}
+
+void VoxelEngine::remove_task_user() {
+	ZN_ASSERT_RETURN(_task_user_count > 0);
+	--_task_user_count;
+	clear_tasks_if_quitting();
+}
+
+void VoxelEngine::set_updater_destroyed(const bool destroyed) {
+	_updater_destroyed = destroyed;
+	clear_tasks_if_quitting();
+}
+
+void VoxelEngine::clear_tasks_if_quitting() {
+	// If there are still terrains, `remove_volume` does it
+	if (_updater_destroyed && _task_user_count == 0 && _world.volumes.count() == 0) {
+		wait_and_clear_all_tasks(false);
+	}
+}
+
 bool VoxelEngine::is_volume_valid(VolumeID volume_id) const {
 	return _world.volumes.exists(volume_id);
 }

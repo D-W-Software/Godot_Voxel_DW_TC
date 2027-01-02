@@ -63,6 +63,17 @@ VoxelStringNames::VoxelStringNames() {
 
 	changed = StringName("changed");
 	frame_post_draw = StringName("frame_post_draw");
+	// Fork additions
+	emptied = StringName("emptied");
+	meshed = StringName("meshed");
+	baked = StringName("baked");
+	process_frame = StringName("process_frame");
+	_on_mesher_changed = StringName("_on_mesher_changed");
+	_on_library_baked = StringName("_on_library_baked");
+	_on_process_frame = StringName("_on_process_frame");
+	_on_interpolation_frame = StringName("_on_interpolation_frame");
+	stream = StringName("stream");
+	generator = StringName("generator");
 
 #ifdef TOOLS_ENABLED
 	Add = StringName("Add");

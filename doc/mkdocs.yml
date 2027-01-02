@@ -110,8 +110,10 @@ nav:
     - api/VoxelToolLodTerrain.md
     - api/VoxelToolMultipassGenerator.md
     - api/VoxelToolTerrain.md
+    - api/VoxelToolVolume.md
     - api/VoxelTransferResult.md
     - api/VoxelViewer.md
+    - api/VoxelVolume.md
     - api/VoxelVoxLoader.md
     - api/ZN_FastNoiseLite.md
     - api/ZN_FastNoiseLiteGradient.md
@@ -131,6 +133,7 @@ nav:
     - 'specs/region_format_v3.md'
     - 'specs/sqlite_format_v0.md'
     - 'specs/sqlite_format_v1.md'
+    - 'specs/volume_format_v1.md'
 
 markdown_extensions:
     # Makes permalinks appear on headings
