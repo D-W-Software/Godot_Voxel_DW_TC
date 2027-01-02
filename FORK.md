@@ -604,7 +604,9 @@ resources, which happens in threads with most renderers:
 
 `project/tests/voxel_raycaster_bench.gd` measures `VoxelRaycaster.cast_ray` with one ray at 100 turned volumes of 500 voxels,
 of which it passes 3, and at fewer volumes and a terrain. It checks no times. Run it with a release build, as described in
-"Blocky meshing benchmark". `--rays=N` sets how many rays each of the 9 rounds has.
+"Blocky meshing benchmark". `--rays=N` sets how many rays each of the 9 rounds has. On one PC, a ray at the 100 volumes took
+about 20 microseconds. About 17 of them are for finding out which volumes the ray can hit, so the time depends mostly on how
+many nodes are in the list. The slowest round, with other programs running at the same time, took 36.
 
 ```sh
 "<godot.exe>" --headless --path project -s res://tests/voxel_raycaster_bench.gd

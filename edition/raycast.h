@@ -98,7 +98,7 @@ struct VoxelBoxShapes {
 	// Null if all voxels that are not zero are cubes
 	Ref<VoxelBlockyLibraryBase> library;
 	// Of `VoxelBuffer`
-	unsigned int channel;
+	unsigned int channel = 0;
 
 	// Returns false if it is not a mesher for blocky or cubic voxels. Otherwise, `out_can_hit` tells if there is
 	// anything to hit.
@@ -108,7 +108,7 @@ struct VoxelBoxShapes {
 struct VoxelBoxRayHit {
 	Vector3i position;
 	Vector3i previous_position;
-	double distance;
+	double distance = 0.0;
 	// In the world. Zero if the ray starts inside of a collision box that is larger than its voxel.
 	Vector3 normal;
 };

@@ -625,6 +625,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_raycast_nodes_ties);
 	VOXEL_TEST(test_raycast_nodes_same_as_terrain);
 	VOXEL_TEST(test_raycast_volume_gaps);
+	VOXEL_TEST(test_raycast_nodes_borders);
 	VOXEL_TEST(test_raycast_nodes_extremes);
 	VOXEL_TEST(test_voxel_tool_do_box_huge);
 	VOXEL_TEST(test_top_voxels_random);

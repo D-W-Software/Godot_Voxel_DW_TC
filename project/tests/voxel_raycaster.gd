@@ -218,13 +218,17 @@ func _test_terrain(use_lod: bool) -> void:
 
 	var above := terrain.transform * Vector3(0.5, 20.0, 0.5)
 	var down := -terrain.basis.y
+	# Until the ground is loaded from below the viewer to 40 voxels away, which is less than the view distance
 	var loaded := false
 	for i in TIMEOUT_FRAMES:
-		loaded = VoxelRaycaster.cast_ray(above, down, [terrain], 50.0) != null
+		loaded = true
+		for x in range(0, 41, 2):
+			var start := terrain.transform * Vector3(x + 0.5, 20.0, 0.5)
+			loaded = loaded and VoxelRaycaster.cast_ray(start, down, [terrain], 50.0) != null
 		if loaded:
 			break
 		await process_frame
-	_check(loaded, "%s: nothing was hit" % what)
+	_check(loaded, "%s: the ground near the viewer was not hit" % what)
 
 	# Along the surface, from where it is loaded to where it is not. Both functions agree while blocks are loaded.
 	var hits := 0

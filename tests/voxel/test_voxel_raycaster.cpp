@@ -896,6 +896,64 @@ void test_raycast_volume_gaps() {
 	}
 }
 
+// Collision boxes that stick out of their voxel, and voxels at the bounds of a terrain
+void test_raycast_nodes_borders() {
+	StdVector<TestModel> models = make_models();
+	models.resize(4);
+	models[2].boxes[0] = AABB(Vector3(0, 0, 0), Vector3(1, 1.5, 1));
+	// Above its voxel
+	models[3].boxes.clear();
+	models[3].boxes.push_back(AABB(Vector3(0, 1.5, 0), Vector3(1, 0.5, 1)));
+	Ref<VoxelMesherBlocky> mesher = make_blocky_mesher(to_span_const(models));
+	RandomPCG rng;
+	const Vector3 down(0, -1, 0);
+
+	for (unsigned int terrain_count = 0; terrain_count < 3; ++terrain_count) {
+		StdVector<SceneNode> nodes;
+		nodes.push_back(make_node(rng, terrain_count > 0, mesher, 4, 0, 16, Transform3D()));
+		nodes.push_back(make_node(rng, terrain_count > 1, mesher, 4, 0, 16, Transform3D(Basis(), Vector3(0, 0.25, 0))));
+
+		// The ray is in the voxel of the other node first, but hits the box that sticks out before
+		make_tool(*nodes[0].node)->set_voxel(Vector3i(0, 0, 0), 2);
+		make_tool(*nodes[1].node)->set_voxel(Vector3i(0, 0, 0), 1);
+		for (const bool reversed : { false, true }) {
+			Array list = make_node_list(nodes);
+			if (reversed) {
+				list.reverse();
+			}
+			Ref<VoxelRaycastResult> hit = VoxelRaycaster::cast_ray(Vector3(0.5, 10, 0.5), down, list, 20.f, MASK_ALL);
+			TEST_HIT(hit.is_valid() && hit->node.get() == nodes[0].node, hit);
+			TEST_HIT(hit->position == Vector3i() && hit->distance_along_ray == 8.5f, hit);
+		}
+
+		for (const SceneNode &scene_node : nodes) {
+			VoxelNode &node = *scene_node.node;
+			node.set_transform(Transform3D());
+			Array list;
+			list.push_back(&node);
+
+			// The box is behind the origin when the ray gets to its voxel
+			make_tool(node)->set_voxel(Vector3i(0, 0, 0), 3);
+			Ref<VoxelRaycastResult> hit = VoxelRaycaster::cast_ray(Vector3(0.5, 3, 0.5), down, list, 20.f, MASK_ALL);
+			TEST_HIT(hit.is_valid() && hit->position == Vector3i() && hit->distance_along_ray == 1.f, hit);
+			hit = VoxelRaycaster::cast_ray(Vector3(0.5, 1.25, 0.5), down, list, 20.f, MASK_ALL);
+			TEST_HIT(hit.is_null(), hit);
+
+			// At the sides of the bounds of a terrain, and of the used box of a volume
+			node.get_storage().set_bounds(Box3i(Vector3i(-16, -16, -16), Vector3i(32, 32, 32)));
+			make_tool(node)->set_voxel(Vector3i(3, 15, 3), 1);
+			make_tool(node)->set_voxel(Vector3i(3, -16, 3), 1);
+			hit = VoxelRaycaster::cast_ray(Vector3(3.5, 30, 3.5), down, list, 20.f, MASK_ALL);
+			TEST_HIT(hit.is_valid() && hit->position == Vector3i(3, 15, 3), hit);
+			TEST_HIT(hit->previous_position == Vector3i(3, 16, 3) && hit->distance_along_ray == 14.f, hit);
+			hit = VoxelRaycaster::cast_ray(Vector3(3.5, -30, 3.5), -down, list, 20.f, MASK_ALL);
+			TEST_HIT(hit.is_valid() && hit->position == Vector3i(3, -16, 3), hit);
+			TEST_HIT(hit->previous_position == Vector3i(3, -17, 3) && hit->distance_along_ray == 14.f, hit);
+		}
+		free_scene(nodes);
+	}
+}
+
 // Nodes without a thickness, tiny and huge ones, and rays that are very long or have no length
 void test_raycast_nodes_extremes() {
 	StdVector<TestModel> models = make_models();
