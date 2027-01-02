@@ -3,6 +3,7 @@
 #include "../../meshers/cubes/voxel_mesher_cubes.h"
 #include "../../storage/voxel_buffer.h"
 #include "../../storage/voxel_data.h"
+#include "../../util/containers/fixed_array.h"
 #include "../../util/containers/std_vector.h"
 #include "../../util/math/box_bounds_3i.h"
 #include "../../util/math/conv.h"
@@ -11,6 +12,8 @@
 #include "../../util/string/format.h"
 #include "../../util/thread/rw_lock.h"
 #include "../variable_lod/voxel_lod_terrain.h"
+#include "../volume/voxel_volume.h"
+#include "turned_box_move.h"
 #include "voxel_terrain.h"
 #include <cmath>
 #include <limits>
@@ -44,6 +47,10 @@ struct Buffers {
 	// Voxel of each potential box. Only filled if asked for.
 	StdVector<Vector3i> potential_box_voxels;
 	StdVector<AABB> colliding_boxes;
+	// Only used by `move_box_against`
+	StdVector<unsigned int> near_nodes;
+	StdVector<TurnedBoxFrame> frames;
+	StdVector<TurnedBoxObstacle> obstacles;
 };
 
 Buffers &get_tls_buffers() {
@@ -59,12 +66,16 @@ public:
 		buffers.potential_boxes.clear();
 		buffers.potential_box_voxels.clear();
 		buffers.colliding_boxes.clear();
+		buffers.near_nodes.clear();
+		buffers.frames.clear();
+		buffers.obstacles.clear();
 	}
 
 	~ScopedBuffers() {
 		free_if_large(buffers.potential_boxes);
 		free_if_large(buffers.potential_box_voxels);
 		free_if_large(buffers.colliding_boxes);
+		free_if_large(buffers.obstacles);
 		get_tls_buffers() = std::move(buffers);
 	}
 
@@ -1160,6 +1171,448 @@ BoxMoveInfo VoxelBoxMover::calculate_move(
 	return info;
 }
 
+namespace {
+
+// A node that is near a box, with everything relative to the middle of the box
+struct NearNode {
+	TurnedBoxFrame frame;
+	double scale;
+	// If true, its axes are those of the world
+	bool is_aligned;
+};
+
+// Returns false if the scale is not the same on all axes
+bool get_box_axes(const Basis &basis, BoxAxes &out_axes, double &out_scale) {
+	static constexpr double TOLERANCE = 0.001;
+
+	const Vector3d x = to_vector3d(basis.get_column(Vector3::AXIS_X));
+	const Vector3d y = to_vector3d(basis.get_column(Vector3::AXIS_Y));
+	const Vector3d z = to_vector3d(basis.get_column(Vector3::AXIS_Z));
+	const double length_x = math::length(x);
+	const double length_y = math::length(y);
+	const double length_z = math::length(z);
+	const double scale = (length_x + length_y + length_z) / 3.0;
+	// Not true with NaN
+	if (!(scale > 0 && scale <= std::numeric_limits<double>::max() &&
+		  Math::abs(length_x - scale) <= TOLERANCE * scale && Math::abs(length_y - scale) <= TOLERANCE * scale &&
+		  Math::abs(length_z - scale) <= TOLERANCE * scale && Math::abs(math::dot(x, y)) <= TOLERANCE * scale * scale &&
+		  Math::abs(math::dot(y, z)) <= TOLERANCE * scale * scale &&
+		  Math::abs(math::dot(z, x)) <= TOLERANCE * scale * scale)) {
+		return false;
+	}
+
+	// Transforms have 32 bits and can have rounding from many small rotations. Axes have to be exact.
+	out_scale = scale;
+	out_axes.x = x / length_x;
+	const Vector3d axis_z = math::cross(out_axes.x, y);
+	out_axes.z = axis_z / math::length(axis_z);
+	out_axes.y = math::cross(out_axes.z, out_axes.x);
+	if (math::dot(out_axes.z, z) < 0) {
+		out_axes.z = -out_axes.z;
+	}
+	return true;
+}
+
+bool is_unturned(const Basis &basis) {
+	const real_t scale = basis.rows[0][0];
+	return scale > 0 && basis == Basis(Vector3(scale, 0, 0), Vector3(0, scale, 0), Vector3(0, 0, scale));
+}
+
+// A box of the world, relative to the middle of the moving box
+struct Region {
+	Vector3d center;
+	Vector3d half_size;
+};
+
+Region get_region(const Vector3d min_pos, const Vector3d max_pos) {
+	return { (min_pos + max_pos) * 0.5, (max_pos - min_pos) * 0.5 };
+}
+
+Vector3d transform(const Basis &basis, const Vector3d v) {
+	return Vector3d(
+			math::dot(to_vector3d(basis.rows[0]), v),
+			math::dot(to_vector3d(basis.rows[1]), v),
+			math::dot(to_vector3d(basis.rows[2]), v)
+	);
+}
+
+// Quickly tells if a region could touch the voxels of a node
+bool is_near(const BoxMoverNode &node, const Vector3d box_center, const Region &region) {
+	if (!node.has_used_box) {
+		return true;
+	}
+	if (node.used_box.is_empty()) {
+		return false;
+	}
+	// Sphere around the used box
+	const Vector3d half_size = to_vector3d(node.used_box.size) * 0.5;
+	const Vector3d local_center = to_vector3d(node.used_box.position) + half_size;
+	const Vector3d center = transform(node.to_world.basis, local_center) +
+			(to_vector3d(node.to_world.origin) - box_center) - region.center;
+	const double scale_squared = math::length_squared(to_vector3d(node.to_world.basis.get_column(Vector3::AXIS_X)));
+	const Vector3d distance = math::max(math::abs(center) - region.half_size, Vector3d());
+	// A bit more, because axes can have slightly different lengths
+	return math::length_squared(distance) <= 1.01 * scale_squared * math::length_squared(half_size);
+}
+
+struct LocalBox {
+	Vector3d min_pos;
+	Vector3d max_pos;
+};
+
+// Gets the box of the space of a node that contains a region. Returns false if it does not touch the used box.
+bool get_local_box(
+		const BoxMoverNode &node,
+		const BoxAxes &axes,
+		const double scale,
+		const Vector3d box_center,
+		const Region &region,
+		LocalBox &out_box
+) {
+	const Vector3d center = box_center - to_vector3d(node.to_world.origin) + region.center;
+	const Vector3d directions[Vector3d::AXIS_COUNT] = { axes.x, axes.y, axes.z };
+	for (unsigned int axis = 0; axis < Vector3d::AXIS_COUNT; ++axis) {
+		const double middle = math::dot(directions[axis], center) / scale;
+		// A bit more, because the axes are not exactly those of the transform
+		const double half_size =
+				math::dot(math::abs(directions[axis]), region.half_size) / scale + 0.0001 + Math::abs(middle) * 1.0e-6;
+		out_box.min_pos[axis] = middle - half_size;
+		out_box.max_pos[axis] = middle + half_size;
+		if (node.has_used_box) {
+			const double used_min = node.used_box.position[axis];
+			const double used_max = used_min + node.used_box.size[axis];
+			out_box.min_pos[axis] = math::max(out_box.min_pos[axis], used_min);
+			out_box.max_pos[axis] = math::min(out_box.max_pos[axis], used_max);
+			if (!(out_box.min_pos[axis] < out_box.max_pos[axis])) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+// A box on a slope only touches it with an edge or a corner. Gets how far the slope is below the middle of its bottom.
+double get_slope_depth(const BoxAxes &axes, const Vector3d box_size, const double min_ground_normal_y) {
+	double depth = 0;
+	for (const Vector3d side : { axes.x, axes.y, axes.z }) {
+		const Vector3d normal = math::abs(side);
+		if (normal.y >= min_ground_normal_y) {
+			depth = math::max(depth, 0.5 * (normal.x * box_size.x + normal.z * box_size.z) / normal.y);
+		}
+	}
+	return depth;
+}
+
+void add_obstacle(
+		const BoxMoverNode &node,
+		const TurnedBoxFrame &frame,
+		const unsigned int frame_index,
+		const double scale,
+		const Vector3d box_center,
+		const Region &region,
+		const Vector3d local_position,
+		const Vector3d local_size,
+		const Vector3i voxel,
+		const bool can_be_ground,
+		StdVector<TurnedBoxObstacle> &obstacles
+) {
+	const Vector3d center = transform(node.to_world.basis, local_position + local_size * 0.5) +
+			(to_vector3d(node.to_world.origin) - box_center);
+	const Vector3d size = local_size * scale;
+
+	// The box of the node that contains the region is larger if the node is turned
+	const Vector3d half_extents = (math::abs(frame.box_axes.x) * size.x + math::abs(frame.box_axes.y) * size.y +
+								   math::abs(frame.box_axes.z) * size.z) *
+			0.5;
+	const Vector3d distance = math::abs(center - region.center) - region.half_size - half_extents;
+	if (distance.x > 0 || distance.y > 0 || distance.z > 0) {
+		return;
+	}
+
+	TurnedBoxObstacle obstacle;
+	obstacle.shape = get_grown_obstacle(frame.axes, center, size);
+	obstacle.size = size;
+	obstacle.voxel = voxel;
+	obstacle.frame_index = frame_index;
+	obstacle.can_be_ground = can_be_ground;
+	obstacles.push_back(obstacle);
+}
+
+// Ground that is not loaded is a wall. Returns false if it is too much to search.
+template <typename F>
+bool for_each_unloaded_box(const VoxelData &voxels, const LocalBox &local_box, F action) {
+	static constexpr int64_t MAX_BLOCKS = 4096;
+
+	BoxBounds3i box;
+	for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+		if (!math::fits_in_int32(local_box.min_pos[axis]) || !math::fits_in_int32(local_box.max_pos[axis])) {
+			return false;
+		}
+		box.min_pos[axis] = floor_to_int32(local_box.min_pos[axis]);
+		box.max_pos[axis] = ceil_to_int32(local_box.max_pos[axis]);
+	}
+	box = clip_to_bounds(box, voxels);
+	if (box.is_empty()) {
+		return true;
+	}
+	const Box3i voxel_box = Box3i::from_min_max(box.min_pos, box.max_pos);
+	if (!voxels.is_streaming_enabled()) {
+		// Everything is loaded at once
+		if (!voxels.is_full_load_completed()) {
+			action(voxel_box);
+		}
+		return true;
+	}
+	const int block_size = voxels.get_block_size();
+	const Box3i block_box = voxel_box.downscaled(block_size);
+	if (Vector3iUtil::get_volume_u64(block_box.size) > MAX_BLOCKS) {
+		return false;
+	}
+	block_box.for_each_cell([&voxels, &action, block_size](const Vector3i bpos) {
+		if (!voxels.has_block(bpos, 0)) {
+			action(Box3i(bpos * block_size, Vector3iUtil::create(block_size)).clipped(voxels.get_bounds()));
+		}
+	});
+	return true;
+}
+
+// Larger sizes of rounding of positions than this are not expected, see `get_margin`
+double get_rest_tolerance(const Vector3 pos_world, const Vector3 motion_world, const double margin) {
+	const Vector3 p = math::max(pos_world.abs(), (pos_world + motion_world).abs());
+	const double max_p = math::max(p.x, math::max(p.y, p.z));
+	// Positions are rounded by up to half of their precision along each axis
+	const double rounding = 0.87 * max_p * std::numeric_limits<real_t>::epsilon();
+	return math::clamp(rounding, 0.02 * margin, 0.9 * margin);
+}
+
+} // namespace
+
+BoxMoveInfo VoxelBoxMover::move_box_against(
+		const Vector3 pos_world,
+		const Vector3 motion_world,
+		const AABB aabb_world,
+		Span<const BoxMoverNode> nodes
+) {
+	ZN_PROFILE_SCOPE();
+
+	_has_stepped_up = false;
+#ifdef VOXEL_TESTS
+	_testing_path.clear();
+#endif
+
+	BoxMoveInfo info;
+	if (!pos_world.is_finite() || !motion_world.is_finite() || !aabb_world.is_finite()) {
+		return info;
+	}
+
+	const Vector3d box_size = to_vector3d(aabb_world.size);
+	const Vector3d box_center = to_vector3d(pos_world) + to_vector3d(aabb_world.position) + box_size * 0.5;
+	const Vector3d motion = to_vector3d(motion_world);
+	const Vector3 margins = get_margin(pos_world, Basis());
+	const double margin = math::max(margins.x, math::max(margins.y, margins.z));
+	const double max_step_height = math::clamp<double>(_max_step_height, 0, MAX_STEP_HEIGHT);
+
+	ScopedBuffers scoped_buffers;
+	Buffers &buffers = scoped_buffers.buffers;
+
+	TurnedBoxMoveSettings settings;
+	settings.motion = motion;
+	settings.box_size = box_size;
+	settings.margin = margin;
+	settings.tolerance = get_rest_tolerance(pos_world, motion_world, margin);
+	// Rounding must not decide if the angle of the ground is exactly the limit
+	settings.min_ground_normal_y = math::cos(static_cast<double>(_max_ground_angle)) - 0.00001;
+	settings.can_climb = _step_climbing_enabled && max_step_height > 0;
+	settings.can_climb_when_falling = _falling_step_climbing_enabled;
+#ifdef VOXEL_TESTS
+	settings.testing_path = &_testing_path;
+#endif
+
+	double max_scale = 0;
+	for (const BoxMoverNode &node : nodes) {
+		max_scale = math::max<double>(max_scale, node.to_world.basis.get_column(Vector3::AXIS_X).length());
+	}
+
+	// Everything the box could touch. It can turn aside when it slides, go up and down with the ground, and climb.
+	const double horizontal_length = math::sqrt(motion.x * motion.x + motion.z * motion.z);
+	const double aside = math::max(horizontal_length, Math::abs(motion.y)) * 0.5;
+	const double step_height = max_step_height * max_scale;
+	const double slope = std::tan(static_cast<double>(_max_ground_angle)) * 1.01;
+	const double up = horizontal_length * slope + (settings.can_climb ? step_height * 1.5 : 0.0);
+	const double down = math::min(horizontal_length * slope, step_height);
+	const Vector3d base_grow = box_size * 0.5 + Vector3d(margin * 4);
+	const double forward = settings.can_climb ? step_height * 0.5 : 0.0;
+	Vector3d region_min = math::min(motion, Vector3d()) - base_grow;
+	Vector3d region_max = math::max(motion, Vector3d()) + base_grow;
+	region_min -= Vector3d(aside + forward, down, aside + forward);
+	region_max += Vector3d(aside + forward, up, aside + forward);
+	Region region = get_region(region_min, region_max);
+
+	StdVector<unsigned int> &near_nodes = buffers.near_nodes;
+	StdVector<TurnedBoxFrame> &frames = buffers.frames;
+	StdVector<TurnedBoxObstacle> &obstacles = buffers.obstacles;
+
+	info.area_loaded = true;
+
+	// The second time is only needed for boxes that overlap something, to search the way out
+	for (unsigned int pass = 0; pass < 2; ++pass) {
+		near_nodes.clear();
+		frames.clear();
+		obstacles.clear();
+		bool searched = true;
+
+		for (unsigned int node_index = 0; node_index < nodes.size(); ++node_index) {
+			const BoxMoverNode &node = nodes[node_index];
+			if (!is_near(node, box_center, region)) {
+				continue;
+			}
+			TurnedBoxFrame frame;
+			double scale;
+			if (!get_box_axes(node.to_world.basis, frame.box_axes, scale)) {
+				ZN_PRINT_ERROR("Can't move a box against a node that does not have the same scale on all axes");
+				continue;
+			}
+			// The voxel below the middle of the box can be the ground, so it has to be searched too
+			Region node_region = region;
+			const double slope_depth = get_slope_depth(frame.box_axes, box_size, settings.min_ground_normal_y);
+			node_region.center.y -= slope_depth * 0.5;
+			node_region.half_size.y += slope_depth * 0.5;
+			LocalBox local_box;
+			if (!get_local_box(node, frame.box_axes, scale, box_center, node_region, local_box)) {
+				continue;
+			}
+			frame.axes = get_separating_axes(BoxAxes(), box_size, frame.box_axes);
+			frame.max_step_height = max_step_height * scale;
+			const unsigned int frame_index = frames.size();
+			near_nodes.push_back(node_index);
+			frames.push_back(frame);
+
+			// The origin makes the boxes precise, because they have 32 bits
+			Vector3i origin;
+			for (unsigned int axis = 0; axis < Vector3iUtil::AXIS_COUNT; ++axis) {
+				if (Math::abs(local_box.min_pos[axis]) < constants::MAX_VOLUME_EXTENT) {
+					origin[axis] = floor_to_int32(local_box.min_pos[axis]);
+				}
+			}
+			const Vector3d relative_min = local_box.min_pos - to_vector3d(origin);
+			const Vector3d local_size = local_box.max_pos - local_box.min_pos;
+			const AABB query_box(
+					Vector3(relative_min.x, relative_min.y, relative_min.z),
+					Vector3(local_size.x, local_size.y, local_size.z)
+			);
+
+			buffers.potential_boxes.clear();
+			buffers.potential_box_voxels.clear();
+			const BoxMoverTerrain terrain(*node.voxels, node.to_world, *node.mesher);
+			const bool loaded = collect_boxes(terrain, query_box, origin, _collision_mask, true, buffers);
+
+			for (unsigned int i = 0; i < buffers.potential_boxes.size(); ++i) {
+				const AABB &box = buffers.potential_boxes[i];
+				add_obstacle(
+						node,
+						frame,
+						frame_index,
+						scale,
+						box_center,
+						node_region,
+						to_vector3d(box.position) + to_vector3d(origin),
+						to_vector3d(box.size),
+						buffers.potential_box_voxels[i],
+						true,
+						obstacles
+				);
+			}
+
+			if (!loaded) {
+				info.area_loaded = false;
+				const size_t first_unloaded = obstacles.size();
+				searched = searched && (terrain.mesher_blocky != nullptr || terrain.has_cubes) &&
+						for_each_unloaded_box(*node.voxels, local_box, [&](const Box3i box) {
+							   add_obstacle(
+									   node,
+									   frame,
+									   frame_index,
+									   scale,
+									   box_center,
+									   node_region,
+									   to_vector3d(box.position),
+									   to_vector3d(box.size),
+									   box.position,
+									   false,
+									   obstacles
+							   );
+						   });
+				// A box can't be let out of something that is not known
+				searched = searched &&
+						!is_overlapping(to_span(frames), to_span(obstacles).sub(first_unloaded), settings.tolerance);
+			}
+		}
+
+		if (!searched) {
+			return info;
+		}
+		if (pass == 1 || !is_overlapping(to_span(frames), to_span(obstacles), settings.tolerance)) {
+			break;
+		}
+		const double max_box_size = math::max(box_size.x, math::max(box_size.y, box_size.z));
+		settings.max_exit_distance = max_box_size * 0.5 + max_scale * 1.5;
+		region.half_size += Vector3d(math::max(settings.max_exit_distance, step_height));
+		info.area_loaded = true;
+	}
+
+	if (obstacles.size() == 0) {
+		info.motion = motion_world;
+		return info;
+	}
+
+	bool use_exact = near_nodes.size() > 1 || !info.area_loaded || !is_unturned(nodes[near_nodes[0]].to_world.basis) ||
+			is_overlapping(to_span(frames), to_span(obstacles), settings.tolerance);
+#ifdef VOXEL_TESTS
+	use_exact = use_exact || _testing_always_exact;
+#endif
+	if (!use_exact) {
+		// Only one node, and it is not turned. The result must be the one of `move_box`.
+		const unsigned int node_index = near_nodes[0];
+		const BoxMoverNode &node = nodes[node_index];
+		const BoxMoverTerrain terrain(*node.voxels, node.to_world, *node.mesher);
+		info = calculate_move(pos_world, motion_world, aabb_world, terrain, true);
+		if (info.on_ground) {
+			info.ground_node_index = node_index;
+			info.ground_normal = Vector3(0, 1, 0);
+		}
+		_has_stepped_up = info.stepped_up;
+		return info;
+	}
+
+	const TurnedBoxMoveResult result = move_turned_box(to_span(frames), to_span(obstacles), settings);
+
+	info.motion = Vector3(result.motion.x, result.motion.y, result.motion.z);
+	info.climbed_height = result.climbed_height;
+	info.blocked_sides = result.blocked_sides;
+	info.stepped_up = result.stepped_up;
+	info.stuck = result.stuck;
+	if (result.ground_obstacle != TurnedBoxMoveResult::NO_GROUND) {
+		const TurnedBoxObstacle &ground = obstacles[result.ground_obstacle];
+		const Vector3d position = box_center + result.ground_position;
+		info.on_ground = true;
+		info.ground_node_index = near_nodes[ground.frame_index];
+		info.ground_voxel = ground.voxel;
+		info.ground_position = Vector3(position.x, position.y, position.z);
+		info.ground_normal = Vector3(result.ground_normal.x, result.ground_normal.y, result.ground_normal.z);
+	}
+	_has_stepped_up = info.stepped_up;
+	return info;
+}
+
+void VoxelBoxMover::set_max_ground_angle(float angle) {
+	// Steeper ground than this would let boxes climb walls in one call
+	_max_ground_angle = math::clamp<real_t>(angle, 0, math::PI<real_t> * real_t(85.0 / 180.0));
+}
+
+float VoxelBoxMover::get_max_ground_angle() const {
+	return _max_ground_angle;
+}
+
 #ifdef VOXEL_TESTS
 
 size_t VoxelBoxMover::testing_get_buffers_capacity() {
@@ -1259,6 +1712,7 @@ Vector3 VoxelBoxMover::_b_move_box(
 	_has_stepped_up = false;
 	ERR_FAIL_COND_V(result.is_null(), Vector3());
 	result->info = BoxMoveInfo();
+	result->ground_node_id = ObjectID();
 
 	ERR_FAIL_COND_V(terrain_node == nullptr, Vector3());
 	VoxelNode *terrain = Object::cast_to<VoxelNode>(terrain_node);
@@ -1268,8 +1722,81 @@ Vector3 VoxelBoxMover::_b_move_box(
 	Ref<VoxelMesher> mesher = terrain->get_mesher();
 	ERR_FAIL_COND_V(mesher.is_null(), Vector3());
 
-	result->info = move_box(pos, motion, aabb, terrain->get_storage(), terrain->get_global_transform(), **mesher);
+	const Transform3D to_world = terrain->get_global_transform();
+	result->info = move_box(pos, motion, aabb, terrain->get_storage(), to_world, **mesher);
+	if (result->info.on_ground) {
+		result->ground_node_id = terrain->get_instance_id();
+		result->info.ground_normal = to_world.basis.get_column(Vector3::AXIS_Y).normalized();
+	}
 	return result->info.motion;
+}
+
+Vector3 VoxelBoxMover::_b_move_box_against(
+		Vector3 p_pos,
+		Vector3 p_motion,
+		AABB p_aabb,
+		Array p_nodes,
+		Ref<VoxelBoxMoveResult> p_result
+) {
+	// If the box can't be moved, nothing of the last call must be left
+	_has_stepped_up = false;
+	ERR_FAIL_COND_V_MSG(p_result.is_null(), Vector3(), "Can't move a box without an object for the result");
+	p_result->info = BoxMoveInfo();
+	p_result->ground_node_id = ObjectID();
+
+	// Not reused between calls, because generators can run scripts that move boxes too. Few nodes need no allocation.
+	static constexpr unsigned int MAX_FEW_NODES = 16;
+	FixedArray<BoxMoverNode, MAX_FEW_NODES> few_nodes;
+	FixedArray<ObjectID, MAX_FEW_NODES> few_ids;
+	// A script could replace the mesher of a node
+	FixedArray<Ref<VoxelMesher>, MAX_FEW_NODES> few_meshers;
+	StdVector<BoxMoverNode> many_nodes;
+	StdVector<ObjectID> many_ids;
+	StdVector<Ref<VoxelMesher>> many_meshers;
+	const unsigned int max_count = p_nodes.size();
+	if (max_count > MAX_FEW_NODES) {
+		many_nodes.resize(max_count);
+		many_ids.resize(max_count);
+		many_meshers.resize(max_count);
+	}
+	Span<BoxMoverNode> nodes = max_count > MAX_FEW_NODES ? to_span(many_nodes) : to_span(few_nodes);
+	Span<ObjectID> ids = max_count > MAX_FEW_NODES ? to_span(many_ids) : to_span(few_ids);
+	Span<Ref<VoxelMesher>> meshers = max_count > MAX_FEW_NODES ? to_span(many_meshers) : to_span(few_meshers);
+	unsigned int count = 0;
+
+	for (unsigned int i = 0; i < max_count; ++i) {
+		// Null if it was freed
+		Object *object = p_nodes[i].get_validated_object();
+		// Casts are the slowest part for volumes that are out of reach, and most nodes are volumes
+		const VoxelVolume *volume = Object::cast_to<VoxelVolume>(object);
+		const VoxelNode *voxel_node = volume != nullptr ? volume : Object::cast_to<VoxelNode>(object);
+		if (voxel_node == nullptr) {
+			ZN_PRINT_ERROR(format("Can't move a box against node {}: it was freed, or is not a voxel node", i));
+			continue;
+		}
+		const Ref<VoxelMesher> mesher = voxel_node->get_mesher();
+		if (mesher.is_null()) {
+			ZN_PRINT_ERROR(format("Can't move a box against node {}: it has no mesher", i));
+			continue;
+		}
+		BoxMoverNode &node = nodes[count];
+		node.voxels = &voxel_node->get_storage();
+		node.mesher = *mesher;
+		node.to_world = voxel_node->get_global_transform();
+		if (volume != nullptr) {
+			node.used_box = volume->get_used_box();
+			node.has_used_box = true;
+		}
+		ids[count] = voxel_node->get_instance_id();
+		meshers[count] = mesher;
+		++count;
+	}
+
+	p_result->info = move_box_against(p_pos, p_motion, p_aabb, nodes.sub(0, count));
+	if (p_result->info.on_ground) {
+		p_result->ground_node_id = ids[p_result->info.ground_node_index];
+	}
+	return p_result->info.motion;
 }
 
 void VoxelBoxMover::_b_move_boxes(
@@ -1326,6 +1853,10 @@ void VoxelBoxMover::_bind_methods() {
 	ClassDB::bind_method(
 			D_METHOD("move_boxes", "positions", "motions", "boxes", "terrain", "batch"), &VoxelBoxMover::_b_move_boxes
 	);
+	ClassDB::bind_method(
+			D_METHOD("move_box_against", "pos", "motion", "aabb", "nodes", "result"),
+			&VoxelBoxMover::_b_move_box_against
+	);
 	ClassDB::bind_method(D_METHOD("intersects", "aabb", "terrain"), &VoxelBoxMover::_b_intersects);
 
 	ClassDB::bind_method(D_METHOD("set_collision_mask", "mask"), &VoxelBoxMover::set_collision_mask);
@@ -1343,6 +1874,9 @@ void VoxelBoxMover::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_max_step_height", "height"), &VoxelBoxMover::set_max_step_height);
 	ClassDB::bind_method(D_METHOD("get_max_step_height"), &VoxelBoxMover::get_max_step_height);
+
+	ClassDB::bind_method(D_METHOD("set_max_ground_angle", "radians"), &VoxelBoxMover::set_max_ground_angle);
+	ClassDB::bind_method(D_METHOD("get_max_ground_angle"), &VoxelBoxMover::get_max_ground_angle);
 
 	ClassDB::bind_method(D_METHOD("has_stepped_up"), &VoxelBoxMover::has_stepped_up);
 }

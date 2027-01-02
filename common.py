@@ -222,6 +222,7 @@ def get_sources(env, is_editor_build):
             "tests/voxel/test_raycast.cpp",
             "tests/voxel/test_region_file.cpp",
             "tests/voxel/test_storage_funcs.cpp",
+            "tests/voxel/test_turned_box_mover.cpp",
             "tests/voxel/test_unreadable_blocks.cpp",
             "tests/voxel/test_util.cpp",
             "tests/voxel/test_volume_meshes.cpp",
