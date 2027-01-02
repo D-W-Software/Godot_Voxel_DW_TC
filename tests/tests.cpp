@@ -605,6 +605,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_buffer_rotate_90);
 	VOXEL_TEST(test_voxel_buffer_mirror);
 	VOXEL_TEST(test_voxel_blocky_model_cube_invalid_side);
+	VOXEL_TEST(test_voxel_blocky_model_cube_custom_collision_box);
 	VOXEL_TEST(test_raycast_sdf);
 	VOXEL_TEST(test_raycast_blocky);
 	VOXEL_TEST(test_raycast_blocky_no_cache_graph);
