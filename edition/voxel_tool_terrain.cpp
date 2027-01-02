@@ -1,19 +1,23 @@
 #include "voxel_tool_terrain.h"
 #include "../meshers/blocky/voxel_mesher_blocky.h"
 #include "../meshers/cubes/voxel_mesher_cubes.h"
+#include "../storage/connected_voxels.h"
 #include "../storage/metadata/voxel_metadata_variant.h"
 #include "../storage/voxel_area_reader.h"
 #include "../storage/voxel_buffer_gd.h"
 #include "../storage/voxel_data.h"
 #include "../storage/voxel_light.h"
+#include "../storage/voxel_transfer.h"
 #include "../terrain/fixed_lod/voxel_terrain.h"
 #include "../util/godot/classes/ref_counted.h"
 #include "../util/godot/core/array.h"
 #include "../util/godot/core/packed_arrays.h"
 #include "../util/math/box3i_areas.h"
 #include "../util/math/conv.h"
+#include "../util/math/funcs.h"
 #include "raycast.h"
 #include <limits>
+#include <utility>
 
 using namespace zylann::godot;
 
@@ -436,6 +440,187 @@ PackedInt32Array VoxelToolTerrain::get_top_voxels(
 	return results;
 }
 
+namespace {
+
+// Asks a script
+class ConnectedVoxelsCallback : public ConnectedVoxelsFilter {
+public:
+	ConnectedVoxelsCallback(const Callable &callback) : _callback(callback) {}
+
+	Answer can_connect(
+			const Vector3i from_position,
+			const uint32_t from_id,
+			const Vector3i to_position,
+			const uint32_t to_id
+	) override {
+		// Its object can be freed between two calls
+		ERR_FAIL_COND_V_MSG(!_callback.is_valid(), ANSWER_FAIL, "The callback is no longer valid");
+		const Variant answer =
+				_callback.call(from_position, static_cast<int64_t>(from_id), to_position, static_cast<int64_t>(to_id));
+		// Functions that fail return nothing, or `false` if they are declared to return a bool, which can't be told
+		// apart
+		ERR_FAIL_COND_V_MSG(answer.get_type() != Variant::BOOL, ANSWER_FAIL, "The callback did not return a bool");
+		return static_cast<bool>(answer) ? ANSWER_CONNECT : ANSWER_REFUSE;
+	}
+
+private:
+	const Callable _callback;
+};
+
+} // namespace
+
+Ref<VoxelConnectionResult> VoxelToolTerrain::find_connected_voxels(
+		const Vector3i start,
+		Ref<VoxelConnectionRules> rules,
+		const int64_t max_voxel_count,
+		const Vector3i max_size,
+		const int64_t max_distance,
+		const Callable callback
+) const {
+	static constexpr int64_t MAX_VOXEL_COUNT = 16 * 1024 * 1024;
+
+	ERR_FAIL_COND_V(_terrain == nullptr, Ref<VoxelConnectionResult>());
+	ERR_FAIL_COND_V_MSG(rules.is_null(), Ref<VoxelConnectionResult>(), "There are no rules");
+	ERR_FAIL_COND_V_MSG(
+			max_voxel_count <= 0 || max_voxel_count > MAX_VOXEL_COUNT,
+			Ref<VoxelConnectionResult>(),
+			"The largest number of voxels must be from 1 to 16,777,216"
+	);
+	ERR_FAIL_COND_V_MSG(
+			max_size.x == 0 || max_size.y == 0 || max_size.z == 0,
+			Ref<VoxelConnectionResult>(),
+			"The largest size must be positive, or negative for no limit"
+	);
+	ERR_FAIL_COND_V_MSG(
+			!callback.is_null() && !callback.is_valid(), Ref<VoxelConnectionResult>(), "The callback is not valid"
+	);
+	// The callback can free the terrain, and even this tool. So nothing of them is used from here on.
+	const std::shared_ptr<VoxelData> data = _terrain->get_storage_shared();
+	const unsigned int channel = _channel;
+	ERR_FAIL_COND_V_MSG(
+			VoxelBuffer::get_depth_bit_count(data->get_format().depths[channel]) > 16,
+			Ref<VoxelConnectionResult>(),
+			"Channels with more than 16 bits per voxel are not supported"
+	);
+	// Stays the same if the callback changes the rules
+	const std::shared_ptr<const VoxelConnectionTable> table = rules->get_shared_table();
+
+	ConnectedVoxelsLimits limits;
+	limits.max_voxel_count = static_cast<int32_t>(max_voxel_count);
+	limits.max_size = max_size;
+	// Distances are smaller than the number of voxels
+	limits.max_distance = static_cast<int32_t>(math::clamp<int64_t>(max_distance, -1, MAX_VOXEL_COUNT));
+
+	ConnectedVoxelsCallback filter(callback);
+	ConnectedVoxels voxels;
+	zylann::voxel::find_connected_voxels(
+			*data, channel, start, *table, limits, callback.is_null() ? nullptr : &filter, voxels
+	);
+
+	Ref<VoxelConnectionResult> result;
+	result.instantiate();
+	result->set_voxels(std::move(voxels));
+	return result;
+}
+
+Ref<VoxelTransferResult> VoxelToolTerrain::lift_connected_voxels(
+		Ref<VoxelConnectionResult> found_voxels,
+		const int64_t replacement_value
+) {
+	ERR_FAIL_COND_V(_terrain == nullptr, Ref<VoxelTransferResult>());
+	ERR_FAIL_COND_V_MSG(found_voxels.is_null(), Ref<VoxelTransferResult>(), "There are no voxels to lift");
+	VoxelData &data = _terrain->get_storage();
+	// The channel of the search can be another one than this tool has now
+	const unsigned int channel = found_voxels->get_voxels().channel;
+	const unsigned int bit_count = VoxelBuffer::get_depth_bit_count(data.get_format().depths[channel]);
+	ERR_FAIL_COND_V_MSG(
+			bit_count > 16, Ref<VoxelTransferResult>(), "Channels with more than 16 bits per voxel are not supported"
+	);
+	ERR_FAIL_COND_V_MSG(
+			replacement_value < 0 || replacement_value >= (int64_t(1) << bit_count),
+			Ref<VoxelTransferResult>(),
+			"The channel can't have the replacement value"
+	);
+	// The bit of the channel is always set, because searches are also possible in light
+	const unsigned int channels_mask =
+			_terrain->exclude_computed_light(VoxelBuffer::ALL_CHANNELS_MASK) | (1u << channel);
+
+	Ref<godot::VoxelBuffer> buffer;
+	buffer.instantiate();
+	VoxelTransfer transfer;
+	lift_voxels(data, found_voxels->get_voxels(), channels_mask, replacement_value, buffer->get_buffer(), transfer);
+
+	const bool is_ok = transfer.status == VoxelTransfer::STATUS_OK;
+	if (is_ok) {
+		post_edit_transfer(transfer);
+	}
+	Ref<VoxelTransferResult> result;
+	result.instantiate();
+	result->set_result(std::move(transfer), is_ok ? buffer : Ref<godot::VoxelBuffer>());
+	return result;
+}
+
+Ref<VoxelTransferResult> VoxelToolTerrain::place_voxels(
+		const Vector3i position,
+		Ref<godot::VoxelBuffer> buffer,
+		const PackedInt32Array replaceable_ids
+) {
+	return place_or_check_voxels(position, buffer, replaceable_ids, false);
+}
+
+Ref<VoxelTransferResult> VoxelToolTerrain::check_place_voxels(
+		const Vector3i position,
+		Ref<godot::VoxelBuffer> buffer,
+		const PackedInt32Array replaceable_ids
+) const {
+	return place_or_check_voxels(position, buffer, replaceable_ids, true);
+}
+
+void VoxelToolTerrain::post_edit_transfer(VoxelTransfer &transfer) const {
+	_terrain->post_edit_blocks(transfer.box, to_span(transfer.changed_blocks), std::move(transfer.blocks_to_mesh));
+	// The result given to scripts does not need them
+	transfer.changed_blocks = StdVector<Vector3i>();
+}
+
+Ref<VoxelTransferResult> VoxelToolTerrain::place_or_check_voxels(
+		const Vector3i position,
+		Ref<godot::VoxelBuffer> buffer,
+		const PackedInt32Array &replaceable_ids,
+		const bool check_only
+) const {
+	ERR_FAIL_COND_V(_terrain == nullptr, Ref<VoxelTransferResult>());
+	ERR_FAIL_COND_V_MSG(buffer.is_null(), Ref<VoxelTransferResult>(), "There is no buffer to place");
+	VoxelData &data = _terrain->get_storage();
+	ERR_FAIL_COND_V_MSG(
+			VoxelBuffer::get_depth_bit_count(data.get_format().depths[_channel]) > 16,
+			Ref<VoxelTransferResult>(),
+			"Channels with more than 16 bits per voxel are not supported"
+	);
+	ERR_FAIL_COND_V_MSG(
+			replaceable_ids.size() > static_cast<int64_t>(VoxelIdSet::ID_COUNT),
+			Ref<VoxelTransferResult>(),
+			"There are more than 65536 IDs"
+	);
+	VoxelIdSet id_set;
+	ERR_FAIL_COND_V_MSG(
+			!id_set.add(to_span(replaceable_ids)), Ref<VoxelTransferResult>(), "IDs must be from 0 to 65535"
+	);
+	const unsigned int channels_mask =
+			_terrain->exclude_computed_light(VoxelBuffer::ALL_CHANNELS_MASK) | (1u << _channel);
+
+	VoxelTransfer transfer;
+	zylann::voxel::place_voxels(
+			data, position, buffer->get_buffer(), _channel, channels_mask, id_set, check_only, transfer
+	);
+	if (transfer.status == VoxelTransfer::STATUS_OK && !check_only) {
+		post_edit_transfer(transfer);
+	}
+	Ref<VoxelTransferResult> result;
+	result.instantiate();
+	result->set_result(std::move(transfer), Ref<godot::VoxelBuffer>());
+	return result;
+}
+
 VoxelFormat VoxelToolTerrain::get_format() const {
 	ZN_ASSERT(_terrain != nullptr);
 	return _terrain->get_storage().get_format();
@@ -458,6 +643,30 @@ void VoxelToolTerrain::_bind_methods() {
 			DEFVAL(0.0)
 	);
 	ClassDB::bind_method(D_METHOD("get_top_voxels", "position", "size", "ids"), &VoxelToolTerrain::get_top_voxels);
+	ClassDB::bind_method(
+			D_METHOD(
+					"find_connected_voxels", "start", "rules", "max_voxel_count", "max_size", "max_distance", "callback"
+			),
+			&VoxelToolTerrain::find_connected_voxels,
+			DEFVAL(Vector3i(-1, -1, -1)),
+			DEFVAL(-1),
+			DEFVAL(Callable())
+	);
+	ClassDB::bind_method(
+			D_METHOD("lift_connected_voxels", "found_voxels", "replacement_value"),
+			&VoxelToolTerrain::lift_connected_voxels,
+			DEFVAL(0)
+	);
+	ClassDB::bind_method(
+			D_METHOD("place_voxels", "position", "buffer", "replaceable_ids"),
+			&VoxelToolTerrain::place_voxels,
+			DEFVAL(PackedInt32Array())
+	);
+	ClassDB::bind_method(
+			D_METHOD("check_place_voxels", "position", "buffer", "replaceable_ids"),
+			&VoxelToolTerrain::check_place_voxels,
+			DEFVAL(PackedInt32Array())
+	);
 
 	BIND_CONSTANT(TOP_VOXEL_NOT_LOADED);
 	BIND_CONSTANT(TOP_VOXEL_NOT_FOUND);

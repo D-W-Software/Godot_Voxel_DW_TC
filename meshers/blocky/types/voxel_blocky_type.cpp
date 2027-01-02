@@ -17,6 +17,7 @@
 #include "../blocky_material_indexer.h"
 #include "../blocky_model_baking_context.h"
 #include "../voxel_blocky_library_base.h"
+#include "voxel_blocky_attribute_axis.h"
 #include <array>
 
 #ifdef ZN_GODOT
@@ -301,7 +302,8 @@ math::OrthoBasis get_baking_rotation_ortho_basis(
 	const math::OrthoBasis src_basis = math::get_ortho_basis_from_index(src_basis_index);
 	const math::OrthoBasis dst_basis = math::get_ortho_basis_from_index(dst_basis_index);
 
-	return src_basis.inverted() * dst_basis;
+	// The model is turned like the default value: turn it back first (the right side applies first)
+	return dst_basis * src_basis.inverted();
 }
 
 // String variant_key_to_string(
@@ -439,6 +441,61 @@ void VoxelBlockyType::bake(
 	}
 
 	out_keys = std::move(keys);
+}
+
+bool VoxelBlockyType::try_get_turned_key(const VariantKey &key, const int turns, VariantKey &out_key) const {
+	// The same attribute as when baking
+	StdVector<Ref<VoxelBlockyAttribute>> attributes;
+	gather_and_sort_attributes(_attributes, attributes);
+	Ref<VoxelBlockyAttribute> attribute;
+	for (const Ref<VoxelBlockyAttribute> &candidate : attributes) {
+		if (candidate->is_rotation()) {
+			attribute = candidate;
+			break;
+		}
+	}
+	if (attribute.is_null()) {
+		out_key = key;
+		return true;
+	}
+
+	unsigned int attribute_index = 0;
+	while (attribute_index < MAX_ATTRIBUTES &&
+		   key.attribute_names[attribute_index] != attribute->get_attribute_name()) {
+		++attribute_index;
+	}
+	if (attribute_index == MAX_ATTRIBUTES) {
+		return false;
+	}
+	const int value = key.attribute_values[attribute_index];
+	if (!attribute->is_value_used(value)) {
+		return false;
+	}
+
+	const auto get_key = [&key, attribute_index](const int other_value) {
+		VariantKey other_key = key;
+		other_key.attribute_values[attribute_index] = other_value;
+		return other_key;
+	};
+	const auto get_value_basis = [&attribute](const int other_value) {
+		return math::get_ortho_basis_from_index(attribute->get_ortho_rotation_index_from_value(other_value));
+	};
+
+	// Models are turned like their value says, both those that were made for a value and those made from the default
+	// one
+	const math::OrthoBasis expected =
+			math::OrthoBasis::from_axis_turns(Vector3i::AXIS_Y, turns) * get_value_basis(value);
+	// An axis has no direction, so models are only expected to lie along the same line
+	const bool is_axis = Object::cast_to<VoxelBlockyAttributeAxis>(*attribute) != nullptr;
+
+	for (const uint8_t other_value : attribute->get_used_values()) {
+		const math::OrthoBasis actual = get_value_basis(other_value);
+		if (is_axis ? (actual.z == expected.z || actual.z == -expected.z) : actual == expected) {
+			out_key = get_key(other_value);
+			return true;
+		}
+	}
+	return false;
 }
 
 bool try_get_attribute_index_from_name(

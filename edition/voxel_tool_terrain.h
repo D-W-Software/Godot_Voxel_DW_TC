@@ -3,7 +3,10 @@
 
 #include "../util/godot/core/packed_arrays.h"
 #include "../util/godot/core/random_pcg.h"
+#include "voxel_connection_result.h"
+#include "voxel_connection_rules.h"
 #include "voxel_tool.h"
+#include "voxel_transfer_result.h"
 
 namespace zylann::voxel {
 
@@ -82,6 +85,39 @@ public:
 	// Returns height and ID of each column.
 	PackedInt32Array get_top_voxels(const Vector3i position, const Vector3i size, const PackedInt32Array ids) const;
 
+	// Fork addition: finds the voxels that hang together with the one at `start`. Negative limits are no limits.
+	// Returns null if arguments are not valid.
+	Ref<VoxelConnectionResult> find_connected_voxels(
+			const Vector3i start,
+			Ref<VoxelConnectionRules> rules,
+			const int64_t max_voxel_count,
+			const Vector3i max_size,
+			const int64_t max_distance,
+			const Callable callback
+	) const;
+
+	// Fork addition: moves voxels that were found into a buffer as one edit, and leaves `replacement_value` behind.
+	// Does all or nothing. Returns null if arguments are not valid.
+	Ref<VoxelTransferResult> lift_connected_voxels(
+			Ref<VoxelConnectionResult> found_voxels,
+			const int64_t replacement_value
+	);
+
+	// Fork addition: writes all voxels of a buffer that are not air as one edit, if they only replace air or values in
+	// `replaceable_ids`. Does all or nothing. Returns null if arguments are not valid.
+	Ref<VoxelTransferResult> place_voxels(
+			const Vector3i position,
+			Ref<godot::VoxelBuffer> buffer,
+			const PackedInt32Array replaceable_ids
+	);
+
+	// Fork addition: returns what `place_voxels` would return, and changes nothing
+	Ref<VoxelTransferResult> check_place_voxels(
+			const Vector3i position,
+			Ref<godot::VoxelBuffer> buffer,
+			const PackedInt32Array replaceable_ids
+	) const;
+
 	VoxelFormat get_format() const override;
 
 protected:
@@ -93,6 +129,14 @@ protected:
 
 private:
 	static void _bind_methods();
+
+	Ref<VoxelTransferResult> place_or_check_voxels(
+			const Vector3i position,
+			Ref<godot::VoxelBuffer> buffer,
+			const PackedInt32Array &replaceable_ids,
+			const bool check_only
+	) const;
+	void post_edit_transfer(VoxelTransfer &transfer) const;
 
 	VoxelTerrain *_terrain = nullptr;
 	RandomPCG _random;

@@ -29,6 +29,8 @@ VoxelBoxMoveResult
 VoxelBoxMover
 VoxelBuffer
 VoxelColorPalette
+VoxelConnectionResult
+VoxelConnectionRules
 VoxelDataBlockEnterInfo
 VoxelEngine
 VoxelFormat
@@ -79,6 +81,7 @@ VoxelToolBuffer
 VoxelToolLodTerrain
 VoxelToolMultipassGenerator
 VoxelToolTerrain
+VoxelTransferResult
 VoxelViewer
 VoxelVoxLoader
 ZN_FastNoiseLite

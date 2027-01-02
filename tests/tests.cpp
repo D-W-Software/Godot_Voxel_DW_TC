@@ -23,7 +23,9 @@
 #include "voxel/test_blocky_shader_data.h"
 #include "voxel/test_blocky_side_connections.h"
 #include "voxel/test_blocky_tangents.h"
+#include "voxel/test_blocky_type_rotation.h"
 #include "voxel/test_box_mover.h"
+#include "voxel/test_connected_voxels.h"
 #include "voxel/test_curve_range.h"
 #include "voxel/test_dropped_mesh_tasks.h"
 #include "voxel/test_edition_funcs.h"
@@ -53,6 +55,7 @@
 #include "voxel/test_voxel_terrain_mesh_requests.h"
 #include "voxel/test_voxel_terrain_saving.h"
 #include "voxel/test_voxel_terrain_visibility_range.h"
+#include "voxel/test_voxel_transfer.h"
 
 #ifdef VOXEL_ENABLE_BASIC_GENERATORS
 #include "voxel/test_surface_heights.h"
@@ -602,6 +605,7 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_voxel_buffer_rotate_90);
 	VOXEL_TEST(test_voxel_buffer_mirror);
 	VOXEL_TEST(test_voxel_blocky_model_cube_invalid_side);
+	VOXEL_TEST(test_voxel_blocky_model_cube_custom_collision_box);
 	VOXEL_TEST(test_raycast_sdf);
 	VOXEL_TEST(test_raycast_blocky);
 	VOXEL_TEST(test_raycast_blocky_no_cache_graph);
@@ -616,6 +620,30 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_raycast_bounds);
 	VOXEL_TEST(test_raycast_blocky_solid_outside_bounds);
 	VOXEL_TEST(test_voxel_tool_do_box_huge);
+	VOXEL_TEST(test_connected_voxels_random_worlds);
+	VOXEL_TEST(test_connected_voxels_random_shapes_moved);
+	VOXEL_TEST(test_connected_voxels_limits);
+	VOXEL_TEST(test_connected_voxels_limit_of_distance);
+	VOXEL_TEST(test_connected_voxels_not_loaded);
+	VOXEL_TEST(test_connected_voxels_bounds);
+	VOXEL_TEST(test_connected_voxels_sides_and_groups);
+	VOXEL_TEST(test_connected_voxels_large_ids);
+	VOXEL_TEST(test_connected_voxels_filter_answers);
+	VOXEL_TEST(test_connected_voxels_filter_changes_voxels);
+	VOXEL_TEST(test_connected_voxels_during_edits);
+	VOXEL_TEST(test_blocky_type_rotation_baked_models_default_not_turned);
+	VOXEL_TEST(test_blocky_type_rotation_baked_models);
+	VOXEL_TEST(test_blocky_type_rotation_models);
+	VOXEL_TEST(test_blocky_type_rotation_own_models);
+	VOXEL_TEST(test_blocky_type_rotation_random_buffers);
+	VOXEL_TEST(test_blocky_type_rotation_unmapped_ids);
+	VOXEL_TEST(test_voxel_transfer_random_worlds);
+	VOXEL_TEST(test_voxel_transfer_lift_refusals);
+	VOXEL_TEST(test_voxel_transfer_place_refusals);
+	VOXEL_TEST(test_voxel_transfer_formats);
+	VOXEL_TEST(test_voxel_transfer_buffer_in_use);
+	VOXEL_TEST(test_voxel_transfer_without_streaming);
+	VOXEL_TEST(test_voxel_transfer_during_edits);
 	VOXEL_TEST(test_top_voxels_random);
 	VOXEL_TEST(test_top_voxels_block_borders);
 	VOXEL_TEST(test_top_voxels_read_count);

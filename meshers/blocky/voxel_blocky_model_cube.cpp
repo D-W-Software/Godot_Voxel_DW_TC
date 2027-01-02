@@ -93,9 +93,11 @@ void VoxelBlockyModelCube::_get_property_list(List<PropertyInfo> *p_list) const 
 }
 
 void VoxelBlockyModelCube::set_height(float h) {
+	const AABB old_box(Vector3(0, 0, 0), Vector3(1, _height, 1));
 	_height = math::clamp(h, 0.01f, 1.f);
 
-	if (get_collision_aabb_count() > 0) {
+	// Fork: custom boxes stay. Copying or loading a model can set its height after its boxes.
+	if (get_collision_aabb_count() > 0 && get_collision_aabbs()[0].is_equal_approx(old_box)) {
 		// Make collision box match
 		set_collision_aabb(0, AABB(Vector3(0, 0, 0), Vector3(1, _height, 1)));
 	}

@@ -58,6 +58,8 @@ nav:
     - api/VoxelBoxMover.md
     - api/VoxelBuffer.md
     - api/VoxelColorPalette.md
+    - api/VoxelConnectionResult.md
+    - api/VoxelConnectionRules.md
     - api/VoxelDataBlockEnterInfo.md
     - api/VoxelEngine.md
     - api/VoxelFormat.md
@@ -108,6 +110,7 @@ nav:
     - api/VoxelToolLodTerrain.md
     - api/VoxelToolMultipassGenerator.md
     - api/VoxelToolTerrain.md
+    - api/VoxelTransferResult.md
     - api/VoxelViewer.md
     - api/VoxelVoxLoader.md
     - api/ZN_FastNoiseLite.md
