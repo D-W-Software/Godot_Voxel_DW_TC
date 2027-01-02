@@ -43,6 +43,9 @@ void VolumeMeshes::set_mesher(Ref<VoxelMesher> mesher, const BlockContents &bloc
 	_mesher = mesher;
 	if (_mesher.is_null()) {
 		remove_meshes();
+		if (_body != nullptr) {
+			_body->clear();
+		}
 		return;
 	}
 	update_all(blocks);
@@ -51,8 +54,15 @@ void VolumeMeshes::set_mesher(Ref<VoxelMesher> mesher, const BlockContents &bloc
 void VolumeMeshes::set_chunk_size(const int size, const BlockContents &blocks) {
 	ZN_ASSERT_RETURN(size > 0 && BLOCK_SIZE % size == 0);
 	remove_meshes();
+	if (_body != nullptr) {
+		// Things would fall through the volume without shapes, so unlike meshes, they remain until the next ones
+		_body->replace_all_chunks_later();
+	}
 	_chunk_size = size;
 	update_all(blocks);
+	if (_body != nullptr && _outdated_chunks.empty()) {
+		_body->clear();
+	}
 }
 
 void VolumeMeshes::set_enabled(const bool enabled, const BlockContents &blocks) {
@@ -64,16 +74,64 @@ void VolumeMeshes::set_enabled(const bool enabled, const BlockContents &blocks) 
 	update_all(blocks);
 }
 
+void VolumeMeshes::set_body_enabled(const bool enabled, const VoxelVolume &volume, const BlockContents &blocks) {
+	if (enabled == (_body != nullptr)) {
+		return;
+	}
+	if (!enabled) {
+		_body = nullptr;
+		forget_outdated_parts(VOLUME_CHUNK_PARTS_SHAPES);
+		return;
+	}
+	_body = make_unique_instance<VolumeBody>(volume);
+	set_all_outdated(VOLUME_CHUNK_PARTS_SHAPES, blocks);
+}
+
+void VolumeMeshes::set_collision_voxel_mask(const uint32_t mask, const BlockContents &blocks) {
+	if (mask == _collision_voxel_mask) {
+		return;
+	}
+	_collision_voxel_mask = mask;
+	if (_body != nullptr) {
+		set_all_outdated(VOLUME_CHUNK_PARTS_SHAPES, blocks);
+	}
+}
+
 bool VolumeMeshes::has_voxels(const Vector3i chunk_position, const BlockContents &blocks) const {
 	const Box3i chunk_box(chunk_position * _chunk_size, Vector3iUtil::create(_chunk_size));
 	auto it = blocks.find(math::floordiv(chunk_box.position, BLOCK_SIZE));
 	return it != blocks.end() && it->second.box.intersects(chunk_box);
 }
 
+void VolumeMeshes::set_outdated(const Vector3i chunk_position, const uint8_t parts) {
+	_outdated_chunks[chunk_position] |= parts;
+}
+
+uint8_t VolumeMeshes::get_outdated_parts(const Vector3i chunk_position) const {
+	auto it = _outdated_chunks.find(chunk_position);
+	return it != _outdated_chunks.end() ? it->second : static_cast<uint8_t>(VOLUME_CHUNK_PARTS_NONE);
+}
+
+void VolumeMeshes::forget_outdated_parts(const uint8_t parts) {
+	for (auto it = _outdated_chunks.begin(); it != _outdated_chunks.end();) {
+		it->second &= ~parts;
+		if (it->second == VOLUME_CHUNK_PARTS_NONE) {
+			it = _outdated_chunks.erase(it);
+		} else {
+			++it;
+		}
+	}
+}
+
 void VolumeMeshes::update_box(const Box3i voxel_box, const BlockContents &blocks) {
 	if (_mesher.is_null()) {
 		return;
 	}
+	// Shapes only depend on voxels of their chunk
+	const Box3i shape_chunks_box = _body != nullptr ? voxel_box.downscaled(_chunk_size) : Box3i();
+	const auto get_parts = [&shape_chunks_box](const Vector3i position) -> uint8_t {
+		return shape_chunks_box.contains(position) ? VOLUME_CHUNK_PARTS_ALL : VOLUME_CHUNK_PARTS_MESH;
+	};
 	// Chunks also read voxels around them
 	const Box3i chunks_box =
 			Box3i::from_min_max(
@@ -83,12 +141,15 @@ void VolumeMeshes::update_box(const Box3i voxel_box, const BlockContents &blocks
 					.downscaled(_chunk_size);
 
 	const int chunks_per_block = math::cubed(BLOCK_SIZE / _chunk_size);
-	const uint64_t max_chunk_count = blocks.size() * chunks_per_block + _chunks.size() + _batch_chunks.size();
+	const unsigned int body_chunk_count = _body != nullptr ? _body->get_chunks().size() : 0;
+	const uint64_t max_chunk_count =
+			blocks.size() * chunks_per_block + _chunks.size() + _batch_chunks.size() + body_chunk_count;
 	if (Vector3iUtil::get_volume_u64(chunks_box.size) <= max_chunk_count) {
-		chunks_box.for_each_cell([this, &blocks](const Vector3i position) {
+		chunks_box.for_each_cell([this, &blocks, &get_parts](const Vector3i position) {
 			if (has_voxels(position, blocks) || _chunks.find(position) != _chunks.end() ||
-				_batch_chunks.find(position) != _batch_chunks.end()) {
-				_outdated_chunks.insert(position);
+				_batch_chunks.find(position) != _batch_chunks.end() ||
+				(_body != nullptr && _body->has_chunk(position))) {
+				set_outdated(position, get_parts(position));
 			}
 		});
 		return;
@@ -96,18 +157,49 @@ void VolumeMeshes::update_box(const Box3i voxel_box, const BlockContents &blocks
 
 	// The box is mostly empty
 	for (auto it = blocks.begin(); it != blocks.end(); ++it) {
-		it->second.box.downscaled(_chunk_size).clipped(chunks_box).for_each_cell([this](const Vector3i position) {
-			_outdated_chunks.insert(position);
-		});
+		it->second.box.downscaled(_chunk_size)
+				.clipped(chunks_box)
+				.for_each_cell([this, &get_parts](const Vector3i position) {
+					set_outdated(position, get_parts(position));
+				});
 	}
 	for (auto it = _chunks.begin(); it != _chunks.end(); ++it) {
 		if (chunks_box.contains(it->first)) {
-			_outdated_chunks.insert(it->first);
+			set_outdated(it->first, get_parts(it->first));
 		}
 	}
 	for (const Vector3i position : _batch_chunks) {
 		if (chunks_box.contains(position)) {
-			_outdated_chunks.insert(position);
+			set_outdated(position, get_parts(position));
+		}
+	}
+	if (_body != nullptr) {
+		for (auto it = _body->get_chunks().begin(); it != _body->get_chunks().end(); ++it) {
+			if (chunks_box.contains(it->first)) {
+				set_outdated(it->first, get_parts(it->first));
+			}
+		}
+	}
+}
+
+void VolumeMeshes::set_all_outdated(const uint8_t parts, const BlockContents &blocks) {
+	if (_mesher.is_null()) {
+		return;
+	}
+	for (auto it = blocks.begin(); it != blocks.end(); ++it) {
+		it->second.box.downscaled(_chunk_size).for_each_cell([this, parts](const Vector3i position) {
+			set_outdated(position, parts);
+		});
+	}
+	for (auto it = _chunks.begin(); it != _chunks.end(); ++it) {
+		set_outdated(it->first, parts);
+	}
+	for (const Vector3i position : _batch_chunks) {
+		set_outdated(position, parts);
+	}
+	if (_body != nullptr) {
+		for (auto it = _body->get_chunks().begin(); it != _body->get_chunks().end(); ++it) {
+			set_outdated(it->first, parts);
 		}
 	}
 }
@@ -117,14 +209,7 @@ void VolumeMeshes::update_all(const BlockContents &blocks) {
 		return;
 	}
 	cancel_batch();
-	for (auto it = blocks.begin(); it != blocks.end(); ++it) {
-		it->second.box.downscaled(_chunk_size).for_each_cell([this](const Vector3i position) {
-			_outdated_chunks.insert(position);
-		});
-	}
-	for (auto it = _chunks.begin(); it != _chunks.end(); ++it) {
-		_outdated_chunks.insert(it->first);
-	}
+	set_all_outdated(_body != nullptr ? VOLUME_CHUNK_PARTS_ALL : VOLUME_CHUNK_PARTS_MESH, blocks);
 }
 
 // What the batch had to do is forgotten
@@ -145,7 +230,8 @@ void VolumeMeshes::remove_meshes() {
 }
 
 bool VolumeMeshes::is_up_to_date() const {
-	return _batch == nullptr && _outdated_chunks.empty();
+	// If a part is not needed anymore, results that were waiting for it can be the only thing left
+	return _batch == nullptr && _outdated_chunks.empty() && _held_results.empty();
 }
 
 bool VolumeMeshes::is_building() const {
@@ -160,10 +246,12 @@ void VolumeMeshes::start_batch(
 	ZN_PROFILE_SCOPE();
 	ZN_ASSERT_RETURN(_batch == nullptr);
 	if (!_enabled) {
-		_outdated_chunks.clear();
-		return;
+		forget_outdated_parts(VOLUME_CHUNK_PARTS_MESH);
 	}
-	if (_outdated_chunks.empty()) {
+	if (_body == nullptr) {
+		forget_outdated_parts(VOLUME_CHUNK_PARTS_SHAPES);
+	}
+	if (_outdated_chunks.empty() && _held_results.empty()) {
 		return;
 	}
 	ZN_ASSERT_RETURN(_mesher.is_valid());
@@ -175,7 +263,8 @@ void VolumeMeshes::start_batch(
 
 	for (VolumeMeshBatch::Result &result : _held_results) {
 		// They may have been edited since
-		if (_outdated_chunks.find(result.chunk_position) == _outdated_chunks.end()) {
+		result.parts &= ~get_outdated_parts(result.chunk_position);
+		if (result.parts != VOLUME_CHUNK_PARTS_NONE) {
 			batch->results.push_back(std::move(result));
 		}
 	}
@@ -183,14 +272,22 @@ void VolumeMeshes::start_batch(
 	_copy_voxels_first = false;
 
 	Box3i built_chunks_box;
-	for (const Vector3i position : _outdated_chunks) {
+	for (auto it = _outdated_chunks.begin(); it != _outdated_chunks.end(); ++it) {
+		const Vector3i position = it->first;
 		VolumeMeshBatch::Result result;
 		result.chunk_position = position;
+		result.parts = it->second;
 		if (has_voxels(position, blocks)) {
 			++batch->pending_count;
+			if ((result.parts & VOLUME_CHUNK_PARTS_MESH) != 0) {
+				++_mesh_request_count;
+			}
+			if ((result.parts & VOLUME_CHUNK_PARTS_SHAPES) != 0) {
+				++_shapes_request_count;
+			}
 			built_chunks_box = merge_volume_boxes(built_chunks_box, Box3i(position, Vector3i(1, 1, 1)));
 		} else {
-			// The mesh only has to be removed
+			// The mesh and the shapes only have to be removed
 			result.is_built = true;
 		}
 		batch->results.push_back(std::move(result));
@@ -205,7 +302,6 @@ void VolumeMeshes::start_batch(
 		finish_batch(batch, volume);
 		return;
 	}
-	_mesh_request_count += batch->pending_count;
 
 	// All tasks get the same priority, because the meshes only appear when the last one is there
 	PriorityDependency priority_dependency;
@@ -221,7 +317,9 @@ void VolumeMeshes::start_batch(
 		if (batch->results[i].is_built) {
 			continue;
 		}
-		VolumeMeshTask *task = ZN_NEW(VolumeMeshTask(batch, i, data, _mesher, _chunk_size, priority_dependency));
+		VolumeMeshTask *task = ZN_NEW(
+				VolumeMeshTask(batch, i, data, _mesher, _chunk_size, _collision_voxel_mask, priority_dependency)
+		);
 		if (batch->has_copied_voxels) {
 			task->copy_voxels();
 		}
@@ -245,10 +343,9 @@ bool VolumeMeshes::finish_batch(const std::shared_ptr<VolumeMeshBatch> &batch, c
 			result.is_built = false;
 		}
 		if (!result.is_built) {
-			_outdated_chunks.insert(result.chunk_position);
+			set_outdated(result.chunk_position, result.parts);
 			can_show = false;
-		} else if (!batch->has_copied_voxels &&
-				   _outdated_chunks.find(result.chunk_position) != _outdated_chunks.end()) {
+		} else if (!batch->has_copied_voxels && (get_outdated_parts(result.chunk_position) & result.parts) != 0) {
 			can_show = false;
 		}
 	}
@@ -256,6 +353,9 @@ bool VolumeMeshes::finish_batch(const std::shared_ptr<VolumeMeshBatch> &batch, c
 	if (can_show) {
 		for (VolumeMeshBatch::Result &result : batch->results) {
 			show(result, volume);
+		}
+		if (_body != nullptr) {
+			_body->apply_changes();
 		}
 		return true;
 	}
@@ -270,6 +370,16 @@ bool VolumeMeshes::finish_batch(const std::shared_ptr<VolumeMeshBatch> &batch, c
 }
 
 void VolumeMeshes::show(VolumeMeshBatch::Result &result, const VoxelVolume &volume) {
+	if ((result.parts & VOLUME_CHUNK_PARTS_MESH) != 0) {
+		show_mesh(result, volume);
+	}
+	// The body can have been removed since
+	if ((result.parts & VOLUME_CHUNK_PARTS_SHAPES) != 0 && _body != nullptr) {
+		_body->set_chunk(result.chunk_position, std::move(result.collision_boxes));
+	}
+}
+
+void VolumeMeshes::show_mesh(VolumeMeshBatch::Result &result, const VoxelVolume &volume) {
 	if (result.mesh.is_null() && result.shadow_occluder_mesh.is_null()) {
 		_chunks.erase(result.chunk_position);
 		return;

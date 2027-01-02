@@ -8,7 +8,7 @@ A finite set of blocky voxels that grows and shrinks with edits.
 
 Holds the voxels of an object that is not part of a terrain, for example something that is built from voxels and moves. All of its voxels are always in memory. It needs no [VoxelViewer](VoxelViewer.md), has no stream and no generator, and can be edited outside of the scene tree.
 
-It has no colliders yet. Voxels are not saved with scenes, only the properties are. Use [save_to_bytes](VoxelVolume.md#i_save_to_bytes) to store them in your own files.
+Rigid bodies and physics queries only notice it if [body_enabled](VoxelVolume.md#i_body_enabled) is on. Voxels are not saved with scenes, only the properties are. Use [save_to_bytes](VoxelVolume.md#i_save_to_bytes) to store them in your own files.
 
 With a [VoxelMesherBlocky](VoxelMesherBlocky.md) or a [VoxelMesherCubes](VoxelMesherCubes.md) as [VoxelNode.mesher](VoxelNode.md#i_mesher), voxels are drawn with the same meshes as in a [VoxelTerrain](VoxelTerrain.md). Meshes are built by the threads of [VoxelEngine](VoxelEngine.md), and only those that an edit affects. All meshes of an edit appear in the same frame, so there are no gaps between them meanwhile. If edits follow each other faster than they can be meshed, some of the states between them are never shown, but each state that is shown is complete. See [is_meshed](VoxelVolume.md#i_is_meshed) and [VoxelVolume.meshed](VoxelVolume.md#signals). Voxels outside of the volume count as air. If the mesher uses light, the volume looks as in full daylight, because volumes have no light of their own yet.
 
@@ -19,6 +19,14 @@ Without a screen, for example on a dedicated server or with `--headless`, no mes
 Volumes can be created, moved to another parent or world, changed and freed at any time, also while their meshes are built. Outside of the scene tree they are meshed too. In handlers of their own signals, free them with [Node.queue_free](https://docs.godotengine.org/en/stable/classes/class_node.html#class-node-method-queue-free).
 
 Moving a volume does not mesh anything. With [SceneTree.physics_interpolation](https://docs.godotengine.org/en/stable/classes/class_scenetree.html#class-scenetree-property-physics-interpolation), volumes that are moved in physics frames are drawn between their last two positions, like other nodes. The global transform is interpolated, so under a parent that turns, a volume can be drawn slightly off other children of this parent between two physics frames. Moves outside of physics frames show immediately. Call [Node.reset_physics_interpolation](https://docs.godotengine.org/en/stable/classes/class_node.html#class-node-method-reset-physics-interpolation) after moving a volume to a place where it should appear at once.
+
+With [body_enabled](VoxelVolume.md#i_body_enabled), the volume has a body in the physics server that behaves like an [AnimatableBody3D](https://docs.godotengine.org/en/stable/classes/class_animatablebody3d.html): it pushes rigid bodies, and nothing moves it except you. Its shapes are the collision boxes of the voxels, merged into as few boxes as reasonable, and they change in the same frame as the meshes. They are built by the same threads, also without a screen, and an edit only builds those of the chunks in which voxels changed. With a [VoxelMesherBlocky](VoxelMesherBlocky.md), the boxes are [VoxelBlockyModel.collision_aabbs](VoxelBlockyModel.md#i_collision_aabbs), and with a [VoxelMesherCubes](VoxelMesherCubes.md), each voxel that has a color is a cube.
+
+If you move the volume in physics frames, for example in [Node._physics_process](https://docs.godotengine.org/en/stable/classes/class_node.html#class-node-method-physics-process), what stands on it is carried along. Any other way to move it is a jump: the body is at the new place at once without having a velocity, and nothing is carried. That is the case for moves in [Node._process](https://docs.godotengine.org/en/stable/classes/class_node.html#class-node-method-process), and for [teleport](VoxelVolume.md#i_teleport), which you can use in physics frames. Each move wakes the rigid bodies around the volume, and so does each change of its shapes, because they would stay in the air otherwise.
+
+If you scale a volume, its shapes are scaled, so the body still matches the voxels. Changing the scale is a jump. If a parent is scaled differently along its axes and the volume is turned in it, the body doesn't match, and a warning is printed.
+
+When shapes near an [Area3D](https://docs.godotengine.org/en/stable/classes/class_area3d.html) or a rigid body with [RigidBody3D.contact_monitor](https://docs.godotengine.org/en/stable/classes/class_rigidbody3d.html#class-rigidbody3d-property-contact-monitor) are replaced, these can report that the volume left and entered again. With Jolt Physics, this can also happen far from the change if many shapes of a volume with many shapes change at once, because changing them one by one would take long.
 
 Voxels are edited with the tool that [VoxelNode.get_voxel_tool](VoxelNode.md#i_get_voxel_tool) returns, a [VoxelToolVolume](VoxelToolVolume.md). Coordinates are those of the node, in voxels, and can be negative.
 
@@ -47,8 +55,12 @@ func _ready() -> void:
 
 Type                                                                            | Name                                                         | Default           
 ------------------------------------------------------------------------------- | ------------------------------------------------------------ | ------------------
+[bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)          | [body_enabled](#i_body_enabled)                              | false             
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)          | [build_meshes_when_headless](#i_build_meshes_when_headless)  | false             
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [chunk_size](#i_chunk_size)                                  | 16                
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [collision_layer](#i_collision_layer)                        | 1                 
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [collision_mask](#i_collision_mask)                          | 1                 
+[int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [collision_voxel_mask](#i_collision_voxel_mask)              | 4294967295        
 [Material](https://docs.godotengine.org/en/stable/classes/class_material.html)  | [material_override](#i_material_override)                    |                   
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)            | [max_size](#i_max_size)                                      | 256               
 [Vector3i](https://docs.godotengine.org/en/stable/classes/class_vector3i.html)  | [origin](#i_origin)                                          | Vector3i(0, 0, 0) 
@@ -60,6 +72,7 @@ Type                                                                            
 Return                                                                                        | Signature                                                                                                                                     
 --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------
 [void](#)                                                                                     | [clear](#i_clear) ( )                                                                                                                         
+[RID](https://docs.godotengine.org/en/stable/classes/class_rid.html)                          | [get_body_rid](#i_get_body_rid) ( ) const                                                                                                     
 [AABB](https://docs.godotengine.org/en/stable/classes/class_aabb.html)                        | [get_used_box](#i_get_used_box) ( ) const                                                                                                     
 [int](https://docs.godotengine.org/en/stable/classes/class_int.html)                          | [get_voxel_count](#i_get_voxel_count) ( ) const                                                                                               
 [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)                        | [is_empty](#i_is_empty) ( ) const                                                                                                             
@@ -67,6 +80,7 @@ Return                                                                          
 [Error](https://docs.godotengine.org/en/stable/classes/class_error.html)                      | [load_from_bytes](#i_load_from_bytes) ( [PackedByteArray](https://docs.godotengine.org/en/stable/classes/class_packedbytearray.html) bytes )  
 [void](#)                                                                                     | [remesh_all_blocks](#i_remesh_all_blocks) ( )                                                                                                 
 [PackedByteArray](https://docs.godotengine.org/en/stable/classes/class_packedbytearray.html)  | [save_to_bytes](#i_save_to_bytes) ( ) const                                                                                                   
+[void](#)                                                                                     | [teleport](#i_teleport) ( [Transform3D](https://docs.godotengine.org/en/stable/classes/class_transform3d.html) global_transform )             
 <p></p>
 
 ## Signals: 
@@ -81,9 +95,13 @@ Emitted after [VoxelVolume.changed](VoxelVolume.md#signals) when the last voxel 
 
 ### meshed( ) 
 
-Emitted when the meshes show the latest voxels, after one or several edits, and after everything had to be meshed again because of another mesher, library or [chunk_size](VoxelVolume.md#i_chunk_size), or [remesh_all_blocks](VoxelVolume.md#i_remesh_all_blocks). It comes at the start of the process frame after the one in which the meshes appear. After edits it always comes after [VoxelVolume.changed](VoxelVolume.md#signals), also if nothing visible changed or there is no mesher. While edits follow each other without a pause, it can take until they stop.
+Emitted when the meshes and the shapes of the body show the latest voxels, after one or several edits, and after everything had to be meshed again because of another mesher, library, [chunk_size](VoxelVolume.md#i_chunk_size), [collision_voxel_mask](VoxelVolume.md#i_collision_voxel_mask) or body, or [remesh_all_blocks](VoxelVolume.md#i_remesh_all_blocks). It comes at the start of the process frame after the one in which the meshes appear. After edits it always comes after [VoxelVolume.changed](VoxelVolume.md#signals), also if nothing visible changed or there is no mesher. While edits follow each other without a pause, it can take until they stop.
 
 ## Property Descriptions
+
+### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_body_enabled"></span> **body_enabled** = false
+
+If `true`, the volume has a body for the physics engine, which physics queries return with the volume as `collider`. Its shapes are there once [VoxelVolume.meshed](VoxelVolume.md#signals) is emitted. If `false`, there is no body and no shapes are built. See the description of this class.
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_build_meshes_when_headless"></span> **build_meshes_when_headless** = false
 
@@ -91,7 +109,19 @@ If `true`, meshes are also built when Godot runs without a screen, for example o
 
 ### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_chunk_size"></span> **chunk_size** = 16
 
-How many voxels a mesh has on each side, 8 or 16. With 8, less has to be meshed after a small edit, but there are up to 8 times as many meshes to draw and to move. Changing this removes all meshes until the new ones are ready.
+How many voxels a mesh has on each side, 8 or 16. With 8, less has to be meshed after a small edit, but there are up to 8 times as many meshes to draw and to move. Changing this removes all meshes until the new ones are ready. Shapes of the body remain until then, so that nothing falls through. Shapes are merged within a chunk, so with 8 there are more of them.
+
+### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_collision_layer"></span> **collision_layer** = 1
+
+The physics layers the body is in, see [CollisionObject3D.collision_layer](https://docs.godotengine.org/en/stable/classes/class_collisionobject3d.html#class-collisionobject3d-property-collision-layer).
+
+### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_collision_mask"></span> **collision_mask** = 1
+
+The physics layers the body scans, see [CollisionObject3D.collision_mask](https://docs.godotengine.org/en/stable/classes/class_collisionobject3d.html#class-collisionobject3d-property-collision-mask).
+
+### [int](https://docs.godotengine.org/en/stable/classes/class_int.html)<span id="i_collision_voxel_mask"></span> **collision_voxel_mask** = 4294967295
+
+Only voxels of models that have a bit of this mask in [VoxelBlockyModel.collision_mask](VoxelBlockyModel.md#i_collision_mask) get shapes. This allows to leave out liquids, for example. It doesn't matter with a [VoxelMesherCubes](VoxelMesherCubes.md). This is not a physics layer. Changing it builds all shapes again.
 
 ### [Material](https://docs.godotengine.org/en/stable/classes/class_material.html)<span id="i_material_override"></span> **material_override**
 
@@ -111,6 +141,10 @@ A position in voxels that you can use as you like, for example for where the obj
 
 Removes all voxels and metadata. [origin](VoxelVolume.md#i_origin) stays as it is.
 
+### [RID](https://docs.godotengine.org/en/stable/classes/class_rid.html)<span id="i_get_body_rid"></span> **get_body_rid**( ) 
+
+Returns the body of the volume in [PhysicsServer3D](https://docs.godotengine.org/en/stable/classes/class_physicsserver3d.html), for example to exclude it from queries. It is invalid while [body_enabled](VoxelVolume.md#i_body_enabled) is off, and another one each time it is turned on. Don't move this body or change its shapes yourself.
+
 ### [AABB](https://docs.godotengine.org/en/stable/classes/class_aabb.html)<span id="i_get_used_box"></span> **get_used_box**( ) 
 
 Returns the smallest box with all voxels that are not air or have metadata. If there are none, position and size are zero. This is fast, because the result is updated by each edit.
@@ -127,7 +161,7 @@ Returns `true` if all voxels are air. There can still be metadata, which [get_us
 
 ### [bool](https://docs.godotengine.org/en/stable/classes/class_bool.html)<span id="i_is_meshed"></span> **is_meshed**( ) 
 
-Returns `true` if the meshes show the latest voxels and [VoxelVolume.meshed](VoxelVolume.md#signals) was emitted for them. It is `false` from an edit until then, even if the edit changes nothing that is visible or there is no mesher.
+Returns `true` if the meshes and the shapes of the body show the latest voxels and [VoxelVolume.meshed](VoxelVolume.md#signals) was emitted for them. It is `false` from an edit until then, even if the edit changes nothing that is visible or there is no mesher.
 
 ### [Error](https://docs.godotengine.org/en/stable/classes/class_error.html)<span id="i_load_from_bytes"></span> **load_from_bytes**( [PackedByteArray](https://docs.godotengine.org/en/stable/classes/class_packedbytearray.html) bytes ) 
 
@@ -149,7 +183,7 @@ The data can come from somebody else: sizes are checked before memory is reserve
 
 ### [void](#)<span id="i_remesh_all_blocks"></span> **remesh_all_blocks**( ) 
 
-Builds all meshes again. Call this after changing settings of the mesher other than its library. The old meshes remain visible until the new ones are ready. Does nothing without a mesher.
+Builds all meshes again, and the shapes of the body. Call this after changing settings of the mesher other than its library. The old meshes remain visible until the new ones are ready. Does nothing without a mesher.
 
 ### [PackedByteArray](https://docs.godotengine.org/en/stable/classes/class_packedbytearray.html)<span id="i_save_to_bytes"></span> **save_to_bytes**( ) 
 
@@ -176,4 +210,8 @@ if error != OK:
 ```
 The format is described in the page "Voxel volume format v1" of the documentation.
 
-_Generated on Jan 01, 2027_
+### [void](#)<span id="i_teleport"></span> **teleport**( [Transform3D](https://docs.godotengine.org/en/stable/classes/class_transform3d.html) global_transform ) 
+
+Moves the volume without carrying along what stands on it, also in physics frames. The body gets no velocity, and physics interpolation is reset. The volume must be in the scene tree.
+
+_Generated on Jan 02, 2027_

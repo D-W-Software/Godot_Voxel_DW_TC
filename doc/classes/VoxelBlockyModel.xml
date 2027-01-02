@@ -63,10 +63,10 @@
 	</methods>
 	<members>
 		<member name="collision_aabbs" type="AABB[]" setter="set_collision_aabbs" getter="get_collision_aabbs" default="[]">
-			List of bounding boxes relative to the model. They are used for box-based collision, using [VoxelBoxMover]. They are not used with mesh-based collision.
+			List of bounding boxes relative to the model. They are used for box-based collision, using [VoxelBoxMover], and for the body of a [VoxelVolume]. They are not used with mesh-based collision.
 		</member>
 		<member name="collision_mask" type="int" setter="set_collision_mask" getter="get_collision_mask" default="1">
-			Collision mask used for box-based collision [VoxelBoxMover] and voxel raycasts ([VoxelToolTerrain]). It is not used for mesh-based collisions.
+			Collision mask used for box-based collision [VoxelBoxMover] and voxel raycasts ([VoxelToolTerrain]), and to choose which voxels are solid in the body of a [VoxelVolume] (see [member VoxelVolume.collision_voxel_mask]). It is not used for mesh-based collisions.
 		</member>
 		<member name="color" type="Color" setter="set_color" getter="get_color" default="Color(1, 1, 1, 1)">
 			Color of the model. It will be used to modulate its color when built into a voxel mesh.

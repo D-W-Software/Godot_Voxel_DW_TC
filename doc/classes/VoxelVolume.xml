@@ -5,12 +5,16 @@
 	</brief_description>
 	<description>
 		Holds the voxels of an object that is not part of a terrain, for example something that is built from voxels and moves. All of its voxels are always in memory. It needs no [VoxelViewer], has no stream and no generator, and can be edited outside of the scene tree.
-		It has no colliders yet. Voxels are not saved with scenes, only the properties are. Use [method save_to_bytes] to store them in your own files.
+		Rigid bodies and physics queries only notice it if [member body_enabled] is on. Voxels are not saved with scenes, only the properties are. Use [method save_to_bytes] to store them in your own files.
 		With a [VoxelMesherBlocky] or a [VoxelMesherCubes] as [member VoxelNode.mesher], voxels are drawn with the same meshes as in a [VoxelTerrain]. Meshes are built by the threads of [VoxelEngine], and only those that an edit affects. All meshes of an edit appear in the same frame, so there are no gaps between them meanwhile. If edits follow each other faster than they can be meshed, some of the states between them are never shown, but each state that is shown is complete. See [method is_meshed] and [signal meshed]. Voxels outside of the volume count as air. If the mesher uses light, the volume looks as in full daylight, because volumes have no light of their own yet.
 		Meshes are built again when another mesher or library is set, and when the library is baked. Changes of other settings of the mesher, such as [member VoxelMesherBlocky.occlusion_enabled], only show after calling [method remesh_all_blocks].
 		Without a screen, for example on a dedicated server or with [code]--headless[/code], no meshes are built, because nobody would see them. Signals are the same, so [signal meshed] still comes after each change. Enable [member build_meshes_when_headless] if you need meshes there.
 		Volumes can be created, moved to another parent or world, changed and freed at any time, also while their meshes are built. Outside of the scene tree they are meshed too. In handlers of their own signals, free them with [method Node.queue_free].
 		Moving a volume does not mesh anything. With [member SceneTree.physics_interpolation], volumes that are moved in physics frames are drawn between their last two positions, like other nodes. The global transform is interpolated, so under a parent that turns, a volume can be drawn slightly off other children of this parent between two physics frames. Moves outside of physics frames show immediately. Call [method Node.reset_physics_interpolation] after moving a volume to a place where it should appear at once.
+		With [member body_enabled], the volume has a body in the physics server that behaves like an [AnimatableBody3D]: it pushes rigid bodies, and nothing moves it except you. Its shapes are the collision boxes of the voxels, merged into as few boxes as reasonable, and they change in the same frame as the meshes. They are built by the same threads, also without a screen, and an edit only builds those of the chunks in which voxels changed. With a [VoxelMesherBlocky], the boxes are [member VoxelBlockyModel.collision_aabbs], and with a [VoxelMesherCubes], each voxel that has a color is a cube.
+		If you move the volume in physics frames, for example in [method Node._physics_process], what stands on it is carried along. Any other way to move it is a jump: the body is at the new place at once without having a velocity, and nothing is carried. That is the case for moves in [method Node._process], and for [method teleport], which you can use in physics frames. Each move wakes the rigid bodies around the volume, and so does each change of its shapes, because they would stay in the air otherwise.
+		If you scale a volume, its shapes are scaled, so the body still matches the voxels. Changing the scale is a jump. If a parent is scaled differently along its axes and the volume is turned in it, the body doesn't match, and a warning is printed.
+		When shapes near an [Area3D] or a rigid body with [member RigidBody3D.contact_monitor] are replaced, these can report that the volume left and entered again. With Jolt Physics, this can also happen far from the change if many shapes of a volume with many shapes change at once, because changing them one by one would take long.
 		Voxels are edited with the tool that [method VoxelNode.get_voxel_tool] returns, a [VoxelToolVolume]. Coordinates are those of the node, in voxels, and can be negative.
 		Voxels are air if they have 0 in both [constant VoxelBuffer.CHANNEL_TYPE] and [constant VoxelBuffer.CHANNEL_COLOR]. Voxels are stored in blocks of 16x16x16. A block that only has air and no metadata is removed, and values in its other channels are lost. Writing other channels where there is no block does nothing.
 		Edits, and everything else in this class, must happen on the main thread.
@@ -39,6 +43,12 @@
 				Removes all voxels and metadata. [member origin] stays as it is.
 			</description>
 		</method>
+		<method name="get_body_rid" qualifiers="const">
+			<return type="RID" />
+			<description>
+				Returns the body of the volume in [PhysicsServer3D], for example to exclude it from queries. It is invalid while [member body_enabled] is off, and another one each time it is turned on. Don't move this body or change its shapes yourself.
+			</description>
+		</method>
 		<method name="get_used_box" qualifiers="const">
 			<return type="AABB" />
 			<description>
@@ -61,7 +71,7 @@
 		<method name="is_meshed" qualifiers="const">
 			<return type="bool" />
 			<description>
-				Returns [code]true[/code] if the meshes show the latest voxels and [signal meshed] was emitted for them. It is [code]false[/code] from an edit until then, even if the edit changes nothing that is visible or there is no mesher.
+				Returns [code]true[/code] if the meshes and the shapes of the body show the latest voxels and [signal meshed] was emitted for them. It is [code]false[/code] from an edit until then, even if the edit changes nothing that is visible or there is no mesher.
 			</description>
 		</method>
 		<method name="load_from_bytes">
@@ -81,7 +91,7 @@
 		<method name="remesh_all_blocks">
 			<return type="void" />
 			<description>
-				Builds all meshes again. Call this after changing settings of the mesher other than its library. The old meshes remain visible until the new ones are ready. Does nothing without a mesher.
+				Builds all meshes again, and the shapes of the body. Call this after changing settings of the mesher other than its library. The old meshes remain visible until the new ones are ready. Does nothing without a mesher.
 			</description>
 		</method>
 		<method name="save_to_bytes" qualifiers="const">
@@ -105,13 +115,32 @@
 				The format is described in the page "Voxel volume format v1" of the documentation.
 			</description>
 		</method>
+		<method name="teleport">
+			<return type="void" />
+			<param index="0" name="global_transform" type="Transform3D" />
+			<description>
+				Moves the volume without carrying along what stands on it, also in physics frames. The body gets no velocity, and physics interpolation is reset. The volume must be in the scene tree.
+			</description>
+		</method>
 	</methods>
 	<members>
+		<member name="body_enabled" type="bool" setter="set_body_enabled" getter="is_body_enabled" default="false">
+			If [code]true[/code], the volume has a body for the physics engine, which physics queries return with the volume as [code]collider[/code]. Its shapes are there once [signal meshed] is emitted. If [code]false[/code], there is no body and no shapes are built. See the description of this class.
+		</member>
 		<member name="build_meshes_when_headless" type="bool" setter="set_build_meshes_when_headless" getter="get_build_meshes_when_headless" default="false">
 			If [code]true[/code], meshes are also built when Godot runs without a screen, for example on a dedicated server or with [code]--headless[/code]. Only needed if you use the meshes there, for example with [method VoxelNode.convert_to_nodes]: otherwise it returns a node without meshes, and prints a warning. With a screen, meshes are always built, and this changes nothing.
 		</member>
 		<member name="chunk_size" type="int" setter="set_chunk_size" getter="get_chunk_size" default="16">
-			How many voxels a mesh has on each side, 8 or 16. With 8, less has to be meshed after a small edit, but there are up to 8 times as many meshes to draw and to move. Changing this removes all meshes until the new ones are ready.
+			How many voxels a mesh has on each side, 8 or 16. With 8, less has to be meshed after a small edit, but there are up to 8 times as many meshes to draw and to move. Changing this removes all meshes until the new ones are ready. Shapes of the body remain until then, so that nothing falls through. Shapes are merged within a chunk, so with 8 there are more of them.
+		</member>
+		<member name="collision_layer" type="int" setter="set_collision_layer" getter="get_collision_layer" default="1">
+			The physics layers the body is in, see [member CollisionObject3D.collision_layer].
+		</member>
+		<member name="collision_mask" type="int" setter="set_collision_mask" getter="get_collision_mask" default="1">
+			The physics layers the body scans, see [member CollisionObject3D.collision_mask].
+		</member>
+		<member name="collision_voxel_mask" type="int" setter="set_collision_voxel_mask" getter="get_collision_voxel_mask" default="4294967295">
+			Only voxels of models that have a bit of this mask in [member VoxelBlockyModel.collision_mask] get shapes. This allows to leave out liquids, for example. It doesn't matter with a [VoxelMesherCubes]. This is not a physics layer. Changing it builds all shapes again.
 		</member>
 		<member name="material_override" type="Material" setter="set_material_override" getter="get_material_override">
 			Material for all meshes of the volume, instead of those of the models or the mesher.
@@ -137,7 +166,7 @@
 		</signal>
 		<signal name="meshed">
 			<description>
-				Emitted when the meshes show the latest voxels, after one or several edits, and after everything had to be meshed again because of another mesher, library or [member chunk_size], or [method remesh_all_blocks]. It comes at the start of the process frame after the one in which the meshes appear. After edits it always comes after [signal changed], also if nothing visible changed or there is no mesher. While edits follow each other without a pause, it can take until they stop.
+				Emitted when the meshes and the shapes of the body show the latest voxels, after one or several edits, and after everything had to be meshed again because of another mesher, library, [member chunk_size], [member collision_voxel_mask] or body, or [method remesh_all_blocks]. It comes at the start of the process frame after the one in which the meshes appear. After edits it always comes after [signal changed], also if nothing visible changed or there is no mesher. While edits follow each other without a pause, it can take until they stop.
 			</description>
 		</signal>
 	</signals>

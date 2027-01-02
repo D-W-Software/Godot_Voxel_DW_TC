@@ -9,6 +9,8 @@
 #   --no-leaks                    Also fail if objects, resources, RIDs or tasks are left at exit.
 #   --expect-script-error <text>  Allow script errors of which the line contains this text, for tests that cause them on
 #                                 purpose. Can be repeated.
+#   --physics-engine <name>       Use this engine instead of the one of the project. Writes `project/override.cfg`, which
+#                                 affects every Godot that starts in the project, and removes it at the end.
 #
 # A script error only stops the function it happens in: the test can still print its success line and exit with 0, or
 # wait forever for the function that stopped. So the test counts as failed when:
@@ -20,12 +22,13 @@ set -uo pipefail
 
 usage() {
 	echo "Usage: run_scene_test.sh [--no-errors] [--no-leaks] [--expect-script-error <text>]..." \
-		"<test name> <time limit in seconds> <success line> [test arguments...]" >&2
+		"[--physics-engine <name>] <test name> <time limit in seconds> <success line> [test arguments...]" >&2
 	exit 2
 }
 
 no_errors=0
 no_leaks=0
+physics_engine=
 expected_errors=()
 while [[ "${1:-}" == --* ]]; do
 	case "$1" in
@@ -43,6 +46,11 @@ while [[ "${1:-}" == --* ]]; do
 			expected_errors+=("$2")
 			shift 2
 			;;
+		--physics-engine)
+			[ -n "${2:-}" ] || usage
+			physics_engine="$2"
+			shift 2
+			;;
 		*) usage ;;
 	esac
 done
@@ -56,6 +64,16 @@ shift 3
 
 log="$name.log"
 failed=0
+
+if [ -n "$physics_engine" ]; then
+	settings=project/override.cfg
+	if [ -e "$settings" ]; then
+		echo "::error::$settings exists already."
+		exit 1
+	fi
+	trap 'rm -f "$settings"' EXIT
+	printf '[physics]\n3d/physics_engine="%s"\n' "$physics_engine" > "$settings"
+fi
 
 echo "Running scene test $name (time limit: $time_limit s)"
 # If Godot does not stop when asked to, it is killed 10 seconds later.

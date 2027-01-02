@@ -25,6 +25,7 @@
 #include "voxel/test_blocky_tangents.h"
 #include "voxel/test_blocky_type_rotation.h"
 #include "voxel/test_box_mover.h"
+#include "voxel/test_collision_box_merger.h"
 #include "voxel/test_connected_voxels.h"
 #include "voxel/test_cubes_chunk_borders.h"
 #include "voxel/test_curve_range.h"
@@ -689,6 +690,11 @@ void run_voxel_tests(const testing::TestOptions &options) {
 	VOXEL_TEST(test_volume_meshes_threaded_resources);
 	VOXEL_TEST(test_volume_meshes_changes_during_tasks);
 	VOXEL_TEST(test_volume_meshes_disabled);
+	VOXEL_TEST(test_collision_box_merger_cubes);
+	VOXEL_TEST(test_collision_box_merger_models);
+	VOXEL_TEST(test_collision_box_merger_random_cubes);
+	VOXEL_TEST(test_collision_box_merger_random_models);
+	VOXEL_TEST(test_collision_box_merger_box_counts);
 	VOXEL_TEST(test_volume_serializer_random_volumes);
 	VOXEL_TEST(test_volume_serializer_order_of_edits);
 	VOXEL_TEST(test_volume_serializer_light);
