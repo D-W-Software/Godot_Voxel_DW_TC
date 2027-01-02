@@ -655,8 +655,10 @@ bool Mover::climb(
 					(falling && wall.position.y + obstacle_top - margin > max_y)) {
 					continue;
 				}
-				const double obstacle_extension = math::max(top_t - length, 0.0);
-				// If its side leans away, the box has to go farther. Not more than it goes up.
+				// If its side leans away, the box has to go farther. Not more than it goes up, and a bit over the edge:
+				// right at the edge, rounding decides if the side or the top carries the box.
+				const double edge_length = overlap.begin_normal.y > 0.0001 ? margin : 0.0;
+				const double obstacle_extension = math::max(top_t + edge_length - length, 0.0);
 				if (obstacle_extension > math::max(1.5 * margin_length, 0.5 * obstacle_top)) {
 					continue;
 				}
@@ -751,10 +753,11 @@ bool Mover::find_ground(const Vector3d position, TurnedBoxMoveResult &result) co
 
 	double best_distance = MAX_DOUBLE;
 
-	const auto add = [&](const unsigned int index, const Vector3d normal) {
+	// `target` is the point the ground has to be near to
+	const auto add = [&](const unsigned int index, const Vector3d normal, const Vector3d target) {
 		const TurnedBoxObstacle &obstacle = obstacles[index];
 		const BoxAxes &box_axes = frames[obstacle.frame_index].box_axes;
-		const Vector3d relative = middle - obstacle.shape.center;
+		const Vector3d relative = target - obstacle.shape.center;
 		// Nearest point
 		Vector3d point = obstacle.shape.center;
 		const Vector3d half_size = obstacle.size * 0.5;
@@ -802,21 +805,35 @@ bool Mover::find_ground(const Vector3d position, TurnedBoxMoveResult &result) co
 			)) {
 			continue;
 		}
-		const Vector3d normal = separation.normal;
-		add(i, normal);
+		const BoxAxes &box_axes = frames[obstacle.frame_index].box_axes;
+		Vector3d normal = separation.normal;
+		for (unsigned int axis = 0; axis < Vector3d::AXIS_COUNT; ++axis) {
+			// Very close to a seam between voxels of a slope, one of them can touch the box with its edge too. That is
+			// not what the slope looks like, so sides have priority.
+			Vector3d side = axis == 0 ? box_axes.x : (axis == 1 ? box_axes.y : box_axes.z);
+			side = side.y < 0 ? -side : side;
+			const double side_distance = math::dot(side, position - obstacle.shape.center) -
+					0.5 * (math::dot(math::abs(side), settings.box_size) + obstacle.size[axis]);
+			if (is_walkable(side) && Math::abs(side_distance - kept_distance) <= reach) {
+				normal = side;
+			}
+		}
 		if (normal.y == 1) {
+			add(i, normal, middle);
 			continue;
 		}
 
 		// A box on a slope only touches it with an edge or a corner. Voxels under the box with the same surface carry
 		// it too, so the one under the middle is found, like on flat ground.
-		const BoxAxes &box_axes = frames[obstacle.frame_index].box_axes;
 		const Vector3d factors(
 				0.5 * Math::abs(math::dot(box_axes.x, normal)),
 				0.5 * Math::abs(math::dot(box_axes.y, normal)),
 				0.5 * Math::abs(math::dot(box_axes.z, normal))
 		);
 		const double level = math::dot(normal, obstacle.shape.center) + math::dot(factors, obstacle.size);
+		// The middle can be far above the slope, so look at what is straight below
+		const Vector3d below = middle - get_vertical((math::dot(normal, middle) - level) / normal.y);
+		add(i, normal, below);
 		for (unsigned int j = 0; j < obstacles.size(); ++j) {
 			const TurnedBoxObstacle &other = obstacles[j];
 			if (j == i || other.frame_index != obstacle.frame_index || !other.can_be_ground) {
@@ -827,7 +844,7 @@ bool Mover::find_ground(const Vector3d position, TurnedBoxMoveResult &result) co
 			if (Math::abs(other_level - level) <= distance_tolerance &&
 				get_line_overlap(get_axes(other), other.shape, position, Vector3d(0, -1, 0), 0, overlap) &&
 				overlap.end > 0) {
-				add(j, normal);
+				add(j, normal, below);
 			}
 		}
 	}

@@ -671,7 +671,10 @@ void test_turned_box_mover_rests_on_slopes() {
 					if (i == 120) {
 						rest_pos = pos;
 					}
-					if (i >= 120 && (!info.on_ground || pos != rest_pos)) {
+					// `move_box` is used where nothing is turned. It can give motions that are too small to change the
+					// position.
+					const bool is_moved = pos != rest_pos || (angle != 0 && info.motion != Vector3());
+					if (i >= 120 && (!info.on_ground || is_moved)) {
 						print_line(
 								format("distance {} angle {} yaw {} frame {}: motion {} on ground {}",
 									   distance,
@@ -703,6 +706,90 @@ void test_turned_box_mover_rests_on_slopes() {
 		ZN_TEST_ASSERT(!info.on_ground);
 	}
 	ZN_TEST_ASSERT(pos.z > 1);
+}
+
+// The sides of steps lean away from a box that walks down a slope, so it has to go farther than its motion to get on
+// them
+void test_turned_box_mover_climbs_leaning_steps() {
+	const Ref<VoxelMesherBlocky> mesher = make_mesher();
+	const AABB aabb = make_centered_aabb(Vector3(0.6, 1.8, 0.6));
+	Ref<VoxelBoxMover> mover_ref;
+	mover_ref.instantiate();
+	VoxelBoxMover &mover = **mover_ref;
+	mover.set_step_climbing_enabled(true);
+
+	for (const double angle : { 8.0, 20.0, 35.0 }) {
+		const Basis basis(Vector3(1, 0, 0), math::deg_to_rad(angle));
+		const TestNode stairs = make_node(
+				Box3i(Vector3i(-4, 0, -4), Vector3i(8, 2, 12)),
+				Transform3D(basis, Vector3(10, 20, 30)),
+				[](const Vector3i pos) {
+					return uint32_t(pos.y == 0 ? MODEL_CUBE : (pos.z >= 2 ? MODEL_BOTTOM_HALF : MODEL_AIR));
+				}
+		);
+		const BoxMoverNode node = stairs.get_mover_node(**mesher);
+		for (const double speed : { 0.2, 0.02 }) {
+			Vector3 pos = stairs.to_world.xform(Vector3(0, 1, 0)) + Vector3(0, 1.3, 0);
+			BoxMoveInfo info;
+			while (!info.on_ground) {
+				info = mover.move_box_against(pos, Vector3(0, -0.5, 0), aabb, Span<const BoxMoverNode>(&node, 1));
+				ZN_TEST_ASSERT(check(info.motion.y < 0, info));
+				pos += info.motion;
+			}
+			unsigned int climb_count = 0;
+			const unsigned int frame_count = 4.0 / speed;
+			for (unsigned int i = 0; i < frame_count; ++i) {
+				info = mover.move_box_against(pos, Vector3(0, -0.05, speed), aabb, Span<const BoxMoverNode>(&node, 1));
+				pos += info.motion;
+				climb_count += info.stepped_up;
+			}
+			const Vector3 local_pos = stairs.to_world.affine_inverse().xform(pos);
+			if (climb_count != 1 || !info.on_ground || info.ground_voxel.y != 1 || local_pos.z < 2.5) {
+				print_line(
+						format("angle {} speed {}: {} climbed, ground {}, end {}",
+							   angle,
+							   speed,
+							   climb_count,
+							   info.on_ground,
+							   local_pos)
+				);
+				ZN_TEST_ASSERT(false);
+			}
+		}
+	}
+}
+
+// A box in the air only gets on a step it was above of at the start of the move, and only if that is enabled
+void test_turned_box_mover_climbs_when_falling() {
+	const Ref<VoxelMesherBlocky> mesher = make_mesher();
+	const AABB aabb = make_centered_aabb(Vector3(0.6, 1.8, 0.6));
+	const Transform3D to_world(Basis(Vector3(0, 1, 0), math::deg_to_rad(30.0)), Vector3(10, 20, 30));
+	const TestNode step = make_node(Box3i(Vector3i(-4, 0, -4), Vector3i(8, 2, 8)), to_world, [](const Vector3i pos) {
+		return uint32_t(pos.y == 0 ? MODEL_CUBE : (pos.z >= 2 ? MODEL_BOTTOM_HALF : MODEL_AIR));
+	});
+	const BoxMoverNode node = step.get_mover_node(**mesher);
+	const Vector3 motion = to_world.basis.xform(Vector3(0, -0.1, 0.1));
+	// From the side of the step to the middle of the box
+	const double half_width = 0.3 * (Math::cos(math::deg_to_rad(30.0)) + Math::sin(math::deg_to_rad(30.0)));
+
+	for (const bool enabled : { false, true }) {
+		Ref<VoxelBoxMover> mover_ref;
+		mover_ref.instantiate();
+		VoxelBoxMover &mover = **mover_ref;
+		mover.set_step_climbing_enabled(true);
+		mover.set_falling_step_climbing_enabled(enabled);
+
+		// Height above the top of the step
+		for (const double height : { 0.03, -0.2 }) {
+			const Vector3 pos = to_world.xform(Vector3(0.1, 1.5 + height + 0.9, 2.0 - half_width - 0.01));
+			const BoxMoveInfo info = mover.move_box_against(pos, motion, aabb, Span<const BoxMoverNode>(&node, 1));
+			const Vector3 local_motion = to_world.basis.xform_inv(info.motion);
+			const bool climbs = enabled && height > 0;
+			ZN_TEST_ASSERT(check(info.stepped_up == climbs && info.on_ground == climbs, info));
+			ZN_TEST_ASSERT(check(Math::abs(local_motion.y - (climbs ? MARGIN - height : -0.1)) < ROUNDING, info));
+			ZN_TEST_ASSERT(check(Math::abs(local_motion.z - (climbs ? 0.1 : 0.01 - MARGIN)) < ROUNDING, info));
+		}
+	}
 }
 
 // Walks in all directions. The box has to keep its horizontal speed and stay on the ground.
@@ -739,16 +826,28 @@ void test_turned_box_mover_walks_on_slopes() {
 						const BoxMoveInfo info =
 								mover.move_box_against(pos, motion, aabb, Span<const BoxMoverNode>(&node, 1));
 						pos += info.motion;
-						if (!info.on_ground || info.stepped_up) {
+						// The ground is the voxel below the middle, also where others carry the box
+						const Vector3 up = basis.get_column(1);
+						const Vector3 bottom = pos - Vector3(0, 0.9, 0) - platform.to_world.origin;
+						const Vector3 local_below = basis.xform_inv(bottom - Vector3(0, bottom.dot(up) / up.y, 0));
+						const Vector3 to_middle =
+								(local_below - (Vector3(info.ground_voxel) + Vector3(0.5, 1, 0.5))).abs();
+						const bool is_ground_voxel_right = math::max(to_middle.x, to_middle.z) < 0.5 + 0.02 &&
+								to_middle.y < 0.01 && info.ground_normal.dot(up) > 0.9999;
+						if (!info.on_ground || info.stepped_up || !is_ground_voxel_right) {
 							print_line(
-									format("rate {} angle {} yaw {} direction {} frame {}: motion {} ground {}",
+									format("rate {} angle {} yaw {} direction {} frame {}: motion {} ground {} {} "
+										   "below {} normal {}",
 										   frame_rate,
 										   angle,
 										   yaw,
 										   direction,
 										   i,
 										   info.motion,
-										   info.on_ground)
+										   info.on_ground,
+										   info.ground_voxel,
+										   local_below,
+										   info.ground_normal)
 							);
 							ZN_TEST_ASSERT(false);
 						}

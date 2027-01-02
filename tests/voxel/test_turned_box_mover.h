@@ -10,6 +10,8 @@ void test_turned_box_mover_rests_on_slopes();
 void test_turned_box_mover_walks_on_slopes();
 void test_turned_box_mover_way();
 void test_turned_box_mover_lets_out();
+void test_turned_box_mover_climbs_leaning_steps();
+void test_turned_box_mover_climbs_when_falling();
 void test_turned_box_mover_stuck();
 void test_turned_box_mover_buried();
 void test_turned_box_mover_unloaded();

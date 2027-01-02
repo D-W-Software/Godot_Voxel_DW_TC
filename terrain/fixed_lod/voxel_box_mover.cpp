@@ -1291,6 +1291,18 @@ bool get_local_box(
 	return true;
 }
 
+// A box on a slope only touches it with an edge or a corner. Gets how far the slope is below the middle of its bottom.
+double get_slope_depth(const BoxAxes &axes, const Vector3d box_size, const double min_ground_normal_y) {
+	double depth = 0;
+	for (const Vector3d side : { axes.x, axes.y, axes.z }) {
+		const Vector3d normal = math::abs(side);
+		if (normal.y >= min_ground_normal_y) {
+			depth = math::max(depth, 0.5 * (normal.x * box_size.x + normal.z * box_size.z) / normal.y);
+		}
+	}
+	return depth;
+}
+
 void add_obstacle(
 		const BoxMoverNode &node,
 		const TurnedBoxFrame &frame,
@@ -1460,8 +1472,13 @@ BoxMoveInfo VoxelBoxMover::move_box_against(
 				ZN_PRINT_ERROR("Can't move a box against a node that does not have the same scale on all axes");
 				continue;
 			}
+			// The voxel below the middle of the box can be the ground, so it has to be searched too
+			Region node_region = region;
+			const double slope_depth = get_slope_depth(frame.box_axes, box_size, settings.min_ground_normal_y);
+			node_region.center.y -= slope_depth * 0.5;
+			node_region.half_size.y += slope_depth * 0.5;
 			LocalBox local_box;
-			if (!get_local_box(node, frame.box_axes, scale, box_center, region, local_box)) {
+			if (!get_local_box(node, frame.box_axes, scale, box_center, node_region, local_box)) {
 				continue;
 			}
 			frame.axes = get_separating_axes(BoxAxes(), box_size, frame.box_axes);
@@ -1497,7 +1514,7 @@ BoxMoveInfo VoxelBoxMover::move_box_against(
 						frame_index,
 						scale,
 						box_center,
-						region,
+						node_region,
 						to_vector3d(box.position) + to_vector3d(origin),
 						to_vector3d(box.size),
 						buffers.potential_box_voxels[i],
@@ -1517,7 +1534,7 @@ BoxMoveInfo VoxelBoxMover::move_box_against(
 									   frame_index,
 									   scale,
 									   box_center,
-									   region,
+									   node_region,
 									   to_vector3d(box.position),
 									   to_vector3d(box.size),
 									   box.position,
