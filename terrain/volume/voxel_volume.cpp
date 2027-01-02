@@ -184,9 +184,16 @@ void VoxelVolume::_notification(int p_what) {
 			reset_shown_transform();
 			_meshes.update_visibility(*this);
 			_meshes.update_world(*this);
+			if (_meshes.get_body() != nullptr) {
+				_meshes.get_body()->enter_world(*this);
+				schedule_waking();
+			}
 			break;
 		case NOTIFICATION_EXIT_WORLD:
 			set_interpolating(false);
+			if (_meshes.get_body() != nullptr) {
+				_meshes.get_body()->exit_world();
+			}
 			_meshes.for_each_chunk([](VoxelMeshBlockVT &chunk) { chunk.set_world(Ref<World3D>()); });
 			break;
 		case NOTIFICATION_VISIBILITY_CHANGED:
@@ -201,6 +208,10 @@ void VoxelVolume::_notification(int p_what) {
 			// Also comes when the node was added to the tree, after it got its position
 			if (is_inside_tree()) {
 				reset_shown_transform();
+				if (_meshes.get_body() != nullptr) {
+					_meshes.get_body()->jump(get_global_transform());
+					schedule_waking();
+				}
 			}
 			break;
 		default:
@@ -215,6 +226,15 @@ void VoxelVolume::reset_shown_transform() {
 
 void VoxelVolume::on_transform_changed() {
 	const Engine &engine = *Engine::get_singleton();
+	VolumeBody *body = _meshes.get_body();
+	if (body != nullptr) {
+		if (engine.is_in_physics_frame()) {
+			body->move(get_global_transform());
+		} else {
+			body->jump(get_global_transform());
+		}
+		schedule_waking();
+	}
 	// Moves made in other frames are shown immediately, like without interpolation
 	if (!engine.is_in_physics_frame() || !is_physics_interpolated_and_enabled()) {
 		set_interpolating(false);
@@ -250,6 +270,37 @@ void VoxelVolume::set_interpolating(const bool enabled) {
 	}
 }
 
+void VoxelVolume::teleport(const Transform3D global_transform) {
+	ERR_FAIL_COND(!is_inside_tree());
+	set_global_transform(global_transform);
+	// The notification about the new transform comes later. Nothing is left to do then.
+	reset_shown_transform();
+	set_interpolating(false);
+	if (_meshes.get_body() != nullptr) {
+		_meshes.get_body()->jump(get_global_transform());
+		schedule_waking();
+	}
+}
+
+void VoxelVolume::schedule_waking() {
+	VolumeBody *body = _meshes.get_body();
+	if (_waking_scheduled || body == nullptr || !body->is_waking_pending()) {
+		return;
+	}
+	SceneTree *tree = get_scene_tree();
+	ZN_ASSERT_RETURN(tree != nullptr);
+	const VoxelStringNames &sn = VoxelStringNames::get_singleton();
+	tree->connect(sn.physics_frame, Callable(this, sn._on_physics_frame), Object::CONNECT_ONE_SHOT);
+	_waking_scheduled = true;
+}
+
+void VoxelVolume::on_physics_frame() {
+	_waking_scheduled = false;
+	if (_meshes.get_body() != nullptr) {
+		_meshes.get_body()->wake_pending_bodies();
+	}
+}
+
 const Transform3D &VoxelVolume::get_shown_transform() const {
 	return _shown_transform.get_shown();
 }
@@ -258,6 +309,16 @@ const Transform3D &VoxelVolume::get_shown_transform() const {
 
 Transform3D VoxelVolume::_b_test_get_shown_transform() const {
 	return get_shown_transform();
+}
+
+// Shapes of the body, chunks that have some, and how many times shapes of a chunk were requested
+Vector3i VoxelVolume::_b_test_get_body_stats() const {
+	const VolumeBody *body = _meshes.get_body();
+	return Vector3i(
+			body != nullptr ? body->get_shape_count() : 0,
+			body != nullptr ? body->get_chunks().size() : 0,
+			_meshes.get_shapes_request_count()
+	);
 }
 
 #endif
@@ -338,6 +399,50 @@ void VoxelVolume::set_build_meshes_when_headless(const bool enabled) {
 
 bool VoxelVolume::get_build_meshes_when_headless() const {
 	return _build_meshes_when_headless;
+}
+
+void VoxelVolume::set_body_enabled(const bool enabled) {
+	_meshes.set_body_enabled(enabled, *this, _blocks);
+	schedule_meshing();
+}
+
+bool VoxelVolume::is_body_enabled() const {
+	return _meshes.get_body() != nullptr;
+}
+
+RID VoxelVolume::get_body_rid() const {
+	return _meshes.get_body() != nullptr ? _meshes.get_body()->get_rid() : RID();
+}
+
+void VoxelVolume::set_collision_layer(const int layer) {
+	_collision_layer = layer;
+	if (_meshes.get_body() != nullptr) {
+		_meshes.get_body()->set_collision_layer(layer);
+	}
+}
+
+int VoxelVolume::get_collision_layer() const {
+	return _collision_layer;
+}
+
+void VoxelVolume::set_collision_mask(const int mask) {
+	_collision_mask = mask;
+	if (_meshes.get_body() != nullptr) {
+		_meshes.get_body()->set_collision_mask(mask);
+	}
+}
+
+int VoxelVolume::get_collision_mask() const {
+	return _collision_mask;
+}
+
+void VoxelVolume::set_collision_voxel_mask(const uint32_t mask) {
+	_meshes.set_collision_voxel_mask(mask, _blocks);
+	schedule_meshing();
+}
+
+uint32_t VoxelVolume::get_collision_voxel_mask() const {
+	return _meshes.get_collision_voxel_mask();
 }
 
 Box3i VoxelVolume::get_used_box() const {
@@ -497,6 +602,7 @@ void VoxelVolume::schedule_meshing() {
 	if (_meshed_pending) {
 		schedule_process_frame();
 	}
+	schedule_waking();
 }
 
 void VoxelVolume::schedule_process_frame() {
@@ -541,6 +647,8 @@ void VoxelVolume::process_changes() {
 	if (!_meshes.is_building() && !_meshes.is_up_to_date()) {
 		VoxelEngineUpdater::ensure_existence(get_scene_tree());
 		_meshes.start_batch(*this, _data, _blocks);
+		// If there was nothing to build, changes are already there
+		schedule_waking();
 	}
 	// If a handler made edits, `changed` has to come first
 	if (_meshed_pending && _meshes.is_up_to_date() && _changed_box.is_empty()) {
@@ -552,6 +660,7 @@ void VoxelVolume::process_changes() {
 
 void VoxelVolume::on_mesh_batch_finished(const std::shared_ptr<VolumeMeshBatch> &batch) {
 	if (_meshes.finish_batch(batch, *this)) {
+		schedule_waking();
 		// Signals can't be emitted here, because handlers could do things that are not possible while `VoxelEngine`
 		// processes its tasks, such as freeing the last terrain. Also, if there is more to build, edits of the same
 		// frame have to be in the same batch.
@@ -587,6 +696,16 @@ void VoxelVolume::_bind_methods() {
 			D_METHOD("set_build_meshes_when_headless", "enabled"), &VoxelVolume::set_build_meshes_when_headless
 	);
 	ClassDB::bind_method(D_METHOD("get_build_meshes_when_headless"), &VoxelVolume::get_build_meshes_when_headless);
+	ClassDB::bind_method(D_METHOD("set_body_enabled", "enabled"), &VoxelVolume::set_body_enabled);
+	ClassDB::bind_method(D_METHOD("is_body_enabled"), &VoxelVolume::is_body_enabled);
+	ClassDB::bind_method(D_METHOD("get_body_rid"), &VoxelVolume::get_body_rid);
+	ClassDB::bind_method(D_METHOD("set_collision_layer", "layer"), &VoxelVolume::set_collision_layer);
+	ClassDB::bind_method(D_METHOD("get_collision_layer"), &VoxelVolume::get_collision_layer);
+	ClassDB::bind_method(D_METHOD("set_collision_mask", "mask"), &VoxelVolume::set_collision_mask);
+	ClassDB::bind_method(D_METHOD("get_collision_mask"), &VoxelVolume::get_collision_mask);
+	ClassDB::bind_method(D_METHOD("set_collision_voxel_mask", "mask"), &VoxelVolume::set_collision_voxel_mask);
+	ClassDB::bind_method(D_METHOD("get_collision_voxel_mask"), &VoxelVolume::get_collision_voxel_mask);
+	ClassDB::bind_method(D_METHOD("teleport", "global_transform"), &VoxelVolume::teleport);
 	ClassDB::bind_method(D_METHOD("get_used_box"), &VoxelVolume::_b_get_used_box);
 	ClassDB::bind_method(D_METHOD("get_voxel_count"), &VoxelVolume::get_voxel_count);
 	ClassDB::bind_method(D_METHOD("is_empty"), &VoxelVolume::is_empty);
@@ -605,6 +724,7 @@ void VoxelVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("_on_library_baked"), &VoxelVolume::on_library_baked);
 	ClassDB::bind_method(D_METHOD("_on_process_frame"), &VoxelVolume::on_process_frame);
 	ClassDB::bind_method(D_METHOD("_on_interpolation_frame"), &VoxelVolume::on_interpolation_frame);
+	ClassDB::bind_method(D_METHOD("_on_physics_frame"), &VoxelVolume::on_physics_frame);
 
 	ADD_PROPERTY(
 			PropertyInfo(Variant::INT, "max_size", PROPERTY_HINT_RANGE, "1,1024,1"), "set_max_size", "get_max_size"
@@ -632,12 +752,30 @@ void VoxelVolume::_bind_methods() {
 			"get_material_override"
 	);
 
+	ADD_GROUP("Collisions", "");
+
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "body_enabled"), "set_body_enabled", "is_body_enabled");
+	ADD_PROPERTY(
+			PropertyInfo(Variant::INT, "collision_layer", PROPERTY_HINT_LAYERS_3D_PHYSICS),
+			"set_collision_layer",
+			"get_collision_layer"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::INT, "collision_mask", PROPERTY_HINT_LAYERS_3D_PHYSICS),
+			"set_collision_mask",
+			"get_collision_mask"
+	);
+	ADD_PROPERTY(
+			PropertyInfo(Variant::INT, "collision_voxel_mask"), "set_collision_voxel_mask", "get_collision_voxel_mask"
+	);
+
 	ADD_SIGNAL(MethodInfo("changed", PropertyInfo(Variant::AABB, "box")));
 	ADD_SIGNAL(MethodInfo("emptied"));
 	ADD_SIGNAL(MethodInfo("meshed"));
 
 #ifdef VOXEL_TESTS
 	ClassDB::bind_method(D_METHOD("_test_get_shown_transform"), &VoxelVolume::_b_test_get_shown_transform);
+	ClassDB::bind_method(D_METHOD("_test_get_body_stats"), &VoxelVolume::_b_test_get_body_stats);
 #endif
 }
 

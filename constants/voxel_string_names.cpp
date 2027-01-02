@@ -72,6 +72,8 @@ VoxelStringNames::VoxelStringNames() {
 	_on_library_baked = StringName("_on_library_baked");
 	_on_process_frame = StringName("_on_process_frame");
 	_on_interpolation_frame = StringName("_on_interpolation_frame");
+	_on_physics_frame = StringName("_on_physics_frame");
+	physics_frame = StringName("physics_frame");
 	stream = StringName("stream");
 	generator = StringName("generator");
 

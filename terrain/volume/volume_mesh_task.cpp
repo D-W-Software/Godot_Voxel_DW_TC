@@ -1,9 +1,13 @@
 #include "volume_mesh_task.h"
 #include "../../constants/voxel_constants.h"
 #include "../../engine/voxel_engine.h"
+#include "../../meshers/blocky/voxel_mesher_blocky.h"
+#include "../../meshers/collision_box_merger.h"
+#include "../../meshers/cubes/voxel_mesher_cubes.h"
 #include "../../meshers/mesh_block_task.h"
 #include "../../storage/voxel_data.h"
 #include "../../storage/voxel_light.h"
+#include "../../util/math/conv.h"
 #include "../../util/profiling.h"
 #include "../../util/tasks/time_spread_task_runner.h"
 #include "voxel_volume.h"
@@ -67,6 +71,7 @@ VolumeMeshTask::VolumeMeshTask(
 		std::shared_ptr<VoxelData> data,
 		Ref<VoxelMesher> mesher,
 		const int chunk_size,
+		const uint32_t collision_voxel_mask,
 		const PriorityDependency &priority_dependency
 ) :
 		_batch(batch),
@@ -75,6 +80,8 @@ VolumeMeshTask::VolumeMeshTask(
 		_mesher(mesher),
 		_chunk_position(batch->results[result_index].chunk_position),
 		_chunk_size(chunk_size),
+		_parts(batch->results[result_index].parts),
+		_collision_voxel_mask(collision_voxel_mask),
 		_priority_dependency(priority_dependency),
 		_voxels(VoxelBuffer::ALLOCATOR_POOL) {}
 
@@ -87,9 +94,18 @@ VolumeMeshTask::~VolumeMeshTask() {
 void VolumeMeshTask::copy_voxels() {
 	ZN_PROFILE_SCOPE();
 	_has_copied_voxels = true;
+	const VoxelFormat format = _data->get_format();
+	if ((_parts & VOLUME_CHUNK_PARTS_MESH) == 0) {
+		_voxels.create(Vector3iUtil::create(_chunk_size), &format);
+		const uint32_t channels_mask = _mesher->get_used_channels_mask() & VOLUME_MATTER_CHANNELS_MASK;
+		if (channels_mask != 0) {
+			_data->copy(_chunk_position * _chunk_size, _voxels, channels_mask, false);
+		}
+		return;
+	}
 	const int min_padding = _mesher->get_minimum_padding();
 	const int max_padding = _mesher->get_maximum_padding();
-	const VoxelFormat format = _data->get_format();
+	_min_padding = min_padding;
 	_voxels.create(Vector3iUtil::create(_chunk_size + min_padding + max_padding), &format);
 	// Volumes have no light yet. Show them as in full daylight.
 	const uint32_t used_channels_mask = _mesher->get_used_channels_mask();
@@ -112,10 +128,47 @@ void VolumeMeshTask::copy_voxels() {
 	}
 }
 
+// With meshers that have no collision boxes, there are none
+void VolumeMeshTask::build_collision_boxes() {
+	ZN_PROFILE_SCOPE();
+	const Box3i area(Vector3iUtil::create(_min_padding), Vector3iUtil::create(_chunk_size));
+	StdVector<collision_box_merger::Box> boxes;
+
+	Ref<VoxelMesherBlocky> blocky_mesher = _mesher;
+	Ref<VoxelMesherCubes> cubes_mesher = _mesher;
+	if (blocky_mesher.is_valid()) {
+		Ref<VoxelBlockyLibraryBase> library = blocky_mesher->get_library();
+		if (library.is_valid()) {
+			RWLockRead rlock(library->get_baked_data_rw_lock());
+			collision_box_merger::merge_blocky_voxels(
+					_voxels, area, library->get_baked_data(), _collision_voxel_mask, boxes
+			);
+		}
+	} else if (cubes_mesher.is_valid()) {
+		collision_box_merger::merge_colored_cubes(_voxels, area, boxes);
+	}
+
+	const Vector3 origin = to_vec3(_chunk_position * _chunk_size);
+	const real_t scale = real_t(1) / collision_box_merger::UNITS_PER_VOXEL;
+	_result.collision_boxes.reserve(boxes.size());
+	for (const collision_box_merger::Box &box : boxes) {
+		_result.collision_boxes.push_back(AABB(origin + to_vec3(box.min) * scale, to_vec3(box.max - box.min) * scale));
+	}
+}
+
 void VolumeMeshTask::run(ThreadedTaskContext &ctx) {
 	ZN_PROFILE_SCOPE();
 	if (!_has_copied_voxels) {
 		copy_voxels();
+	}
+
+	if ((_parts & VOLUME_CHUNK_PARTS_SHAPES) != 0) {
+		build_collision_boxes();
+	}
+	if ((_parts & VOLUME_CHUNK_PARTS_MESH) == 0) {
+		_result.is_built = true;
+		_has_run = true;
+		return;
 	}
 
 	const VoxelMesher::Input input{ _voxels, nullptr, _chunk_position * _chunk_size, 0, false, false, false };
@@ -139,9 +192,13 @@ void VolumeMeshTask::apply_result() {
 	if (!_has_run || _batch->cancelled) {
 		return;
 	}
+	VolumeMeshBatch::Result &result = _batch->results[_result_index];
+	result.collision_boxes = std::move(_result.collision_boxes);
 	if (_result.is_built) {
-		_result.chunk_position = _chunk_position;
-		_batch->results[_result_index] = std::move(_result);
+		result.mesh = _result.mesh;
+		result.shadow_occluder_mesh = _result.shadow_occluder_mesh;
+		result.material_indices = std::move(_result.material_indices);
+		result.is_built = true;
 		return;
 	}
 	VoxelEngine::get_singleton().push_main_thread_time_spread_task(

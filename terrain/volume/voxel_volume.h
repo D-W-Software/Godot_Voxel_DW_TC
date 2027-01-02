@@ -51,6 +51,25 @@ public:
 	void set_build_meshes_when_headless(const bool enabled);
 	bool get_build_meshes_when_headless() const;
 
+	// Gives the volume a body in the physics server, with few boxes as shapes
+	void set_body_enabled(const bool enabled);
+	bool is_body_enabled() const;
+	// Invalid if it has no body
+	RID get_body_rid() const;
+
+	void set_collision_layer(const int layer);
+	int get_collision_layer() const;
+
+	void set_collision_mask(const int mask);
+	int get_collision_mask() const;
+
+	// Models without any of these bits in their collision mask have no shapes
+	void set_collision_voxel_mask(const uint32_t mask);
+	uint32_t get_collision_voxel_mask() const;
+
+	// Goes to the transform at once: neither physics interpolation nor the body show a movement
+	void teleport(const Transform3D global_transform);
+
 	// Smallest box with all voxels that are not air or have metadata
 	Box3i get_used_box() const;
 	// Number of voxels that are not air
@@ -103,11 +122,14 @@ private:
 	void reset_shown_transform();
 	void on_transform_changed();
 	void on_interpolation_frame();
+	void on_physics_frame();
+	void schedule_waking();
 	void set_interpolating(const bool enabled);
 
 #ifdef VOXEL_TESTS
 	// Allows scene tests to check what is otherwise only known to the renderer
 	Transform3D _b_test_get_shown_transform() const;
+	Vector3i _b_test_get_body_stats() const;
 #endif
 
 	AABB _b_get_used_box() const;
@@ -134,6 +156,9 @@ private:
 	int _max_size = DEFAULT_MAX_SIZE;
 	int _chunk_size = 16;
 	bool _build_meshes_when_headless = false;
+	int _collision_layer = 1;
+	int _collision_mask = 1;
+	bool _waking_scheduled = false;
 
 	// Signals to emit in the next frame
 	Box3i _changed_box;
