@@ -46,7 +46,8 @@ Ref<Mesh> build_mesh(
 		}
 
 		mesh->add_surface_from_arrays(output.primitive_type, arrays, Array(), Dictionary(), output.mesh_flags);
-		surface_index_to_material.push_back(i);
+		// Fork patch: not `i`, because there is only one surface if all faces have the same material
+		surface_index_to_material.push_back(surface.material_index);
 	}
 
 	if (output.atlas_image.is_valid()) {
