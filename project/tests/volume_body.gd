@@ -216,12 +216,12 @@ func _test_edits() -> void:
 		_fill(volume, voxel, voxel + Vector3i.ONE, 0)
 		_check(not volume.is_meshed(), "an edit should not be there at once")
 		_check(_is_solid(Vector3(voxel) + Vector3.ONE * 0.5), "the shape should remain until `meshed`")
-		await volume.meshed
+		await _wait_for(volume.is_meshed, "shapes after a change")
 		_check_equal(_get_request_count(volume) - count, 1, "chunks with new shapes after an edit at %s" % voxel)
 		_check(not _is_solid(Vector3(voxel) + Vector3.ONE * 0.5), "there should be a hole at %s" % voxel)
 		_check(_is_solid(Vector3(voxel) + Vector3(0.5, 0.5, -0.5)), "the voxel beside %s should be solid" % voxel)
 	volume.clear()
-	await volume.meshed
+	await _wait_for(volume.is_meshed, "shapes after a change")
 	_check_equal(_get_shape_count(volume), 0, "shapes of an empty volume")
 	volume.free()
 	_finished_tests += 1
@@ -230,14 +230,14 @@ func _test_edits() -> void:
 func _test_voxel_mask() -> void:
 	var volume := await _make_volume(Vector3i(0, 0, 0), Vector3i(4, 1, 4))
 	_fill(volume, Vector3i(0, 1, 0), Vector3i(4, 2, 4), WATER)
-	await volume.meshed
+	await _wait_for(volume.is_meshed, "shapes after a change")
 	_check(_is_solid(Vector3(1.5, 1.5, 1.5)), "all models should have shapes by default")
 	volume.collision_voxel_mask = 1
-	await volume.meshed
+	await _wait_for(volume.is_meshed, "shapes after a change")
 	_check(not _is_solid(Vector3(1.5, 1.5, 1.5)), "water should have no shapes")
 	_check(_is_solid(Vector3(1.5, 0.5, 1.5)), "cubes should have shapes")
 	volume.collision_voxel_mask = 2
-	await volume.meshed
+	await _wait_for(volume.is_meshed, "shapes after a change")
 	_check(_is_solid(Vector3(1.5, 1.5, 1.5)), "water should have shapes")
 	_check(not _is_solid(Vector3(1.5, 0.5, 1.5)), "cubes should have no shapes")
 	volume.free()
@@ -248,7 +248,7 @@ func _test_voxel_mask() -> void:
 func _test_transforms() -> void:
 	var volume := await _make_volume(Vector3i(0, 0, 0), Vector3i(4, 1, 2))
 	_fill(volume, Vector3i(0, 1, 0), Vector3i(1, 2, 1), CUBE)
-	await volume.meshed
+	await _wait_for(volume.is_meshed, "shapes after a change")
 	var turned := Basis.from_euler(Vector3(0.3, 1.0, -0.4))
 	for basis: Basis in [
 		Basis(), turned, turned.scaled_local(Vector3(2, 2, 2)), turned.scaled_local(Vector3(0.5, 3, 1)),
@@ -352,7 +352,7 @@ func _test_hole() -> void:
 	volume.body_enabled = false
 	await _wait_for(func() -> bool: return other_item.position.y < -2, "the item should fall without the body")
 	volume.body_enabled = true
-	await volume.meshed
+	await _wait_for(volume.is_meshed, "shapes after a change")
 	for action: Callable in [func() -> void: root.remove_child(volume), volume.free]:
 		if not volume.is_inside_tree():
 			root.add_child(volume)

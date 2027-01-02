@@ -171,6 +171,7 @@ void VolumeBody::finish_jump() {
 		return;
 	}
 	set_space(_space);
+	flush_shapes();
 	// Kinematic bodies get a velocity from the distance to their last transform. Static ones are just there. The mode
 	// resets that, and setting the transform again keeps a later move from being taken as the first one, which would
 	// have no velocity.
@@ -313,7 +314,15 @@ void VolumeBody::apply_changes() {
 		set_space(_space);
 		send_transform();
 	}
+	flush_shapes();
 	wake_bodies();
+}
+
+// Godot Physics puts off changes of shapes until the next step or until something is freed. Queries would not see them.
+void VolumeBody::flush_shapes() {
+	PhysicsServer3D &ps = get_server();
+	free_physics_server_rid(ps, _query_shape);
+	_query_shape = ps.box_shape_create();
 }
 
 Transform3D VolumeBody::get_shape_transform(const AABB &box) const {

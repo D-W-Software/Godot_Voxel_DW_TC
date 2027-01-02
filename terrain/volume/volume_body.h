@@ -101,6 +101,7 @@ private:
 	Transform3D get_shape_transform(const AABB &box) const;
 	void resize_shape(const unsigned int shape_index, const AABB &box);
 	void resize_all_shapes();
+	void flush_shapes();
 	void update_bounds();
 	void send_transform();
 	void finish_jump();
